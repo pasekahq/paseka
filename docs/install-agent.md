@@ -1,0 +1,276 @@
+# Installing paseka for your user: a guide for AI agents
+
+You are an AI agent (Claude Code, Codex or another), and a person gave you the link to this
+repository and asked you to set paseka up for them. This page takes you from nothing to a bot
+that answers them in Telegram. You run every command yourself, over ssh. The person only answers
+your questions, opens two links, sends you a sign-in code and presses Start. Never ask them to
+open a shell.
+
+Rules for the whole run:
+
+- Talk to the person in their language. The texts below that are meant for them are in English:
+  translate them.
+- The person's secrets (the bot token, a provider's API token, the sign-in code) go into files
+  of mode 0600 or into pipes. Never put them into git, a log, a public place or a message back to
+  the person. Keys for services (web search, voice and so on) never pass through you at all: the
+  person sends them to the bot with `/secret` (section 5).
+- Tell the person what costs money before you spend it (a server), and get their yes.
+- This page follows `main`. The install takes the newest
+  [release](https://github.com/pasekahq/paseka/releases); `--tag <tag>` picks another. When a
+  line you see differs from this page, the release may be older than `main`.
+
+## 1. What to ask the person
+
+1. **A server, or a way to rent one.** Either ssh access to a server they have (its address, an
+   account and its password or key; a fresh VPS usually gives root and a password), or, with no
+   server, an API token of a VPS provider (section 2). The server must be x86_64 with Ubuntu
+   24.04 and at least 4 GB of RAM: the release is built for x86_64 only, so ARM servers do not
+   work.
+2. **A Telegram bot token.** Pass these steps on:
+   1. In Telegram, open @BotFather (the official one has a blue check mark).
+   2. Send it `/newbot`.
+   3. Send a display name for the bot, for example "My assistant".
+   4. Send a username for it: Latin letters, digits or `_`, ending in `bot`, such as
+      `anna_helper_bot`. If it is taken, try another.
+   5. BotFather answers with a token after "Use this token to access the HTTP API": digits, a
+      colon, then letters, digits, `_` and `-`. Copy it and send it to me, with the bot's
+      username. Keep the token secret: whoever has it controls the bot.
+
+   Check the token before you go on: `https://api.telegram.org/bot<token>/getMe` answers
+   `"ok":true` with the bot's username.
+3. **Their Telegram user id**: digits, not the @username. The bot answers only this id. Two ways:
+   - Ask them to open their new bot (`https://t.me/<bot username>`), press Start and send any
+     message. Then read the id yourself: `https://api.telegram.org/bot<token>/getUpdates`
+     answers with `message.from.id` in each update. Do this before the install: once paseka's
+     channel runs, it takes the updates itself.
+   - Or ask them to send any message to @userinfobot, which answers with their id.
+4. **Which subscription they have.** The install signs the model in with a **Claude**
+   subscription (Pro or Max): the person opens a link and signs in with that Claude account.
+   The bot's turns then run on Claude Opus and its background work (compaction, the night
+   gardener) on Claude Sonnet, within that subscription's limits. A ChatGPT subscription is not
+   set up by the install. If they have only ChatGPT, tell them so
+   before you rent anything.
+5. **The bot's language** (`ru` or `en`) and, optionally, its name. Pass both as flags; without
+   `--lang` the install guesses from `LANG`, and without `--bot-name` it takes a default name of
+   the language.
+
+## 2. No server yet
+
+What each size runs (paseka itself is small: each of its daemons stays within a few MiB, see
+[budgets](budgets.md); the rest of the memory is for the tools the agent runs, the hive's agents
+and the system):
+
+| RAM | Runs | Does not run |
+|---|---|---|
+| 4 GB, 2 vCPU | the bot, the memory archive, the garden of facts with its vector search and the night gardener that fills it, Gmail, Calendar and Drive through Google, the plugins (nutrition, finances, sport and movement, Garmin), backups, the dashboard | several hive agents at once, an Android emulator |
+| 8 GB or more, 4 vCPU | all of the above, plus the hive (the task queue) running several agents in parallel, and room for an Android emulator for apps such as food delivery or taxi (not part of paseka yet) | |
+| any size without a GPU | | local models: every model call goes to the subscription |
+
+20 GB of disk is enough to start; the backups and the hive's work trees grow with use. Most
+providers resize a server up later, and paseka keeps working after a resize.
+
+Providers, with rough monthly prices of December 2026 (check the provider's page before you
+quote one):
+
+| Provider | 4 GB | 8 GB | Notes |
+|---|---|---|---|
+| [Hetzner Cloud](https://www.hetzner.com/cloud) | about €4–8 | about €7–15 | cheapest; regions in Europe and the US; API and the `hcloud` CLI; take an x86 type (CX, CPX), not ARM (CAX) |
+| [DigitalOcean](https://www.digitalocean.com) | about $24 | about $48 | many regions; API and the `doctl` CLI |
+| [BitLaunch](https://bitlaunch.io) | about $20–30 | about $40–60 | pays in cryptocurrency; API; paseka's first install from scratch ran there |
+
+You may rent the server yourself through the provider's API with the person's token: x86_64,
+Ubuntu 24.04, the size they agreed to, a region near them, and your ssh public key (a classic
+ed25519 key is fine here; step 3.2 adds a post-quantum one). Before you create it, tell the person
+the size, the price and what that size will not run (the table above). Afterwards suggest that
+they revoke the token, unless they want you to keep managing the server.
+
+## 3. Install
+
+The commands use `admin` for the account you log in as, `paseka` for the account the assistant
+runs under (the install creates it) and `<host>` for the server's address.
+
+### 3.1 An admin account
+
+A fresh VPS usually has only root and a password. Copy your classic public key to root once
+(`ssh-copy-id root@<host>` asks for the password; without a terminal, `SSH_ASKPASS` supplies it).
+Then, as root, make an account that logs in with that key and may use sudo without a password
+([deploy/ansible/README.md](../deploy/ansible/README.md#run-it)):
+
+```sh
+adduser --disabled-password --gecos "" admin
+usermod -aG sudo admin
+echo 'admin ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-admin && chmod 0440 /etc/sudoers.d/90-admin
+install -d -m 0700 -o admin -g admin /home/admin/.ssh
+install -m 0600 -o admin -g admin /root/.ssh/authorized_keys /home/admin/.ssh/authorized_keys
+```
+
+Check that `ssh admin@<host> sudo true` works before you go on.
+
+### 3.2 Harden the server
+
+Run the Ansible playbook from the machine you work on, as
+[deploy/ansible/README.md](../deploy/ansible/README.md) describes: ssh with post-quantum keys
+only, no root or password logins, a firewall, fail2ban and automatic security updates. In short:
+
+1. Your ssh client must be OpenSSH 10.6 or newer (`ssh -V`; on macOS `brew install openssh`).
+   Make the key: `ssh-keygen -t mldsa44-ed25519 -f ~/.ssh/id_mldsa44_ed25519`.
+2. In a checkout of this repository, in `deploy/ansible`, install ansible-core from the lock
+   into a venv, copy `inventory.example.ini` to `inventory.ini` and fill in the address, with
+   `ansible_user=admin`.
+3. Run `ansible-playbook -i inventory.ini hardening.yml`. The first run connects as `admin` with
+   your classic key and authorizes the post-quantum one. It installs the pending upgrades and
+   reboots the server once on the way; that is expected.
+
+From then on you log in only as `admin` with `~/.ssh/id_mldsa44_ed25519` (later runs of the
+playbook add `-e ansible_ssh_private_key_file=~/.ssh/id_mldsa44_ed25519`). Do not skip this step
+silently: a fresh server that takes root passwords sees password guessing within minutes. If you
+cannot get OpenSSH 10.6 where you run, say so to the person before you go on without it.
+
+### 3.3 Install paseka
+
+Run the install over a plain `ssh <host> '<command>'`, never `ssh -t`: without a terminal it asks
+nothing, takes every answer from its flags and fails naming the flag it lacks. Put the token into
+a file only `admin` reads, install, then remove the file (the install keeps its own copy):
+
+```sh
+ssh admin@<host> 'umask 077 && cat > paseka-bot.token' < <local file with the token>
+ssh admin@<host> 'curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sudo sh -s -- --user paseka --token-file "$HOME/paseka-bot.token" --owner-id <id> --lang <ru|en> --bot-name <name>'
+ssh admin@<host> 'rm paseka-bot.token'
+```
+
+It takes a few minutes. It creates the account `paseka`, installs the release, the model gateway
+qb at its pinned version, the garden's search model and the packages the backup needs, and starts
+the services of profile `full`: the bot, the memory archive, the garden, the night gardener, the
+backup, the plugins' host with every plugin off, and the dashboard ([install](install.md) has the
+details and `--profile minimal`, the five units without memory, garden and backups). These lines
+are expected and not errors:
+
+- `first install into ...`;
+- one `info:` line about IOPS caps and the engine's sandbox;
+- one `left out until what each lacks is there, then rerun bootstrap.sh: ...` line naming the
+  connector runner, the hive's tools and watchdog and the backup replication, which need settings
+  the person may never want.
+
+Near the end it prints `no terminal for qb login: the model is not signed in ...` with the
+command that finishes the sign-in, and the sign-in URL on a line of its own.
+
+### 3.4 Sign the model in
+
+Send the URL to the person with this text: "Open this link, sign in with the Claude account that
+has your subscription, and send me the whole code the page shows." The code looks like
+`<code>#<state>`. Within 30 minutes of the install, pipe it into the install's copy:
+
+```sh
+printf '%s\n' '<code#state>' | ssh admin@<host> 'sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka --qb-code-file -'
+```
+
+It ends with `signed the qb gateway of paseka in; reloaded qb-gateway.service of paseka`. A wrong
+or late code exits 1 with qb's reason. For a new URL, run the install again:
+`ssh admin@<host> 'sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka'` keeps every answer
+and starts a new sign-in.
+
+### 3.5 Check
+
+```sh
+ssh admin@<host> "sudo su - paseka -c '~/.local/bin/paseka doctor'"
+```
+
+It prints one `ok` or `FAIL` line per check and exits 0 only when every line is `ok`. A `FAIL`
+line says what to do; section 6 has the usual ones. On a fresh install, `ok hive: not installed,
+no hive.toml` and one `ok <name>: not connected: ...; adds ...` line per connector are expected:
+they are offers, not faults (section 5).
+
+### 3.6 Hand it over
+
+Tell the person: "Open your bot in Telegram (`https://t.me/<bot username>`), press Start and write
+to it." The bot answers only them. While they get acquainted it offers its plugins once
+(nutrition, finances, sport and movement) and turns one on when they say yes. Then tell them about
+the dashboard (section 4) and the keys (section 5).
+
+## 4. The dashboard
+
+The dashboard ([dashboard](dashboard.md)) listens only on the server's loopback,
+`127.0.0.1:8760`, so a browser reaches it through an ssh tunnel. On the person's computer (yours,
+if you run there), keep this running:
+
+```sh
+ssh -N -L 8760:127.0.0.1:8760 admin@<host>
+```
+
+Then make a sign-in link and give it to the person:
+
+```sh
+ssh admin@<host> "sudo su - paseka -c '~/.local/bin/paseka-api login'"
+```
+
+It prints `http://127.0.0.1:8760/#/login/<token>`, which works once, within ten minutes, in a
+browser on the computer with the tunnel; the session then lasts 30 days. The tunnel needs
+OpenSSH 10.6 and a post-quantum key the server accepts on that computer. When you do not run on
+the person's computer, authorize their key with the playbook's `paseka_hardening_admin_pubkeys`.
+
+Most things work from Telegram alone. The dashboard is needed to confirm a change the assistant
+proposes to its own core prompts (`core_prompt_propose` keeps it pending until the owner confirms
+it in Settings → Assistant settings), to give Google its consent, for the plugins' settings and
+goals, and to see the models and the subscription's limits.
+
+## 5. Keys
+
+The bot works without any key; each one adds something. The person adds a key, not you: they send
+`/secret` to the bot, press the button it answers with, and in the form type the name exactly as
+below and paste the value ([secrets](secrets.md)). The form works in Telegram on a phone or in
+Telegram Desktop, not in Telegram Web; the link works once, for 15 minutes. The value is encrypted
+on the phone and never reaches the chat, the model or you. There is no shell command that stores
+a key.
+
+| Name | Adds | Where the person gets it |
+|---|---|---|
+| `EXA_API_KEY` | web search and page reading for the agent (`web_search`, `web_extract`) | an API key from https://exa.ai |
+| `GROQ_API_KEY` | speech to text of voice messages | a Groq API key from https://console.groq.com |
+| `GARMIN_API_KEY` | steps, workouts, weigh-ins and nights from Garmin Connect | Garmin Connect, Settings → Personal API; turn the plugin on first (below) |
+| `GITHUB_TOKEN` | GitHub for the agent, within the token's rights | a GitHub personal access token; the steps are on the dashboard's Settings → Connectors |
+| `CLOUDFLARE_API_TOKEN` | Cloudflare for the agent, within the token's rights, and backups to R2 (the bot makes the bucket) | a Cloudflare API token; the steps are on Settings → Connectors |
+| `GOOGLE_OAUTH_CLIENT` | Gmail, Calendar, Drive, Sheets, Docs, Contacts and Tasks for the agent | the JSON of a Web application OAuth client of the person's own Google Cloud project; then the consent on Settings → Connectors, whose guide walks them through the project ([connectors](connectors.md#the-connector-registry)) |
+
+Garmin is a plugin too, so turn it on before its key is sent (or the person turns it on in
+Settings → Connectors → Garmin):
+
+```sh
+ssh admin@<host> "sudo su - paseka -c '~/.local/bin/paseka plugin enable garmin'"
+```
+
+`paseka doctor` then prints `ok <name>: connected: ...` for each key that passes its live check,
+or a `FAIL` line with what to do. In the chat, `/secrets` lists the names and
+`/secret_delete NAME` deletes one. The other plugins need no key: `paseka plugin list` shows
+them, and the bot turns them on itself when the person agrees ([plugins](plugins.md)).
+
+The hive (the task queue whose agents work on longer tasks) is off until its config exists; it
+needs 8 GB or more. To turn it on, see [install](install.md#hive).
+
+## 6. Common failures
+
+| What you see | What to do |
+|---|---|
+| After hardening, ssh refuses the server's host key or your key, or the playbook stops with `STOPPED, NOTHING CHANGED IN SSHD` | Your ssh client is older than 10.6, or the key has a passphrase and is not in `ssh-agent`. Install OpenSSH 10.6 (`brew install openssh`, then `$(brew --prefix)/bin/ssh`) and run again. |
+| ssh warns that the host key changed | After a reinstall at the provider the server has a new key, and after hardening a `ssh-mldsa44-ed25519` one (the playbook prints its fingerprint). Remove the old one with `ssh-keygen -R <host>`. |
+| The server stops answering during the playbook's sshd switch | systemd crashed; the playbook makes the server reboot on such a crash, so wait a few minutes. If it stays down, reset it through the provider's API or console and run the playbook again: a rerun is safe. |
+| The playbook reboots the server on its first run | Expected: the pending upgrades asked for it. The run goes on by itself. |
+| `bootstrap.sh: answers: no terminal to ask for the bot token: pass --token-file FILE` (or `--owner-id ID`) | Pass the flag it names. |
+| `the bot token is not of the form <digits>:<letters, digits, _ or ->` | The token file's first line holds quotes, spaces or something else besides the token. |
+| `paseka: command not found` | A shell without `~/.local/bin` on `PATH`: run `~/.local/bin/paseka`, as the install's last lines say. |
+| The install prints `no terminal for qb login: ... run as root: stty -echo; runuser ...` and no URL | The waiting sign-in could not start. Run the install again (step 3.4); if it still prints no URL, run that command in `ssh -t admin@<host> 'sudo ...'`, pass the URL it prints to the person and type the code they send back. |
+| `FAIL qb: ... but the model is not connected: login anthropic-1 has no credential at ... (qb login not done)` | The model is not signed in: step 3.4. |
+| `FAIL qb: ... route main is unavailable: no login of the gateway can serve it ...` | The credential is missing or the subscription refused it: move the credential file named under `~/.config/qb/credentials/` away and sign in again (step 3.4). |
+| `FAIL qb: ... route main is exhausted until <time>` | The subscription's limit is used up until that time; wait. |
+| `FAIL units: XDG_RUNTIME_DIR is not set and the user runtime directory ... does not exist` | The account's user manager is not running: as root, run what the line says (`loginctl enable-linger <uid> && systemctl start user@<uid>.service`). |
+| `FAIL units: ...` naming a unit that is not active | `sudo su - paseka -c 'journalctl --user -u <unit> -n 50'` shows why. Once that is fixed, `sudo su - paseka -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart <unit>'`. |
+| The bot is silent | Check `paseka doctor`. The bot answers only the id given as `--owner-id`: a wrong id needs the install run again with the right one. The person may be writing to another bot. |
+| `getUpdates` answers `409 Conflict`, or shows no message | paseka's channel already reads the updates: ask the person to use @userinfobot. No message: they have not written to the bot yet. |
+| A rerun of the install ends a turn of the bot unfinished | The install restarts the engine; it waits up to two minutes for the owner's turn first. Run it again while the bot is idle. |
+| The `/secret` form does not open or does nothing | It is Telegram Web, or the link is older than 15 minutes or used. Send `/secret` again and open it on a phone or in Telegram Desktop. |
+| The dashboard link does not load | No tunnel on the computer whose browser opens it, or the link is older than ten minutes or used: run `paseka-api login` again. |
+
+To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka` with
+only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the
+other answers. To upgrade, run the `curl ... | sudo sh -s -- --user paseka` command of step 3.3
+with no other flag: it installs the newest release and keeps every answer, the config and the
+data; `--tag <tag>` with an older tag rolls back ([install](install.md#upgrade-and-rollback)).

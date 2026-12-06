@@ -41,6 +41,9 @@ that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's na
 curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --user <account>
 ```
 
+An AI agent that installs paseka for a person over ssh, from the server's hardening to the bot's
+first answer, follows [install-agent.md](install-agent.md).
+
 As the account that owns the deployment, without root, the same script installs only that
 account's part:
 
@@ -52,17 +55,12 @@ Run as the account, it checks the archive against its `.sha256` line, has `deplo
 --verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
 for the language, the bot token (not echoed, never printed), the owner's Telegram id and the bot's
 name (`Ботик` for `ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the
-language as `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600, and enables and starts the units of the
-profile with `systemctl --user`: `minimal` (the default: `paseka-engine`, `paseka-inbox`,
-`paseka-tg`) or `full` (every user unit with the timers; `paseka.toml` then also gets `[memory]`
-and `[garden]`). Profile `full` enables a unit only once what it needs is there and otherwise
-prints one line naming the unit and what it lacks; a rerun after adding it enables the unit. The
-backup timer needs the packages `restic` and `sqlite3` (root mode installs them; `restic` is in
-Ubuntu's `universe` component, which `add-apt-repository universe` enables); the connector runner
-needs the `[connectors]` keys and the hive tools the `[hive_mcp]` keys of
-`docs/paseka.example.toml` in `paseka.toml`, the night gardener a `[night]` table there
-(`docs/dev/runbooks/night-gardener.md`), and the hive watchdog `HIVE_CLI` in
-`~/.config/paseka/hive-watchdog.env` (`docs/systemd.md`). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
+language as `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600,
+writes the bot's persona `SOUL.md` from `deploy/SOUL.md.in` with its name and language when none
+exists, and enables and starts the units of the profile with `systemctl --user`: `full` on a fresh
+install, which runs the memory archive, the garden, the night gardener and the backup beside the
+bot, or `minimal`, the five units of the bot, the inbox, the plugin host and the dashboard (see
+[Profiles](#profiles)). Every answer has a flag for a run without a terminal: `sh -s -- --tag <tag>
 --profile full --lang en --token-file <file> --owner-id <id> --bot-name <name>`. To install
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
@@ -83,10 +81,13 @@ formats at the pin of `ecosystem.lock` (ADR-0114 section 2): `/usr/local/bin/qb`
 release artifact after its sha256 check (a qb of that version or higher is kept and named; a
 mismatched download is refused before any write), the group `qb-clients` with the account in it,
 qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
-`/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role of route `main`, the
-gateway as a client by `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with
-the route `main` that `paseka.toml` names, the qbd bearer and the credential directory (0600 and
-0700) and qb's user unit `qb-gateway.service`, enabled. With a terminal it then runs `qb login`
+`/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role `paseka` with a ladder of
+two steps, `claude-sonnet-5-5` and `claude-opus-5-5`, the gateway as a client by
+`bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
+names, `main` on the Opus step and `compact` and `small` on the Sonnet one, the qbd bearer and
+the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. A
+rerun keeps `gateway.toml`, and `qbd.toml` unless the gateway's bearer changed, so an earlier
+install keeps its routes. With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
 subscription and paste the `code#state` the page shows (not echoed). When the credential exists
 it skips the login and says so.
@@ -165,11 +166,11 @@ never writes `paseka.toml` or a secret and never calls `systemctl`; it prints th
 commands to run next. On a failure it exits 1 with one line `install.sh: <step>: <reason>`.
 The bot needs nothing in front of it: Telegram updates go straight to `paseka-tg`, and the guest
 gate of ADR-0083 (`telegram.guest_gate_url` and `telegram.guest_gate_token_file` of `paseka.toml`,
-both or neither) is optional, only for a host that already runs one. A fresh install, the
-`minimal` profile included, has none, and `/secret`, `/bug` and the rest work without it. The
-`minimal` profile also enables the plugin host `paseka-plugins` and the dashboard `paseka-api`
-(`paseka plugin enable nutrition`, [plugins](plugins.md); `paseka-api login`,
-[dashboard](dashboard.md)). To save a secret, open the form of `/secret` on a phone or in
+both or neither) is optional, only for a host that already runs one. A fresh install, in either
+profile, has none, and `/secret`, `/bug` and the rest work without it. Either profile also enables
+the plugin host `paseka-plugins`, with every plugin off until the owner turns it on, and the
+dashboard `paseka-api` (`paseka plugin enable nutrition`, [plugins](plugins.md); `paseka-api
+login`, [dashboard](dashboard.md)). To save a secret, open the form of `/secret` on a phone or in
 Telegram Desktop, not Telegram Web ([secrets](secrets.md)).
 A host whose install still runs under the core's old names (ADR-0113) moves to these names by
 [docs/dev/runbooks/host-migration-to-paseka.md](dev/runbooks/host-migration-to-paseka.md).
@@ -194,11 +195,18 @@ a login of the account's gateway config `~/.config/qb/gateway.toml` (the one `de
 writes) that can serve them has its credential file: qb reads a login that was never signed in
 `ready` until the first turn, so on a fresh install before `qb login` the line is `FAIL qb: ...,
 route main ready, but the model is not connected: login anthropic-1 has no credential at <path>
-(qb login not done), sign the gateway in (...), run as this account: stty -echo; qb login --config
-$HOME/.config/qb/gateway.toml anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user
-reload qb-gateway.service; stty echo`, a command to paste as printed into any shell of the account,
-`su - <account>` included (doctor only looks the file up, never reads it;
-without that gateway config the line says the credential was not checked; ADR-0121), the hive is of
+(qb login not done), sign the gateway in by URL and code: run the install again as root, sudo sh
+/var/lib/paseka/bootstrap.<account>.sh --user <account>, <account> being this account (it signs
+in only a login without a credential file, so move a rejected one away first); without a terminal
+it prints a URL: open it in a browser on any device, sign in with the Claude account of the
+subscription and within 30 minutes pipe the code#state the page shows into this command as root:
+sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-code-file -; or, at a
+terminal (...), run as this account: stty -echo; qb login --config $HOME/.config/qb/gateway.toml
+anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service; stty
+echo`: first the sign-in without a terminal, as an agent does it, then a command to paste as
+printed into any shell of the account, `su - <account>` included (doctor only looks the file up,
+never reads it; without that gateway config the line says the credential was not checked;
+ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
 hive, is a `FAIL` naming the install to run; ADR-0158), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
@@ -206,7 +214,13 @@ token), and, one line per connector of the registry named by the connector (ADR-
 the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
 beside it, which sends the key only in the check's request), `garmin`, `exa`, `groq`, `github`,
 `cloudflare` and `google` in that order ([connectors](connectors.md#the-connector-registry)): `ok garmin: not connected: no
-GARMIN_API_KEY in the stash` without the key (a fresh install has none), `ok garmin: connected:
+GARMIN_API_KEY in the stash; adds steps, workouts, weigh-ins and nights from Garmin Connect: turn
+the plugin on with paseka plugin enable garmin and send the bot /secret with the name
+GARMIN_API_KEY and a Personal API key from Garmin Connect (Settings -> Personal API)` without the
+key (a fresh install has none), so a connector that is not connected stays `ok` and says what it
+adds and how to connect it (`google` names its services after what its check asks for, and
+`github`, `cloudflare` and `google` add that the steps are on the dashboard's Settings ->
+Connectors), `ok garmin: connected:
 the key-for-token exchange at personal.connectapi.garmin.com answered HTTP 200` when the check
 passes, else a `FAIL` naming the HTTP status or the transport error with its todo: to send the bot
 /secret with the key's name when the service refused the key (HTTP 401 or 403) or the stash could
@@ -225,6 +239,50 @@ same way and installs the one connector into `<connectors-dir>/test/` (`connecto
 its binary 0755); a name the release does not hold is refused. Connecting it stays the owner's
 `paseka.toml`: `connectors.dir`, `test` in `connectors.enabled`, and `memory.socket`. The runner
 puts the items into the archive daemon `paseka-memory`, released and installed with the others.
+
+## Profiles
+
+`deploy/bootstrap.sh` installs a profile. A fresh install without `--profile` gets `full`; a rerun
+takes the profile its record names (root mode its root record, else the account's own
+`bootstrap.record`), so it never changes the profile unasked, and `--profile` changes it.
+
+| Profile | Units it enables and starts |
+|---|---|
+| `full` (default) | the five of `minimal`, `paseka-memory`, `paseka-garden`, `paseka-uncertain.timer`, `paseka-night.timer` and `paseka-backup.timer`, ten units on a fresh root install; then `paseka-connectors`, `paseka-hive-mcp`, `paseka-hive-watchdog.timer` and the backup replication's `paseka-backup-replicate.service`, `paseka-backup-replica-watch.timer` and `paseka-backup-replica-check.timer`, each once what it needs is there |
+| `minimal` | `paseka-engine`, `paseka-inbox`, `paseka-tg`, the plugin host `paseka-plugins` and the dashboard `paseka-api`: no memory archive, garden, night gardener or backup |
+| `system` | root only, meant for `--sandbox` on a host whose user manager cannot create namespaces (above): the engine's system unit instead of its user unit, beside the other units of `minimal` |
+
+In every profile the plugin host runs with every plugin off. The bot reads which ones are off,
+offers them once while it gets to know the owner and again when the owner asks for something one
+of them does, and turns one on with its tool `plugin_enable` after the owner's yes; a no, or a
+plugin turned off anywhere, is not offered again until it is turned on ([plugins](plugins.md)).
+While `hive.toml` exists, every profile also enables the hive's units ([Hive](#hive)).
+
+Profile `full` adds `[memory]`, `[garden]` and `[night]` to `paseka.toml`. The night gardener
+(`paseka-night.timer`, ADR-0078, `docs/dev/runbooks/night-gardener.md`) sorts the seedbed and the
+dialogue into the garden's facts every night on route `small`, within `night.max_usd`, which is
+only a notional cap on a subscription login. It also installs the garden's embedder model,
+multilingual-e5-small converted for paseka's encoder, from the release after its SHA-256 check
+and turns the embedder on, so the garden finds facts by meaning as well as by words. In root mode `full` installs the packages `restic`
+and `sqlite3` with apt for the backup timer (`restic` is in Ubuntu's `universe` component, which
+`add-apt-repository universe` enables). It enables a unit only once what it needs is there; the
+units it leaves out go in one line, `left out until what each lacks is there, then rerun
+bootstrap.sh: ...`, each with what it lacks, and a rerun after adding it enables the unit. The
+connector runner needs the `[connectors]` keys and the hive tools the `[hive_mcp]` keys of
+`docs/paseka.example.toml` in `paseka.toml`, the hive watchdog `HIVE_CLI` in
+`~/.config/paseka/hive-watchdog.env` (`docs/systemd.md`), and the replication `enabled = true` in
+`[replication]` of `backup.toml`, its age key and Litestream
+([backup and restore](runbooks/backup-restore.md)).
+
+In every profile the owner's turns run on route `main`, compaction on `compact` and the night
+gardener on `small`; `paseka.toml` gives each route alias its context window in
+`[engine.routes.<alias>]`, of which compaction's threshold is a share, and names no
+`engine.index_file` (the engine ignores the key in an older file). On a first install
+the run says `first install into <dir>`, prints one `info:` line on the IOPS caps and the engine's
+sandbox, and ends naming the CLI by its full path, `the CLI is <home>/.local/bin/paseka: ...`,
+which a shell without `~/.local/bin` on `PATH` needs. Before it restarts the engine, it waits up
+to 2 minutes while `paseka status` reads a turn of the owner's session running or queued, saying
+so, then restarts it all the same.
 
 ## Upgrade and rollback
 
