@@ -82,9 +82,10 @@ pub(crate) fn later(seconds: &str) -> String {
     format!("(sleep {seconds}; {ANSWER_ID}) &")
 }
 
-/// For a helper with lanes: takes the request and never answers it, in the background and
-/// without holding the helper's stdout, so the pipe closes when the helper itself ends.
-pub(crate) const SWALLOW: &str = "(exec >/dev/null; sleep 3) &";
+/// For a helper with lanes: takes the request and never answers it, and reads the next request
+/// line at once. It starts no process, so nothing outlives the helper: a background child would
+/// keep the test's stderr open after the test ends, which nextest reports as a leak.
+pub(crate) const SWALLOW: &str = ":";
 
 /// The helper script `name` in `dir` that runs `per_call` for every request line.
 pub(crate) fn script(dir: &Path, name: &str, per_call: &str) -> PathBuf {

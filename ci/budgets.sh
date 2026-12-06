@@ -109,7 +109,8 @@
 #   PASEKA_CONNECTORS_MAX_IDLE_WAKEUPS  voluntary context switches of all
 #                                     threads in 10 s with nothing due     (default 0)
 # Its per-run rows need the user manager, so `ci/connectors_budget.py runs` measures them in job
-# `systemd-units` on the musl release build of `ci/release.sh`: 100 enabled test connectors, never
+# `systemd-units`, on that job's faster build of `ci/release.sh` (static musl, LTO off and 16
+# codegen units, so not the shipped bytes; ADR-0056 section 8): 100 enabled test connectors, never
 # run, so all due at start, run four at a time by `serve` into a fake C10, 100 items each:
 #   PASEKA_CONNECTORS_MAX_RSS_KB        VmHWM of serve after the 100 runs    (default 4096 kB)
 #   PASEKA_CONNECTORS_MAX_WRITE_BYTES   wchar of serve and its reaped
