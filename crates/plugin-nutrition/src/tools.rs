@@ -1314,7 +1314,8 @@ struct DayArgs {
 }
 
 /// The value of setting `key` in force on `day`: the dated history when it has one, else the
-/// current value.
+/// current value; none when it is empty. No target has a default of the program's own: a target
+/// the owner did not set is not judged and is no goal (ADR-0143, amendment of 2026-12-06).
 fn setting_on(ctx: &Ctx, key: &str, day: &str) -> Option<String> {
     let history: Vec<&(String, String, String)> =
         ctx.dated.iter().filter(|(k, _, _)| k == key).collect();
@@ -1323,25 +1324,14 @@ fn setting_on(ctx: &Ctx, key: &str, day: &str) -> Option<String> {
             .get(key)
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .or_else(|| default_setting(key).map(str::to_owned))
     } else {
         history
             .iter()
             .filter(|(_, from, _)| from.as_str() <= day)
             .max_by(|a, b| a.1.cmp(&b.1))
             .map(|(_, _, v)| v.clone())
-            .or_else(|| default_setting(key).map(str::to_owned))
     };
     value.filter(|v| !v.trim().is_empty())
-}
-
-/// The package's defaults of the target settings (ADR-0126 section 11.4: WHO).
-fn default_setting(key: &str) -> Option<&'static str> {
-    match key {
-        "free_sugar_share_max" | "sat_fat_share_max" => Some("10"),
-        "fibre_g_min" => Some("25"),
-        _ => None,
-    }
 }
 
 fn number(text: Option<String>) -> Option<f64> {
@@ -1359,7 +1349,7 @@ fn range_target(ctx: &Ctx, key: &str, day: &str) -> Target {
         })
 }
 
-/// The targets in force on `day`.
+/// The targets in force on `day`: only those the owner set; every other bound is absent.
 fn targets(ctx: &Ctx, day: &str) -> BTreeMap<&'static str, Target> {
     let mut out = BTreeMap::new();
     out.insert("energy_kcal", range_target(ctx, "energy_kcal_range", day));
@@ -1522,7 +1512,7 @@ fn shown(x: f64, decimals: i32) -> f64 {
 /// force that day whose state is judged, with the same totals, targets and states, the numbers
 /// rounded for display. Energy, fat and carbs are ranges (the lower bound is the minimum),
 /// protein and fibre minimums, the shares maximums. A target the program cannot judge
-/// (`unknown`) is not a goal item.
+/// (`unknown`), and so one the owner never set, is not a goal item: a fresh store has none.
 fn goals_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
     let (totals, _) = day_totals(conn, day)?;
     let judged = stats(&totals, &targets(ctx, day));

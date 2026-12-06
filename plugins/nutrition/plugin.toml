@@ -1,7 +1,7 @@
 # The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
-version = "0.3.0"
+version = "0.3.1"
 contract = "0.4.0"
 class = "product"
 default_enabled = false
@@ -153,6 +153,8 @@ replay = "nutrition_replay"
 [[reads]]
 type = "weight"
 
+# The targets are dated and have no default: a target the owner did not set is not judged and is
+# no goal, so a fresh install has none to nudge about (ADR-0143, amendment of 2026-12-06).
 [[setting]]
 key = "energy_kcal_range"
 type = "range"
@@ -192,7 +194,7 @@ unit = "g"
 [[setting]]
 key = "free_sugar_share_max"
 type = "decimal"
-default = "10"
+default = ""
 label_en = "Free sugar, below, % of energy"
 label_ru = "Свободный сахар, меньше, % энергии"
 dated = true
@@ -201,7 +203,7 @@ unit = "%"
 [[setting]]
 key = "sat_fat_share_max"
 type = "decimal"
-default = "10"
+default = ""
 label_en = "Saturated fat, at most, % of energy"
 label_ru = "Насыщенные жиры, не больше, % энергии"
 dated = true
@@ -210,7 +212,7 @@ unit = "%"
 [[setting]]
 key = "fibre_g_min"
 type = "decimal"
-default = "25"
+default = ""
 label_en = "Fibre, at least, g"
 label_ru = "Клетчатка, не меньше, г"
 dated = true

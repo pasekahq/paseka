@@ -4,7 +4,10 @@
 //! change, never on a timer. `goals_context` gives the engine at most one offer for an owner turn
 //! through the gate of section 5 and the filters of section 3, on the stored rows only;
 //! `goals_nudged` counts a used offer toward N and M and starts the 30-minute pause after a
-//! skipped one. The agent's `goal_nudges` tool sets the settings and pauses the nudges.
+//! skipped one. The agent's `goal_nudges` tool sets the settings and pauses the nudges. A plugin
+//! turned on during a logical day takes no part in that day's offers or lone message: its numbers
+//! start when it was turned on, not when the day did, and the talk around turning it on is setup
+//! (ADR-0143, amendment of 2026-12-06).
 //!
 //! The gate and the filters are the pure [`gate`] over a [`Moment`], so they are tested with a
 //! fake clock.
@@ -41,6 +44,9 @@ const OFFER_KEEP: i64 = 8 * 86_400;
 const PAUSE_UNTIL: &str = "goal_nudges.pause_until";
 /// The `core_state` key of the time of the owner's last turn (the last `goals_context`).
 pub const LAST_TURN: &str = "goal_nudges.last_turn";
+/// The prefix of the `core_state` key of the logical day a plugin with `[goals]` was turned on,
+/// before the plugin's name; empty while it is off.
+const TURNED_ON: &str = "goal_nudges.turned_on.";
 
 /// How often the goal nudges come: N a day, M hours apart and the pace's slack `s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,24 +298,59 @@ impl Host {
             .collect()
     }
 
+    /// The stored goal states of the logical day `day` that may be nudged about: those of the
+    /// enabled plugins not turned on during `day` ([`Host::refresh_goals`] keeps that day).
+    pub fn nudgeable_states(&self, day: &str) -> Vec<(String, GoalState)> {
+        let states = self.goal_states(day);
+        let registry = lock(&self.registry);
+        states
+            .into_iter()
+            .filter(|(plugin, _)| {
+                registry
+                    .state(&format!("{TURNED_ON}{plugin}"))
+                    .ok()
+                    .flatten()
+                    .is_none_or(|on| on.as_str() < day)
+            })
+            .collect()
+    }
+
     /// Asks `package`'s `[goals]` tool for the logical day of now and stores its answer; a
     /// failure keeps the old row and is one audit line. A package without `[goals]`, or off,
-    /// loses its row.
+    /// loses its row. The first refresh of an enabled package after it was off, or never seen on
+    /// (a host upgraded to this rule), keeps the logical day as the one it was turned on; an
+    /// enable of a package that is on keeps the day it has.
     pub fn refresh_goals(&self, package: &Package) {
         let name = package.name();
+        let turned_on = format!("{TURNED_ON}{name}");
         let Some(goals) = package
             .manifest
             .goals
             .as_ref()
             .filter(|_| self.enabled(name))
         else {
-            if let Err(e) = lock(&self.registry).drop_goal_state(name) {
+            let registry = lock(&self.registry);
+            if let Err(e) = registry.drop_goal_state(name) {
+                eprintln!("paseka-plugins: {e}");
+            }
+            if package.manifest.goals.is_some()
+                && let Err(e) = registry.set_state(&turned_on, "")
+            {
                 eprintln!("paseka-plugins: {e}");
             }
             return;
         };
         let now = super::now();
         let day = self.day_of(now);
+        {
+            let registry = lock(&self.registry);
+            let kept = registry.state(&turned_on).ok().flatten();
+            if kept.is_none_or(|on| on.is_empty())
+                && let Err(e) = registry.set_state(&turned_on, &day)
+            {
+                eprintln!("paseka-plugins: {e}");
+            }
+        }
         let mut args = Map::new();
         args.insert("day".into(), json!(day));
         let fetched = self
@@ -390,7 +431,7 @@ impl Host {
             registry.offer_ledger(&day).unwrap_or_default()
         };
         let n = self.nudging();
-        let states = self.goal_states(&day);
+        let states = self.nudgeable_states(&day);
         let items = match gate(&n, &self.moment(now), &ledger, self.paused(&day), &states) {
             Ok(items) => items,
             Err(none) => {

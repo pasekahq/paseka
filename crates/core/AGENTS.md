@@ -163,7 +163,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `goal_offer`) and `goals_nudged` count a used offer toward N and M and pause 30 minutes after a
   skipped one (an offer unreported for 10 minutes is skipped); the MCP face lists the host's
   `goal_nudges` tool while an enabled plugin has `[goals]`. The gate is the pure `goals::gate`,
-  tested with a fake clock. With the core setting `goal_nudges_lone_message` on (off by default),
+  tested with a fake clock. A plugin turned on during a logical day (`core_state`
+  `goal_nudges.turned_on.<plugin>`, stored by the first refresh of its goals after it was off)
+  takes no part in that day's offers or lone message (ADR-0143, amendment of 2026-12-06). With the
+  core setting `goal_nudges_lone_message` on (off by default),
   once a logical day three hours before the quiet window it publishes one C1 `goal_nudge`
   (`core:goals:<day>`), signed and sent as the summary is, only when no owner turn was recorded
   since the window ended (and one was recorded at all), no nudge was used, none is paused, a gap

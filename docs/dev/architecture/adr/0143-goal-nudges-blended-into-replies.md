@@ -541,3 +541,34 @@ written did not work:
    never a health condition, an injury or the body.
 8. **Open questions.** No answer of the owner to them was found that differs from the defaults;
    the option stays off on the reference deployment until the owner turns it on.
+
+## Amendment of 2026-12-06: no goal the owner did not set, no nudge on a plugin's first day
+
+The first install from scratch (2026-12-06): right after the nutrition plugin was turned on, with
+an empty day, the agent added "fibre 0 of 25 g" to a technical reply. The owner had set no target.
+Open question 5 assumed that nothing is said until the owner has set a goal. That did not hold,
+for two reasons, each fixed here:
+
+1. **Nutrition has no default target (amends ADR-0126 section 11.4).** The package gave the WHO
+   values as defaults: free sugar below 10 % and saturated fat at most 10 % of energy, fibre at
+   least 25 g, in its manifest and again in its program. `nutrition_goals` answered them as goals.
+   On an empty day fibre is behind pace from about 11:24 at `normally`, so the first owner turn
+   after that got an offer. Now every target setting's default is empty and the program has no
+   fallback. A target the owner did not set is not judged in `nutrition_day` (`target` null, state
+   `unknown`) and is no item of `nutrition_goals`. A fresh install answers `items: []`, and
+   `goals_context` answers `no_gaps`. The WHO values stay advice the agent may give when the owner
+   asks; storing one is the owner's choice, as for energy and protein. Package `nutrition` 0.3.1.
+2. **A plugin's first day gives no nudge (section 3, rule 2).** A plugin turned on during a
+   logical day takes no part in that day's offers or lone message. Its numbers start when it was
+   turned on, not when the day did: nothing eaten or done before was logged, so "0 of 120" is not
+   the owner's day. The talk around turning it on is setup, not a reply a nudge belongs in. The
+   host keeps the logical day in `core_state` as `goal_nudges.turned_on.<plugin>`: the first
+   refresh of the plugin's goals while it is on, after it was off, stores the day, and a refresh
+   while it is off empties it. Enabling a plugin that is on (an upgrade, a rerun of bootstrap)
+   keeps the day. The state is still fetched and stored that day; only `goals_context` and the
+   lone message leave it out, with the reason `no_gaps` when nothing else is left. The rule also
+   covers a third-party plugin that ships targets of its own.
+3. **Upgrade.** An install that relied on the old defaults has no free sugar, saturated fat or
+   fibre target after the upgrade until the owner sets them. A day closed before keeps the
+   targets it stored. A host upgraded to this rule has no day for a plugin that was already on,
+   so its first refresh stores the upgrade day, and that one day gives no nudge.

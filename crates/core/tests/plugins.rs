@@ -1038,7 +1038,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.3.0 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.1 on"), "{on}");
 
     let init = post(
         port,
@@ -1128,7 +1128,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.3.0 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.1 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1139,7 +1139,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.3.0 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.1 on")),
         "{listed}"
     );
     assert!(
@@ -1305,7 +1305,8 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
         "{stats}"
     );
     assert_eq!(stats["protein_g"]["target"]["min"], json!(140.0), "{stats}");
-    assert_eq!(stats["fibre_g"]["target"]["min"], json!(25.0), "{stats}");
+    // The refused fibre target was not stored, and no target has a default.
+    assert_eq!(stats["fibre_g"]["target"], Value::Null, "{stats}");
 
     // A changed time stops the old series and makes a new one.
     let card = format!("h_{:08}", 1);
@@ -1358,27 +1359,91 @@ fn waking_now(host: &Host, elapsed: i64, waking: i64) {
     }
 }
 
+/// Moves the day `plugin` was turned on before today, as if it had been on since an earlier day:
+/// its goals take part in today's nudges (ADR-0143, amendment of 2026-12-06).
+fn turned_on_before_today(host: &Host, plugin: &str) {
+    let moved = rusqlite::Connection::open(host.settings().state.join("host.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE core_state SET value = '2000-01-01' WHERE key = ?1",
+            [format!("goal_nudges.turned_on.{plugin}")],
+        )
+        .unwrap();
+    assert_eq!(moved, 1, "{plugin} was never turned on");
+}
+
+/// The first install from scratch (2026-12-06): right after nutrition was turned on, with an
+/// empty day, a goal nudge named "fibre 0 of 25 g", a target the owner never set. A fresh plugin
+/// has no goal until the owner sets one, and the day it is turned on gives no nudge
+/// (ADR-0143, amendment of 2026-12-06).
+#[test]
+fn a_fresh_plugin_has_no_goal_and_its_first_day_no_nudge() {
+    let (_scratch, mut settings) = install("goals-fresh");
+    settings.day_start = day_start_before_now(360);
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    // Late in the waking day, when an empty day is behind pace on any minimum.
+    waking_now(&host, 600, 900);
+    let today = host.day_of(now());
+    let day = host
+        .call("nutrition", "nutrition_day", Map::new(), Face::Client, "en")
+        .unwrap();
+    for (key, stat) in day["stats"].as_object().unwrap() {
+        assert_eq!(stat["target"], Value::Null, "{key}");
+    }
+    let goals = host
+        .call(
+            "nutrition",
+            "nutrition_goals",
+            Map::new(),
+            Face::Client,
+            "en",
+        )
+        .unwrap();
+    assert_eq!(goals["items"], json!([]), "{goals}");
+    let stored = host.goal_states(&today);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].1.items, []);
+    assert_eq!(
+        host.goals_context(now(), "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+    // A target set on the day the plugin was turned on is a goal, but that day gives no offer:
+    // what was eaten before the plugin was on was never logged.
+    host.set_setting("nutrition", "protein_g_min", "120", None, "en")
+        .unwrap();
+    assert_eq!(host.goal_states(&today)[0].1.items.len(), 1);
+    assert_eq!(host.nudgeable_states(&today), []);
+    assert_eq!(
+        host.goals_context(now(), "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+    // From the next day on it is nudged about.
+    turned_on_before_today(&host, "nutrition");
+    let offer = host.goals_context(now(), "en").offer.expect("an offer");
+    let labels: Vec<&str> = offer.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["protein"]);
+    // Enabling a plugin that is on (an upgrade, a rerun of bootstrap) keeps its first day; off
+    // and on again, today is its first day again.
+    host.enable("nutrition", "en").unwrap();
+    assert_eq!(host.nudgeable_states(&today).len(), 1);
+    host.disable("nutrition", "en").unwrap();
+    host.enable("nutrition", "en").unwrap();
+    assert_eq!(host.nudgeable_states(&today), []);
+}
+
 #[test]
 fn nutrition_goals_follow_the_writes_with_the_numbers_of_nutrition_day() {
     let (_scratch, settings) = install("goals-state");
     let host = Host::open(settings).unwrap();
     let today = host.day_of(now());
     assert_eq!(host.goal_states(&today), []);
-    // Enable fetches the state: an empty day with the default fibre target is under.
+    // Enable fetches the state: a fresh plugin has no goal.
     host.enable("nutrition", "en").unwrap();
     let states = host.goal_states(&today);
     assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0].0, "nutrition");
-    let fibre = states[0]
-        .1
-        .items
-        .iter()
-        .find(|i| i.id == "fibre_g")
-        .unwrap();
-    assert_eq!(
-        (fibre.value, fibre.min, fibre.remaining),
-        (0.0, Some(25.0), Some(25.0))
-    );
+    assert_eq!(states[0].1.items, []);
     // A setting change refreshes it.
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
         .unwrap();
@@ -1548,6 +1613,7 @@ fn goals_context_offers_counts_a_used_nudge_and_pauses_after_a_skip() {
     settings.day_start = day_start_before_now(360);
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
+    turned_on_before_today(&host, "nutrition");
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
         .unwrap();
     host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
@@ -1652,6 +1718,7 @@ fn a_tone_stored_by_an_older_host_is_ignored_and_the_tool_refuses_it_in_plain_wo
         );
     }
     host.enable("nutrition", "en").unwrap();
+    turned_on_before_today(&host, "nutrition");
     host.set_setting("nutrition", "protein_g_min", "120", None, "en")
         .unwrap();
     host.call("nutrition", "nutrition_log", meal(), Face::Agent, "en")
@@ -1677,6 +1744,10 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     let (_scratch, settings) = install("goals-quiet");
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
+    turned_on_before_today(&host, "nutrition");
+    // A goal behind pace, so each reason below is what holds the offer back.
+    host.set_setting("nutrition", "protein_g_min", "120", None, "en")
+        .unwrap();
     waking_now(&host, 600, 900);
     let t = now();
     let none = |host: &Host| host.goals_context(t, "en").none;
@@ -1760,11 +1831,14 @@ fn the_lone_goal_nudge_is_one_inbox_event_when_the_owner_was_silent() {
     settings.inbox = Some((inbox_root.clone(), inbox_socket));
     let host = Host::open(settings).unwrap();
     host.enable("nutrition", "en").unwrap();
+    turned_on_before_today(&host, "nutrition");
+    host.set_setting("nutrition", "fibre_g_min", "25", None, "en")
+        .unwrap();
     // The check is three hours before the quiet window: 22:00 by default.
     let t = now();
     assert_eq!(host.moment(host.lone_at(t)).minute, 22 * 60);
     // Now is 10 h into a 13 h waking window, so the quiet window starts in 3 h and the check
-    // is this minute; the empty day's fibre (0 of 25 g) is behind.
+    // is this minute; the empty day's fibre (0 of the owner's 25 g) is behind.
     waking_now(&host, 600, 780);
     let at = host.lone_at(t);
     assert_eq!(at, t - t.rem_euclid(60));
@@ -2138,8 +2212,14 @@ fn activity_goals_feed_the_goal_nudges() {
         json!({"words": "сделал 30 отжиманий", "kind": "отжимания", "amount": 30}),
     );
     assert_eq!(item("отжимания").remaining, Some(70.0));
-    // 10 h of a 15 h waking window: 30 of 100 is behind; the run has no pace and is offered too.
+    // 10 h of a 15 h waking window: 30 of 100 is behind; the run has no pace and is offered too,
+    // once activity has been on since before today.
     waking_now(&host, 600, 900);
+    assert_eq!(
+        host.goals_context(now(), "ru").none,
+        Some(GoalsNone::NoGaps)
+    );
+    turned_on_before_today(&host, "activity");
     let offer = host.goals_context(now(), "ru").offer.expect("an offer");
     let gap = offer.items.iter().find(|i| i.label == "отжимания").unwrap();
     assert_eq!(gap.plugin, "activity");

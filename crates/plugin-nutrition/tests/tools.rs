@@ -430,7 +430,8 @@ fn a_past_day_is_judged_by_the_targets_it_had() {
     let today = store.ok("nutrition_day", json!({}));
     assert_eq!(value(&today, "/stats/protein_g/target/min"), json!(40.0));
     assert_eq!(value(&today, "/stats/protein_g/state"), json!("met"));
-    assert_eq!(value(&today, "/stats/fibre_g/target/min"), json!(25.0));
+    // A target the owner never set has no default and is not judged.
+    assert_eq!(value(&today, "/stats/fibre_g/target"), Value::Null);
     assert_eq!(value(&today, "/stats/energy_kcal/target"), Value::Null);
 }
 
@@ -479,6 +480,9 @@ fn the_week_averages_the_finished_days_against_their_targets() {
     store
         .settings
         .insert("carbs_g_range".to_owned(), json!("50-60"));
+    store
+        .settings
+        .insert("free_sugar_share_max".to_owned(), json!("10"));
     let meal = |at: &str, kcal: f64, carbs: f64, sugar: f64| {
         json!({"words": "a pie", "at": at, "force": true, "items": [{"description": "pie", "values": {
             "energy_kcal": kcal, "protein_g": 5, "fat_g": 10, "carbs_g": carbs, "sat_fat_g": 1,
@@ -510,7 +514,7 @@ fn the_week_averages_the_finished_days_against_their_targets() {
     assert_eq!(value(&week, "/days/0/totals/free_sugar_share"), json!(2.67));
     assert_eq!(value(&week, "/days/1/totals/free_sugar_share"), json!(8.89));
     assert_eq!(value(&week, "/averages/free_sugar_share"), json!(7.33));
-    // Under the default maximum of 10 %.
+    // Under the owner's maximum of 10 %.
     assert_eq!(
         value(&week, "/averages_states/free_sugar_share"),
         json!("met")
@@ -770,12 +774,15 @@ fn nutrition_goals_are_the_targets_of_the_day_as_a_goal_state() {
     // ADR-0143 section 1: the targets of nutrition_day with the same numbers, rounded for
     // display; energy a range, protein and fibre minimums, the shares maximums.
     let mut store = Store::new("goals");
-    store
-        .settings
-        .insert("energy_kcal_range".to_owned(), json!("1800-2200"));
-    store
-        .settings
-        .insert("protein_g_min".to_owned(), json!("120"));
+    for (key, target) in [
+        ("energy_kcal_range", "1800-2200"),
+        ("protein_g_min", "120"),
+        ("fibre_g_min", "25"),
+        ("free_sugar_share_max", "10"),
+        ("sat_fat_share_max", "10"),
+    ] {
+        store.settings.insert(key.to_owned(), json!(target));
+    }
     let empty = store.ok("nutrition_goals", json!({}));
     let state: paseka_contracts::generated::c12::GoalState =
         serde_json::from_value(empty.clone()).unwrap();
@@ -841,6 +848,48 @@ fn nutrition_goals_are_the_targets_of_the_day_as_a_goal_state() {
         store.refused("nutrition_goals", json!({"day": "15.01"})).0,
         RefusalCode::Invalid
     );
+}
+
+/// The owner's report of the first install (2026-12-06): right after the plugin was turned on,
+/// with an empty day, a goal nudge named "fibre 0 of 25 g", a target nobody set. A fresh store
+/// with every target setting as the host sends it (the manifest's empty defaults) judges no
+/// target and has no goal, before and after a meal (ADR-0143, amendment of 2026-12-06).
+#[test]
+fn a_fresh_store_has_no_target_and_no_goal_until_the_owner_sets_one() {
+    let mut store = Store::new("fresh-goals");
+    for key in [
+        "energy_kcal_range",
+        "protein_g_min",
+        "fat_g_range",
+        "carbs_g_range",
+        "free_sugar_share_max",
+        "sat_fat_share_max",
+        "fibre_g_min",
+    ] {
+        store.settings.insert(key.to_owned(), json!(""));
+    }
+    let no_goal = |store: &Store| {
+        let day = store.ok("nutrition_day", json!({}));
+        for (key, stat) in day["stats"].as_object().unwrap() {
+            assert_eq!(stat["target"], Value::Null, "{key}");
+            assert_eq!(stat["state"], json!("unknown"), "{key}");
+        }
+        for (key, target) in day["targets"].as_object().unwrap() {
+            assert_eq!(target, &json!({"min": null, "max": null}), "{key}");
+        }
+        let goals = store.ok("nutrition_goals", json!({}));
+        assert_eq!(goals, json!({"day": "2026-01-15", "items": []}));
+    };
+    no_goal(&store);
+    store.ok("nutrition_log", weighed_soup(400.0));
+    no_goal(&store);
+    // The owner's first target is the only goal.
+    store.settings.insert("fibre_g_min".to_owned(), json!("30"));
+    let goals = store.ok("nutrition_goals", json!({}));
+    let items = goals["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{goals}");
+    assert_eq!(items[0]["id"], json!("fibre_g"));
+    assert_eq!(items[0]["remaining"], json!(25.0));
 }
 
 fn event_names(response: &Response) -> Vec<String> {
