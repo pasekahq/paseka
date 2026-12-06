@@ -316,6 +316,7 @@ fn a_serious_topic_gets_the_full_list_in_the_block_and_a_reply_without_the_marke
         "12. the owner unhappy with the assistant",
         "13. other people's words",
         "14. no room",
+        "15. the assistant itself",
     ] {
         assert!(input.contains(topic), "{topic}: {input}");
     }

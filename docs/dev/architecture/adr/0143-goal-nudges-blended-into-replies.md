@@ -245,6 +245,9 @@ within the last few turns. For the first three it also calls `goal_nudges {pause
     any reply not addressed to the owner alone.
 14. **No room**: the owner said he is busy or in a hurry, asked for brevity, or the reply is only an
     error, a refusal or a file.
+15. **The assistant itself** (added by the second amendment of 2026-12-06 below): its install,
+    setup, settings, plugins, connectors or keys, a check or an error of its own, or any other
+    technical reply about how the assistant works.
 
 This list is the seed of the `goal_nudges` prompt. The owner may extend it there.
 
@@ -572,3 +575,18 @@ for two reasons, each fixed here:
    fibre target after the upgrade until the owner sets them. A day closed before keeps the
    targets it stored. A host upgraded to this rule has no day for a plugin that was already on,
    so its first refresh stores the upgrade day, and that one day gives no nudge.
+
+## Amendment of 2026-12-06: no nudge in a reply about the assistant itself
+
+The owner's decision (2026-12-06), after the first install from scratch: goal nudges keep
+blending into replies, but only where a line about the day makes sense. A reply about the
+assistant itself is not such a place: its install, setup, settings, plugins, connectors, keys,
+its own checks or errors, any technical reply. During setup a nudge is pointless. The amendment
+above keeps a plugin's first day out of the offers; this one covers every other technical reply.
+
+The host cannot see a reply's topic, so the rule lives where the other serious topics do: item 15
+of section 7 and of the `goal_nudges` seed. The agent leaves the line out of such a reply as it
+does for items 1 to 14, with no `goal_nudges` pause. `GOAL_NUDGE_POLICY` (the lone message of
+section 8) is not a reply and does not change. An install whose `goal_nudges` text is the seed
+gets the item with the upgrade; a text the owner or the agent changed stays in force and is
+reported `against_older_seed` (ADR-0138 section 1).
