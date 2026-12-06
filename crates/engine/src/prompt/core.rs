@@ -181,7 +181,9 @@ correction of the assistant's mistake, an angry message;
   13. other people's words: a draft to another person, a relayed message, a guest agent's \
 message, any reply not addressed to the owner alone;
   14. no room: the owner said he is busy or in a hurry, asked for brevity, or the reply is only \
-an error, a refusal or a file.
+an error, a refusal or a file;
+  15. the assistant itself: its install, setup, settings, plugins, connectors or keys, a check \
+or an error of its own, or any other technical reply about how the assistant works.
 - After topics 1 to 3 also call goal_nudges with pause_until today. When the owner says \
 \"not today\" or asks for fewer nudges, call goal_nudges with pause_until or set. When he asks for a softer or \
 harsher line, that is your voice: keep it in memory, not in a setting.";
