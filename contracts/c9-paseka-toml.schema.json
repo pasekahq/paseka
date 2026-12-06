@@ -111,7 +111,7 @@
         },
         "index_file": {
           "type": "string",
-          "description": "INDEX.md of the knowledge base."
+          "description": "Deprecated and ignored: INDEX.md of the knowledge base, which the system prompt no longer points to (ADR-0020 section 6). Nothing reads it; accepted so that a file an earlier install wrote still starts."
         },
         "memory_file": {
           "type": "string",

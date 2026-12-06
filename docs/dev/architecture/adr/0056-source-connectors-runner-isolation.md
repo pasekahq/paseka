@@ -592,11 +592,15 @@ of about 1 MiB and one over the cap, median spawn to its ready line at
 most 10,000 us, 0 voluntary context switches in 10 s with nothing due, wchar per run at most
 16,384 B (its log line and cursor file). A section of `ci/budgets.sh` with the stdlib driver
 `ci/connectors_budget.py` measures it; the per-run lines run in job `systemd-units`, on the musl
-release build: 100 enabled test connectors, never run, so all due at start, run four at a time
-against a fake C10, then VmHWM of `serve` and its wchar, which holds the writes of its reaped
-`systemd-run` children, over the 100 runs; then VmHWM of a second `serve` after its run of that
-MCP page. Connector binaries have no budget row:
-they are not resident, and the unit's `MemoryMax` bounds a run.
+release build (amendment 2026-12-06: on that job's faster build of `ci/release.sh`, LTO off and
+16 codegen units through `CARGO_PROFILE_RELEASE_LTO=false` and
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (ADR-0042 section 9), so `serve` is measured there on
+bytes that differ from the shipped ones; the section's other lines still run on the release
+profile in job `budgets-1`, and job `release` checks the shipped bytes): 100 enabled test
+connectors, never run, so all due at start, run four at a time against a fake C10, then VmHWM of
+`serve` and its wchar, which holds the writes of its reaped `systemd-run` children, over the 100
+runs; then VmHWM of a second `serve` after its run of that MCP page. Connector binaries have no
+budget row: they are not resident, and the unit's `MemoryMax` bounds a run.
 
 ### 9. Implementation cards, in order
 

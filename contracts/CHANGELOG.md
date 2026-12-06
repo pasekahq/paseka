@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.31.1
+- Description of `engine.index_file`: deprecated and ignored since the system prompt no longer
+  points to an INDEX.md (ADR-0020 section 6); still accepted, so that a file an earlier install
+  wrote starts.
+
 ## C12 0.4.2
 - Additive (ADR-0129, amendment of 2026-12-06): `PluginEntry` gains the optional `declined`, true
   when the owner turned the plugin off or declined the agent's offer to turn it on. A `toggle`
