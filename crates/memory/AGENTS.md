@@ -27,8 +27,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - An original over one request body goes in parts (ADR-0076): no code path of the daemon or of
   `paseka-memory import` may hold a whole original or a whole import line in memory, nor store an
   original as one SQLite value; the daemon never opens a path a client names.
-- The archive has one schema, created whole in a new file (`archive::SCHEMA_VERSION`); a file of
-  another version is refused at open, never upgraded (no upgrade path before the first release).
+- The archive has one schema, created whole in a new file (`archive::SCHEMA_VERSION` 5, the one
+  v0.1.0-alpha.9 writes; `tests/fixtures/archive-v0.1.0-alpha.9.schema` pins it). An older file
+  is refused at open. Archives of alpha.9 must keep opening: a schema change bumps the version
+  and upgrades a file of version 5 to the schema a new file gets, in the open transaction.
 - An entry's `seq` (`entry_seq`, ADR-0078) is given by trigger in the transaction of its insert
   and never given twice; `list` walks a source by it, reads only and never pulls.
 - The forest (ADR-0079) only adds rows: a newer record of a session supersedes the records it

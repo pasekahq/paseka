@@ -1,0 +1,409 @@
+user_version 17
+-- index bed_attr_due on bed_attr
+CREATE INDEX bed_attr_due ON bed_attr(due_at) WHERE due_at IS NOT NULL;
+-- index bed_attr_history_key on bed_attr_history
+CREATE INDEX bed_attr_history_key ON bed_attr_history(entity, key, checked_at);
+-- index bed_entity_geo on bed_entity
+CREATE INDEX bed_entity_geo ON bed_entity(type, lat, lon) WHERE lat IS NOT NULL;
+-- index bed_profile_one on bed_profile
+CREATE UNIQUE INDEX bed_profile_one ON bed_profile(type, key) WHERE key <> 'ban';
+-- index bed_recheck_next on bed_recheck
+CREATE INDEX bed_recheck_next ON bed_recheck(next_attempt);
+-- index bed_verdict_latest on bed_verdict
+CREATE INDEX bed_verdict_latest ON bed_verdict(entity, said_at, seq);
+-- index edge_proposal_duplicates on edge_proposal
+CREATE INDEX edge_proposal_duplicates ON edge_proposal(fact_id) WHERE status = 'duplicate';
+-- index edge_proposal_open on edge_proposal
+CREATE INDEX edge_proposal_open ON edge_proposal(status, id);
+-- index entities_name on entities
+CREATE INDEX entities_name ON entities(name_norm);
+-- index entity_aliases_norm on entity_aliases
+CREATE INDEX entity_aliases_norm ON entity_aliases(alias_norm);
+-- index facts_current_attribute on facts
+CREATE INDEX facts_current_attribute ON facts(entity, attribute) WHERE superseded_at IS NULL;
+-- index facts_entity on facts
+CREATE INDEX facts_entity ON facts(entity, recorded_at);
+-- index facts_expiry on facts
+CREATE INDEX facts_expiry ON facts(expires_at)
+    WHERE superseded_at IS NULL AND expires_at IS NOT NULL;
+-- index forget_queue_waiting on forget_queue
+CREATE UNIQUE INDEX forget_queue_waiting ON forget_queue(ref, fact_id) WHERE taken_at IS NULL;
+-- index miss_outbox_due on miss_outbox
+CREATE INDEX miss_outbox_due ON miss_outbox(next_attempt) WHERE published_at IS NULL;
+-- index miss_outbox_query on miss_outbox
+CREATE INDEX miss_outbox_query ON miss_outbox(query_hash, missed_at);
+-- index reconcile_judgement_changes on reconcile_judgement
+CREATE INDEX reconcile_judgement_changes ON reconcile_judgement(entity, id)
+    WHERE applied IN ('merged', 'superseded', 'contradiction');
+-- index reconcile_judgement_fact on reconcile_judgement
+CREATE INDEX reconcile_judgement_fact ON reconcile_judgement(fact);
+-- index seed_marks_live on seed_marks
+CREATE UNIQUE INDEX seed_marks_live ON seed_marks(seed) WHERE lifted_at IS NULL;
+-- index seedbed_unprocessed on seedbed
+CREATE INDEX seedbed_unprocessed ON seedbed(written_at, seq) WHERE processed_at IS NULL;
+-- index sqlite_autoindex_attr_policy_1 on attr_policy
+(automatic)
+-- index sqlite_autoindex_bed_attr_1 on bed_attr
+(automatic)
+-- index sqlite_autoindex_bed_dup_pair_1 on bed_dup_pair
+(automatic)
+-- index sqlite_autoindex_bed_entity_1 on bed_entity
+(automatic)
+-- index sqlite_autoindex_bed_profile_1 on bed_profile
+(automatic)
+-- index sqlite_autoindex_bed_recheck_1 on bed_recheck
+(automatic)
+-- index sqlite_autoindex_bed_verdict_1 on bed_verdict
+(automatic)
+-- index sqlite_autoindex_domains_1 on domains
+(automatic)
+-- index sqlite_autoindex_entities_1 on entities
+(automatic)
+-- index sqlite_autoindex_entity_aliases_1 on entity_aliases
+(automatic)
+-- index sqlite_autoindex_fact_vectors_1 on fact_vectors
+(automatic)
+-- index sqlite_autoindex_facts_1 on facts
+(automatic)
+-- index sqlite_autoindex_passage_failures_1 on passage_failures
+(automatic)
+-- index sqlite_autoindex_pins_1 on pins
+(automatic)
+-- index sqlite_autoindex_rechecks_1 on rechecks
+(automatic)
+-- index sqlite_autoindex_reconcile_hint_1 on reconcile_hint
+(automatic)
+-- index sqlite_autoindex_reconcile_judged_1 on reconcile_judged
+(automatic)
+-- index sqlite_autoindex_reconcile_kept_1 on reconcile_kept
+(automatic)
+-- index sqlite_autoindex_reconcile_queue_1 on reconcile_queue
+(automatic)
+-- index sqlite_autoindex_reconcile_stats_1 on reconcile_stats
+(automatic)
+-- table attr_policy on attr_policy
+CREATE TABLE attr_policy (
+    type TEXT NOT NULL,
+    key TEXT NOT NULL,
+    form TEXT NOT NULL CHECK (form IN ('number', 'count', 'range', 'list', 'hours', 'status',
+        'point', 'osm_id', 'url', 'text', 'verdict')),
+    ttl_days INTEGER CHECK (ttl_days IS NULL OR ttl_days > 0),
+    on_stale TEXT NOT NULL CHECK (on_stale IN ('demote', 'distrust', 'show')),
+    PRIMARY KEY (type, key)
+) STRICT;
+-- table bed_attr on bed_attr
+CREATE TABLE bed_attr (
+    entity TEXT NOT NULL REFERENCES bed_entity(entity),
+    type TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL CHECK (value <> ''),
+    num REAL,
+    checked_at INTEGER NOT NULL,
+    source TEXT NOT NULL CHECK (source <> ''),
+    confidence REAL NOT NULL DEFAULT 1.0 CHECK (confidence BETWEEN 0.0 AND 1.0),
+    due_at INTEGER,
+    PRIMARY KEY (entity, key),
+    FOREIGN KEY (type, key) REFERENCES attr_policy(type, key)
+) STRICT;
+-- table bed_attr_history on bed_attr_history
+CREATE TABLE bed_attr_history (
+    seq INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES bed_entity(entity),
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    replaced_at INTEGER NOT NULL
+) STRICT;
+-- table bed_dup_pair on bed_dup_pair
+CREATE TABLE bed_dup_pair (
+    a TEXT NOT NULL REFERENCES bed_entity(entity),
+    b TEXT NOT NULL REFERENCES bed_entity(entity),
+    distance_m INTEGER,
+    found_at INTEGER NOT NULL,
+    settled_at INTEGER,
+    PRIMARY KEY (a, b),
+    CHECK (a < b)
+) STRICT;
+-- table bed_entity on bed_entity
+CREATE TABLE bed_entity (
+    entity TEXT PRIMARY KEY REFERENCES entities(id),
+    type TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('candidate', 'active', 'gone')),
+    lat REAL,
+    lon REAL,
+    source TEXT NOT NULL CHECK (source <> ''),
+    created_at INTEGER NOT NULL,
+    status_at INTEGER NOT NULL,
+    CHECK ((lat IS NULL) = (lon IS NULL))
+) STRICT;
+-- table bed_profile on bed_profile
+CREATE TABLE bed_profile (
+    type TEXT NOT NULL,
+    key TEXT NOT NULL CHECK (key IN ('home', 'min_rating', 'budget_for_two', 'currency', 'ban')),
+    value TEXT NOT NULL CHECK (value <> ''),
+    source_ref TEXT NOT NULL CHECK (source_ref <> ''),
+    set_at INTEGER NOT NULL,
+    PRIMARY KEY (type, key, value)
+) STRICT;
+-- table bed_recheck on bed_recheck
+CREATE TABLE bed_recheck (
+    entity TEXT NOT NULL REFERENCES bed_entity(entity),
+    key TEXT NOT NULL,
+    queued_at INTEGER NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0,
+    next_attempt INTEGER NOT NULL,
+    PRIMARY KEY (entity, key)
+) STRICT;
+-- table bed_verdict on bed_verdict
+CREATE TABLE bed_verdict (
+    seq INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES bed_entity(entity),
+    verdict INTEGER NOT NULL CHECK (verdict IN (-1, 0, 1)),
+    note TEXT,
+    said_at INTEGER NOT NULL,
+    source_ref TEXT NOT NULL CHECK (source_ref <> ''),
+    better_than TEXT REFERENCES bed_entity(entity),
+    written_at INTEGER NOT NULL,
+    UNIQUE (entity, source_ref)
+) STRICT;
+-- table domains on domains
+CREATE TABLE domains (
+    slug TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    qid TEXT,
+    parent TEXT REFERENCES domains(slug)
+) STRICT;
+-- table edge_proposal on edge_proposal
+CREATE TABLE edge_proposal (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    status TEXT NOT NULL,
+    reason TEXT,
+    candidate TEXT,
+    conflicts_with TEXT,
+    fact_id TEXT,
+    source_ref TEXT,
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER
+, entity_candidates TEXT, seed INTEGER);
+-- table entities on entities
+CREATE TABLE entities (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    name_norm TEXT NOT NULL,
+    domain TEXT REFERENCES domains(slug),
+    attrs TEXT
+, merged_into TEXT REFERENCES entities(id)) STRICT;
+-- table entity_aliases on entity_aliases
+CREATE TABLE entity_aliases (
+    entity TEXT NOT NULL REFERENCES entities(id),
+    ord INTEGER NOT NULL,
+    alias TEXT NOT NULL,
+    alias_norm TEXT NOT NULL,
+    PRIMARY KEY (entity, ord)
+) STRICT;
+-- table fact_fts on fact_fts
+CREATE VIRTUAL TABLE fact_fts USING fts5(
+    text, names, stems, translit,
+    content = '', contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3 4'
+);
+-- table fact_fts_config on fact_fts_config
+CREATE TABLE 'fact_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID;
+-- table fact_fts_data on fact_fts_data
+CREATE TABLE 'fact_fts_data'(id INTEGER PRIMARY KEY, block BLOB);
+-- table fact_fts_docsize on fact_fts_docsize
+CREATE TABLE 'fact_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB, origin INTEGER);
+-- table fact_fts_idx on fact_fts_idx
+CREATE TABLE 'fact_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID;
+-- table fact_vectors on fact_vectors
+CREATE TABLE fact_vectors (
+    model TEXT NOT NULL,
+    fact INTEGER NOT NULL REFERENCES facts(seq),
+    dim INTEGER NOT NULL,
+    v BLOB NOT NULL, computed_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (model, fact)
+) STRICT;
+-- table facts on facts
+CREATE TABLE facts (
+    seq INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    entity TEXT NOT NULL REFERENCES entities(id),
+    text TEXT NOT NULL,
+    domain TEXT REFERENCES domains(slug),
+    attribute TEXT,
+    ttl_kind TEXT NOT NULL,
+    valid_from INTEGER NOT NULL,
+    valid_to INTEGER,
+    recorded_at INTEGER NOT NULL,
+    superseded_at INTEGER,
+    source_kind TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    sensitivity TEXT NOT NULL CHECK (sensitivity IN ('public', 'private', 'secret')),
+    vault_ref TEXT,
+    superseded_by TEXT,
+    quote TEXT,
+    proof_count INTEGER NOT NULL DEFAULT 1 CHECK (proof_count >= 1),
+    confidence REAL NOT NULL DEFAULT 1.0 CHECK (confidence BETWEEN 0.0 AND 1.0),
+    trust_score REAL NOT NULL DEFAULT 0.5,
+    retrieval_count INTEGER NOT NULL DEFAULT 0,
+    helpful_count INTEGER NOT NULL DEFAULT 0,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK ((sensitivity = 'secret') = (vault_ref IS NOT NULL))
+) STRICT;
+-- table forget_queue on forget_queue
+CREATE TABLE forget_queue (
+    id INTEGER PRIMARY KEY,
+    fact_id TEXT NOT NULL REFERENCES facts(id),
+    ref TEXT NOT NULL,
+    marked_at INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    queued_at INTEGER NOT NULL,
+    taken_at INTEGER
+) STRICT;
+-- table maintenance on maintenance
+CREATE TABLE maintenance (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    last_pass INTEGER NOT NULL
+) STRICT;
+-- table miss_outbox on miss_outbox
+CREATE TABLE miss_outbox (
+    seq INTEGER PRIMARY KEY,
+    query_hash TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    missed_at INTEGER NOT NULL,
+    event_id TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt INTEGER,
+    published_at INTEGER, query TEXT,
+    CHECK ((published_at IS NULL) = (next_attempt IS NOT NULL))
+) STRICT;
+-- table model_checks on model_checks
+CREATE TABLE model_checks (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    passed_at INTEGER,
+    digest TEXT,
+    failed_at INTEGER,
+    failure TEXT,
+    CHECK ((passed_at IS NULL) = (digest IS NULL)),
+    CHECK ((failed_at IS NULL) = (failure IS NULL))
+) STRICT;
+-- table passage_failures on passage_failures
+CREATE TABLE passage_failures (
+    model TEXT NOT NULL,
+    fact INTEGER NOT NULL REFERENCES facts(seq),
+    failures INTEGER NOT NULL CHECK (failures >= 1),
+    PRIMARY KEY (model, fact)
+) STRICT;
+-- table pins on pins
+CREATE TABLE pins (
+    fact TEXT PRIMARY KEY REFERENCES facts(id),
+    pinned_at INTEGER NOT NULL
+) STRICT;
+-- table rechecks on rechecks
+CREATE TABLE rechecks (
+    fact TEXT PRIMARY KEY REFERENCES facts(id),
+    marked_at INTEGER NOT NULL
+) STRICT;
+-- table reconcile_hint on reconcile_hint
+CREATE TABLE reconcile_hint (
+    fact TEXT NOT NULL REFERENCES facts(id),
+    rank INTEGER NOT NULL CHECK (rank >= 1),
+    hint TEXT NOT NULL REFERENCES facts(id),
+    basis TEXT NOT NULL CHECK (basis IN ('dense', 'lexical')),
+    model TEXT,
+    computed_at INTEGER NOT NULL,
+    PRIMARY KEY (fact, rank),
+    CHECK ((basis = 'dense') = (model IS NOT NULL))
+) STRICT;
+-- table reconcile_judged on reconcile_judged
+CREATE TABLE reconcile_judged (
+    fact TEXT PRIMARY KEY REFERENCES facts(id),
+    judged_at INTEGER NOT NULL,
+    judge TEXT NOT NULL
+) STRICT;
+-- table reconcile_judgement on reconcile_judgement
+CREATE TABLE reconcile_judgement (
+    id INTEGER PRIMARY KEY,
+    fact TEXT NOT NULL REFERENCES facts(id),
+    hint TEXT NOT NULL REFERENCES facts(id),
+    entity TEXT NOT NULL REFERENCES entities(id),
+    relation TEXT NOT NULL CHECK (relation IN ('duplicate', 'supersedes', 'contradiction')),
+    applied TEXT NOT NULL
+        CHECK (applied IN ('merged', 'superseded', 'contradiction', 'not_applied', 'stale')),
+    note TEXT,
+    judge TEXT NOT NULL,
+    basis TEXT NOT NULL CHECK (basis IN ('dense', 'lexical')),
+    embedder TEXT,
+    at INTEGER NOT NULL,
+    proposal INTEGER REFERENCES edge_proposal(id),
+    restored TEXT REFERENCES facts(id),
+    undone_at INTEGER,
+    CHECK ((undone_at IS NULL) OR applied IN ('merged', 'superseded', 'contradiction'))
+) STRICT;
+-- table reconcile_kept on reconcile_kept
+CREATE TABLE reconcile_kept (
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    kept_at INTEGER NOT NULL,
+    PRIMARY KEY (a, b),
+    CHECK (a < b)
+) STRICT;
+-- table reconcile_queue on reconcile_queue
+CREATE TABLE reconcile_queue (
+    fact TEXT PRIMARY KEY REFERENCES facts(id),
+    candidate TEXT NOT NULL
+, state TEXT NOT NULL DEFAULT 'waiting'
+    CHECK (state IN ('waiting', 'hinted'))) STRICT;
+-- table reconcile_stats on reconcile_stats
+CREATE TABLE reconcile_stats (
+    name TEXT PRIMARY KEY,
+    n INTEGER NOT NULL CHECK (n >= 0)
+) STRICT;
+-- table seed_marks on seed_marks
+CREATE TABLE seed_marks (
+    id INTEGER PRIMARY KEY,
+    seed INTEGER NOT NULL REFERENCES seedbed(seq),
+    at INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    provenance TEXT NOT NULL,
+    lifted_at INTEGER,
+    lifted_provenance TEXT,
+    CHECK ((lifted_at IS NULL) = (lifted_provenance IS NULL))
+) STRICT;
+-- table seedbed on seedbed
+CREATE TABLE seedbed (
+    seq INTEGER PRIMARY KEY,
+    candidate TEXT NOT NULL,
+    entity TEXT REFERENCES entities(id),
+    conflicts_with TEXT REFERENCES facts(id),
+    sensitivity TEXT NOT NULL CHECK (sensitivity IN ('public', 'private', 'secret')),
+    written_at INTEGER NOT NULL,
+    valid_from INTEGER NOT NULL,
+    valid_to INTEGER,
+    expires_at INTEGER,
+    processed_at INTEGER,
+    outcome TEXT,
+    CHECK (valid_to IS NULL OR valid_to > valid_from),
+    CHECK ((processed_at IS NULL) = (outcome IS NULL))
+) STRICT;
+-- table sqlite_sequence on sqlite_sequence
+CREATE TABLE sqlite_sequence(name,seq);
+-- attr_policy place | address | text | 365 | show
+-- attr_policy place | cuisine | list | 365 | demote
+-- attr_policy place | hours | hours | 7 | distrust
+-- attr_policy place | location | point | 365 | show
+-- attr_policy place | maps_url | url | NULL | show
+-- attr_policy place | notes | text | NULL | show
+-- attr_policy place | operating_status | status | 14 | demote
+-- attr_policy place | osm_id | osm_id | NULL | show
+-- attr_policy place | price_for_two | range | 30 | demote
+-- attr_policy place | rating | number | 30 | demote
+-- attr_policy place | review_count | count | 30 | demote
+-- attr_policy place | verdict | verdict | NULL | show
+-- attr_policy place | vibe | list | NULL | show
+-- attr_policy place | warnings | list | NULL | show

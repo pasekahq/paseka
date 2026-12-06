@@ -41,14 +41,17 @@ use crate::{morph, translit};
 const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
-/// `PRAGMA user_version` of the one schema this code creates and reads, `SCHEMA`. A store of
-/// any other version is refused: no build upgrades a store before the first release.
+/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA`: the one
+/// v0.1.0-alpha.9 writes. An older store predates that release and is refused. Stores of
+/// alpha.9 must keep opening, so a later schema change bumps this version and upgrades a store
+/// of version 17 to the schema a fresh store gets.
 pub const SCHEMA_VERSION: i64 = 17;
 
 /// The schema of a fresh store, created in one transaction. Its text is byte for byte the
-/// `sqlite_master` of a store of version 17 that earlier builds made, the columns they added to
-/// a table included (after its column list, before its table constraints), so such a store
-/// opens as it is.
+/// `sqlite_master` of a store v0.1.0-alpha.9 made, the columns its migrations added to a table
+/// included (after its column list, before its table constraints), so such a store opens as it
+/// is; `tests/fixtures/store-v0.1.0-alpha.9.schema` holds that release's schema and a test
+/// compares them.
 const SCHEMA: &str = r"
 CREATE TABLE domains (
     slug TEXT PRIMARY KEY,
@@ -2673,8 +2676,8 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
     }
     if have != 0 {
         return invalid(format!(
-            "schema version {have} is older than {SCHEMA_VERSION}, and no build upgrades a store \
-             before the first release: remove the store or reinstall"
+            "schema version {have} is older than {SCHEMA_VERSION}, the one v0.1.0-alpha.9 writes, \
+             and no build upgrades a store that old: remove the store or reinstall"
         ));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

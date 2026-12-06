@@ -643,8 +643,8 @@ fn a_file_of_another_schema_version_is_refused_and_keeps_its_version() {
     for (found, says) in [
         (
             4,
-            "archive schema version 4 is older than 5, and no build upgrades an archive before \
-             the first release: remove the file or reinstall",
+            "archive schema version 4 is older than 5, the one v0.1.0-alpha.9 writes, and no \
+             build upgrades an archive that old: remove the file or reinstall",
         ),
         (
             6,
@@ -664,6 +664,52 @@ fn a_file_of_another_schema_version_is_refused_and_keeps_its_version() {
         assert_eq!(refused.code(), ErrorCode::StoreFailed);
         assert_eq!(version(), found);
     }
+}
+
+/// A new file has the schema of an archive v0.1.0-alpha.9 wrote, byte for byte: the fixture was
+/// recorded by running that release's own statements. So an archive of alpha.9 opens as it is,
+/// and a schema change that fails here must upgrade such a file instead (see `SCHEMA_VERSION`).
+#[test]
+fn a_new_file_has_the_schema_of_v0_1_0_alpha_9_so_its_archives_open_as_they_are() {
+    let dir = Scratch::new("alpha9");
+    drop(Archive::open(&dir.file(), own()).unwrap());
+    let dump = schema_dump(&Connection::open(dir.file()).unwrap());
+    assert_eq!(dump, include_str!("fixtures/archive-v0.1.0-alpha.9.schema"));
+    drop(Archive::open(&dir.file(), own()).unwrap());
+    assert_eq!(schema_dump(&Connection::open(dir.file()).unwrap()), dump);
+}
+
+/// The schema of the database at `conn` as the fixture of a release records it: `user_version`,
+/// then every `sqlite_master` row by type and name.
+fn schema_dump(conn: &Connection) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    writeln!(out, "user_version {version}").unwrap();
+    let mut rows = conn
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+        .unwrap();
+    let rows = rows
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .unwrap();
+    for row in rows {
+        let (kind, name, table, sql) = row.unwrap();
+        writeln!(out, "-- {kind} {name} on {table}").unwrap();
+        match sql {
+            Some(sql) => writeln!(out, "{sql};").unwrap(),
+            None => writeln!(out, "(automatic)").unwrap(),
+        }
+    }
+    out
 }
 
 fn sha(bytes: &[u8]) -> String {

@@ -1,0 +1,221 @@
+user_version 5
+-- index entries_id on entries
+CREATE INDEX entries_id ON entries (id);
+-- index entry_seq_source on entry_seq
+CREATE INDEX entry_seq_source ON entry_seq (source, seq);
+-- index forest_links_seq on forest_links
+CREATE INDEX forest_links_seq ON forest_links (seq);
+-- index forest_marks_record on forest_marks
+CREATE INDEX forest_marks_record ON forest_marks (record);
+-- index forest_session on forest
+CREATE INDEX forest_session ON forest (source, session);
+-- index parts_start on parts
+CREATE INDEX parts_start ON parts (owner, start);
+-- index sqlite_autoindex_blobs_1 on blobs
+(automatic)
+-- index sqlite_autoindex_chunked_1 on chunked
+(automatic)
+-- index sqlite_autoindex_chunked_2 on chunked
+(automatic)
+-- index sqlite_autoindex_cursors_1 on cursors
+(automatic)
+-- index sqlite_autoindex_entries_1 on entries
+(automatic)
+-- index sqlite_autoindex_entry_seq_1 on entry_seq
+(automatic)
+-- index sqlite_autoindex_parts_1 on parts
+(automatic)
+-- index sqlite_autoindex_skipped_1 on skipped
+(automatic)
+-- table blobs on blobs
+CREATE TABLE blobs (
+  row INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  len INTEGER NOT NULL,
+  codec TEXT NOT NULL CHECK (codec IN ('deflate', 'none')),
+  body BLOB NOT NULL);
+-- table chunked on chunked
+CREATE TABLE chunked (
+  id TEXT PRIMARY KEY REFERENCES blobs (id),
+  owner INTEGER NOT NULL UNIQUE);
+-- table cursors on cursors
+CREATE TABLE cursors (
+  source TEXT PRIMARY KEY,
+  cursor INTEGER NOT NULL);
+-- table deletions on deletions
+CREATE TABLE deletions (
+  row INTEGER PRIMARY KEY,
+  deleted_at REAL NOT NULL,
+  id TEXT NOT NULL,
+  len INTEGER NOT NULL,
+  entries TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  uid INTEGER NOT NULL);
+-- table entries on entries
+CREATE TABLE entries (
+  source TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  id TEXT NOT NULL REFERENCES blobs (id),
+  who TEXT,
+  at REAL,
+  kind TEXT NOT NULL,
+  put_at REAL NOT NULL,
+  UNIQUE (source, external_id));
+-- table entry_seq on entry_seq
+CREATE TABLE entry_seq (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  UNIQUE (source, external_id));
+-- table forest on forest
+CREATE TABLE forest (
+  row INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  session TEXT NOT NULL,
+  text TEXT NOT NULL,
+  from_at REAL,
+  to_at REAL,
+  run TEXT NOT NULL,
+  route TEXT NOT NULL,
+  put_at REAL NOT NULL);
+-- table forest_fts on forest_fts
+CREATE VIRTUAL TABLE forest_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
+-- table forest_fts_config on forest_fts_config
+CREATE TABLE 'forest_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID;
+-- table forest_fts_content on forest_fts_content
+CREATE TABLE 'forest_fts_content'(id INTEGER PRIMARY KEY, c0);
+-- table forest_fts_data on forest_fts_data
+CREATE TABLE 'forest_fts_data'(id INTEGER PRIMARY KEY, block BLOB);
+-- table forest_fts_docsize on forest_fts_docsize
+CREATE TABLE 'forest_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB);
+-- table forest_fts_idx on forest_fts_idx
+CREATE TABLE 'forest_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID;
+-- table forest_links on forest_links
+CREATE TABLE forest_links (
+  record INTEGER NOT NULL REFERENCES forest (row),
+  seq INTEGER NOT NULL,
+  id TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  PRIMARY KEY (record, seq)) WITHOUT ROWID;
+-- table forest_marks on forest_marks
+CREATE TABLE forest_marks (
+  row INTEGER PRIMARY KEY,
+  record INTEGER NOT NULL REFERENCES forest (row),
+  at REAL NOT NULL,
+  reason TEXT NOT NULL,
+  provenance TEXT NOT NULL,
+  lifted_at REAL,
+  lifted_provenance TEXT);
+-- table forest_superseded on forest_superseded
+CREATE TABLE forest_superseded (
+  record INTEGER PRIMARY KEY REFERENCES forest (row),
+  by_record INTEGER NOT NULL REFERENCES forest (row),
+  at REAL NOT NULL);
+-- table item_fts on item_fts
+CREATE VIRTUAL TABLE item_fts USING fts5(text, tokenize = 'unicode61 remove_diacritics 2');
+-- table item_fts_config on item_fts_config
+CREATE TABLE 'item_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID;
+-- table item_fts_content on item_fts_content
+CREATE TABLE 'item_fts_content'(id INTEGER PRIMARY KEY, c0);
+-- table item_fts_data on item_fts_data
+CREATE TABLE 'item_fts_data'(id INTEGER PRIMARY KEY, block BLOB);
+-- table item_fts_docsize on item_fts_docsize
+CREATE TABLE 'item_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB);
+-- table item_fts_idx on item_fts_idx
+CREATE TABLE 'item_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID;
+-- table parts on parts
+CREATE TABLE parts (
+  owner INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  start INTEGER NOT NULL,
+  len INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  codec TEXT NOT NULL CHECK (codec IN ('deflate', 'none')),
+  body BLOB NOT NULL,
+  PRIMARY KEY (owner, seq));
+-- table skipped on skipped
+CREATE TABLE skipped (
+  row INTEGER PRIMARY KEY,
+  source TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  len INTEGER NOT NULL,
+  at REAL,
+  skipped_at REAL NOT NULL,
+  UNIQUE (source, external_id));
+-- table sqlite_sequence on sqlite_sequence
+CREATE TABLE sqlite_sequence(name,seq);
+-- table uploads on uploads
+CREATE TABLE uploads (
+  row INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL,
+  len INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  who TEXT,
+  at REAL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  parts INTEGER NOT NULL,
+  received INTEGER NOT NULL,
+  touched_at REAL NOT NULL);
+-- trigger blobs_immutable on blobs
+CREATE TRIGGER blobs_immutable BEFORE UPDATE ON blobs
+  BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
+-- trigger chunked_immutable on chunked
+CREATE TRIGGER chunked_immutable BEFORE UPDATE ON chunked
+  BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
+-- trigger deletions_immutable on deletions
+CREATE TRIGGER deletions_immutable BEFORE UPDATE ON deletions
+  BEGIN SELECT RAISE(ABORT, 'the audit is never changed'); END;
+-- trigger deletions_kept on deletions
+CREATE TRIGGER deletions_kept BEFORE DELETE ON deletions
+  BEGIN SELECT RAISE(ABORT, 'the audit is never removed'); END;
+-- trigger entries_immutable on entries
+CREATE TRIGGER entries_immutable BEFORE UPDATE ON entries
+  BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
+-- trigger entries_seq on entries
+CREATE TRIGGER entries_seq AFTER INSERT ON entries
+  BEGIN INSERT INTO entry_seq (source, external_id) VALUES (new.source, new.external_id); END;
+-- trigger entries_seq_gone on entries
+CREATE TRIGGER entries_seq_gone AFTER DELETE ON entries
+  BEGIN DELETE FROM entry_seq WHERE source = old.source AND external_id = old.external_id; END;
+-- trigger entry_seq_immutable on entry_seq
+CREATE TRIGGER entry_seq_immutable BEFORE UPDATE ON entry_seq
+  BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
+-- trigger forest_immutable on forest
+CREATE TRIGGER forest_immutable BEFORE UPDATE ON forest
+  BEGIN SELECT RAISE(ABORT, 'forest records are immutable'); END;
+-- trigger forest_kept on forest
+CREATE TRIGGER forest_kept BEFORE DELETE ON forest
+  BEGIN SELECT RAISE(ABORT, 'forest records are never removed'); END;
+-- trigger forest_links_immutable on forest_links
+CREATE TRIGGER forest_links_immutable BEFORE UPDATE ON forest_links
+  BEGIN SELECT RAISE(ABORT, 'forest records are immutable'); END;
+-- trigger forest_links_kept on forest_links
+CREATE TRIGGER forest_links_kept BEFORE DELETE ON forest_links
+  BEGIN SELECT RAISE(ABORT, 'forest records are never removed'); END;
+-- trigger forest_marks_kept on forest_marks
+CREATE TRIGGER forest_marks_kept BEFORE DELETE ON forest_marks
+  BEGIN SELECT RAISE(ABORT, 'forget marks are never removed'); END;
+-- trigger forest_marks_lift_once on forest_marks
+CREATE TRIGGER forest_marks_lift_once BEFORE UPDATE ON forest_marks
+  WHEN old.lifted_at IS NOT NULL OR new.lifted_at IS NULL OR new.lifted_provenance IS NULL
+    OR new.row IS NOT old.row OR new.record IS NOT old.record OR new.at IS NOT old.at
+    OR new.reason IS NOT old.reason OR new.provenance IS NOT old.provenance
+  BEGIN SELECT RAISE(ABORT, 'a forget mark is only lifted, once'); END;
+-- trigger forest_superseded_immutable on forest_superseded
+CREATE TRIGGER forest_superseded_immutable BEFORE UPDATE ON forest_superseded
+  BEGIN SELECT RAISE(ABORT, 'forest records are immutable'); END;
+-- trigger forest_superseded_kept on forest_superseded
+CREATE TRIGGER forest_superseded_kept BEFORE DELETE ON forest_superseded
+  BEGIN SELECT RAISE(ABORT, 'forest records are never removed'); END;
+-- trigger parts_immutable on parts
+CREATE TRIGGER parts_immutable BEFORE UPDATE ON parts
+  BEGIN SELECT RAISE(ABORT, 'archived rows are immutable'); END;
+-- trigger skipped_immutable on skipped
+CREATE TRIGGER skipped_immutable BEFORE UPDATE ON skipped
+  BEGIN SELECT RAISE(ABORT, 'skipped references are immutable'); END;
+-- trigger skipped_kept on skipped
+CREATE TRIGGER skipped_kept BEFORE DELETE ON skipped
+  BEGIN SELECT RAISE(ABORT, 'skipped references are never removed'); END;

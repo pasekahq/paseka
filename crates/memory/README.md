@@ -18,8 +18,8 @@ is released with the others and runs under the user unit `deploy/systemd/paseka-
 `memory.archive` is one SQLite file in WAL mode, created 0600 in a directory created 0700, opened
 only by the daemon and by `delete`. An existing file or directory that another uid owns or that
 grants any permission to group or others is refused at open, so neither the daemon nor `delete`
-starts on it. A new file gets every table below at once, schema version 5; a file of another
-version is refused at open, as no build upgrades an archive before the first release.
+starts on it. A new file gets every table below at once, schema version 5, the one
+v0.1.0-alpha.9 writes; an older file is refused at open, and a newer one too.
 
 | Table | Holds |
 |---|---|

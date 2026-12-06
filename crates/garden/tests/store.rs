@@ -270,8 +270,8 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
     for (found, says) in [
         (
             16,
-            "schema version 16 is older than 17, and no build upgrades a store before the \
-             first release: remove the store or reinstall",
+            "schema version 16 is older than 17, the one v0.1.0-alpha.9 writes, and no build \
+             upgrades a store that old: remove the store or reinstall",
         ),
         (
             99,
@@ -285,6 +285,74 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
         assert_eq!(invalid(Store::open(&path)), says);
         assert_eq!(version(), found);
     }
+}
+
+/// A fresh store has the schema of a store v0.1.0-alpha.9 made, byte for byte: the fixture was
+/// recorded by running that release's own migrations. So a store of alpha.9 opens as it is, and
+/// a schema change that fails here must upgrade such a store instead (see `SCHEMA_VERSION`).
+#[test]
+fn a_fresh_store_has_the_schema_of_v0_1_0_alpha_9_so_its_stores_open_as_they_are() {
+    let dir = TempDir::new("alpha9");
+    let path = dir.0.join("garden.db");
+    drop(Store::open(&path).unwrap());
+    let dump = schema_dump(&rusqlite::Connection::open(&path).unwrap());
+    assert_eq!(dump, include_str!("fixtures/store-v0.1.0-alpha.9.schema"));
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), 17);
+    drop(reopened);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        dump
+    );
+}
+
+/// The schema of the database at `conn` as the fixture of a release records it: `user_version`,
+/// then every `sqlite_master` row by type and name, then the rows of `attr_policy`.
+fn schema_dump(conn: &rusqlite::Connection) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    writeln!(out, "user_version {version}").unwrap();
+    let mut rows = conn
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+        .unwrap();
+    let rows = rows
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .unwrap();
+    for row in rows {
+        let (kind, name, table, sql) = row.unwrap();
+        writeln!(out, "-- {kind} {name} on {table}").unwrap();
+        match sql {
+            Some(sql) => writeln!(out, "{sql};").unwrap(),
+            None => writeln!(out, "(automatic)").unwrap(),
+        }
+    }
+    let mut seed = conn
+        .prepare("SELECT * FROM attr_policy ORDER BY type, key")
+        .unwrap();
+    let columns = seed.column_count();
+    let mut rows = seed.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let cells: Vec<String> = (0..columns)
+            .map(|i| match row.get_ref(i).unwrap() {
+                rusqlite::types::ValueRef::Null => "NULL".to_owned(),
+                rusqlite::types::ValueRef::Integer(v) => v.to_string(),
+                rusqlite::types::ValueRef::Text(t) => String::from_utf8(t.to_vec()).unwrap(),
+                other => panic!("attr_policy holds {other:?}"),
+            })
+            .collect();
+        writeln!(out, "-- attr_policy {}", cells.join(" | ")).unwrap();
+    }
+    out
 }
 
 #[test]

@@ -29,9 +29,10 @@ use rusqlite::{
 };
 use sha2::{Digest, Sha256};
 
-/// `PRAGMA user_version` of the one schema this code creates and reads, `SCHEMA` with the
-/// forest's tables. A file of any other version is refused: no build upgrades an archive before
-/// the first release.
+/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA` with the forest's
+/// tables: the one v0.1.0-alpha.9 writes (`tests/fixtures/archive-v0.1.0-alpha.9.schema`, which a
+/// test compares). An older file predates that release and is refused. Archives of alpha.9 must
+/// keep opening, so a later schema change bumps this version and upgrades a file of version 5.
 pub const SCHEMA_VERSION: i64 = 5;
 
 /// Longest `external_id` in UTF-8 bytes.
@@ -380,8 +381,9 @@ impl fmt::Display for Error {
             Self::Corrupt(why) => write!(f, "corrupt item: {why}"),
             Self::SchemaVersion(v) if *v > 0 && *v < SCHEMA_VERSION => write!(
                 f,
-                "archive schema version {v} is older than {SCHEMA_VERSION}, and no build \
-                 upgrades an archive before the first release: remove the file or reinstall"
+                "archive schema version {v} is older than {SCHEMA_VERSION}, the one \
+                 v0.1.0-alpha.9 writes, and no build upgrades an archive that old: remove the \
+                 file or reinstall"
             ),
             Self::SchemaVersion(v) => write!(
                 f,
