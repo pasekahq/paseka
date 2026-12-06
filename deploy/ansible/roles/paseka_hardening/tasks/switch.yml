@@ -33,30 +33,30 @@
         group: root
         mode: "0755"
 
-    - name: Install the drop-in of ssh.service
-      ansible.builtin.copy:
-        src: "{{ _ph_cfg_dir }}/ssh.service.conf.candidate"
-        dest: "{{ _ph_dropin }}"
-        remote_src: true
-        owner: root
-        group: root
-        mode: "0644"
-
     # One command, so the socket (Ubuntu's default) is never stopped without the service coming
-    # back: ssh.socket is disabled first (its RequiredBy= link would keep a masked socket in
-    # front of ssh.service), then masked so a package upgrade cannot turn it on again. Stop and
-    # start rather than restart, so that a stray sshd on the port is ended in between.
+    # back. The old sshd is stopped first, under the unit it was started with, and only then does
+    # the drop-in land and systemd reload: on a fresh Ubuntu 24.04 VM, systemd 255 aborted
+    # ("Code should not be reached", service_sigchld_event) and froze when ssh.service's main
+    # process exited after daemon-reloads had changed the unit under it, taking sshd with it. So
+    # no daemon-reload runs while ssh.service has a main process. ssh.socket is disabled (its
+    # RequiredBy= link would keep a masked socket in front of ssh.service), then masked so a
+    # package upgrade cannot turn it on again. A stray sshd on the port is ended before the start.
     - name: Restart ssh.service on the new sshd, ssh.socket off
       ansible.builtin.shell: |
         set -e
+        if systemctl cat ssh.socket >/dev/null 2>&1; then
+          systemctl stop ssh.socket ssh.service
+        else
+          systemctl stop ssh.service
+        fi
+        {{ _ph_free_port | indent(8) }}
+        install -o root -g root -m 0644 {{ (_ph_cfg_dir ~ '/ssh.service.conf.candidate') | quote }} {{ _ph_dropin | quote }}
         systemctl daemon-reload
         if systemctl cat ssh.socket >/dev/null 2>&1; then
-          systemctl disable --now ssh.socket
+          systemctl disable ssh.socket
           systemctl mask ssh.socket
         fi
         systemctl enable ssh.service
-        systemctl stop ssh.service
-        {{ _ph_free_port | indent(8) }}
         systemctl start ssh.service
       changed_when: true
 
@@ -161,9 +161,12 @@
       ansible.builtin.set_fact:
         _ph_switch_error: "{{ (ansible_failed_result.msg | default('')) ~ ' ' ~ (ansible_failed_result.stderr | default('')) }}"
 
+    # The same order as the switch: the new sshd stops under the unit it was started with
+    # before any file changes and systemd reloads.
     - name: Put the previous sshd back
       ansible.builtin.shell: |
         set -e
+        systemctl stop ssh.service
         cd {{ _ph_cfg_dir | quote }}
         if [ -f sshd_config.previous ]; then mv -f sshd_config.previous sshd_config; else rm -f sshd_config; fi
         if [ -f ssh.service.conf.previous ]; then
@@ -172,17 +175,14 @@
           rm -f {{ _ph_dropin | quote }}
         fi
         systemctl daemon-reload
-        systemctl stop ssh.service
+        {{ _ph_free_port | indent(8) }}
         if [ {{ _ph_socket_state | quote }} = enabled ]; then
-          {{ _ph_free_port | indent(10) }}
           systemctl unmask ssh.socket
           systemctl enable --now ssh.socket
-          systemctl start ssh.service
         else
           [ {{ _ph_socket_state | quote }} = masked ] || [ {{ _ph_socket_state | quote }} = absent ] || systemctl unmask ssh.socket
-          {{ _ph_free_port | indent(10) }}
-          systemctl start ssh.service
         fi
+        systemctl start ssh.service
       changed_when: true
       failed_when: false
       register: _ph_rollback
