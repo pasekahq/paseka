@@ -38,8 +38,7 @@ a foreign file of the drop-in directory as it was, replaces and names a changed 
 that a second run changes nothing and changes nothing, and a run without ``--sandbox`` names the
 sandbox's drop-ins it keeps; it refuses an unknown key, a relative path and a run without root or
 ``--root`` with one line before writing, and ``--params`` or ``--owner-full-access`` without
-``--sandbox`` with its usage; drop-ins 10 to 40 without 05, as a host installed before ADR-0117
-has them, make a run without ``--sandbox`` fail with one line before writing.
+``--sandbox`` with its usage.
 The hive (ADR-0158): every install puts the release's ``hive-py/`` files, but its wheels, into
 ``~/.local/share/paseka/hive/releases/<identity>/`` with their modes, a venv there that imports the
 pinned wheel, ``current`` pointing at it and ``~/.local/bin/paseka-hive`` linked to
@@ -1134,20 +1133,6 @@ def run(release: Path, work: Path) -> bool:
                 "NoNewPrivileges=yes, the system one CapabilityBoundingSet= empty; "
                 + "; ".join(found))
 
-    def system_orphans() -> str:
-        """A drop-in directory of a host installed before ADR-0117: 10 to 40 without 05."""
-        root = work / "root-orphans"
-        done = installer.system(sys_home, ("--sandbox", "--root", str(root)))
-        if done.returncode != 0:
-            raise Failure(f"--sandbox: exit {done.returncode} {done.stderr.strip()}")
-        (root / DROPIN_DIR / DROPINS[0]).unlink()
-        before = snapshot(root)
-        done = installer.system(sys_home, ("--root", str(root)))
-        line = refused(done, "system", DROPINS[2], sys_home)
-        if "--sandbox" not in line or snapshot(root) != before:
-            raise Failure(f"the refusal {line!r} does not name --sandbox or the run wrote")
-        return f"20 without 05, no --sandbox: exit 1 with {line!r}, nothing written"
-
     def system_skips() -> str:
         partial = work / "root-partial"
         args = ("--sandbox", "--params",
@@ -1264,7 +1249,6 @@ def run(release: Path, work: Path) -> bool:
         check("install --system without the sandbox", system_plain),
         check("install --system --sandbox default drop-ins", system_default),
         check("install the engine's units: sudo by default, the sandbox from 05", engine_units),
-        check("install --system without 05 under 10 to 40 refused", system_orphans),
         check("install --system skips a drop-in without its parameters", system_skips),
         check("install --system --owner-full-access beside foreign drop-ins", system_full),
         check("install --system idempotent", system_again),

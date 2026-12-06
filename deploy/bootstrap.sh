@@ -86,9 +86,10 @@
 # as flags and the token in a file only NAME reads. Before any write it refuses a symbolic link or
 # a file of another owner among NAME's ~/.config, ~/.config/paseka, paseka.toml and token file.
 # Root mode also sets qb up: the qb of the pin in ecosystem.lock beside deploy/ at
-# /usr/local/bin/qb after its sha256 check, unless one of that version or higher is there; the
-# group qb-clients with NAME in it; qbd.socket and qbd.service from qb's source archive at the pin
-# and /etc/qb/qbd.toml from qb/qbd.toml.in, refusing a qbd.toml it did not write; as NAME,
+# /usr/local/bin/qb after its sha256 check, unless one of that version or higher is there (an
+# older one is refused before any write); the group qb-clients with NAME in it; qbd.socket and
+# qbd.service from qb's source archive at the pin and /etc/qb/qbd.toml from qb/qbd.toml.in,
+# refusing a qbd.toml it did not write; as NAME,
 # ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url),
 # the qbd bearer and the credential directory, and qb's user unit qb-gateway.service with the
 # drop-in qb/qb-gateway.conf, enabled. With a terminal it then runs qb login as NAME, the paste
@@ -1392,6 +1393,20 @@ save_root_record() {
   put "$work/root.record" "$rrecord" 0600
 }
 
+# Reloads the system manager, failing the step $1; called only after this script wrote, replaced or
+# removed a system unit file of its own, so a run that changes none never reloads. It runs while
+# the installing agent's sshd runs, and this script never touches ssh's units. systemd 255 (Ubuntu
+# 24.04) loses a running service's state only when a reload turns a name it had loaded as a unit
+# of its own into an alias of that service (systemd issues 14141 and 38817, fixed in v261); when
+# the service's main process then exits, service_sigchld_event() meets a state it does not expect
+# and PID 1 freezes. The hardening role met that when `systemctl enable ssh.service` linked the
+# alias sshd.service, which cloud-init's units load. The units this script installs (qbd's, the
+# engine's system unit and its qb proxy) are new names without Alias=, and their enable and
+# disable, which reload as well, add or remove only .wants links.
+system_reload() {
+  reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail "$1" "systemctl daemon-reload: $reason"
+}
+
 # Starts the account's user manager and checks its runtime directory.
 manager() {
   reason=$(systemctl start "user@$uid.service" 2>&1 < /dev/null) ||
@@ -1449,9 +1464,9 @@ version_of() {
 }
 
 # Checks, writing only into $work, what the qb part of root mode needs: the pin of ecosystem.lock
-# beside $deploy; $qb_have, the version of /usr/local/bin/qb; $qb_new, the pin's binary checked
-# against its sha256 when no qb of the pin's version or higher is there; $qb_units, the units of
-# qb's source archive at the pin; no qbd.toml but this script's; and --qb-token-url.
+# beside $deploy; $qb_have, the version of /usr/local/bin/qb, refused below the pin's; $qb_new,
+# the pin's binary checked against its sha256 when no qb is there; $qb_units, the units of qb's
+# source archive at the pin; no qbd.toml but this script's; and --qb-token-url.
 qb_check_step() {
   need curl curl
   lock=$deploy/../ecosystem.lock
@@ -1486,8 +1501,9 @@ qb_check_step() {
     said=$("$qb_bin" --version 2>&1 < /dev/null) || fail qb "$qb_bin --version: $said"
     qb_have=$(printf '%s\n' "$said" | awk 'NR == 1 && $1 == "qb" { print $2 }')
     version_of "$qb_bin --version" "$qb_have"
-  fi
-  if [ -z "$qb_have" ] || ! at_least "$qb_have" "$qb_version"; then
+    at_least "$qb_have" "$qb_version" ||
+      fail qb "$qb_bin is qb $qb_have, older than $qb_version of the pin, and installs before v0.1.0 are fresh: remove it, or uninstall the install that put it there, then run again; nothing was written"
+  else
     url=$(on_github "$qb_artifact")
     fetch "$url" "$work/qb" qb
     got=$(sha256sum < "$work/qb" 2>&1) || fail qb "$got"
@@ -1519,13 +1535,9 @@ qb_system_step() {
       fail qb "$reason"
     }
     qb_changed=1
-    if [ -n "$qb_have" ]; then
-      echo "replaced qb $qb_have at $qb_bin with $qb_version of the pin"
-    else
-      rqb=1
-      save_root_record
-      echo "installed qb $qb_version at $qb_bin"
-    fi
+    rqb=1
+    save_root_record
+    echo "installed qb $qb_version at $qb_bin"
   else
     echo "kept qb $qb_have at $qb_bin; the pin is $qb_version"
   fi
@@ -1659,7 +1671,7 @@ qbd_step() {
     fi
   done
   if [ "$reload" -eq 1 ]; then
-    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail qbd "systemctl daemon-reload: $reason"
+    system_reload qbd
     calls="$calls${calls:+; }daemon-reload"
   fi
   if ! systemctl is-enabled --quiet qbd.socket < /dev/null; then
@@ -1866,7 +1878,7 @@ qb_system_uninstall() {
     fi
   fi
   if [ "$removed" -eq 1 ]; then
-    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail qbd "systemctl daemon-reload: $reason"
+    system_reload qbd
   fi
   if [ "$rgroup" -eq 1 ] && getent group "$qb_group" > /dev/null; then
     reason=$(groupdel "$qb_group" 2>&1 < /dev/null) || fail qb "groupdel $qb_group: $reason"
@@ -1928,7 +1940,7 @@ root_uninstall() {
     fi
   fi
   if [ "$removed" -eq 1 ]; then
-    reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail system "systemctl daemon-reload: $reason"
+    system_reload system
   fi
   manager
   qb_account_uninstall
@@ -2112,7 +2124,7 @@ root_main() {
     save_root_record
     if grep -q -e '^installed ' -e '^replaced ' "$work/system.out"; then
       system_changed=1
-      reason=$(systemctl daemon-reload 2>&1 < /dev/null) || fail system "systemctl daemon-reload: $reason"
+      system_reload system
       calls="$calls${calls:+; }daemon-reload"
     fi
     set -- --profile minimal --system-engine

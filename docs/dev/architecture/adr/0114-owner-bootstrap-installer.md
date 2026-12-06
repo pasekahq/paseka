@@ -143,8 +143,8 @@ nothing installs into root's home.
   formats at the pin of `ecosystem.lock` (read beside `deploy/`, so a checkout or the tag's source
   archive):
   - `/usr/local/bin/qb`: kept, and named with its version, when its `qb --version` is the pin's or
-    higher; else the pin's artifact, whose sha256 must match `ecosystem.lock` before anything is
-    written. `--github` also moves the artifact's and qb's source archive's `https://github.com`.
+    higher, and refused before any write when lower (ADR-0172); without one, the pin's artifact,
+    whose sha256 must match `ecosystem.lock` before anything is written. `--github` also moves the artifact's and qb's source archive's `https://github.com`.
   - Before any write a `/etc/qb/qbd.toml` this script did not write is refused with one line: it
     sets qbd up only where there is none. Other qbd clients are not handled.
   - The group `qb-clients` and NAME in it, before linger starts NAME's manager; a manager that
