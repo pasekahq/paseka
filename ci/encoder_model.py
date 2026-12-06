@@ -26,7 +26,7 @@ into ``model.safetensors`` (``weights_only`` load, no pickled code). Layout as a
 
 ``python3 ci/encoder_model.py weights e5|bge OUT HELPER [PYTHON]`` stops after the weight file
 (download, the safetensors step for bge-m3, convert, verify): no golden dumps, no reference files.
-It is how a host gets a garden model directory ``OUT/model`` (docs/runbooks/garden-service.md
+It is how a host gets a garden model directory ``OUT/model`` (docs/dev/runbooks/garden-service.md
 step 5.1); ``PYTHON`` (a venv with torch) is needed only for bge-m3's safetensors step.
 
 ``python3 ci/encoder_model.py checkpoint e5 DIR`` only downloads the pinned checkpoint (the fp32
@@ -75,7 +75,7 @@ BGE = {
         "tokenizer.json":
             "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08",
     },
-    # The safetensors file of section 4.1 of `docs/architecture/encoder/milestones.md` (torch
+    # The safetensors file of section 4.1 of `docs/dev/architecture/encoder/milestones.md` (torch
     # 2.15.0, safetensors 0.8.0); its SHA-256 enters the weight file's meta, so the digest below
     # holds only if the writer is the same.
     "safetensors": "993b2248881724788dcab8c644a91dfd63584b6e5604ff2037cb5541e1e38e7e",

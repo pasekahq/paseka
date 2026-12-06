@@ -1,7 +1,7 @@
 # AGENTS.md: `hive-py/`
 
 The Python task hive (cards, heads, gate, schedules and series, delivery of results). Rules: ADR-0068
-(`docs/architecture/adr/0068-python-hive-in-hive-py.md`).
+(`docs/dev/architecture/adr/0068-python-hive-in-hive-py.md`).
 
 Read the root `AGENTS.md` first. Rules specific to this tree:
 

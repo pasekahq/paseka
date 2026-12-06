@@ -42,21 +42,26 @@ Without root, verifying downloads and the other options: [docs/install.md](docs/
 
 ## What is inside
 
-A cargo workspace of independent modules that talk only over language-neutral
-[contracts](docs/contracts.md): the agent loop, the Telegram channel, the owner inbox, the memory
-archive and the garden of facts about your life, source connectors, the web dashboard.
-Standalone products such as the [quota balancer](https://github.com/pasekahq/quota-balancer)
-live in their own repositories. See the [module list](docs/modules.md) and the
-[architecture decisions](docs/architecture/adr/).
+A cargo workspace of independent modules that talk only over language-neutral contracts: the
+agent loop, the Telegram channel, the owner inbox, the memory archive and the garden of facts
+about your life, source connectors, the web dashboard. Standalone products such as the
+[quota balancer](https://github.com/pasekahq/quota-balancer) live in their own repositories.
 
 ## Documentation
 
-- [Install and release](docs/install.md), [systemd units](docs/systemd.md)
+- [Server hardening](deploy/ansible/README.md), [install, upgrade and release](docs/install.md), [systemd units](docs/systemd.md),
+  [example config](docs/paseka.example.toml), [resource budgets](docs/budgets.md)
 - [Command line](docs/cli.md), [web dashboard](docs/dashboard.md), [secrets](docs/secrets.md),
   [plugins and nutrition](docs/plugins.md), [feedback](docs/feedback.md),
   [source connectors](docs/connectors.md)
-- [Development](docs/development.md), [testing](docs/testing.md), [budgets](docs/budgets.md)
-- [Runbooks](docs/runbooks/), [roadmap](ROADMAP.md), [README по-русски](README.ru.md)
+- [Backup and restore](docs/runbooks/backup-restore.md),
+  [moving to a fresh host](docs/runbooks/fresh-host-restore.md),
+  [IO and CPU classes](docs/runbooks/io-classes.md),
+  [importing a places list](docs/runbooks/places-import.md)
+- [README по-русски](README.ru.md)
+
+For developers: [docs/dev/](docs/dev/) (architecture and ADRs, contracts, development, testing,
+modules, roadmap, internal runbooks).
 
 ## Contribute
 

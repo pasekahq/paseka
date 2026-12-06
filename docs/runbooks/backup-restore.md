@@ -11,7 +11,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 
 | Placeholder | Meaning |
 |---|---|
-| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
+| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/dev/runbooks/mvp-pilot-cutover.md` 1.3. |
 | `<CONFIG_HOME>`, `<STATE_HOME>`, `<CACHE_HOME>` | `$XDG_CONFIG_HOME` (default `$HOME/.config`), `$XDG_STATE_HOME` (default `$HOME/.local/state`) and `$XDG_CACHE_HOME` (default `$HOME/.cache`) of the account. |
 | `<REPO>` | The name of a repository of `backup.toml`; `local` when it names none. |
 | `<REPO_URL>` | That repository's `url`; `~/.local/share/paseka-backup/repo` for `local`. |
@@ -66,9 +66,9 @@ directories only and does not read an installed drop-in, so write the drop-in wh
 of the latest `plan`, then `systemctl --user daemon-reload`.
 
 A command state that needs root runs `/usr/local/lib/paseka/paseka-priv run <ID>` against a policy
-command with `stdout = "caller"` (ADR-0118 section 12.1; `docs/runbooks/secretary-backup-switch.md`
+command with `stdout = "caller"` (ADR-0118 section 12.1; `docs/dev/runbooks/secretary-backup-switch.md`
 step 6 adds one). On a host of ADR-0069 case (b), whose engine runs as the system unit
-(`docs/runbooks/mvp-pilot-cutover.md` 6.3), the unit reaches the helper's socket only without its
+(`docs/dev/runbooks/mvp-pilot-cutover.md` 6.3), the unit reaches the helper's socket only without its
 user namespace: give it the clients' drop-in, unless `deploy/bootstrap.sh --profile system` already
 did:
 

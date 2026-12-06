@@ -1488,7 +1488,7 @@ fn rust_created_database_has_the_python_schema_and_rows() {
 }
 
 /// The live inbox holds `done` rows whose `outcome` an operator tool of the reference wrote
-/// outside the store as free text without an audit line (`docs/runbooks/mvp-pilot-cutover.md`,
+/// outside the store as free text without an audit line (`docs/dev/runbooks/mvp-pilot-cutover.md`,
 /// 1.5). The store must open such a file and serve it unchanged: `counts` ignores the rows,
 /// `recover` and `claim` never touch them, and a new event publishes, claims and acks as on a
 /// clean file.

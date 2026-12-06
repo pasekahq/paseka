@@ -1,4 +1,4 @@
-"""Test of ``deploy/rollback.sh`` on fake homes (docs/runbooks/mvp-pilot-cutover.md, part 3).
+"""Test of ``deploy/rollback.sh`` on fake homes (docs/dev/runbooks/mvp-pilot-cutover.md, part 3).
 
 ``python3 ci/rollback_run.py WORKDIR`` runs the rollback script with HOME under WORKDIR, a
 synthetic ``paseka.toml`` and inbox root, and a ``systemctl`` on PATH that records its calls. It

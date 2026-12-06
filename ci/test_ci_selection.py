@@ -20,7 +20,7 @@ def pr(*entries: str, base: str = BASE) -> dict:
 
 class Selection(unittest.TestCase):
     def test_docs_only(self):
-        plan = pr("M", "docs/roadmap.md", "A", "docs/architecture/adr/0200-x.md")
+        plan = pr("M", "docs/dev/roadmap.md", "A", "docs/dev/architecture/adr/0200-x.md")
         self.assertTrue(plan["docs_only"], plan)
 
     def test_root_and_crate_docs_and_license(self):
@@ -29,7 +29,7 @@ class Selection(unittest.TestCase):
         self.assertTrue(plan["docs_only"], plan)
 
     def test_docs_with_ci_script(self):
-        self.assertFalse(pr("M", "docs/roadmap.md", "M", "ci/x.py")["docs_only"])
+        self.assertFalse(pr("M", "docs/dev/roadmap.md", "M", "ci/x.py")["docs_only"])
 
     def test_rename_of_code_into_docs_counts_both_paths(self):
         self.assertFalse(pr("R100", "ci/x.md", "docs/x.md")["docs_only"])

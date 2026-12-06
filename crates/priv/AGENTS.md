@@ -33,5 +33,5 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   needs an ADR. `policy.rs` holds the policy's checks, no TOML parsing.
 - Released static in `ci/release.sh`; `deploy/install.sh` checks its sum but never installs it.
   The owner installs it as root to `/usr/local/lib/paseka/paseka-priv` (runbook
-  `docs/runbooks/mvp-pilot-cutover.md` part 5.2), never into the paseka account's home.
+  `docs/dev/runbooks/mvp-pilot-cutover.md` part 5.2), never into the paseka account's home.
 - Check: `python3 -m ci.broad_check` from the repository root.

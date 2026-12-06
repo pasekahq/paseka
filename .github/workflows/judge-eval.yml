@@ -5,7 +5,7 @@ name: Judge eval
 # (ci/judge_eval.py --claude --gate). On demand, weekly (model drift) and on pull requests into
 # main that touch the judge's prompt, its parser, its stage, the garden's hints, the eval or this
 # file. Informational, never a required check: the gate's thresholds are provisional and about 18
-# of the 419 cases flip between two runs of the same model (docs/runbooks/night-gardener.md
+# of the 419 cases flip between two runs of the same model (docs/dev/runbooks/night-gardener.md
 # section 6). Without a Claude credential among the repository secrets the job ends green with
 # a notice and calls nothing.
 

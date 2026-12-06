@@ -10,7 +10,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 
 | Placeholder | Meaning |
 |---|---|
-| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/runbooks/mvp-pilot-cutover.md` 1.3. |
+| `<PASEKA_CHECKOUT>`, `<RELEASE_DIR>` | A checkout of the release's commit and the release directory, as in `docs/dev/runbooks/mvp-pilot-cutover.md` 1.3. |
 | `<CONFIG_HOME>` | `$XDG_CONFIG_HOME` of the account (default `$HOME/.config`). |
 | `<UID>` | The account's uid (`id -u`). |
 | `<DEVICE>` | The whole block device the data's filesystem sits on, such as `/dev/vdz`: `findmnt -no SOURCE -T <data dir>`, and for a partition its disk, `lsblk -no PKNAME <source>`. A device-mapper device (LVM, crypt) is named itself: the slice's reads are throttled and counted there, not on the disk below. |

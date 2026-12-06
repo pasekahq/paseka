@@ -1,6 +1,6 @@
 #!/bin/sh
 # Returns the owner inbox and the owner bot from paseka to the old consumer, without root
-# (docs/runbooks/mvp-pilot-cutover.md, part 3).
+# (docs/dev/runbooks/mvp-pilot-cutover.md, part 3).
 #   deploy/rollback.sh OLD_UNIT
 # OLD_UNIT is the user unit of the old runtime that the cutover stopped and disabled. Before it
 # changes anything the script checks ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/paseka.toml, its

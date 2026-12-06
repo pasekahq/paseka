@@ -39,7 +39,7 @@
 # installed paseka-engine --version), the install time in UTC and the sha256 of every binary, written by a
 # rename after the last binary is in place, when a binary was written or no record exists. Before
 # copying a binary, the first and third name every installed binary whose sha256 is neither the
-# record's nor the release's (docs/runbooks/mvp-pilot-cutover.md part 1.3).
+# record's nor the release's (docs/dev/runbooks/mvp-pilot-cutover.md part 1.3).
 # A file already in place with the same bytes is left as it is, and one with other bytes is
 # replaced and named. It never writes paseka.toml or a secret and never calls systemctl: it prints
 # the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
@@ -357,7 +357,7 @@ system_install() {
       if [ -e "$dropdir/$name" ]; then orphans="$orphans${orphans:+ }$name"; fi
     done
     if [ -n "$orphans" ]; then
-      fail system "$dropdir holds $orphans of the engine's sandbox without 05-sandbox.conf, which they build on (ADR-0117): run again with --sandbox (and --params, --owner-full-access as before) to keep the sandbox, or remove them to run the engine without it (docs/runbooks/mvp-pilot-cutover.md part 6.3); nothing was written"
+      fail system "$dropdir holds $orphans of the engine's sandbox without 05-sandbox.conf, which they build on (ADR-0117): run again with --sandbox (and --params, --owner-full-access as before) to keep the sandbox, or remove them to run the engine without it (docs/dev/runbooks/mvp-pilot-cutover.md part 6.3); nothing was written"
     fi
   fi
   reason=$(mkdir -p "$unitdir" 2>&1) || fail system "$reason"
@@ -372,7 +372,7 @@ system_install() {
     name=${template##*/}
     if [ "$sandbox" -eq 0 ]; then
       if [ -e "$dropdir/$name" ]; then
-        echo "kept $dropdir/$name: a drop-in of the sandbox, which this run without --sandbox does not write; rm it to run the engine without the sandbox (docs/runbooks/mvp-pilot-cutover.md part 6.3)"
+        echo "kept $dropdir/$name: a drop-in of the sandbox, which this run without --sandbox does not write; rm it to run the engine without the sandbox (docs/dev/runbooks/mvp-pilot-cutover.md part 6.3)"
       else
         echo "skipped $name: only with --sandbox"
       fi
@@ -380,7 +380,7 @@ system_install() {
     fi
     if [ "$name" = "$optional" ] && [ "$full" -eq 0 ]; then
       if [ -e "$dropdir/$name" ]; then
-        echo "kept $dropdir/$name: without --owner-full-access, as this script removes nothing (docs/runbooks/mvp-pilot-cutover.md part 6.3)"
+        echo "kept $dropdir/$name: without --owner-full-access, as this script removes nothing (docs/dev/runbooks/mvp-pilot-cutover.md part 6.3)"
       else
         echo "skipped $name: only with --owner-full-access"
       fi
@@ -401,7 +401,7 @@ next, as root:
   systemctl daemon-reload
   systemctl enable --now paseka-engine.service  # the first time
   systemctl stop paseka-qb-proxy.service && systemctl restart paseka-qb-proxy.socket paseka-engine.service  # on a change
-and as $account the user units' drop-ins of docs/runbooks/mvp-pilot-cutover.md part 6.3
+and as $account the user units' drop-ins of docs/dev/runbooks/mvp-pilot-cutover.md part 6.3
 EOF
 }
 
@@ -793,7 +793,7 @@ else
   for name in 05-sandbox.conf 10-deny-secrets.conf; do
     if [ -e "$dropdir/$name" ]; then
       kept_sandbox=1
-      echo "kept $dropdir/$name: a drop-in of the engine's sandbox, which this run without --sandbox does not write; while it is there the engine's tools cannot use sudo; rm it to run the engine without the sandbox (docs/runbooks/mvp-pilot-cutover.md part 6.2)"
+      echo "kept $dropdir/$name: a drop-in of the engine's sandbox, which this run without --sandbox does not write; while it is there the engine's tools cannot use sudo; rm it to run the engine without the sandbox (docs/dev/runbooks/mvp-pilot-cutover.md part 6.2)"
     fi
   done
 fi
@@ -838,15 +838,15 @@ the product plugins in $plugindir are off until turned on, for example (ADR-0129
   $bindir/paseka plugin enable nutrition
   $bindir/paseka plugin enable finances
 the root helper paseka-priv is not installed here: the owner installs it as root to
-/usr/local/lib/paseka/ (docs/runbooks/mvp-pilot-cutover.md part 5.2)
-the archive, once paseka.toml has [memory] (docs/runbooks/memory-archive.md):
+/usr/local/lib/paseka/ (docs/dev/runbooks/mvp-pilot-cutover.md part 5.2)
+the archive, once paseka.toml has [memory] (docs/dev/runbooks/memory-archive.md):
   systemctl --user enable --now paseka-memory.service
   systemctl --user try-restart paseka-memory.service  # on an upgrade
 the connector runner, once paseka.toml has [connectors] and memory.socket serves C10:
   systemctl --user enable --now paseka-connectors.service
   systemctl --user try-restart paseka-connectors.service  # on an upgrade
 the hive tools for the engine, once paseka.toml has [hive_mcp] and a drop-in names the hive's root
-(docs/runbooks/mvp-pilot-cutover.md):
+(docs/dev/runbooks/mvp-pilot-cutover.md):
   systemctl --user enable --now paseka-hive-mcp.service
   systemctl --user try-restart paseka-hive-mcp.service  # on an upgrade
 the hive (ADR-0158), once $hive_config is the hive's config (from
@@ -856,14 +856,14 @@ $hive_dir/current/config.example.toml); an upgrade's install.sh migrates its sto
   $bindir/paseka-hive board
 the hive's stall watchdog, once $config/paseka/hive-watchdog.env names the hive (HIVE_CLI=$bindir/paseka-hive,
 HIVE_CONFIG), a drop-in its root and the hive's config has [watchdog]
-(docs/runbooks/mvp-pilot-cutover.md part 7):
+(docs/dev/runbooks/mvp-pilot-cutover.md part 7):
   systemctl --user enable --now paseka-hive-watchdog.timer
-the garden, once paseka.toml has [garden] (docs/runbooks/garden-service.md); the embedder
+the garden, once paseka.toml has [garden] (docs/dev/runbooks/garden-service.md); the embedder
 paseka-garden-embed also needs the weight file its convert writes, which this script does not install:
   systemctl --user enable --now paseka-garden.service
   systemctl --user try-restart paseka-garden.service  # on an upgrade
 the night gardener, once paseka.toml has [night] and the garden runs; a dry run first
-(docs/runbooks/night-gardener.md):
+(docs/dev/runbooks/night-gardener.md):
   PASEKA_NIGHT_STATE=\${XDG_STATE_HOME:-\$HOME/.local/state}/paseka/night $bindir/paseka-engine night --dry-run
   systemctl --user enable --now paseka-night.timer
 the web dashboard on api.listen (default 127.0.0.1:8760; ADR-0130), then a one-time login link:

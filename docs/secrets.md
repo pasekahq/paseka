@@ -1,6 +1,6 @@
 # Secrets the assistant uses without seeing them
 
-Stash level 1 ([ADR-0128](architecture/adr/0128-stash-level-1.md)) keeps passwords, tokens
+Stash level 1 ([ADR-0128](dev/architecture/adr/0128-stash-level-1.md)) keeps passwords, tokens
 and keys out of the chat, the engine's journal and the model's context:
 
 1. Send `/secret` to the bot. It answers with a button `🔐 Add a secret` (`🔐 Добавить секрет`);
@@ -32,7 +32,7 @@ bucket `paseka-<host>` in the token's one account and saves the stash entry `CLO
 (comment "R2 backup target, set up from CLOUDFLARE_API_TOKEN"), the JSON of the S3 endpoint, the
 bucket and the S3 keys derived from the token, and its answer says "R2 backups: bucket <bucket>
 ready" or why not; `/secret_delete CLOUDFLARE_API_TOKEN` deletes that entry too
-([ADR-0163](architecture/adr/0163-cloudflare-r2-backup-target.md)). Google takes two entries:
+([ADR-0163](dev/architecture/adr/0163-cloudflare-r2-backup-target.md)). Google takes two entries:
 `/secret GOOGLE_OAUTH_CLIENT` with the JSON of the owner's Web application OAuth client from Google
 Cloud Console, and `GOOGLE_OAUTH_TOKEN` (comment "OAuth refresh token and granted scopes, written by
 paseka"), the refresh token and granted scopes that paseka writes after the consent on Settings,

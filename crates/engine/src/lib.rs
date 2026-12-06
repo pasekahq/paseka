@@ -1,7 +1,7 @@
 //! Own synchronous agent loop: tool loop, tools, sessions; all model calls go to the qb gateway.
 //!
 //! This crate talks to other modules only through `paseka-contracts` and the wire; see
-//! `AGENTS.md` and `docs/architecture/adr/0010-*.md`.
+//! `AGENTS.md` and `docs/dev/architecture/adr/0010-*.md`.
 
 #![forbid(unsafe_code)]
 

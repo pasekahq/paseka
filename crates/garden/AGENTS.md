@@ -142,7 +142,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `PASEKA_GARDEN_ORT_LIB` set, then the musl daemon with the real helper.
   `tests/tokenizer_golden.rs` needs the real bge-m3 `tokenizer.json` and stays ignored. The
   real model on the owner's corpus and gold set runs only outside the repository, by
-  `docs/runbooks/garden-gold.md` against the targets of ADR-0050.
+  `docs/dev/runbooks/garden-gold.md` against the targets of ADR-0050.
 - The daemon `paseka-garden serve` is the only process that opens the live store; other modules
   reach the garden over C7 on its socket (ADR-0047 sections 1 and 2). Its settings come from
   the `[garden]` keys of `paseka.toml` through `paseka_contracts::config`; a new key is a C9 change.
@@ -234,7 +234,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   helper's indexing priority (`pipe::lower_this_thread`, a refusal is one stderr line), and the
   supervisor starts the helper on its own thread `garden-start`, made at the daemon's priority,
   so a restart from the worker does not pass the lowered priority on to the helper or the
-  daemon's pipe threads (`docs/architecture/encoder/assurance.md` section 10.1). A passage that failed `store::PASSAGE_TRIES` times under the
+  daemon's pipe threads (`docs/dev/architecture/encoder/assurance.md` section 10.1). A passage that failed `store::PASSAGE_TRIES` times under the
   helper's model is skipped, one stderr line without its text, and a failed one goes behind
   the others. The worker and the request path read time only through `worker::Clock`
   (ADR-0047 section 6).

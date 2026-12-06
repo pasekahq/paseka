@@ -47,5 +47,21 @@ Telegram-бота и ваш id и запускает службы.
 
 Отдельный фасад guest-gate перед ботом не нужен.
 
-Весь список документов и участие в проекте: [README.md](README.md) (на английском). Лицензия:
+## Документация
+
+На английском:
+
+- [Защита сервера](deploy/ansible/README.md), [установка, обновление и релизы](docs/install.md), [юниты systemd](docs/systemd.md),
+  [пример настроек](docs/paseka.example.toml), [бюджеты ресурсов](docs/budgets.md)
+- [Командная строка](docs/cli.md), [дашборд](docs/dashboard.md), [секреты](docs/secrets.md),
+  [плагины и питание](docs/plugins.md), [обратная связь](docs/feedback.md),
+  [коннекторы источников](docs/connectors.md)
+- [Бэкап и восстановление](docs/runbooks/backup-restore.md),
+  [переезд на новый сервер](docs/runbooks/fresh-host-restore.md),
+  [классы IO и CPU](docs/runbooks/io-classes.md),
+  [импорт списка мест](docs/runbooks/places-import.md)
+
+Для разработчиков: [docs/dev/](docs/dev/).
+
+Участие в проекте: [README.md](README.md) (на английском). Лицензия:
 [AGPL-3.0-only](LICENSE).

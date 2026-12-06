@@ -1,7 +1,7 @@
 //! Glue to class-1 products: qb (C4) and the A2A gate (C5), mapped onto ecosystem contracts.
 //!
 //! Skeleton (step S0): no behaviour yet. This crate talks to other modules only through
-//! `paseka-contracts` and the wire; see `AGENTS.md` and `docs/architecture/adr/0001-*.md`.
+//! `paseka-contracts` and the wire; see `AGENTS.md` and `docs/dev/architecture/adr/0001-*.md`.
 
 #![forbid(unsafe_code)]
 
