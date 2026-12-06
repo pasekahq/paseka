@@ -1,6 +1,15 @@
 ---
 # An nftables table of its own, loaded by its own unit: other tables (fail2ban's, Docker's) are
 # never flushed, and the table is replaced atomically.
+#
+# Nothing here reloads systemd: this runs while ssh.service has a main process, and no reload may
+# run then (switch.yml). None is needed. The unit is enabled without one (enable.yml), and systemd
+# starts a unit file it has not read yet without one too: a unit it does not know is looked up on
+# disk again once the unit directories changed since it last read them (systemd 246 and newer).
+# A changed unit file of a firewall that already runs is read at the next boot or reload, the
+# sshd switch's included (it runs with ssh.service stopped); its rules are loaded now either way.
+# The first pass keeps the port Ansible came in on open beside the ssh port (main.yml), and replies
+# to open connections pass, so loading the rules never cuts this run's connection.
 - name: Install nftables
   ansible.builtin.apt:
     name: nftables
@@ -31,18 +40,25 @@
     owner: root
     group: root
     mode: "0644"
-  register: _ph_fw_unit
 
-- name: Start the firewall at boot and now
-  ansible.builtin.systemd_service:
-    name: paseka-firewall.service
-    enabled: true
-    state: started
-    daemon_reload: "{{ _ph_fw_unit is changed }}"
-  register: _ph_fw_started
+- name: Start the firewall at boot
+  ansible.builtin.import_tasks: enable.yml
+  vars:
+    _ph_enable_units: [paseka-firewall.service]
+
+- name: Read the state of the firewall
+  ansible.builtin.command: systemctl is-active paseka-firewall.service
+  changed_when: false
+  failed_when: false
+  register: _ph_fw_state
+
+# Its ExecStart loads the ruleset.
+- name: Start the firewall now
+  ansible.builtin.command: systemctl start paseka-firewall.service
+  changed_when: true
+  when: _ph_fw_state.stdout != 'active'
 
 - name: Load a changed ruleset
-  ansible.builtin.systemd_service:
-    name: paseka-firewall.service
-    state: reloaded
-  when: (_ph_fw_rules is changed or _ph_fw_unit is changed) and _ph_fw_started is not changed
+  ansible.builtin.command: systemctl reload paseka-firewall.service
+  changed_when: true
+  when: _ph_fw_state.stdout == 'active' and _ph_fw_rules is changed

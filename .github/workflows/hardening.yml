@@ -5,10 +5,11 @@ name: Hardening
 # driven over real ssh by ci/ansible_run.py: refusals before any change, the lockout guard,
 # the first run with the OpenSSH backport and its build packages removed again, the reboot on a
 # crash of systemd, post-quantum algorithms only (classic ones refused), firewall, fail2ban,
-# automatic updates, idempotence, ssh.socket still masked after an openssh-server upgrade and the
-# manual probe. Debian testing (OpenSSH 10.6 in the distribution, no backport) runs
-# informationally. Path-filtered, so not a required check; weekly, because the images and their
-# packages move.
+# automatic updates, idempotence, ssh.socket still masked after an openssh-server upgrade, the
+# manual probe, and after every run no reload of systemd by the role while ssh.service has a main
+# process (every systemctl call traced). Debian testing (OpenSSH 10.6 in the distribution, no
+# backport) runs informationally. Path-filtered, so not a required check; weekly, because the
+# images and their packages move.
 
 on:
   push:

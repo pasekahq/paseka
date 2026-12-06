@@ -1,0 +1,16 @@
+---
+# Units on at boot without a reload of systemd. `systemctl enable` reloads the manager after it
+# makes the links unless given --no-reload, and the systemd_service module cannot pass that; no
+# reload may run while ssh.service has a main process (switch.yml). The links are what starts a
+# unit at boot; the run starts what it needs now by itself.
+- name: "Start at boot: {{ _ph_enable_units | join(', ') }}"
+  ansible.builtin.shell: |
+    set -e
+    for unit in {{ _ph_enable_units | map('quote') | join(' ') }}; do
+      if [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" != enabled ]; then
+        systemctl enable --no-reload "$unit"
+        echo "$unit"
+      fi
+    done
+  register: _ph_enabled
+  changed_when: _ph_enabled.stdout | length > 0

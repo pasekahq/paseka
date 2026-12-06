@@ -32,10 +32,14 @@
   ansible.builtin.command: fail2ban-client --test
   changed_when: false
 
-- name: Start fail2ban at boot and now
+- name: Start fail2ban at boot
+  ansible.builtin.import_tasks: enable.yml
+  vars:
+    _ph_enable_units: [fail2ban.service]
+
+- name: Start fail2ban now
   ansible.builtin.systemd_service:
     name: fail2ban.service
-    enabled: true
     state: started
 
 - name: Restart fail2ban now if its config changed

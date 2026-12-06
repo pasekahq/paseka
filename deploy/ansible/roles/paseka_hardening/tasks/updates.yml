@@ -34,7 +34,6 @@
 
 # Started only at the end of the run (main.yml): until then apt.yml holds them.
 - name: Start apt's timers at boot
-  ansible.builtin.systemd_service:
-    name: "{{ item }}"
-    enabled: true
-  loop: [apt-daily.timer, apt-daily-upgrade.timer]
+  ansible.builtin.import_tasks: enable.yml
+  vars:
+    _ph_enable_units: [apt-daily.timer, apt-daily-upgrade.timer]
