@@ -23,11 +23,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   It writes no weight and computes nothing from one. No weigh-in or a run that may not call leave
   the field out; a refusal of `data_query` fails the tool.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
-  forward on `migrate`; never edit an applied one. The first migration creates the whole schema,
-  pinned by `tests/schema.rs`; a store whose version is below it is refused, never upgraded
-  (ADR-0175). The tools' input schemas live in
-  `plugins/nutrition/schema/tools.json`; the argument types here deny unknown fields and must
-  match it.
+  forward on `migrate`; never edit an applied one. The store of a version above 0 and below
+  `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded; `tests/schema.rs` pins a fresh
+  store and opens one built from v0.1.0-alpha.9's migrations in `tests/alpha9/schema` (ADR-0175).
+  The tools' input schemas live in `plugins/nutrition/schema/tools.json`; the argument types here
+  deny unknown fields and must match it.
 - The package is data: nothing of `plugins/nutrition/` is compiled in; migrations and the seed are
   read from the package directory of the request.
 - Fictional data only in tests, seeds and evals.

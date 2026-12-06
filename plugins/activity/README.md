@@ -7,9 +7,9 @@ chat and the web. Every number is computed by the program; the agent and the cli
 it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 
 - `plugin.toml`: the manifest (C12 `Manifest`); one typed setting, `primary_source`.
-- `schema/`: the store's migrations (`NNNN-<slug>.sql`: the first creates the whole schema, a
-  later one only goes forward; a store older than the first is refused), the tools' input and
-  output schemas (`tools.json`) and the events' payloads (`events.json`).
+- `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
+  v0.1.0-alpha.9's is refused), the tools' input and output schemas (`tools.json`) and the events'
+  payloads (`events.json`).
 - `skills/activity-logging/`: the agent's skill, copied into the engine's skills directory under
   `plugin-activity` while the plugin is on.
 - `views/web.json`: the tab; `views/settings.json`: the kinds and goals form of Settings →

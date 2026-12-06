@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-12-05
 Affects: contract:C12, crates/core, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/plugin-nutrition, plugins/nutrition, crates/api
 Amends: ADR-0160 (section 1, the manifest keys of a connector; section 2, the table of standard data types; section 3, delivery, for the stored types; section 5, for weight; the Consequences' "no new store"; the Alternatives "a typed store in the core" and "merging two sources in the host"), ADR-0165 (section 1, the type's name and kind; section 2, where weigh-ins are kept and merged; section 4, what makes Garmin read weigh-ins)
-Amended by: ADR-0175 (sections 3, 5, 8, 10 and 12: the import, the hold and the `imported` cause are removed, C12 0.5.0)
+Amended by: ADR-0175 (sections 5, 8, 10 and 12: the import and the hold are removed, C12 0.5.0)
 Relates to: ADR-0129 (C12 and the host), ADR-0154 (plugin distribution), ADR-0126 (product plugins), ADR-0118 (the backup's scan of SQLite files), ADR-0072 (library crates), ADR-0151 (garmin)
 
 ## Context

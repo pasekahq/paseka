@@ -17,11 +17,12 @@ pub use rule::{Field, FieldType, Form, HAND, Moment, Schema, Time, Type, UserTyp
 const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
 
-/// The schema version this host writes into `PRAGMA user_version`; a file of another version is
-/// refused (ADR-0175).
-pub const SCHEMA_VERSION: i64 = 3;
+/// The schema version this host writes into `PRAGMA user_version`, the one of v0.1.0-alpha.9; a
+/// file of another version is refused (ADR-0175).
+pub const SCHEMA_VERSION: i64 = 2;
 
-/// The schema a new file is created with.
+/// The schema a new file is created with, the one v0.1.0-alpha.9 left after its migrations. A
+/// `mark` of kind `import` is an import of v0.1.0-alpha.9 that this host no longer runs.
 const SCHEMA: &str = "
 CREATE TABLE record (
   id INTEGER PRIMARY KEY,
@@ -69,8 +70,9 @@ CREATE TABLE revision (
 CREATE TABLE mark (
   package TEXT NOT NULL,
   type TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('replay', 'import')),
   at INTEGER NOT NULL,
-  PRIMARY KEY (package, type)
+  PRIMARY KEY (package, type, kind)
 );
 ";
 
@@ -129,6 +131,8 @@ pub enum Cause {
     OwnerCorrected,
     /// The owner deleted it.
     OwnerDeleted,
+    /// The import of v0.1.0-alpha.9 moved it into the layer; read, never written now.
+    Imported,
 }
 
 impl Cause {
@@ -141,6 +145,7 @@ impl Cause {
             Self::PrimaryChanged => "primary_changed",
             Self::OwnerCorrected => "owner_corrected",
             Self::OwnerDeleted => "owner_deleted",
+            Self::Imported => "imported",
         }
     }
 
@@ -152,6 +157,7 @@ impl Cause {
             Self::PrimaryChanged,
             Self::OwnerCorrected,
             Self::OwnerDeleted,
+            Self::Imported,
         ]
         .into_iter()
         .find(|c| c.as_str() == text)
@@ -1023,7 +1029,7 @@ impl Layer {
         Ok(self
             .conn
             .query_row(
-                "SELECT 1 FROM mark WHERE package = ?1 AND type = ?2",
+                "SELECT 1 FROM mark WHERE package = ?1 AND type = ?2 AND kind = 'replay'",
                 params![package, ty.as_str()],
                 |_| Ok(()),
             )
@@ -1038,7 +1044,7 @@ impl Layer {
     /// A store error.
     pub fn mark(&mut self, package: &str, ty: Type, now: i64) -> Result<(), Error> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO mark (package, type, at) VALUES (?1, ?2, ?3)",
+            "INSERT OR IGNORE INTO mark (package, type, kind, at) VALUES (?1, ?2, 'replay', ?3)",
             params![package, ty.as_str(), now],
         )?;
         Ok(())

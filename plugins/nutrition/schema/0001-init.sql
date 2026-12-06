@@ -1,7 +1,6 @@
 -- The nutrition store (ADR-0126 section 11.1, ADR-0133). Values are JSON objects keyed by
 -- nutrient (energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g,
--- caffeine_mg, salt_g); null is unknown. One file creates the store of this release (ADR-0175); a
--- store of an earlier one is refused.
+-- caffeine_mg, salt_g); null is unknown.
 
 CREATE TABLE product (
   id INTEGER PRIMARY KEY,
@@ -77,9 +76,6 @@ CREATE TABLE meal_revision (
   previous TEXT NOT NULL
 );
 
--- Open questions. One the program opens itself about one item of a meal (ADR-0133, amendment of
--- 2026-11-30) names the item, the meal's revision when asked (a correction since voids the
--- question's grams), the grams of each option, and what the answer changed.
 CREATE TABLE waiting (
   id INTEGER PRIMARY KEY,
   created_at INTEGER NOT NULL,
@@ -87,11 +83,7 @@ CREATE TABLE waiting (
   options TEXT NOT NULL DEFAULT '[]',
   meal_id INTEGER,
   answer TEXT,
-  answered_at INTEGER,
-  item_id INTEGER,
-  meal_revision INTEGER,
-  grams TEXT NOT NULL DEFAULT '[]',
-  applied TEXT
+  answered_at INTEGER
 );
 
 CREATE TABLE day_summary (

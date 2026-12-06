@@ -191,11 +191,11 @@ fn the_store_is_created_with_its_tables_and_schema_version() {
     Layer::open(&path, DAY_START_MIN).unwrap();
 }
 
-/// A file of an earlier release (or a later one) is refused with its path and what to do, and
-/// left as it was: it is never upgraded (ADR-0175).
+/// A file older than v0.1.0-alpha.9's (or of a later release) is refused with its path and what
+/// to do, and left as it was: it is never upgraded (ADR-0175).
 #[test]
 fn a_file_of_another_schema_version_is_refused_and_left_alone() {
-    for version in [1, SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+    for version in [1, SCHEMA_VERSION + 1] {
         let dir = Scratch::new();
         let path = dir.0.join("data.sqlite");
         let conn = rusqlite::Connection::open(&path).unwrap();
@@ -217,6 +217,107 @@ fn a_file_of_another_schema_version_is_refused_and_left_alone() {
             .unwrap();
         assert_eq!(kept, version);
     }
+}
+
+/// The schema of the file at `path`: its version and every object as SQLite keeps it, without
+/// comments, white space beside brackets and commas, or double quotes.
+fn schema_of(path: &std::path::Path) -> Vec<String> {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    let mut out = vec![format!("user_version {version}")];
+    let mut stmt = conn
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        })
+        .unwrap();
+    for row in rows {
+        let (ty, name, table, sql) = row.unwrap();
+        let mut sql = sql
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.split("--").next().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('"', "");
+        for mark in ["(", ")", ","] {
+            sql = sql
+                .replace(&format!(" {mark}"), mark)
+                .replace(&format!("{mark} "), mark);
+        }
+        out.push(format!("{ty} {name} on {table}: {sql}"));
+    }
+    out
+}
+
+/// A file v0.1.0-alpha.9 created (its migrations as released, `tests/fixtures/layer-alpha9.sql`)
+/// has this host's schema and version, opens as it is, and keeps its records and marks: a mark
+/// of kind `import` is no replay, and a revision of cause `imported` still reads (ADR-0175).
+#[test]
+fn a_file_of_alpha_9_opens_as_it_is() {
+    let dir = Scratch::new();
+    let path = dir.0.join("data.sqlite");
+    let sql = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/layer-alpha9.sql"),
+    )
+    .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&sql)
+        .unwrap();
+    let fresh = store();
+    assert_eq!(schema_of(&path), schema_of(&fresh.path));
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO mark (package, type, kind, at) VALUES ('activity', 'weight', 'import', 1),
+                                                          ('kitchen', 'meal', 'replay', 1);",
+        )
+        .unwrap();
+    let mut layer = Layer::open(&path, DAY_START_MIN).unwrap();
+    assert!(layer.marked("kitchen", Type::Meal).unwrap());
+    assert!(!layer.marked("activity", Type::Weight).unwrap());
+    layer.mark("activity", Type::Weight, NOW).unwrap();
+    assert!(layer.marked("activity", Type::Weight).unwrap());
+    let id = layer
+        .file(&Batch {
+            ty: Type::Weight,
+            writer: "activity",
+            records: &[weight("activity:hand:1", "2026-03-02T07:10", 78_400)],
+            primary: None,
+            now: NOW,
+        })
+        .unwrap()
+        .changed[0];
+    drop(layer);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO revision (record_id, revision, at, cause, previous)
+             VALUES (?1, 0, 1, 'imported', '{}')",
+            [id],
+        )
+        .unwrap();
+    let layer = Layer::open(&path, DAY_START_MIN).unwrap();
+    let causes: Vec<Cause> = layer
+        .revisions(id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.cause)
+        .collect();
+    assert!(causes.contains(&Cause::Imported), "{causes:?}");
 }
 
 #[test]

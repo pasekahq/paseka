@@ -1,4 +1,4 @@
-user_version 9
+user_version 8
 index entry_day on entry: CREATE INDEX entry_day ON entry(day)
 index entry_kind_at on entry: CREATE INDEX entry_kind_at ON entry(kind_id,at)
 index entry_source_entry on entry_source: CREATE INDEX entry_source_entry ON entry_source(entry_id)
@@ -13,7 +13,11 @@ index sqlite_autoindex_source_event_1 on source_event: -
 index sqlite_autoindex_source_map_1 on source_map: -
 index sqlite_autoindex_source_pending_1 on source_pending: -
 index sqlite_autoindex_source_skip_1 on source_skip: -
+index sqlite_autoindex_weigh_in_source_1 on weigh_in_source: -
 index waiting_about on waiting: CREATE INDEX waiting_about ON waiting(about_ref)
+index weigh_in_at on weigh_in: CREATE INDEX weigh_in_at ON weigh_in(at)
+index weigh_in_day on weigh_in: CREATE INDEX weigh_in_day ON weigh_in(day)
+index weigh_in_source_of on weigh_in_source: CREATE INDEX weigh_in_source_of ON weigh_in_source(weigh_in_id)
 table entry on entry: CREATE TABLE entry(id INTEGER PRIMARY KEY,kind_id INTEGER NOT NULL REFERENCES kind(id),amount_milli INTEGER NOT NULL CHECK(amount_milli > 0),at INTEGER NOT NULL,local_at TEXT NOT NULL,day TEXT NOT NULL,words TEXT NOT NULL,origin TEXT NOT NULL,source_ref TEXT,created_at INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0,held INTEGER NOT NULL DEFAULT 0,title TEXT,device_type TEXT,source_data TEXT)
 table entry_revision on entry_revision: CREATE TABLE entry_revision(id INTEGER PRIMARY KEY,entry_id INTEGER NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,reason TEXT NOT NULL,previous TEXT NOT NULL)
 table entry_source on entry_source: CREATE TABLE entry_source(source_ref TEXT PRIMARY KEY,entry_id INTEGER NOT NULL REFERENCES entry(id),source TEXT NOT NULL,data TEXT)
@@ -25,5 +29,8 @@ table source_pending on source_pending: CREATE TABLE source_pending(source_ref T
 table source_primary on source_primary: CREATE TABLE source_primary(id INTEGER PRIMARY KEY CHECK(id = 1),first TEXT NOT NULL,applied TEXT NOT NULL)
 table source_skip on source_skip: CREATE TABLE source_skip(source_ref TEXT PRIMARY KEY,at INTEGER NOT NULL)
 table waiting on waiting: CREATE TABLE waiting(id INTEGER PRIMARY KEY,created_at INTEGER NOT NULL,kind_of TEXT NOT NULL DEFAULT 'free',question TEXT NOT NULL,options TEXT NOT NULL DEFAULT '[]',draft TEXT,entry_id INTEGER,answer TEXT,answered_at INTEGER,about_ref TEXT)
+table weigh_in on weigh_in: CREATE TABLE weigh_in(id INTEGER PRIMARY KEY,grams INTEGER NOT NULL CHECK(grams > 0),at INTEGER NOT NULL,local_at TEXT NOT NULL,day TEXT NOT NULL,fixed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,revision INTEGER NOT NULL DEFAULT 1,deleted INTEGER NOT NULL DEFAULT 0)
+table weigh_in_revision on weigh_in_revision: CREATE TABLE weigh_in_revision(id INTEGER PRIMARY KEY,weigh_in_id INTEGER NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,reason TEXT NOT NULL,previous TEXT NOT NULL)
+table weigh_in_source on weigh_in_source: CREATE TABLE weigh_in_source(source_ref TEXT PRIMARY KEY,weigh_in_id INTEGER NOT NULL REFERENCES weigh_in(id),source TEXT NOT NULL,origin TEXT NOT NULL,grams INTEGER NOT NULL CHECK(grams > 0),at INTEGER NOT NULL,local_at TEXT NOT NULL,source_type TEXT,words TEXT,seen_at INTEGER NOT NULL)
 table weight_hand on weight_hand: CREATE TABLE weight_hand(id INTEGER PRIMARY KEY CHECK(id = 1),last INTEGER NOT NULL)
 row of weight_hand: 1, 0

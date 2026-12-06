@@ -74,45 +74,41 @@ pub fn version(conn: &Connection) -> Result<i64, String> {
         .map_err(|e| sql(&e))
 }
 
-/// Refuses a store of an earlier release (ADR-0175): a version above 0 and below `package`'s
-/// first migration, which creates the whole schema. Such a store is never upgraded.
+/// The version of the store v0.1.0-alpha.9 created, the oldest one this release opens
+/// (ADR-0175): a store of a version above 0 and below it is refused, never upgraded.
+pub const OLDEST: i64 = 2;
+
+/// Refuses a store older than [`OLDEST`].
 ///
 /// # Errors
-/// The store is of an earlier release, or its version or the package's migrations cannot be
-/// read.
-pub fn current(conn: &Connection, package: &Path) -> Result<(), String> {
-    of_this_release(conn, version(conn)?, &migrations(package)?)
+/// The store is older than [`OLDEST`], or its version cannot be read.
+pub fn current(conn: &Connection) -> Result<(), String> {
+    of_this_release(conn, version(conn)?)
 }
 
-fn of_this_release(
-    conn: &Connection,
-    version: i64,
-    migrations: &[(i64, PathBuf)],
-) -> Result<(), String> {
-    match migrations.first() {
-        Some((first, _)) if (1..*first).contains(&version) => Err(format!(
-            "{}: schema version {version}, below this package's first migration {first}: a \
+fn of_this_release(conn: &Connection, version: i64) -> Result<(), String> {
+    if (1..OLDEST).contains(&version) {
+        return Err(format!(
+            "{}: schema version {version}, older than {OLDEST}, the store of v0.1.0-alpha.9: a \
              store of an earlier release is not upgraded; remove the plugin's store directory \
              (its data is lost) or reinstall",
             conn.path().unwrap_or(FILE)
-        )),
-        _ => Ok(()),
+        ));
     }
+    Ok(())
 }
 
 /// Applies every migration of `package` above the store's version, each in its own transaction;
-/// answers the versions before and after. A new store gets the package's first migration, which
-/// creates the whole schema, and those after it.
+/// answers the versions before and after. A new store gets every migration.
 ///
 /// # Errors
-/// The store is of an earlier release ([`current`]), or a migration failed; the store keeps the
+/// The store is older than [`OLDEST`] ([`current`]), or a migration failed; the store keeps the
 /// versions applied before it.
 pub fn migrate(conn: &mut Connection, package: &Path) -> Result<(i64, i64), String> {
     let before = version(conn)?;
-    let migrations = migrations(package)?;
-    of_this_release(conn, before, &migrations)?;
+    of_this_release(conn, before)?;
     let mut now = before;
-    for (number, path) in migrations {
+    for (number, path) in migrations(package)? {
         if number <= now {
             continue;
         }

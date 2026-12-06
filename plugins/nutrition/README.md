@@ -18,9 +18,9 @@ shows it in kg. Nothing is computed from it. With no weigh-in, in a run that may
 while the layer moves the type, the answer has no `weight`.
 
 - `plugin.toml`: the manifest (C12 `Manifest`).
-- `schema/`: the store's migrations (`NNNN-<slug>.sql`: the first creates the whole schema, a
-  later one only goes forward; a store older than the first is refused), the tools' input and
-  output schemas (`tools.json`) and the events' payloads (`events.json`).
+- `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
+  v0.1.0-alpha.9's is refused), the tools' input and output schemas (`tools.json`) and the events'
+  payloads (`events.json`).
 - `skills/nutrition-logging/`: the agent's skill, copied into the engine's skills directory under
   `plugin-nutrition` while the plugin is on.
 - `prompts/`: factory prompts the owner may override.

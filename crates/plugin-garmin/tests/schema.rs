@@ -1,6 +1,7 @@
-//! The store's schema as a fresh install creates it (ADR-0175): the package's migrations give
-//! exactly the tables, columns, indexes, rows and version pinned in `tests/schema.txt`, and a
-//! store of an earlier release is refused with one clear error and left as it was.
+//! The store's schema (ADR-0175): a fresh install's migrations give exactly the tables, columns,
+//! indexes, rows and version pinned in `tests/schema.txt`; a store v0.1.0-alpha.9 created (its
+//! migrations as released, in `tests/alpha9/schema`) opens as it is and takes a later migration
+//! like a fresh one; an older store is refused with one clear error and left as it was.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -10,8 +11,8 @@ use std::path::{Path, PathBuf};
 use paseka_plugin_garmin::store;
 use rusqlite::types::ValueRef;
 
-/// The version of a store of an earlier release.
-const EARLIER: i64 = 5;
+/// A row of the owner's data, the same in every store this test makes.
+const SAMPLE: &str = "INSERT INTO day (day, steps, synced_at) VALUES ('2026-01-12', 8000, 1);";
 
 struct Scratch(PathBuf);
 
@@ -33,6 +34,39 @@ impl Drop for Scratch {
 
 fn package() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/garmin")
+}
+
+/// The package's migrations as v0.1.0-alpha.9 released them.
+fn alpha9() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/alpha9")
+}
+
+/// The number of the package's last migration.
+fn last() -> i64 {
+    store::migrations(&package()).unwrap().last().unwrap().0
+}
+
+/// A package of the migrations of [`package`] and one more after them.
+fn later(s: &Scratch) -> PathBuf {
+    let schema = s.0.join("later/schema");
+    std::fs::create_dir_all(&schema).unwrap();
+    for (_, path) in store::migrations(&package()).unwrap() {
+        std::fs::copy(&path, schema.join(path.file_name().unwrap())).unwrap();
+    }
+    std::fs::write(
+        schema.join(format!("{:04}-later.sql", last() + 1)),
+        "CREATE TABLE later (id INTEGER PRIMARY KEY);",
+    )
+    .unwrap();
+    s.0.join("later")
+}
+
+/// A new store in `dir` migrated with the migrations of `package` up to `to`, holding [`SAMPLE`].
+fn made(dir: &Path, package: &Path, to: i64) {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut conn = store::open(dir).unwrap();
+    assert_eq!(store::migrate(&mut conn, package).unwrap(), (0, to));
+    conn.execute_batch(SAMPLE).unwrap();
 }
 
 /// `sql` without its comments, each run of white space one space and none beside a bracket or a
@@ -127,23 +161,53 @@ fn a_fresh_store_has_the_pinned_schema() {
 }
 
 #[test]
-fn a_store_of_an_earlier_release_is_refused_and_left_alone() {
-    let s = Scratch::new("earlier");
+fn an_alpha_9_store_opens_as_it_is_and_takes_a_later_migration() {
+    let s = Scratch::new("alpha9");
+    let (old, new) = (s.0.join("alpha9"), s.0.join("fresh"));
+    made(&old, &alpha9(), store::OLDEST);
+    // The package opens it at its version and applies only what came after v0.1.0-alpha.9.
+    let mut conn = store::open(&old).unwrap();
+    store::current(&conn).unwrap();
+    assert_eq!(
+        store::migrate(&mut conn, &package()).unwrap(),
+        (store::OLDEST, last())
+    );
+    drop(conn);
+    // A fresh store holding the same row is the same store: schema, version and the owner's row.
+    made(&new, &package(), last());
+    assert_eq!(dump(&old.join(store::FILE)), dump(&new.join(store::FILE)));
+    // A later migration applies to both alike.
+    let later = later(&s);
+    for dir in [&old, &new] {
+        let mut conn = store::open(dir).unwrap();
+        assert_eq!(
+            store::migrate(&mut conn, &later).unwrap(),
+            (last(), last() + 1)
+        );
+    }
+    assert_eq!(dump(&old.join(store::FILE)), dump(&new.join(store::FILE)));
+}
+
+#[test]
+fn a_store_older_than_alpha_9_is_refused_and_left_alone() {
+    let s = Scratch::new("older");
+    let older = store::OLDEST - 1;
     let mut conn = store::open(&s.0).unwrap();
     conn.execute_batch(&format!(
-        "CREATE TABLE old (id INTEGER PRIMARY KEY); PRAGMA user_version = {EARLIER};"
+        "CREATE TABLE old (id INTEGER PRIMARY KEY); PRAGMA user_version = {older};"
     ))
     .unwrap();
     let refused = store::migrate(&mut conn, &package()).unwrap_err();
     let head = format!(
-        "{}: schema version {EARLIER}, below this package's first migration ",
-        s.0.join(store::FILE).display()
+        "{}: schema version {older}, older than {}, the store of v0.1.0-alpha.9: ",
+        s.0.join(store::FILE).display(),
+        store::OLDEST
     );
     assert!(refused.starts_with(&head), "{refused}");
     assert!(
         refused.contains("remove the plugin's store directory"),
         "{refused}"
     );
-    assert_eq!(store::current(&conn, &package()).unwrap_err(), refused);
-    assert_eq!(store::version(&conn).unwrap(), EARLIER);
+    assert_eq!(store::current(&conn).unwrap_err(), refused);
+    assert_eq!(store::version(&conn).unwrap(), older);
 }

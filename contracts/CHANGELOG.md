@@ -9,6 +9,7 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - Breaking (ADR-0172): `engine.index_file` and `garden.edge.reconcile_min_cosine`, kept only so
   that a file an earlier release wrote still started, are removed. A `paseka.toml` that holds
   either is refused with `unknown key <key>`; delete the line.
+
 ## C12 0.5.0
 - Breaking (ADR-0175, the owner's directive of 2026-12-06: pre-alpha, zero users, no upgrade
   paths): the move of a package's own records into the core's data layer is removed with the

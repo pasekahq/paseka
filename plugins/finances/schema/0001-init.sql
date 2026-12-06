@@ -1,6 +1,5 @@
 -- The finances store (ADR-0142 section 2, ADR-0144 section 5). Money is an integer in the minor
--- units of its ISO 4217 currency; deposits and debts are balances, never expenses. One file
--- creates the store of this release (ADR-0175); a store of an earlier one is refused.
+-- units of its ISO 4217 currency; deposits and debts are balances, never expenses.
 
 CREATE TABLE category (
   id INTEGER PRIMARY KEY,
@@ -76,15 +75,4 @@ CREATE TABLE waiting (
   txn_id INTEGER,
   answer TEXT,
   answered_at INTEGER
-);
-
--- The salary of ADR-0142 phase 3 (ADR-0150). Its plan is three settings of the plugin
--- (`salary_day`, `salary_currency`, `salary_time`); this table counts the questions of each month,
--- at most three, and names the open one. No amount is ever stored here.
-CREATE TABLE salary_ask (
-  month TEXT PRIMARY KEY,
-  asks INTEGER NOT NULL CHECK (asks > 0),
-  waiting_id INTEGER REFERENCES waiting (id),
-  first_at INTEGER NOT NULL,
-  last_at INTEGER NOT NULL
 );

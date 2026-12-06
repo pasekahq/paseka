@@ -95,7 +95,7 @@ fn run(request: &Request) -> Result<(Value, Vec<EventOut>), Fail> {
                     message: "the store is not migrated; enable the plugin again".to_owned(),
                 });
             }
-            store::current(&conn, package).map_err(|message| Fail {
+            store::current(&conn).map_err(|message| Fail {
                 code: RefusalCode::Unavailable,
                 message,
             })?;
