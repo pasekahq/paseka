@@ -139,6 +139,15 @@ usually at once, by the reboot after the upgrade or by the sshd switch's own rel
 while `ssh.service` is stopped; on a later run, with the next package upgrade that reloads systemd
 or the next reboot. `paseka_hardening_crash_reboot=false` removes the file.
 
+The run itself reloads systemd only in the sshd switch, after `ssh.service` has stopped. It turns
+units on with `systemctl enable --no-reload` (the links are what starts them at boot), and it
+starts the new firewall unit without a reload too: systemd looks up a unit it does not know on
+disk again. What still reloads systemd while sshd runs are the maintainer scripts of the
+packages the run installs or upgrades (a package with a service reloads it when it is set up),
+and later each `openssh-server` upgrade. The crash setting is their backstop. CI traces every
+`systemctl` call on each supported image and fails when the role reloads systemd while
+`ssh.service` has a main process.
+
 ## Variables
 
 All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely to set:

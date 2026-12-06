@@ -5,7 +5,10 @@
 # before anything is installed or restarted (apt), the firewall keeps the port Ansible came in on
 # until sshd has switched, and sshd switches last, only after a login with the post-quantum key
 # worked against the new settings (probe), so no later task of this run needs a new ssh
-# connection.
+# connection. No task reloads systemd while ssh.service has a main process (systemd 255 froze
+# that way): only the sshd switch reloads, with ssh.service stopped (switch.yml), and units are
+# turned on without a reload (enable.yml). The maintainer scripts of the packages the run installs
+# or upgrades still reload it; the reboot on a crash of systemd is their backstop.
 - name: Harden the host
   # needrestart restarts the services an upgrade touched, ssh.service among them, from apt's
   # hook; held for the whole run so that only the role restarts sshd (apt.yml).

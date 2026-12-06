@@ -23,8 +23,9 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
             exchange, sntrup761, a classic host key type, a classic user key, root, password and
             keyboard-interactive, and the runner's own older ssh are each refused; sshd -T shows
             exactly the hybrid lists, WarnWeakCrypto, no root and no passwords; ssh.socket
-            masked; the firewall passes ssh and the listed port and drops another; fail2ban's sshd
-            jail runs; unattended-upgrades is on and its dry run passes;
+            masked; the firewall passes ssh and the listed port and drops another, its unit
+            enabled and active; fail2ban's sshd jail runs; unattended-upgrades is on and its dry
+            run passes;
   idempotent a second run over the post-quantum key changes nothing;
   upgrade   a reinstall of openssh-server, which runs its maintainer scripts as an upgrade from
             the installed version does (deb-systemd-helper's unmask and enable of ssh.socket, a
@@ -37,7 +38,14 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
             probe port (opened in the firewall for it) comes, then switches; a rerun changes
             nothing;
   ban       repeated logins of an unknown account get the runner's address banned by fail2ban
-            through nftables.
+            through nftables;
+  reloads   after every run above: no reload or reexecution of systemd while ssh.service had a
+            main process (systemd 255 froze PID 1 that way), other than by dpkg's maintainer
+            scripts. Every systemctl call in the box goes through a tracer bind-mounted over
+            systemctl that logs the caller's PID, ssh.service's main PID at the call and whether
+            dpkg runs it; a reloading verb and every reload PID 1 logs with its client's PID are
+            judged by that. The first run's sshd switch must show up as reloads with ssh.service
+            stopped, and at the end a daemon-reload under the running ssh.service must be caught.
 """
 
 from __future__ import annotations
@@ -47,6 +55,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -67,6 +76,43 @@ OPEN_PORT = 8443
 CLOSED_PORT = 8081
 CRASH_DROPIN = "/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf"
 BUILD_LIST = "/usr/local/src/paseka-openssh/build-packages"
+TRACE_DIR = "/usr/local/lib/paseka-ci"
+TRACE_LOG = "/run/paseka-ci/systemctl.log"
+# systemctl reloads the system manager after these verbs unless given --no-reload; daemon-reload
+# and daemon-reexec always do.
+RELOAD_VERBS = frozenset({"enable", "disable", "reenable", "preset", "preset-all", "mask", "unmask",
+                          "link", "revert", "add-wants", "add-requires", "set-default", "edit"})
+# PID 1 logs every reload and reexecution with its client: "Reloading requested from client PID
+# 1234 ('systemctl') (unit session-3.scope)..." in systemd 255, "Reload requested ..." and
+# "Reexecution requested ..." from 257.
+RELOAD_LINE = re.compile(r"(Reloading|Reload|Reexecuting|Reexecution) requested from (?:client PID (\d+)|unknown client)")
+# Bind-mounted over systemctl in the box. exec keeps the PID, so the logged PID is the client PID
+# systemd logs for a reload. One line per call: PID, ssh.service's MainPID, 1 when dpkg runs it,
+# the arguments; tab-separated.
+TRACER = """\
+#!/bin/sh
+# ci/ansible_run.py: logs each systemctl call, then runs the real one.
+bin=@TRACE_DIR@/bin
+main=$("$bin/systemctl" show -p MainPID --value ssh.service 2>/dev/null) || main=
+dpkg=0
+p=$$
+while [ "${p:-0}" -gt 1 ] 2>/dev/null; do
+  comm=
+  read -r comm 2>/dev/null < "/proc/$p/comm" || break
+  if [ "$comm" = dpkg ]; then dpkg=1; break; fi
+  pp=
+  while read -r key value; do
+    if [ "$key" = PPid: ]; then pp=$value; break; fi
+  done 2>/dev/null < "/proc/$p/status"
+  p=$pp
+done
+line="$$\t${main:-?}\t$dpkg"
+for arg in "$@"; do line="$line\t$arg"; done
+printf '%s\\n' "$line" 2>/dev/null >> @TRACE_LOG@
+name=${0##*/}
+[ -e "$bin/$name" ] || name=systemctl
+exec "$bin/$name" "$@"
+""".replace("@TRACE_DIR@", TRACE_DIR).replace("@TRACE_LOG@", TRACE_LOG)
 # The role's build dependencies and some of what they pull in; zlib1g-dev and libc6-dev come with
 # the image, so they were on the host before the role.
 TOOLCHAIN = ("build-essential", "gcc", "g++", "make", "dpkg-dev", "pkg-config", "libssl-dev",
@@ -183,6 +229,15 @@ class Box:
         sh(["docker", "rm", "-f", self.name], check=False)
 
 
+def reloads_manager(args: list[str]) -> bool:
+    """Whether systemctl with these arguments reloads the system manager."""
+    if any(a in ("--user", "--global", "--help", "-h") or a.startswith("--root") for a in args):
+        return False
+    if "daemon-reload" in args or "daemon-reexec" in args:
+        return True
+    return "--no-reload" not in args and any(a in RELOAD_VERBS for a in args)
+
+
 def wait_port(host: str, port: int, timeout: float = 60) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -223,6 +278,13 @@ class Suite:
         self.toolchain_before = self.installed(TOOLCHAIN)
         if "zlib1g-dev" not in self.toolchain_before:
             raise Failure(f"the image has no zlib1g-dev: {sorted(self.toolchain_before)}")
+        self.trace: dict[str, list[str]] = {}
+        self.trace_lines = 0
+        self.flagged: set[str] = set()
+        self.cursor = ""
+        self.last_reloads: dict = {}
+        self.reload_totals = {"stopped": 0, "dpkg": 0}
+        self.trace_systemctl()
 
     # -- helpers -------------------------------------------------------------------------------
 
@@ -230,7 +292,7 @@ class Suite:
         self.passed.append(f"{name}: {detail}")
         print(f"ok {name}: {detail}", flush=True)
 
-    def playbook(self, key: str, extra: dict, timeout: float = 1800, background: bool = False):
+    def playbook(self, name: str, key: str, extra: dict, timeout: float = 1800, background: bool = False):
         inventory = self.tmp / "inventory.ini"
         inventory.write_text(
             "[hosts]\n"
@@ -263,6 +325,7 @@ class Suite:
         if background:
             return subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+        self.check_reloads(name, p.stdout + p.stderr)
         return p.returncode, p.stdout + p.stderr
 
     @staticmethod
@@ -273,7 +336,7 @@ class Suite:
         return {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", m.group(1))}
 
     def expect_refusal(self, name: str, key: str, extra: dict, line: str) -> None:
-        rc, out = self.playbook(key, extra)
+        rc, out = self.playbook(name, key, extra)
         recap = self.recap(out)
         if rc == 0 or line not in " ".join(out.split()):
             raise Failure(f"{name}: expected a refusal with {line!r}, exit {rc}:\n{out[-4000:]}")
@@ -321,6 +384,81 @@ class Suite:
                      "| grep -q -x -E 'active|activating|deactivating|reloading'; do sleep 5; done",
                      timeout=1800)
 
+    def trace_systemctl(self) -> None:
+        """From here on every systemctl call in the box goes through TRACER: a bind mount over the
+        binary also catches calls by its full path and the multi-call names (reboot, ...)."""
+        sh(["docker", "exec", "-i", self.box.name, "sh", "-c",
+            f"install -d -m 0755 {TRACE_DIR}/bin && cat > {TRACE_DIR}/systemctl-trace "
+            f"&& chmod 0755 {TRACE_DIR}/systemctl-trace"], input=TRACER)
+        self.box.run(
+            'set -e; real=$(readlink -f "$(command -v systemctl)"); '
+            f'cp "$real" {TRACE_DIR}/bin/systemctl; '
+            f"for name in halt poweroff reboot shutdown telinit runlevel; do ln -sf systemctl {TRACE_DIR}/bin/$name; done; "
+            f"{TRACE_DIR}/bin/systemctl --version >/dev/null; "
+            f"install -d -m 1777 {os.path.dirname(TRACE_LOG)}; : > {TRACE_LOG}; chmod 0666 {TRACE_LOG}; "
+            f'mount --bind {TRACE_DIR}/systemctl-trace "$real"; systemctl --version >/dev/null')
+        logged = self.box.run(f"cat {TRACE_LOG}").stdout
+        if "\t--version" not in logged:
+            raise Failure(f"the systemctl tracer logged nothing: {logged!r}")
+        last = [line for line in self.box.run("journalctl -q -n 1 -o json --no-pager").stdout.splitlines()
+                if line.startswith("{")]
+        self.cursor = json.loads(last[-1])["__CURSOR"] if last else ""
+
+    def reloads(self) -> dict:
+        """The reloads of systemd since the last call: the reloading systemctl calls of the trace,
+        and every reload PID 1 logged, matched to the call by its client PID. A reload by dpkg (a
+        maintainer script) or with ssh.service stopped is fine; any other is a problem."""
+        lines = self.box.run(f"tail -n +{self.trace_lines + 1} {TRACE_LOG}").stdout.split("\n")[:-1]
+        self.trace_lines += len(lines)
+        calls = []
+        for line in lines:
+            fields = line.split("\t")
+            if len(fields) >= 3 and fields[0].isdigit():
+                self.trace[fields[0]] = fields
+                calls.append(fields)
+        problems: list[tuple[str, str]] = []
+        for pid, main, dpkg, *args in calls:
+            if reloads_manager(args) and dpkg != "1" and main != "0":
+                self.flagged.add(pid)
+                problems.append((pid, f"systemctl {' '.join(args)} (pid {pid}) while ssh.service had main PID {main}"))
+        after = f" --after-cursor={shlex.quote(self.cursor)}" if self.cursor else ""
+        journal = self.box.run(f"journalctl -q --no-pager -o json _PID=1{after}").stdout
+        stopped = by_dpkg = 0
+        seen: set[str] = set()
+        for line in journal.splitlines():
+            if not line.startswith("{"):
+                continue
+            entry = json.loads(line)
+            self.cursor = entry.get("__CURSOR", self.cursor)
+            message = entry.get("MESSAGE")
+            m = RELOAD_LINE.match(message) if isinstance(message, str) else None
+            if not m:
+                continue
+            call = self.trace.get(m.group(2) or "")
+            if call is None:
+                problems.append(("", f"PID 1 logged {message!r}, and no traced systemctl call has that PID"))
+                continue
+            seen.add(call[0])
+            if call[2] == "1":
+                by_dpkg += 1
+            elif call[1] == "0":
+                stopped += 1
+            elif call[0] not in self.flagged:
+                self.flagged.add(call[0])
+                problems.append((call[0], f"systemctl {' '.join(call[3:])} (pid {call[0]}) reloaded systemd while "
+                                          f"ssh.service had main PID {call[1]}"))
+        under_sshd = sum(1 for call in calls if call[1] not in ("0", "?"))
+        return {"problems": problems, "seen": seen, "stopped": stopped, "dpkg": by_dpkg, "under_sshd": under_sshd}
+
+    def check_reloads(self, name: str, output: str = "") -> None:
+        r = self.reloads()
+        if r["problems"]:
+            raise Failure(f"{name}: systemd reloaded while ssh.service had a main process, not by dpkg:\n  "
+                          + "\n  ".join(text for _, text in r["problems"]) + (f"\n{output[-4000:]}" if output else ""))
+        self.last_reloads = r
+        self.reload_totals["stopped"] += r["stopped"]
+        self.reload_totals["dpkg"] += r["dpkg"]
+
     # -- scenarios -----------------------------------------------------------------------------
 
     def refused_runs(self) -> None:
@@ -341,7 +479,7 @@ class Suite:
         keygen = str(self.client / "ssh-keygen")
         sh([keygen, "-q", "-t", "mldsa44-ed25519", "-N", "", "-C", "ci-wrong", "-f", str(self.tmp / "wrong")])
         shutil.copy2(self.tmp / "pq.pub", self.tmp / "wrong.pub")
-        rc, out = self.playbook("classic", {"paseka_hardening_probe_private_key": str(self.tmp / "wrong")})
+        rc, out = self.playbook("lockout", "classic", {"paseka_hardening_probe_private_key": str(self.tmp / "wrong")})
         flat = " ".join(out.split())
         if rc == 0 or "STOPPED, NOTHING CHANGED IN SSHD" not in flat:
             raise Failure(f"lockout: expected the probe to stop the run, exit {rc}:\n{out[-5000:]}")
@@ -357,7 +495,7 @@ class Suite:
         self.ok("lockout", "a refused probe login stopped the run; live sshd unchanged, classic login still works")
 
     def first(self) -> None:
-        rc, out = self.playbook("classic", {})
+        rc, out = self.playbook("first", "classic", {})
         if rc != 0:
             raise Failure(f"first: exit {rc}:\n{out[-8000:]}")
         recap = self.recap(out)
@@ -365,6 +503,12 @@ class Suite:
         if built != self.expect_backport:
             raise Failure(f"first: backport built {built}, expected {self.expect_backport}")
         self.ok("first", f"exit 0, changed={recap.get('changed')}, backport {'built' if built else 'not needed'}")
+        # The switch reloads systemd with ssh.service stopped, and the role's other systemctl calls
+        # ran while it had a main process: without both in the trace the reload check proves nothing.
+        r = self.last_reloads
+        if r["stopped"] < 1 or r["under_sshd"] < 1:
+            raise Failure(f"first: the trace shows {r['stopped']} reloads with ssh.service stopped (the switch) and "
+                          f"{r['under_sshd']} calls while it had a main process; both must be there")
 
     def crash(self) -> None:
         version = self.box.run("systemctl show --property=Version --value").stdout.strip()
@@ -455,8 +599,9 @@ class Suite:
         self.box.run(f"for i in $(seq 50); do ss -Htln | grep -q ':{CLOSED_PORT} ' && exit 0; sleep 0.2; done; exit 1")
         if not reachable(self.box.ip, OPEN_PORT, 5) or reachable(self.box.ip, CLOSED_PORT, 3):
             raise Failure("firewall: the listed port is not open or the other one is not dropped")
-        self.box.run("nft list table inet paseka_filter >/dev/null && systemctl is-enabled paseka-firewall.service")
-        self.ok("firewall", f"port {OPEN_PORT} open, {CLOSED_PORT} dropped, ssh open, paseka-firewall enabled")
+        self.box.run("nft list table inet paseka_filter >/dev/null && systemctl is-enabled paseka-firewall.service "
+                     "&& systemctl is-active paseka-firewall.service")
+        self.ok("firewall", f"port {OPEN_PORT} open, {CLOSED_PORT} dropped, ssh open, paseka-firewall enabled and active")
         jail = self.box.run("fail2ban-client status sshd").stdout
         if "Currently banned" not in jail:
             raise Failure(f"fail2ban: {jail}")
@@ -472,7 +617,7 @@ class Suite:
         self.ok("updates", "periodic update and unattended upgrade on, timers enabled, dry run passes")
 
     def idempotent(self, name: str, extra: dict) -> None:
-        rc, out = self.playbook("pq", extra)
+        rc, out = self.playbook(name, "pq", extra)
         recap = self.recap(out)
         if rc != 0 or recap.get("changed", -1) != 0:
             changed = re.findall(r"^changed: \[target\].*$|^TASK \[(.*)\]", out, re.M)
@@ -514,6 +659,7 @@ class Suite:
         if login.returncode != 0 or "pq-ok" not in login.stdout:
             raise Failure(f"upgrade: post-quantum login exit {login.returncode}: {login.stderr[-1500:]}")
         version = self.box.run("dpkg-query -W -f='${Version}' openssh-server").stdout.strip()
+        self.check_reloads("upgrade")
         self.ok("upgrade", f"openssh-server {version} reinstalled, its scripts ran: ssh.socket still {socket}, "
                            f"{active}, same links; ssh.service on {self.sshd()}, post-quantum login works")
 
@@ -521,7 +667,7 @@ class Suite:
         sshd = self.sshd()
         self.box.run(f"systemctl stop ssh.service && {sshd} -f /etc/ssh/paseka/sshd_config")
         wait_port(self.box.ip, 22)
-        rc, out = self.playbook("pq", {})
+        rc, out = self.playbook("stray", "pq", {})
         if rc != 0:
             raise Failure(f"stray: exit {rc}:\n{out[-8000:]}")
         main_pid = self.box.run("systemctl show -p MainPID --value ssh.service").stdout.strip()
@@ -535,7 +681,7 @@ class Suite:
     def manual(self) -> None:
         extra = {"paseka_hardening_probe": "manual", "paseka_hardening_admin_pubkeys": [self.pq_pub],
                  "paseka_hardening_ssh_max_auth_tries": 4}
-        proc = self.playbook("pq", extra, background=True)
+        proc = self.playbook("manual", "pq", extra, background=True)
         deadline = time.time() + 600
         try:
             while time.time() < deadline:
@@ -554,6 +700,7 @@ class Suite:
         finally:
             if proc.poll() is None:
                 proc.kill()
+        self.check_reloads("manual", out)
         if proc.returncode != 0:
             raise Failure(f"manual: exit {proc.returncode}:\n{out[-6000:]}")
         got = self.box.run(f"{self.sshd()} -T -f /etc/ssh/paseka/sshd_config | grep -i '^maxauthtries '").stdout.strip().lower()
@@ -583,6 +730,30 @@ class Suite:
         self.box.run("fail2ban-client unban --all")
         self.ok("ban", f"{self.box.gateway} banned after failed logins of an unknown account, then unbanned")
 
+    def reload_check(self) -> None:
+        """The check catches what it is for: a daemon-reload from outside dpkg while ssh.service runs,
+        in the trace and in PID 1's journal. Last, so nothing runs after it."""
+        self.check_reloads("ban")
+        totals = dict(self.reload_totals)
+        self.box.run("systemctl daemon-reload")
+        problems: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        deadline = time.time() + 30
+        while True:
+            r = self.reloads()
+            problems += r["problems"]
+            seen |= r["seen"]
+            if (problems and problems[0][0] in seen) or time.time() > deadline:
+                break
+            time.sleep(1)
+        pids = {pid for pid, _ in problems}
+        if len(pids) != 1 or self.trace.get(next(iter(pids)), [])[3:] != ["daemon-reload"] or not pids <= seen:
+            raise Failure(f"reload-check: a daemon-reload under the running ssh.service was not caught in both the "
+                          f"trace and the journal: {problems}, journal saw {sorted(seen)}")
+        self.ok("reload-check", f"the role's runs reloaded systemd {totals['stopped']} times with ssh.service stopped "
+                                f"and never while it ran; dpkg's maintainer scripts {totals['dpkg']} times; a "
+                                f"daemon-reload under the running ssh.service is caught: {problems[0][1]}")
+
     def main(self) -> None:
         try:
             self.refused_runs()
@@ -596,6 +767,7 @@ class Suite:
             self.stray()
             self.manual()
             self.ban()
+            self.reload_check()
         finally:
             if self.passed:
                 annotate("notice", f"hardening {self.image}: {len(self.passed)} checks", "\n".join(self.passed))
