@@ -1,10 +1,10 @@
-# ADR-0172: Until v0.1.0 there are no upgrade paths, migrations or compatibility shims; installs are fresh
+# ADR-0173: Until v0.1.0 there are no upgrade paths, migrations or compatibility shims; installs are fresh
 
 Status: accepted
 Date: 2026-12-06
 Affects: none
 Amends: ADR-0114 (section 2, a qb older than the pin is refused), ADR-0117 (section 3, no refusal of drop-ins 10 to 40 without 05)
-Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns), ADR-0068 (section 5, the hive's additive migrations), ADR-0113 (the move from the old names), ADR-0117 (the engine's optional sandbox), ADR-0171 (releases with the garden's model)
+Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns), ADR-0068 (section 5, the hive's additive migrations), ADR-0113 (the move from the old names), ADR-0117 (the engine's optional sandbox), ADR-0171 (releases with the garden's model), ADR-0172 (the C9 keys and journal versions cut under this rule)
 
 ## Context
 

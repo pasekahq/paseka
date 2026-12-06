@@ -143,7 +143,7 @@ nothing installs into root's home.
   formats at the pin of `ecosystem.lock` (read beside `deploy/`, so a checkout or the tag's source
   archive):
   - `/usr/local/bin/qb`: kept, and named with its version, when its `qb --version` is the pin's or
-    higher, and refused before any write when lower (ADR-0172); without one, the pin's artifact,
+    higher, and refused before any write when lower (ADR-0173); without one, the pin's artifact,
     whose sha256 must match `ecosystem.lock` before anything is written. `--github` also moves the artifact's and qb's source archive's `https://github.com`.
   - Before any write a `/etc/qb/qbd.toml` this script did not write is refused with one line: it
     sets qbd up only where there is none. Other qbd clients are not handled.

@@ -302,7 +302,7 @@ The install run again, the root command above (or, as the account, the command w
 with Enter at each question or with the same flags, keeps `paseka.toml`, the token, `hive.toml`
 and every state directory, changes only what differs and restarts the units it enabled when
 anything changed; with the same release it changes nothing. Until v0.1.0 releases carry no
-upgrade path (ADR-0172): no migration, no reader of an older format. A newer release refuses a
+upgrade path (ADR-0173): no migration, no reader of an older format. A newer release refuses a
 store, file or config key it does not read with one error naming it; install fresh then:
 `--uninstall`, remove what the error names (it keeps `paseka.toml`, the token and the state), and
 run the install again. An older release over a newer one is no rollback either: it may refuse
