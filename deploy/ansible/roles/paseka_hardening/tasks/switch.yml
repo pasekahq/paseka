@@ -35,10 +35,14 @@
 
     # One command, so the socket (Ubuntu's default) is never stopped without the service coming
     # back. The old sshd is stopped first, under the unit it was started with, and only then does
-    # the drop-in land and systemd reload: on a fresh Ubuntu 24.04 VM, systemd 255 aborted
-    # ("Code should not be reached", service_sigchld_event) and froze when ssh.service's main
-    # process exited after daemon-reloads had changed the unit under it, taking sshd with it. So
-    # no daemon-reload runs while ssh.service has a main process. ssh.socket is disabled (its
+    # the drop-in land and systemd reload. On a fresh Ubuntu 24.04 VM, systemd 255 aborted
+    # ("Code should not be reached", service_sigchld_event) and froze, taking sshd with it, when
+    # ssh.service's main process exited after a reload had turned sshd.service, a name it had
+    # loaded as a unit of its own (cloud-init's units name it), into an alias of the running
+    # ssh.service: `systemctl enable ssh.service` links its Alias=sshd.service and reloads
+    # (systemd issues 14141 and 38817, fixed in v261). A reload after a drop-in change alone does
+    # not do it. The role keeps the wider rule, no daemon-reload while ssh.service has a main
+    # process, so that enable runs here with ssh.service stopped. ssh.socket is disabled (its
     # RequiredBy= link would keep a masked socket in front of ssh.service), then masked so a
     # package upgrade cannot turn it on again. A stray sshd on the port is ended before the start.
     - name: Restart ssh.service on the new sshd, ssh.socket off

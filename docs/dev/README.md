@@ -10,7 +10,6 @@ Documentation for people who build paseka. What an owner needs to install and ru
   [testing](testing.md), [roadmap](roadmap.md)
 - Internal runbooks: [MVP pilot, cutover and rollback](runbooks/mvp-pilot-cutover.md),
   [inbox shadow](runbooks/inbox-shadow.md),
-  [migration from the old names](runbooks/host-migration-to-paseka.md),
   [the secretary's backup switch](runbooks/secretary-backup-switch.md),
   [memory archive](runbooks/memory-archive.md), [garden service](runbooks/garden-service.md),
   [night gardener](runbooks/night-gardener.md),

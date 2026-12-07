@@ -3,8 +3,8 @@
 //! decides is rejected, found to be a duplicate, accepted on its own, or queued for the owner as
 //! a contradiction, a doubt or an ambiguous entity name (ADR-0046); an accepted fact without an
 //! attribute waits in `reconcile_queue` until the worker weighs it against the facts most like
-//! it. The queues live in tables the store's migrations create; a seedbed write, a propose, a
-//! resolve or the processing of a seedbed record is one unit of work of the store.
+//! it. The queues live in tables of the store's schema; a seedbed write, a propose, a resolve
+//! or the processing of a seedbed record is one unit of work of the store.
 
 use std::collections::HashSet;
 use std::fmt;

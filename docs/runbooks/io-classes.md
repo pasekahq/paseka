@@ -146,8 +146,10 @@ the overriding files one by one instead.
 
 In `<HIVE_CONFIG>`, replace the `head_io_device`, `head_io_read_max` and `head_io_write_max`
 lines, commented out or not, with `head_io_device` and the per-head `head_io_read_iops` and
-`head_io_write_iops`, or delete them. A config that still names a bandwidth key loads without it
-and with one stderr line naming it.
+`head_io_write_iops`, or delete them. The hive refuses a config that still names a bandwidth key,
+`head_io_read_max` or `head_io_write_max`, or the removed `[admission]` keys `urgent_reserve` and
+`urgent_max_step`: its dispatcher and commands, the install's `paseka-hive migrate` included,
+fail with one error naming the file, the key and what replaced it.
 
 ### 2.5 Reload and check
 

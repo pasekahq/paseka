@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-12-06
 Affects: contract:C9, crates/contracts, crates/engine, crates/garden
 Amends: ADR-0014 (section 2, the migration of an older file), ADR-0020 (section 6, `engine.index_file` kept in C9), ADR-0096 (section 7, `garden.edge.reconcile_min_cosine` accepted for one release), ADR-0159 (the refusal of a leftover `engine.web_env_file` or `telegram.stt_env_file` naming its stash entry)
+Amended by: ADR-0173 (v0.1.0-alpha.9, the first release with these cuts, is the compatibility baseline: its config and its journal of schema version 12 keep working, and a later journal version comes with a migration from version 12)
 
 ## Context
 

@@ -35,8 +35,11 @@ stay off until you say yes when the bot offers one (`--profile minimal` leaves o
 the garden and the backups).
 
 - **Upgrade:** run the same command again and press Enter at each question to keep the answer.
-  It installs the newest release, migrates the stores, keeps your config and data, and restarts
-  what changed. `--tag <tag>` installs a given release instead; an older tag is a rollback.
+  It runs the newest release's own `bootstrap.sh`, which upgrades an install of v0.1.0-alpha.9
+  or later in place: it migrates the stores, keeps your config, credentials and data, and
+  restarts what changed. `--tag <tag>` installs a given release instead; an older tag is a
+  rollback. An install older than v0.1.0-alpha.9 is not upgraded: remove it with `--uninstall`
+  and install again.
 - **Config:** `~/.config/paseka/paseka.toml` and the bot token beside it, both written by the
   installer. The hive is off until you write its config `~/.config/paseka/hive.toml`, starting
   from `~/.local/share/paseka/hive/current/config.example.toml`, and run the command again.
