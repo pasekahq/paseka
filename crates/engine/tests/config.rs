@@ -498,7 +498,7 @@ fn an_unknown_key_anywhere_in_the_file_is_refused_with_its_line() {
 #[test]
 fn a_removed_variable_gives_a_warning_and_no_error() {
     let none = |_: &str| None;
-    assert!(removed_variables(&none).is_empty());
+    assert_eq!(removed_variables(&none), Vec::<String>::new());
     let set = |name: &str| (name == "PASEKA_ENGINE_INDEX_FILE").then(|| OsString::from("/x"));
     assert_eq!(
         removed_variables(&set),
