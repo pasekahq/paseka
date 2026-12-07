@@ -328,8 +328,9 @@ prints the `systemctl --user` commands to run.
 
 As root, an upgrade also brings qb's config to the release (ADR-0114, amendment of 2026-12-07).
 `/etc/qb/qbd.toml` and `~/.config/qb/gateway.toml` are replaced with this release's, filled with
-the host's values (the login, the gateway's bearer, the credential and its `token_url`), when
-both are as the script wrote them, and never one without the other. An edited file stays as it
+the host's values (the login, the gateway's bearer, the credential, its `token_url` and a
+`base_url` line right after its `kind`), when both are as the script wrote them, and never one
+without the other. An edited file stays as it
 is: when the release changes it, the upgrade writes its own version beside it as `FILE.new`, holds
 the other file back, and prints one line to merge `FILE.new` into the file by hand, remove it and
 run the install again; that run takes the merge and upgrades the other file. A `qbd.toml` that

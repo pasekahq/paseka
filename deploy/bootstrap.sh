@@ -92,7 +92,8 @@
 # group qb-clients with NAME in it; qbd.socket and qbd.service from qb's source archive at the pin
 # and /etc/qb/qbd.toml from qb/qbd.toml.in, refusing a qbd.toml it did not write; as NAME,
 # ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url,
-# else the current file's), the qbd bearer and the credential directory, and qb's user unit
+# else the current file's, and a base_url line of the current file right after the login's kind
+# line, carried over), the qbd bearer and the credential directory, and qb's user unit
 # qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. A rerun replaces qbd.toml and
 # gateway.toml with this release's, filled with this host's values, when it finds them as it
 # wrote them: with the sha256 /var/lib/paseka/bootstrap.NAME.sha256 holds for each, or without
@@ -1716,19 +1717,31 @@ qb_file() {
   fi
 }
 
+# Prints the filled gateway.toml $1 with the line base_url = "$gw_base" right after its login's
+# kind line when $gw_base is set: a base_url the current gateway.toml has there, as on a host
+# whose login reaches the vendor through another endpoint, is this host's value, carried over
+# like the login's token_url.
+with_base() {
+  # shellcheck disable=SC2016 # an awk program
+  BASE_URL=$gw_base awk '
+    { print }
+    $0 == "kind = \"oauth_anthropic\"" && ENVIRON["BASE_URL"] != "" { print "base_url = \"" ENVIRON["BASE_URL"] "\"" }
+  ' "$1"
+}
+
 # qb's config pair (ADR-0114 section 2, amendment of 2026-12-07): /etc/qb/qbd.toml and, as $user,
 # gateway.toml, each filled from this release's template with this host's values: the login, the
-# sha256 of the gateway's bearer, the account's paths and the login's token_url, --qb-token-url's
-# or else the current gateway.toml's. A file there is as this script wrote it when it has the
-# bytes whose sha256 $rsums holds for it or, with none, those of the template of $qb_baseline in
-# qb/$qb_baseline filled the same way (the bearer's sha256 taken from that qbd.toml). Such files
-# are replaced, both or neither: an edited file this release changes stays, with one line naming
-# FILE.new, this release's file to merge by hand, and holds the other one as it is too until the
-# owner removes FILE.new; an edited one this release does not change stays, and so does a
-# gateway.toml this script did not write, outside the pair. A qbd.toml that does not admit the
-# gateway's bearer is replaced in any case, an edited one kept as qbd.toml.bak.<UTC time>. $rsums
-# then holds the sha256 of each file as this script wrote it. Sets $gateway_changed and
-# $conf_changed when a file the running qb reads changed.
+# sha256 of the gateway's bearer, the account's paths and the login's token_url, --qb-token-url's or
+# else the current gateway.toml's, and its base_url, the current gateway.toml's (with_base). A file
+# there is as this script wrote it when it has the bytes whose sha256 $rsums holds for it or, with
+# none, those of the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's
+# sha256 taken from that qbd.toml). Such files are replaced, both or neither: an edited file this
+# release changes stays, with one line naming FILE.new, this release's file to merge by hand, and
+# holds the other one as it is too until the owner removes FILE.new; an edited one this release does
+# not change stays, and so does a gateway.toml this script did not write, outside the pair. A
+# qbd.toml that does not admit the gateway's bearer is replaced in any case, an edited one kept as
+# qbd.toml.bak.<UTC time>. $rsums then holds the sha256 of each file as this script wrote it. Sets
+# $gateway_changed and $conf_changed when a file the running qb reads changed.
 qb_config_step() {
   conf=$qb_etc/qbd.toml
   confnew=$conf.new
@@ -1741,7 +1754,7 @@ qb_config_step() {
     save_root_record
   fi
 
-  gw_old="" gw_url="" gw_there=0
+  gw_old="" gw_url="" gw_base="" gw_there=0
   if as_account test -e "$gw"; then
     as_account cat "$gw" > "$work/gateway.old" || fail qb "cannot read $gw as $user"
     gw_old=$work/gateway.old
@@ -1749,17 +1762,23 @@ qb_config_step() {
     case "$gw_url" in
       *'"'* | *\\* | *[[:space:]]*) gw_url="" ;;
     esac
+    gw_base=$(sed -n 's/^base_url = "\(.*\)"$/\1/p' "$gw_old" | head -n 1)
+    case "$gw_base" in
+      *'"'* | *\\* | *[[:space:]]*) gw_base="" ;;
+    esac
   fi
   if as_account test -e "$gwnew"; then gw_there=1; fi
   url=${qb_token_url:-$gw_url}
   keep=""
   if [ -n "$url" ]; then keep=token_url; fi
   fill "$deploy/qb/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
-    LOGIN="$qb_login" TOKEN_URL="$url" > "$work/gateway.toml" || fail qb "cannot fill $deploy/qb/gateway.toml.in"
+    LOGIN="$qb_login" TOKEN_URL="$url" > "$work/gateway.fill" || fail qb "cannot fill $deploy/qb/gateway.toml.in"
+  with_base "$work/gateway.fill" > "$work/gateway.toml" || fail qb "cannot write $work/gateway.toml"
   keep=""
   if [ -n "$gw_url" ]; then keep=token_url; fi
   fill "$baseline/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
-    LOGIN="$qb_login" TOKEN_URL="$gw_url" > "$work/gateway.base" || fail qb "cannot fill $baseline/gateway.toml.in"
+    LOGIN="$qb_login" TOKEN_URL="$gw_url" > "$work/gateway.fill" || fail qb "cannot fill $baseline/gateway.toml.in"
+  with_base "$work/gateway.fill" > "$work/gateway.base" || fail qb "cannot write $work/gateway.base"
   conf_old="" conf_bearer="" conf_there=0
   if [ -e "$conf" ]; then
     conf_old=$conf

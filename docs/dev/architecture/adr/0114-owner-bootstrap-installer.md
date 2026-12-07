@@ -314,7 +314,10 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
 - Each root run fills this release's `qb/gateway.toml.in` and `qb/qbd.toml.in` with the host's
   values: the login, the sha256 of the gateway's bearer, the account's runtime and credential
   paths, and the login's `token_url`, that of `--qb-token-url` or else the current
-  `gateway.toml`'s.
+  `gateway.toml`'s. A `base_url` line of the current `gateway.toml` right after the login's `kind`
+  line is a host value too and goes into the new file at the same place: a host whose login
+  reaches the vendor through another endpoint, as the job `upgrade` points it at its fake vendor,
+  keeps it.
 - A file there is untouched when its sha256 is the one the sums file holds for it. Without a line,
   as on an alpha.9 install, which records no sums, it is untouched when it has the bytes of
   v0.1.0-alpha.9's template filled the same way, with the bearer's sha256 read from that
@@ -366,8 +369,8 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
 - Mode `root` (job `systemd-units`) starts from an alpha.9-shaped install: the baseline templates
   with the host's values, records in alpha.9's lines and no sums file. On it, the script of a
   later release (this `deploy/` with one more line in each qb template):
-  - replaces both files, keeps the `token_url`, the bearer and the credential, and records the
-    sums;
+  - replaces both files, keeps the `token_url`, a login's `base_url` the test put in, the
+    bearer and the credential, and records the sums;
   - stops the engine before qbd and the gateway go down and starts it once they are up, by the
     units' monotonic timestamps.
 - On the same install, after that:
@@ -376,6 +379,15 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
   - once the owner removed `.new`, the merge is taken and `qbd.toml` upgraded;
   - with the edit undone, this checkout's script upgrades both files by their recorded sums
     alone.
+- Job `upgrade` (`ci/upgrade_run.py`, ADR-0173) installs the real v0.1.0-alpha.9 as root, signs
+  qb in with a login `base_url` at its fake vendor, writes data, then reruns this checkout's
+  script. Besides the sign-in it checks that:
+  - both qb files, which were alpha.9's templates filled for the host, are this checkout's
+    templates filled the same way, with the `token_url` and the `base_url`;
+  - the root sums file holds their sha256, and the account's holds `paseka.toml`'s when the
+    upgrade rewrote it;
+  - when qb restarted, the engine stopped before qbd or the gateway went down and started once
+    they were up, by the units' monotonic timestamps.
 
 ### Consequences
 

@@ -100,9 +100,10 @@ login waiting, and a run on a pseudo-terminal whose
 last after one line saying the model is not signed in with the root command, which, run as
 root without ``XDG_RUNTIME_DIR``, signs the gateway in and reloads it until doctor prints ``ok qb``;
 an idempotent rerun skipping the login; qb files that are v0.1.0-alpha.9's templates with this
-host's values, beside records holding only lines of v0.1.0-alpha.9 and no sums file, replaced by
-the script of a later release (this ``deploy/`` with a line more in each qb template) with its
-templates, the login's token_url, the bearer and the credential kept and the sha256 of both files
+host's values and a login's base_url, beside records holding only lines of v0.1.0-alpha.9 and no
+sums file, replaced by the script of a later release (this ``deploy/`` with a line more in each qb
+template) with its templates, the login's token_url and base_url, the bearer and the credential
+kept and the sha256 of both files
 recorded, the account's engine stopped before the restarts of the gateway and qbd and started
 after them (by the units' monotonic timestamps); the owner's edit of ``gateway.toml`` kept by a
 release that changes the templates again, with the line naming ``gateway.toml.new``, its file for
@@ -1638,6 +1639,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     answers = ("--lang", "en", "--token-file", str(token_file), "--owner-id", OWNER,
                "--bot-name", "Buzz")
     token_url = f"http://{VENDOR[0]}:{VENDOR[1]}/v1/oauth/token"
+    # The login's base_url qb_upgrade puts into the baseline's gateway.toml, as the upgrade job's
+    # install does; bootstrap.sh carries it over like the token_url.
+    base_url = f"http://{VENDOR[0]}:{VENDOR[1]}"
     found: dict[str, str] = {}
     notices = Notices()
     # The PATH of the apt-get checks and the packages their apt-get installs, in a directory the
@@ -2237,6 +2241,12 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                  "TOKEN_URL": token_url},
                 {"LOGIN": QB_LOGIN, "BEARER_SHA256": digest(root_read(paths["bearer"]))})
 
+    def gateway_of(template: str, gateway: dict[str, str]) -> str:
+        """gateway.toml filled from ``template`` with this host's values ``gateway`` and the
+        login's base_url line right after its kind line, as bootstrap.sh's with_base puts it."""
+        kind = 'kind = "oauth_anthropic"\n'
+        return fill(template, ("token_url",), **gateway).replace(kind, f'{kind}base_url = "{base_url}"\n')
+
     def put_as(path: str, text: str, owner: str, file_mode: str) -> None:
         """Puts ``text`` at ``path`` as root, owned by ``owner`` with ``file_mode``."""
         source = work / "put"
@@ -2283,18 +2293,19 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
 
     def qb_upgrade() -> str:
         """An install of the baseline: its qb files are that release's templates filled with this
-        host's values, its records hold no line of a later release and there is no sums file. The
-        bootstrap.sh of a later release whose qb templates differ, run without --qb-token-url,
-        reads those records, replaces both files with its own templates filled with this host's
-        values, the login's token_url among them, keeps the bearer and the credential, records
+        host's values, a login's base_url put into gateway.toml, its records hold no line of a
+        later release and there is no sums file. The bootstrap.sh of a later release whose qb
+        templates differ, run without --qb-token-url, reads those records, replaces both files
+        with its own templates filled with this host's values, the login's token_url and base_url
+        among them, keeps the bearer and the credential, records
         the sha256 of both files, and stops the engine before qb restarts and starts it after."""
         _, home = account()
         paths = qb_paths(home)
         gateway, qbd = host_values()
         conf = f"{QB_ETC}/qbd.toml"
         baseline = ROOT / "deploy/qb" / QB_BASELINE
-        put_as(paths["gateway"], fill((baseline / "gateway.toml.in").read_text(encoding="utf-8"),
-                                      ("token_url",), **gateway), ACCOUNT, "0600")
+        put_as(paths["gateway"], gateway_of((baseline / "gateway.toml.in").read_text(encoding="utf-8"),
+                                            gateway), ACCOUNT, "0600")
         put_as(conf, fill((baseline / "qbd.toml.in").read_text(encoding="utf-8"), (), **qbd), "root", "0644")
         if sudo("rm", "-f", str(rsums), f"{home}/.config/paseka/bootstrap.sha256").returncode != 0:
             raise Failure("cannot remove the sums files")
@@ -2310,12 +2321,12 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         ok(done)
         lines_of(done, *(f"upgraded {path} to this release's file for this host: it was as "
                          "bootstrap.sh wrote it" for path in (conf, paths["gateway"])))
-        want_gateway = fill(later_template("gateway.toml.in", 1), ("token_url",), **gateway)
+        want_gateway = gateway_of(later_template("gateway.toml.in", 1), gateway)
         want_qbd = fill(later_template("qbd.toml.in", 1), (), **qbd)
-        if f'token_url = "{token_url}"' not in want_gateway.splitlines() or \
+        if not {f'token_url = "{token_url}"', f'base_url = "{base_url}"'} <= set(want_gateway.splitlines()) or \
                 root_read(paths["gateway"]) != want_gateway or root_read(conf) != want_qbd:
             raise Failure("gateway.toml or qbd.toml is not the later release's template with this "
-                          "host's values and the login's token_url")
+                          "host's values and the login's token_url and base_url")
         if entries(paths["creds"]) != credentials:
             raise Failure(f"the bearer or the credential changed: {credentials}")
         recorded = sums(root_read(str(rsums)))
@@ -2323,9 +2334,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if recorded != want:
             raise Failure(f"{rsums} holds {recorded}, not {want}")
         order = drained_around_qb(since)
-        return (f"baseline-shaped qb files and records without sums: both files upgraded to the "
-                f"later templates with this host's values and the token_url, the bearer and the "
-                f"credential kept, {rsums} with their sha256; {order}")
+        return (f"baseline-shaped qb files, the login's base_url put in, and records without sums: "
+                f"both files upgraded to the later templates with this host's values, the token_url "
+                f"and the base_url, the bearer and the credential kept, {rsums} with their sha256; {order}")
 
     def qb_edited() -> str:
         """Over qb_upgrade's install, gateway.toml edited by the owner: a later release that
@@ -2349,7 +2360,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                   f"for this host, into it by hand, then remove {new} and run bootstrap.sh again")
         lines_of(done, notice, f"kept {conf} as bootstrap.sh wrote it until {gw} is merged: the two "
                  "change together")
-        offered = fill(later_template("gateway.toml.in", 2), ("token_url",), **gateway)
+        offered = gateway_of(later_template("gateway.toml.in", 2), gateway)
         if {path: root_read(path) for path in (gw, conf)} != before or root_read(new) != offered:
             raise Failure(f"the edited pair changed, or {new} is not the release's file for this host")
         if entries(paths["conf"]).get(new, "- -").split()[1] != "600":
@@ -2382,8 +2393,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         since = time.monotonic_ns() // 1000
         done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release), *github)
         ok(done)
-        current = {gw: fill((ROOT / "deploy/qb/gateway.toml.in").read_text(encoding="utf-8"),
-                            ("token_url",), **gateway),
+        current = {gw: gateway_of((ROOT / "deploy/qb/gateway.toml.in").read_text(encoding="utf-8"), gateway),
                    conf: fill((ROOT / "deploy/qb/qbd.toml.in").read_text(encoding="utf-8"), (), **qbd)}
         lines_of(done, *(f"upgraded {path} to this release's file for this host: it was as "
                          "bootstrap.sh wrote it" for path in (conf, gw)))

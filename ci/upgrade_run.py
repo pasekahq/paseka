@@ -22,8 +22,10 @@ sends the vendor's hosts nowhere: no request reaches a paid API.
    and no answer, as the owner reruns the install command.
 4. One line per check after it: the token, the owner, the bot's name and the qb sign-in kept,
    every key of ``paseka.toml`` kept, each record of step 2 read through the new daemons, every
-   unit of the install active, ``paseka doctor`` and ``paseka status`` exit 0 and a new owner
-   turn answered.
+   unit of the install active, ``paseka doctor`` and ``paseka status`` exit 0, qb's config of
+   ``TAG``, untouched but for the login's ``base_url``, replaced with this checkout's templates
+   filled with the host's values and its sha256 recorded, the engine stopped before qb restarted
+   and started after it, and a new owner turn answered.
 
 A check in ``EXPECTED_FAILURES`` fails as ``xfail`` with a warning naming its compatibility bug
 and does not fail the run; once it passes, its stale entry fails the run. Exit 0 when every other
@@ -73,6 +75,9 @@ TOKEN = "987654321:SyntheticTokenOfTheUpgradeCheck_x-1"
 BOT = {"id": 987654321, "is_bot": True, "first_name": "Buzz", "username": "buzz_upgrade_bot"}
 BOT_NAME = "Buzz"
 QB_LOGIN = "anthropic-1"
+QBD_TOML = "/etc/qb/qbd.toml"
+# What bootstrap.sh prints when it stops the engine for qb's restart (ADR-0114, 2026-12-07).
+ENGINE_STOPPED = "stopped the engine, which drained its turns, before qb restarts; it starts again once qb is back"
 VENDOR = ("127.0.0.1", 443)
 VENDOR_HOSTS = ("api.anthropic.com", "console.anthropic.com", "claude.ai", "platform.claude.com")
 QB_CODE = "SyntheticUpgradeSignInCode"
@@ -616,7 +621,9 @@ def paths() -> dict[str, str]:
             "record": f"{conf}/bootstrap.record", "hive": f"{conf}/hive.toml",
             "gateway": f"{home}/.config/qb/gateway.toml", "cred": f"{creds}/{QB_LOGIN}.json",
             "bearer": f"{creds}/qbd-bearer", "bin": f"{home}/.local/bin",
-            "kept": f"/var/lib/paseka/bootstrap.{ACCOUNT}.sh", "hive_root": f"{home}/hive"}
+            "kept": f"/var/lib/paseka/bootstrap.{ACCOUNT}.sh", "hive_root": f"{home}/hive",
+            "sums": f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256", "account_sums": f"{conf}/bootstrap.sha256",
+            "runtime": f"/run/user/{uid}", "creds": creds}
 
 
 def config() -> dict:
@@ -784,11 +791,12 @@ def snapshot() -> dict:
     cfg = config()
     files = {"telegram.token": where["token"], "SOUL.md": cfg["engine"]["soul_file"],
              "qb credential": where["cred"], "qbd bearer": where["bearer"],
-             "/etc/qb/qbd.toml": "/etc/qb/qbd.toml", "hive.toml": where["hive"]}
+             QBD_TOML: QBD_TOML, "hive.toml": where["hive"], "paseka.toml": where["toml"]}
+    qb = {path: root_read(path) for path in (where["gateway"], QBD_TOML)}
     return {"config": cfg, "leaves": leaves(cfg), "sha": {k: root_sha(v) for k, v in files.items()},
-            "gateway": tomllib.loads(root_read(where["gateway"])), "enabled": enabled(),
+            "gateway": tomllib.loads(qb[where["gateway"]]), "qb": qb, "enabled": enabled(),
             "versions": schema_versions(cfg), "started": start_times(),
-            "version": paseka("--version").stdout.strip()}
+            "version": paseka("--version").stdout.strip(), "at": time.monotonic_ns() // 1000}
 
 
 def journal_turn(cfg: dict, marker: str) -> tuple[str, list[dict]]:
@@ -963,13 +971,150 @@ def hive(*args: str) -> dict:
     return json.loads(done.stdout)
 
 
+def fill(template: str, keep: tuple[str, ...], **values: str) -> str:
+    """``template`` filled as bootstrap.sh's ``fill`` fills it: a line ``#<tag> ...`` kept without
+    that prefix when ``keep`` names the tag and dropped otherwise, each ``@KEY@`` replaced."""
+    lines = []
+    for line in template.splitlines():
+        tagged = re.match(r"#([a-z_]+)( |$)", line)
+        if tagged:
+            if tagged.group(1) not in keep:
+                continue
+            line = re.sub(r"^#[a-z_]+ ?", "", line)
+        for key, value in values.items():
+            line = line.replace(f"@{key}@", value)
+        lines.append(line + "\n")
+    return "".join(lines)
+
+
+def qb_files(template: Callable[[str], str], login: dict, bearer: str) -> dict[str, str]:
+    """gateway.toml and qbd.toml as bootstrap.sh fills ``template(name)`` for this host: the
+    account's paths, the login, ``bearer``, the sha256 of the gateway's bearer, and the token_url
+    and base_url (bootstrap.sh's ``with_base``) of ``login``."""
+    where = paths()
+    keep = ("token_url",) if login.get("token_url") else ()
+    gateway = fill(template("gateway.toml.in"), keep, RUNTIME_DIR=where["runtime"], CREDENTIALS=where["creds"],
+                   LOGIN=QB_LOGIN, TOKEN_URL=login.get("token_url", ""))
+    if login.get("base_url"):
+        kind = 'kind = "oauth_anthropic"\n'
+        gateway = gateway.replace(kind, f'{kind}base_url = "{login["base_url"]}"\n')
+    return {where["gateway"]: gateway,
+            QBD_TOML: fill(template("qbd.toml.in"), (), LOGIN=QB_LOGIN, BEARER_SHA256=bearer)}
+
+
+def gateway_client(qbd: str) -> list[str]:
+    """The bearer_sha256 of each client ``gateway`` of the qbd.toml text ``qbd``."""
+    return [x.get("bearer_sha256", "") for x in tomllib.loads(qbd).get("clients", []) if x.get("name") == "gateway"]
+
+
+def sums_of(path: str) -> dict[str, str]:
+    """The paths and sha256 of the sums file ``path`` bootstrap.sh writes, in sha256sum's format."""
+    found = {}
+    for line in root_read(path).splitlines():
+        value, sep, name = line.partition("  ")
+        if not sep or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise Failure(f"{path} holds the line {line!r}")
+        found[name] = value
+    return found
+
+
+def unit_times(unit: str, user: bool) -> dict[str, int]:
+    """The monotonic timestamps (µs) of ``unit``'s last transitions, a unit of the account's
+    manager when ``user``; ``active`` 1 while it runs."""
+    keys = ("ActiveState", "ActiveEnterTimestampMonotonic", "ActiveExitTimestampMonotonic",
+            "InactiveEnterTimestampMonotonic", "InactiveExitTimestampMonotonic")
+    command = ("systemctl", *(("--user",) if user else ()), "show", "-p", ",".join(keys), unit)
+    done = as_account(*command) if user else sudo(*command)
+    values = dict(x.split("=", 1) for x in done.stdout.splitlines() if "=" in x)
+    return {"active": int(values.get("ActiveState") == "active"),
+            **{k.removesuffix("TimestampMonotonic"): int(values.get(k) or 0) for k in keys[1:]}}
+
+
 def qb_upgrade_checks(before: dict, after: dict, run: subprocess.CompletedProcess[str]) -> list[tuple[str, Callable[[], str]]]:
-    """The checks of the qb part of the upgrade, none yet. The bootstrap's upgrade of qb adds its
-    own here, each a title and a probe: the qb templates brought up to date while the login's
-    sign-in and the owner's keys stay, the engine restarted after the gateway (``before`` and
-    ``after`` hold ``start_times`` under ``started``, ``run`` the upgrade's output)."""
-    del before, after, run
-    return []
+    """The checks of the qb part of the upgrade (ADR-0114, amendment of 2026-12-07): TAG's qb
+    files, untouched but for the login's base_url the install put in, replaced with this
+    checkout's templates filled with the host's values; their sha256 recorded, and paseka.toml's
+    when the upgrade rewrote it; the engine stopped before qb went down and started once it was
+    up. ``before`` and ``after`` are snapshots, ``after`` filled by the units check."""
+
+    def now() -> dict:
+        if not after:
+            after.update(snapshot())
+        return after
+
+    def config() -> str:
+        snap = now()
+        login = login_of(before["gateway"])
+        bearers = gateway_client(before["qb"][QBD_TOML])
+        was = qb_files(lambda name: git("show", f"{TAG}:deploy/qb/{name}").decode("utf-8"), login,
+                       bearers[0] if bearers else "")
+        edited = [path for path, text in was.items() if before["qb"][path] != text]
+        if edited:
+            raise Failure(f"{edited} of the {TAG} install are not {TAG}'s templates filled for this host "
+                          "with the login's base_url, so the upgrade rightly keeps them; this check needs them untouched")
+        bearer = hashlib.sha256(root_read(paths()["bearer"]).encode()).hexdigest()
+        want = qb_files(lambda name: (ROOT / "deploy/qb" / name).read_text(encoding="utf-8"), login, bearer)
+        wrong = [path for path, text in want.items() if snap["qb"][path] != text]
+        if wrong:
+            raise Failure(f"{wrong} are not this checkout's templates filled with this host's values, "
+                          f"the login's token_url and base_url among them")
+        said = [f"upgraded {path} to this release's file for this host: it was as bootstrap.sh wrote it"
+                for path in want if want[path] != was[path]]
+        missing = [x for x in said if x not in run.stdout.splitlines()]
+        if missing:
+            raise Failure(f"the upgrade does not say {missing}")
+        return (f"{', '.join(want)}: {len(said)} of {TAG}'s untouched files replaced with this checkout's "
+                f"templates for this host, base_url {login.get('base_url')!r} and token_url "
+                f"{login.get('token_url')!r} carried over")
+
+    def recorded() -> str:
+        snap = now()
+        where = paths()
+        want = {path: hashlib.sha256(text.encode()).hexdigest() for path, text in snap["qb"].items()}
+        found = sums_of(where["sums"])
+        if found != want:
+            raise Failure(f"{where['sums']} holds {found}, not {want}")
+        toml = snap["sha"]["paseka.toml"]
+        rewritten = before["sha"]["paseka.toml"] != toml
+        if sudo("test", "-e", where["account_sums"]).returncode == 0:
+            if sums_of(where["account_sums"]).get(where["toml"]) != toml:
+                raise Failure(f"{where['account_sums']} lacks the sha256 {toml} of paseka.toml")
+            told = f"{where['account_sums']} with paseka.toml's"
+        elif rewritten:
+            raise Failure(f"the upgrade rewrote paseka.toml and {where['account_sums']} is missing")
+        else:
+            told = f"paseka.toml not rewritten, no {where['account_sums']}"
+        return f"{where['sums']} with the sha256 of both files; {told}"
+
+    def drained() -> str:
+        snap = now()
+        engine = unit_times("paseka-engine.service", True)
+        stopped, started = engine["InactiveEnter"], engine["InactiveExit"]
+        restarted, note = {}, ""
+        gateway = "qb-gateway.service"
+        if snap["started"].get(gateway, 0) > before["started"].get(gateway, 0):
+            restarted[gateway] = unit_times(gateway, True)
+        qbd = unit_times("qbd.service", False)
+        if before["at"] < qbd["ActiveExit"] <= started:
+            restarted["qbd.service"] = qbd
+        elif qbd["ActiveExit"] > started:
+            note = f"; qbd.service last exited at {qbd['ActiveExit']} µs, after the engine's start"
+        if not restarted:
+            return f"qb not restarted; the engine started at {started} µs{note}"
+        if ENGINE_STOPPED not in run.stdout.splitlines():
+            raise Failure(f"qb restarted ({sorted(restarted)}) and the upgrade does not say {ENGINE_STOPPED!r}")
+        if not engine["active"] or not before["at"] < stopped <= started:
+            raise Failure(f"the engine did not stop and start again in the upgrade: {engine}")
+        for unit, times in restarted.items():
+            if not stopped <= times["ActiveExit"] < times["ActiveEnter"] <= started:
+                raise Failure(f"{unit} went down at {times['ActiveExit']} and up at {times['ActiveEnter']} µs, "
+                              f"not between the engine's stop at {stopped} and its start at {started} µs")
+        return (f"the engine stopped at {stopped} µs, then {' and '.join(sorted(restarted))} restarted, "
+                f"then the engine started at {started} µs{note}")
+
+    return [("upgrade: qb's config brought to this release", config),
+            ("upgrade: qb's config sha256 recorded", recorded),
+            ("upgrade: the engine stopped while qb restarted", drained)]
 
 
 def upgrade_checks(before: dict, state: dict, api: BotApi,
@@ -1019,8 +1164,11 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
 
     def sign_in() -> str:
         snap = after or snapshot()
-        changed = [name for name in ("qb credential", "qbd bearer", "/etc/qb/qbd.toml")
+        changed = [name for name in ("qb credential", "qbd bearer")
                    if before["sha"][name] != snap["sha"][name]]
+        clients = [gateway_client(x["qb"][QBD_TOML]) for x in (before, snap)]
+        if clients[0] != clients[1]:
+            changed.append(f"qbd.toml's client gateway {clients[0]} -> {clients[1]}")
         old, new = login_of(before["gateway"]), login_of(snap["gateway"])
         changed += [f"gateway.toml {key}: {old.get(key)!r} -> {new.get(key)!r}"
                     for key in ("kind", "credentials", "base_url", "token_url") if old.get(key) != new.get(key)]
@@ -1028,8 +1176,8 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
                     if before["gateway"].get(key) != snap["gateway"].get(key)]
         if changed:
             raise Failure(f"changed: {changed}")
-        return (f"the credential of {QB_LOGIN}, the qbd bearer, /etc/qb/qbd.toml and the login and "
-                f"sockets of gateway.toml unchanged")
+        return (f"the credential of {QB_LOGIN}, the qbd bearer, qbd.toml's client gateway by its "
+                f"sha256 and the login and sockets of gateway.toml unchanged")
 
     def toml_kept() -> str:
         snap = after or snapshot()

@@ -56,11 +56,11 @@ say that an upgrade starts from alpha.9.
 ## Amendment 2026-12-07: qb's config on an upgrade
 
 Decision 3 kept qb's config as it was. A change of `deploy/qb/*.toml.in` after alpha.9 then never
-reached an alpha.9 install. Now an upgrade replaces `/etc/qb/qbd.toml` and `gateway.toml` with
-the release's, filled with the host's values and keeping the login, the bearer, the credential
-and its `token_url`, while both are as the bootstrap wrote them. An edited file stays, and the
-release's file is put beside it to merge by hand. A file with alpha.9's bytes counts as unedited:
-`deploy/qb/v0.1.0-alpha.9/` keeps that release's two templates. Later releases record a sha256 per
-file in a file of its own, and the records keep alpha.9's lines, so their format needs no
+reached an alpha.9 install. Now an upgrade replaces `/etc/qb/qbd.toml` and `gateway.toml` with the
+release's, filled with the host's values and keeping the login, the bearer, the credential and its
+`token_url` and `base_url`, while both are as the bootstrap wrote them. An edited file stays, and
+the release's file is put beside it to merge by hand. A file with alpha.9's bytes counts as
+unedited: `deploy/qb/v0.1.0-alpha.9/` keeps that release's two templates. Later releases record a
+sha256 per file in a file of its own, and the records keep alpha.9's lines, so their format needs no
 migration. The upgrade also stops the engine, drained, around qb's restart. The rules and their
 test: ADR-0114, amendment of 2026-12-07.
