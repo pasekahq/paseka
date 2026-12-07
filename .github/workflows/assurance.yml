@@ -5,9 +5,10 @@ name: Assurance
 # sharded) of all of `paseka-infer` and of the garden lines the encoder work changed; coverage-
 # guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz); AddressSanitizer,
 # ThreadSanitizer and Miri; the garden's end-to-end scenarios on the static musl binaries (kills,
-# corrupted, truncated and replaced weight files, disk full, memory limit); and, on request only,
-# bge-m3. Nightly Rust (NIGHTLY below, pinned) is used only by the fuzz, sanitizer and Miri jobs;
-# the product and every test in the workspace build on stable and the MSRV.
+# corrupted, truncated and replaced weight files, upgrade of a v0.1.0-alpha.9 store, disk full,
+# memory limit); and, on request only, bge-m3. Nightly Rust (NIGHTLY below, pinned) is used only
+# by the fuzz, sanitizer and Miri jobs; the product and every test in the workspace build on
+# stable and the MSRV.
 
 on:
   workflow_dispatch:
@@ -499,8 +500,8 @@ jobs:
 
   # ------------------------------------------------------------------ garden end to end
 
-  # The static musl daemon and helper (also the binaries of the 1 GB machine runs, ADR-0087 E12a)
-  # and the CI tiny encoder model as the "other" model of replace_model.
+  # The static musl daemon and helper (also the binaries of the 1 GB machine runs, ADR-0087 E12a),
+  # the CI tiny encoder model as the "other" model of replace_model, and the store of upgrade.
   e2e-build:
     if: (github.event_name != 'workflow_dispatch' || inputs.e2e)
     needs: model
@@ -536,10 +537,32 @@ jobs:
         run: |
           python3 ci/garden_encoder.py model "$RUNNER_TEMP/tiny-encoder" "$PWD/out/bin/paseka-garden-embed"
           mkdir -p out/other && cp "$RUNNER_TEMP/tiny-encoder/model/model.paseka-infer" out/other/
+      # ADR-0173: the daemon and helper of the released v0.1.0-alpha.9, from its release archive,
+      # fill the store of scenario upgrade on that release's e5-small asset, which an owner's
+      # upgrade keeps; both downloads are checked against the sha256 GitHub lists for them.
+      - name: The store of v0.1.0-alpha.9
+        env:
+          BASE: https://github.com/pasekahq/paseka/releases/download/v0.1.0-alpha.9
+          ARCHIVE_SHA256: 2e4bc719c6c5c08f170641f82455f4462670657b7ebaa6522c23f583b7124f0a
+          MODEL_SHA256: d067657400a175297b0cfa916ab28d2e04841c5194ec194e0239c8e2efe5c787
+        run: |
+          mkdir -p "$RUNNER_TEMP/alpha9"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+            -o "$RUNNER_TEMP/alpha9/release.tar.gz" "$BASE/paseka-x86_64-unknown-linux-musl.tar.gz"
+          echo "$ARCHIVE_SHA256  $RUNNER_TEMP/alpha9/release.tar.gz" | sha256sum -c -
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+            -o "$RUNNER_TEMP/alpha9/model.paseka-infer" "$BASE/paseka-garden-e5-small.paseka-infer"
+          echo "$MODEL_SHA256  $RUNNER_TEMP/alpha9/model.paseka-infer" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/alpha9/release.tar.gz" -C "$RUNNER_TEMP/alpha9" paseka-garden paseka-garden-embed
+          python3 ci/garden_e2e.py fixture --old-bin "$RUNNER_TEMP/alpha9" \
+            --model "$RUNNER_TEMP/alpha9/model.paseka-infer" \
+            --texts encoder-e5/ref/texts/synthetic-664.jsonl --out out/fixtures
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: garden-e2e-inputs
-          path: out/other/
+          path: |
+            out/fixtures/
+            out/other/
           retention-days: 3
           if-no-files-found: error
 
@@ -553,7 +576,8 @@ jobs:
       max-parallel: 1  # runner budget, see mutants-infer
       matrix:
         scenario: [index_query, index_query_1s, helper_kills, daemon_kills, corrupt_inplace, truncate_inplace,
-                   replace_model, unusable_while_running, start_states, disk_full, memory_pressure]
+                   replace_model, unusable_while_running, start_states, upgrade, disk_full,
+                   memory_pressure]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -577,7 +601,7 @@ jobs:
           chmod +x bin/*
           sudo -E python3 ci/garden_e2e.py run --bin bin --e5 encoder-e5/model/model.paseka-infer \
             --other inputs/other/model.paseka-infer --texts encoder-e5/ref/texts/synthetic-664.jsonl \
-            --work "$RUNNER_TEMP/work" --out results --runner ci \
+            --fixtures inputs/fixtures --work "$RUNNER_TEMP/work" --out results --runner ci \
             ${{ matrix.scenario }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

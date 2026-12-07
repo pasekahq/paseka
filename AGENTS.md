@@ -67,6 +67,9 @@ and the night's judge on a real Claude model (workflow `judge-eval.yml`, informa
 A pushed tag `v*` on `main` runs workflow `release.yml`, which publishes the GitHub release
 (ADR-0112) with its build provenance (ADR-0120); nothing else triggers it.
 Job `systemd-units` also measures the IO classes with io delegated (`ci/io_classes_run.py`, ADR-0103).
+Job `upgrade` installs the released v0.1.0-alpha.9 as its owner does and upgrades it in place
+with this checkout (`ci/upgrade_run.py`, ADR-0173); a known compatibility bug is an entry of its
+`EXPECTED_FAILURES`, never a removed check.
 Gitleaks scans the history of the commit under check, not the other branches.
 A change under `.github/` also runs workflow `workflow-lint.yml`, the organization's reusable
 zizmor (to code scanning, never failing) and actionlint (failing on an error; per-file ignores of
