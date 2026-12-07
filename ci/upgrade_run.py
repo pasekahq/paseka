@@ -320,9 +320,12 @@ class BotApi(http.server.ThreadingHTTPServer):
             self.cond.notify_all()
 
     def answers(self, since: int) -> list[str]:
-        """The texts the bot sent the owner after the first ``since`` messages it sent."""
+        """The texts the bot sent the owner after the first ``since`` messages it sent, the
+        escapes of a MarkdownV2 text undone."""
         with self.cond:
-            return [str(m.get("text")) for m in self.sent[since:] if str(m.get("chat_id")) == str(OWNER)]
+            sent = [m for m in self.sent[since:] if str(m.get("chat_id")) == str(OWNER)]
+        return [re.sub(r"\\([\x01-\x7e])", r"\1", str(m.get("text")))
+                if m.get("parse_mode") == "MarkdownV2" else str(m.get("text")) for m in sent]
 
 
 class BotHandler(http.server.BaseHTTPRequestHandler):
@@ -391,12 +394,13 @@ class Checks:
             detail = probe()
         except (Failure, OSError, subprocess.SubprocessError, KeyError, IndexError, ValueError,
                 TypeError) as e:
+            why = str(e) if isinstance(e, Failure) else f"{type(e).__name__}: {e}"
             if bug:
-                print(f"xfail {title}: {e} (expected: {bug})", flush=True)
-                annotate("warning", f"expected failure: {title}", f"{bug}; now: {e}")
+                print(f"xfail {title}: {why} (expected: {bug})", flush=True)
+                annotate("warning", f"expected failure: {title}", f"{bug}; now: {why}")
             else:
-                print(f"FAIL  {title}: {e}", flush=True)
-                annotate("error", title, str(e))
+                print(f"FAIL  {title}: {why}", flush=True)
+                annotate("error", title, why)
                 self.failed.append(title)
             return False
         if bug:
@@ -408,6 +412,13 @@ class Checks:
         print(f"ok    {title}: {detail}", flush=True)
         self.passed.append(f"{title}: {detail}")
         return True
+
+
+class Written(dict):
+    """What the checks before the upgrade wrote for the checks after it to read again."""
+
+    def __missing__(self, key: str) -> object:
+        raise Failure(f"nothing to read: the check before the upgrade that writes the {key} failed")
 
 
 def info(text: str) -> None:
@@ -1115,7 +1126,7 @@ def run(cache: Path, release: Path, work: Path) -> int:
     checks.run(f"{TAG}: paseka doctor", lambda: doctor(120))
     timings.append(f"{TAG} install {time.monotonic() - mark:.0f} s")
     mark = time.monotonic()
-    state: dict = {}
+    state = Written()
     for title, probe in write_data(api, state):
         checks.run(title, probe)
     before = snapshot()
