@@ -102,7 +102,8 @@ jobs:
       # in the working day (GitHub fires the 02:23 cron hours late), and with 27 jobs at once it
       # queued a pull request's CI for over 10 minutes on 2026-12-05. The max-parallel of all
       # matrices here sum to 10 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3,
-      # sanitizer 1, miri 1, e2e 1), so CI always keeps 10 runners. Every job still runs.
+      # sanitizer 1, miri 1, e2e 1), so CI always keeps 10 runners. Every job still runs. A run
+      # by hand without mutants and sanitizers gives the e2e what they leave: 10, or 7 beside fuzz.
       max-parallel: 2
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
@@ -573,7 +574,10 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 1  # runner budget, see mutants-infer
+      # Runner budget, see mutants-infer: one scenario at a time on the schedule and in a full run
+      # by hand, so the e2e takes the sum of its scenarios; in a run by hand without mutants and
+      # sanitizers 10 at once (7 beside fuzz), so it takes about its longest scenario.
+      max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers) && (inputs.fuzz_minutes > 0 && 7 || 10) || 1 }}
       matrix:
         scenario: [index_query, index_query_1s, helper_kills, daemon_kills, corrupt_inplace, truncate_inplace,
                    replace_model, unusable_while_running, start_states, upgrade, disk_full,

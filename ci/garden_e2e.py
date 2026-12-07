@@ -60,6 +60,7 @@ SHORT_P95_MS = 75.0      # "well under" the 150 ms target: half of it
 SHORT_MAX_MS = 150.0
 POINTERS_P95_MS = 150.0
 QUIET_S = 2              # worker::QUIET
+HINTED_WITHIN_S = 600    # after indexing, the worker's hints of 3 000 facts (well under edge::HINT_WAIT)
 
 
 class Ctx:
@@ -85,7 +86,7 @@ class Ctx:
     def model_dir(self, name: str, model: str = E5) -> Path:
         d = self.work / name / "model"
         d.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(self.models[model], d / "model.paseka-infer")
+        C.copy_synced(self.models[model], d / "model.paseka-infer")
         return d
 
     def sound_dir(self, model: str) -> Path:
@@ -93,7 +94,7 @@ class Ctx:
         d = self.work / f"sound-{model}"
         if not (d / "model.paseka-infer").exists():
             d.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.models[model], d / "model.paseka-infer")
+            C.copy_synced(self.models[model], d / "model.paseka-infer")
         return d
 
 
@@ -265,8 +266,9 @@ def new_daemon(ctx: Ctx, name: str, model_dir: Path | None, schedule: dict | Non
 
 
 def index_query(ctx: Ctx) -> C.Result:
-    """3 000 passages (e5): indexing under a query load with latency and memory limits, recall
-    against the reference neighbours, 10 min idle (0 wake-ups), every vector exact."""
+    """3 000 passages (e5): indexing under a query load with latency and memory limits, every
+    fact given dense hints, recall against the reference neighbours, 10 min idle (0 wake-ups),
+    every vector exact."""
     res = C.Result("index_query")
     md = ctx.model_dir("index_query")
     d = new_daemon(ctx, "index_query", md, {"verify_interval": 86400})
@@ -304,19 +306,31 @@ def index_query(ctx: Ctx) -> C.Result:
                   sampler.peak("helper", "dirty_kb"), BUDGET[E5]["dirty_kb"])
         res.check("helper clean memory while embedding", sampler.peak("helper", "clean_kb") <= BUDGET[E5]["clean_kb"],
                   sampler.peak("helper", "clean_kb"), BUDGET[E5]["clean_kb"])
+        res.metrics["helper_peak"] = {k: sampler.peak("helper", k) for k in ("dirty_kb", "anon_kb", "clean_kb", "hwm_kb")}
         res.metrics["daemon_peak"] = {k: sampler.peak("daemon", k) for k in ("rss_kb", "dirty_kb", "hwm_kb")}
         res.metrics["indexing_rate_per_s"] = 3000 / took if took else None
         res.metrics["load_seconds"] = round(time.time() - t0, 1)
-        # Idle: no request, no work left (the worker reconciles every new fact after embedding
-        # it, ADR-0046: wait for that queue too); daemon and helper must not wake (verify is
-        # 24 h off).
+        # Idle: no request, no work left; daemon and helper must not wake (verify is 24 h off).
+        # The worker's last work is the dense hints of every new fact (ADR-0096 section 1). A
+        # hinted fact stays in `reconcile_queue` as `hinted` until the night's judge, which this
+        # scenario does not run, so the work is done when no row is `waiting` any more. A fact
+        # the dense side cannot hint would wait edge::HINT_WAIT (1 h) for lexical hints from the
+        # night's take, which never comes here, and fail the first check; a lexical fallback of
+        # the worker's own hints fails the second. With the helper up there must be neither.
         t_rec = time.time()
-        while time.time() - t_rec < 3600:
+        waiting = None
+        while time.time() - t_rec < HINTED_WITHIN_S:
             db = C.store_copy(d.root, d.root / "rq.sqlite3")
-            if C.q(db, "SELECT count(*) FROM reconcile_queue")[0][0] == 0:
+            waiting = C.q(db, "SELECT count(*) FROM reconcile_queue WHERE state = 'waiting'")[0][0]
+            if waiting == 0:
                 break
-            time.sleep(10)
-        res.metrics["reconcile_seconds_after_index"] = round(time.time() - t_rec, 1)
+            time.sleep(5)
+        res.metrics["hint_seconds_after_index"] = round(time.time() - t_rec, 1)
+        res.metrics["reconcile_queue_by_state"] = C.q(db, "SELECT state, count(*) FROM reconcile_queue GROUP BY state")
+        stats = dict(C.q(db, "SELECT name, n FROM reconcile_stats"))
+        res.metrics["reconcile_stats"] = stats
+        res.check("every fact hinted after indexing", waiting == 0, waiting, f"0 within {HINTED_WITHIN_S} s")
+        res.check("every hint dense", stats.get("hinted_lexical", 0) == 0, stats.get("hinted_lexical", 0), 0)
         time.sleep(15)
         hp = d.helper_pid()
         before = (C.proc_sample(d.proc.pid), C.safe_sample(hp))
@@ -744,7 +758,7 @@ def replace_model(ctx: Ctx) -> C.Result:
         fill(res, d, ctx.passages[:300])
         res.check("e5 index complete", wait_indexed(d.root, 1800, d) is not None, None, 1800)
         tmp = md / "model.paseka-infer.new"
-        shutil.copyfile(ctx.models[OTHER], tmp)
+        C.copy_synced(ctx.models[OTHER], tmp)
         os.rename(tmp, md / "model.paseka-infer")
         sampler.start()
         load = Load(d, ctx.queries, every=4.0, seed=ctx.seed + 5)
@@ -763,7 +777,7 @@ def replace_model(ctx: Ctx) -> C.Result:
         res.check("every fact re-embedded with the other model, no e5 vector left", done is not None, done, 3600)
         res.check("every query answered during the switch", not [x for x in load.rows if x["err"]],
                   len([x for x in load.rows if x["err"]]), 0)
-        res.metrics["other_helper_peak"] = {k: sampler.peak("helper", k) for k in ("dirty_kb", "clean_kb")}
+        res.metrics["other_helper_peak"] = {k: sampler.peak("helper", k) for k in ("dirty_kb", "anon_kb", "clean_kb")}
     finally:
         sampler.stop_.set()
         d.stop()
