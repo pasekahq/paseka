@@ -70,6 +70,30 @@ def test_connections_opening_one_new_file_at_once_make_one_schema(tmp_path):
     store.connect(db).close()
 
 
+def test_a_new_file_another_connection_writes_opens_once_the_write_ends(tmp_path, monkeypatch):
+    """Switching a file that is not WAL yet to WAL fails at once with "database is locked" while another connection
+    writes it, whatever the busy timeout: the race of several openers of one new file. connect retries the switch
+    (store.journal_mode_wal); here the write ends at the first retry."""
+    db = tmp_path / 'hive.db'
+    writer = sqlite3.connect(db, isolation_level=None)
+    writer.execute('BEGIN IMMEDIATE')
+    sleeps = []
+    sleep = store.time.sleep
+
+    def retry(seconds):
+        sleeps.append(seconds)
+        if writer.in_transaction:
+            writer.execute('COMMIT')
+        sleep(seconds)
+    with monkeypatch.context() as patch:
+        patch.setattr(store.time, 'sleep', retry)
+        conn = store.connect(db)
+    writer.close()
+    assert sleeps == [store.WAL_RETRY_S]
+    assert conn.execute('PRAGMA journal_mode').fetchone()[0] == 'wal' and store.lacking(conn) == []
+    conn.close()
+
+
 def test_statistics_of_analyze_are_not_a_schema_change(tmp_path):
     db = tmp_path / 'hive.db'
     conn = store.connect(db)

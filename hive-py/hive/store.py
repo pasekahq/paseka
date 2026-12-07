@@ -455,6 +455,26 @@ def check_schema(conn, db_path):
                        f'the file, with its -wal and -shm files, and the hive makes a new store')
 
 
+WAL_RETRY_S = 0.01
+
+
+def journal_mode_wal(conn):
+    """PRAGMA journal_mode=WAL, retried for BUSY_TIMEOUT_S. Switching a file that is not WAL yet (a new one) reads its
+    header and then writes it, and SQLite does not run the busy handler for a write lock that a connection holding a read
+    lock would wait for: while another connection writes the file (another opener switching it, or making the schema
+    before it is WAL), the switch fails at once with "database is locked". A retry starts without the read lock, so it
+    waits for that writer and then finds the file WAL or switches it itself."""
+    deadline = time.monotonic() + BUSY_TIMEOUT_S
+    while True:
+        try:
+            conn.execute('PRAGMA journal_mode=WAL')
+            return
+        except sqlite3.OperationalError as e:
+            if 'locked' not in str(e) or time.monotonic() >= deadline:
+                raise
+        time.sleep(WAL_RETRY_S)
+
+
 def connect(db_path, begin_retries=0):
     """WAL connection with a 30 s busy timeout. begin_retries: extra BEGIN IMMEDIATE attempts after a
     busy timeout (nothing is written when BEGIN fails, so a retry is safe). The CLI passes 2; the
@@ -464,7 +484,7 @@ def connect(db_path, begin_retries=0):
     conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_S, isolation_level=None, factory=Connection)
     conn.begin_retries = begin_retries
     conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA journal_mode=WAL')
+    journal_mode_wal(conn)
     conn.execute('PRAGMA synchronous=NORMAL')
     conn.execute('PRAGMA foreign_keys=ON')
     conn.execute(f'PRAGMA busy_timeout={BUSY_TIMEOUT_S * 1000}')
