@@ -9,7 +9,8 @@
 # bin/paseka-hive, VERSION with the build identity and the wheel of each runtime lock pin, fetched by
 # pip with --require-hashes.
 #   ci/release.sh OUT_DIR [REBUILD_DIR]
-# Builds into ./target with the reproducibility settings of section 10, copies the binaries into
+# Builds into ./target with the reproducibility settings of section 10, in two lanes at the same
+# time (the second in ./target/lane-2, which maps to the same /target), copies the binaries into
 # OUT_DIR and the test connector into OUT_DIR/connectors/test (its binary and the manifest of
 # deploy/connectors/test), writes OUT_DIR/SHA256SUMS over exactly these files by relative path,
 # and fails unless each binary is static, OUT_DIR holds no other file, the released
@@ -119,26 +120,53 @@ build() (
   done
   export RUSTFLAGS="${rustflags# }" TARGET_CFLAGS="${cflags# }"
   # Separate builds: one build of the packages unifies their features and changes the binaries.
+  # A fat-LTO build links on about one thread and cargo locks its target directory for the whole
+  # build, so the builds run in two lanes at the same time, the second in a target directory of
+  # its own that maps to /target as well: no binary's bytes depend on its lane.
+  lane=$target_dir/lane-2
+  lane_bins=(paseka-hive-mcp paseka-priv paseka-backup paseka-feedback paseka-feedback-upload
+    paseka-api paseka-garden paseka-garden-embed paseka-plugin-nutrition paseka-plugin-finances
+    paseka-plugin-activity paseka-plugin-garmin)
   cargo_release() { cargo build --release --locked --target "$TRIPLE" --target-dir "$target_dir" "$@"; }
+  lane_release() {
+    RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$lane=/target" \
+      TARGET_CFLAGS="$TARGET_CFLAGS -ffile-prefix-map=$lane=/target" \
+      cargo build --release --locked --target "$TRIPLE" --target-dir "$lane" "$@"
+  }
+  lane_2() {
+    lane_release -p paseka-hive-mcp --bin paseka-hive-mcp
+    lane_release -p paseka-priv
+    lane_release -p paseka-backup
+    lane_release -p paseka-feedback
+    lane_release -p paseka-api
+    lane_release -p paseka-garden --bin paseka-garden
+    lane_release -p paseka-garden-embed --features native
+    lane_release -p paseka-plugin-nutrition
+    lane_release -p paseka-plugin-finances
+    lane_release -p paseka-plugin-activity
+    lane_release -p paseka-plugin-garmin
+  }
+  lane_log=$(mktemp)
+  lane_2 > "$lane_log" 2>&1 &
+  lane_pid=$!
   cargo_release -p paseka-core
   cargo_release -p paseka-engine
   cargo_release -p paseka-engine --features web --bin paseka-web
   cargo_release -p paseka-channels --bin paseka-tg
   cargo_release -p paseka-memory --bin paseka-memory
   cargo_release -p paseka-connector-test
-  cargo_release -p paseka-hive-mcp --bin paseka-hive-mcp
-  cargo_release -p paseka-priv
-  cargo_release -p paseka-backup
-  cargo_release -p paseka-feedback
-  cargo_release -p paseka-api
-  cargo_release -p paseka-garden --bin paseka-garden
-  cargo_release -p paseka-garden-embed --features native
-  cargo_release -p paseka-plugin-nutrition
-  cargo_release -p paseka-plugin-finances
-  cargo_release -p paseka-plugin-activity
-  cargo_release -p paseka-plugin-garmin
+  if wait "$lane_pid"; then lane_rc=0; else lane_rc=$?; fi
+  echo "release: the builds of the second lane in $lane:"
+  cat "$lane_log"
+  rm -f "$lane_log"
+  if [ "$lane_rc" -ne 0 ]; then
+    echo "release: the second lane's builds failed with exit $lane_rc" >&2
+    exit 1
+  fi
   for name in "${BINS[@]}"; do
-    install -m 0755 "$target_dir/$TRIPLE/release/$name" "$out_dir/$name"
+    from=$target_dir
+    case " ${lane_bins[*]} " in *" $name "*) from=$lane ;; esac
+    install -m 0755 "$from/$TRIPLE/release/$name" "$out_dir/$name"
   done
   mkdir -p "$out_dir/$TEST"
   install -m 0755 "$target_dir/$TRIPLE/release/paseka-connector-test" \
