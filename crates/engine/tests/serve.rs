@@ -841,7 +841,8 @@ fn a_removed_variable_is_logged_as_a_warning_and_serve_still_starts() {
         "paseka-engine: warning: PASEKA_ENGINE_INDEX_FILE is set, but nothing reads it since \
          engine.index_file was removed (ADR-0172); delete it from the environment of the unit\n"
     );
-    assert!(is_idle(&engine.socket).idle);
+    // It serves: the owner session answers, with no turn yet.
+    assert!(status(&engine.socket, OWNER, None).last_turn.is_none());
 }
 
 /// Answers every turn at once as completed.
