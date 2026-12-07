@@ -26,6 +26,7 @@ pub mod replica;
 pub mod replicate;
 pub mod restic;
 pub mod restore;
+pub mod rows;
 pub mod run;
 pub mod spool;
 pub mod sqlite;

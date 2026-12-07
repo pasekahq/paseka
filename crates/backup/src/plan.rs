@@ -7,7 +7,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Check, Config, Kind, R2, R2_NAME, State, Url};
+use crate::config::{CORE_MANIFEST, Check, Config, CopyMethod, Kind, R2, R2_NAME, State, Url};
 use crate::pattern::{escape, excludes};
 use crate::replicate::{OFF, shadow_dir, target};
 use crate::{Dirs, escape_controls, shown};
@@ -68,8 +68,10 @@ pub struct Database {
     pub path: PathBuf,
     /// `<module>/<name>`, or `<module>/.found/<path without its leading />` for a found one.
     pub spool_name: PathBuf,
-    /// The check of its copy.
+    /// The check of its pages copy.
     pub check: Check,
+    /// Copied as rows (ADR-0118 section 7.5) instead of pages.
+    pub rows: bool,
     /// A declared state that is not optional; gone at copy time it is a missing state.
     pub required: bool,
 }
@@ -117,6 +119,10 @@ pub fn plan(config: &Config, dirs: &Dirs) -> Plan {
         written: Vec::new(),
         replicate_written: Vec::new(),
     };
+    planner
+        .plan
+        .failures
+        .extend(config.core_failures.iter().cloned());
     let out = &mut planner.plan.lines;
     out.push(if config.present {
         format!("config {}", shown(&config.file))
@@ -129,6 +135,11 @@ pub fn plan(config: &Config, dirs: &Dirs) -> Plan {
     out.push(format!("spool {}", shown(&config.spool)));
 
     let states: Vec<&State> = config.manifests.iter().flat_map(|m| &m.states).collect();
+    let core: Vec<bool> = config
+        .manifests
+        .iter()
+        .flat_map(|m| m.states.iter().map(|_| m.file == CORE_MANIFEST))
+        .collect();
     let roots: Vec<Option<Result<PathBuf, &str>>> = states
         .iter()
         .map(|s| match &s.kind {
@@ -149,6 +160,7 @@ pub fn plan(config: &Config, dirs: &Dirs) -> Plan {
             planner.declared.push(resolved);
         }
     }
+    planner.unscanned(&states, &roots, &core);
     let replicated = planner.replicated_excludes();
     for (state, root) in states.into_iter().zip(roots) {
         planner.state(state, root);
@@ -175,6 +187,43 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
+    /// Keeps the walks of the trees out of each present `dir` state of the core's manifest
+    /// without `scan_sqlite`, the hive's data (ADR-0118 section 4.4), unless a tree that is
+    /// scanned lies in it.
+    fn unscanned(
+        &mut self,
+        states: &[&State],
+        roots: &[Option<Result<PathBuf, &str>>],
+        core: &[bool],
+    ) {
+        let scanned: Vec<&PathBuf> = states
+            .iter()
+            .zip(roots)
+            .filter_map(|(state, root)| match (&state.kind, root) {
+                (
+                    Kind::Dir {
+                        scan_sqlite: true, ..
+                    },
+                    Some(Ok(root)),
+                ) => Some(root),
+                _ => None,
+            })
+            .collect();
+        for ((state, root), core) in states.iter().zip(roots).zip(core) {
+            if let (
+                true,
+                Kind::Dir {
+                    scan_sqlite: false, ..
+                },
+                Some(Ok(root)),
+            ) = (*core, &state.kind, root)
+                && !scanned.iter().any(|s| s.starts_with(root))
+            {
+                self.patterns.push(escape(root));
+            }
+        }
+    }
+
     /// The exclude patterns of each replicated database, which also keep the walks of the trees
     /// away from it and its shadow directory.
     fn replicated_excludes(&mut self) -> Vec<Vec<String>> {
@@ -322,12 +371,17 @@ impl Planner<'_> {
             Kind::Sqlite {
                 replicate: true, ..
             } => {}
-            Kind::Sqlite { check, name, .. } => {
-                let spool_name = Path::new(&state.module).join(name);
+            Kind::Sqlite { copy, check, .. } => {
+                let spool_name = PathBuf::from(state.spool_name().unwrap_or_default());
+                let rows = *copy == CopyMethod::Rows;
+                let how = if rows {
+                    "rows".to_owned()
+                } else {
+                    format!("check {}", check.name())
+                };
                 self.plan.lines.push(format!(
-                    "{what} -> {} (check {})",
+                    "{what} -> {} ({how})",
                     shown(&self.config.spool.join(&spool_name)),
-                    check.name()
                 ));
                 self.database(
                     Database {
@@ -335,6 +389,7 @@ impl Planner<'_> {
                         path: state.path.clone(),
                         spool_name,
                         check: *check,
+                        rows,
                         required: !state.optional,
                     },
                     "  ",
@@ -418,6 +473,7 @@ impl Planner<'_> {
                     path: db,
                     spool_name,
                     check: Check::Auto,
+                    rows: false,
                     required: false,
                 },
                 "    ",

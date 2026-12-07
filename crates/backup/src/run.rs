@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::child::{self, Lines, Stderr};
 use crate::command::capture;
-use crate::config::{Config, Kind, NIGHTLY_TAG, Pre, Repository, Url};
+use crate::config::{Config, CopyMethod, Kind, NIGHTLY_TAG, Pre, Repository, Url};
 use crate::copy::{self, Copies, FINGERPRINTS, MIB};
 use crate::day::Day;
 use crate::init::{create, exists, write_key};
@@ -45,6 +45,8 @@ struct Named {
     source: PathBuf,
     kind: &'static str,
     module: String,
+    /// A rows copy, listed with `"copy": "rows"`.
+    rows: bool,
 }
 
 /// A command's stdout and its failures, each one stderr line. The first failed write to stdout
@@ -343,6 +345,7 @@ fn named(config: &Config, plan: &Plan, copies: &Copies) -> BTreeMap<PathBuf, Nam
                     source: db.path.clone(),
                     kind: "sqlite",
                     module: db.module.clone(),
+                    rows: db.rows,
                 },
             );
         }
@@ -358,6 +361,13 @@ fn named(config: &Config, plan: &Plan, copies: &Copies) -> BTreeMap<PathBuf, Nam
                 source: state.path.clone(),
                 kind: state.kind.name(),
                 module: state.module.clone(),
+                rows: matches!(
+                    state.kind,
+                    Kind::Sqlite {
+                        copy: CopyMethod::Rows,
+                        ..
+                    }
+                ),
             });
         }
     }
@@ -376,12 +386,16 @@ fn manifest(
     for (name, file) in named {
         let path = spool.dir().join(name);
         if path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            files.push(json!({
+            let mut entry = json!({
                 "spool": name.to_string_lossy(),
                 "source": file.source.to_string_lossy(),
                 "kind": file.kind,
                 "module": file.module,
-            }));
+            });
+            if file.rows {
+                entry["copy"] = json!("rows");
+            }
+            files.push(entry);
             listed.push(path);
         }
     }
@@ -530,6 +544,7 @@ impl Stale<'_> {
             source: Path::new("/").join(parts.as_path()),
             kind: "sqlite",
             module,
+            rows: false,
         })
     }
 }

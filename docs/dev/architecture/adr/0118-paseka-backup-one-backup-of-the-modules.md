@@ -197,7 +197,8 @@ kind=<kind>: <keys>; the keys are <the keys of that kind>`:
 | `dir` | `exclude` | array of strings | `[]` | restic patterns relative to `path` (`*` and `?` within a name, `**` across names, a match of a directory excludes its tree); no leading `/`, no `..` component |
 | `dir` | `follow` | bool | `false` | a symbolic link at `path` itself is resolved, as `cp -L` does for the root only; without it a link there is "not a directory" |
 | `dir` | `scan_sqlite` | bool | `false` | every regular file under the tree that starts with `SQLite format 3\0` and is not excluded is copied as a `sqlite` state with `check = "auto"` (section 7); off by default because reading a header of every file costs more than the walk on a tree of thousands of files |
-| `sqlite` | `check` | string | `"auto"` | `auto`, `integrity`, `quick` or `none`; `auto` is `integrity_check` up to 1 GiB of copy, `quick_check` up to 2 GiB and the light check above; `integrity_check` and `quick_check` stop at 1800 s; `none` checks nothing (section 7.1) |
+| `sqlite` | `copy` | string | `"pages"` | `pages` or `rows`; else `copy must be one of pages, rows`. `pages` copies the database file (section 7.1), `rows` writes its schema and rows as SQL text (section 7.5) |
+| `sqlite` | `check` | string | `"auto"` | only with `copy = "pages"`, else `check is for copy = "pages"; restore checks the database it builds from a rows copy`; `auto`, `integrity`, `quick` or `none`; `auto` is `integrity_check` up to 1 GiB of copy, `quick_check` up to 2 GiB and the light check above; `integrity_check` and `quick_check` stop at 1800 s; `none` checks nothing (section 7.1) |
 | `sqlite` | `name` | string | basename of `path` | a plain file name: no `/`, not starting with `.` |
 | `sqlite` | `replicate` | bool | `false` | `true`: Litestream replicates the database instead of the spool (section 16); neither its path nor its name holds `$`, else `a replicated database's path and name must not hold $: Litestream expands $ in its config` |
 | `command` | `argv` | array of strings | required | non-empty; run without a shell, its stdout is the state |
@@ -206,8 +207,8 @@ kind=<kind>: <keys>; the keys are <the keys of that kind>`:
 | `command` | `requires` | path | none | the command is skipped with one line while this path does not exist |
 | `command` | `timeout_s` | integer | 1800 | at least 1 |
 
-The spool name of a `sqlite` or `command` state is `<module>/<name>`; one name twice is refused
-with `duplicate spool name <module>/<name>`.
+The spool name of a `sqlite` or `command` state is `<module>/<name>`, and `<module>/<name>.sql`
+for `copy = "rows"`; one name twice is refused with `duplicate spool name <module>/<name>`.
 
 `[[pre]]`:
 
@@ -229,6 +230,32 @@ the directory of each file its `gateway.toml` names under the keys of ADR-0115 s
 `grace_file`), each read as one quoted absolute path, any other value refused naming the line. A
 directory that holds another state's directory is kept and the inner one dropped, as ADR-0115
 does. These are the covered paths of ADR-0115 section 4, with its list of what is not covered.
+
+Amended 2026-12-07: the hive. The core's manifest also holds module `hive`, the hive of
+ADR-0158, from the root keys of `$XDG_CONFIG_HOME/paseka/hive.toml`; without that file it holds
+none. `db` is a `sqlite` state with `copy = "rows"` (section 7.5) named by its basename; the
+store is written all day by the cards' journal, and a pages copy of it changed most of its restic
+chunks every night. `workspaces`, `results_dir` and `steward_dir` are `dir` states without
+`scan_sqlite`, `workspaces` with the excludes `**/target`, `**/node_modules`, `**/venv`,
+`**/.venv` and `**/__pycache__`: the build output the hive's rotation removes too, while `.git`
+stays because a card's work may not be pushed. The directory of `rotation_log` is a `dir` state
+without `scan_sqlite`. `inbox` and the texts the hive reads are under `$XDG_CONFIG_HOME/paseka`,
+which the manifest already holds. Every hive state is optional.
+
+`hive.toml` is the hive's file, wider TOML than section 4.1, so it is read as `gateway.toml` is:
+the lines before the first table header, outside multi-line strings, the first line of each key.
+A value is one absolute path in double quotes without `\` or in single quotes, followed by nothing
+or a comment. Unlike `gateway.toml`, a value that is not, or a directory that holds the home, the
+spool, the password file, the age key or a local repository, is not refused: its state is left
+out with the failure line `paseka-backup: plan: <hive.toml> line <n>: <reason>` of `plan` and of
+a run, which backs up the rest, so that a file the backup does not own cannot stop every backup.
+A hive directory at one of the manifest's own directories gives that state its excludes; one
+inside another hive directory gives it its excludes under its path; one inside or around a
+directory of `paseka` or `qb` stays a state of its own, since restic takes nested paths once. A
+walk under `scan_sqlite` does not enter a hive directory unless a scanned tree lies inside it, so
+the databases in the card workspaces are not copied. A manifest under `backup.d` that names the
+path or the spool name of a hive state keeps it, and the core's manifest leaves that state out: a
+manifest written for the hive before this amendment goes on as it was.
 
 ### 5. Example
 
@@ -408,7 +435,8 @@ Before a copy the source's fingerprint is taken: inode, size and modification ti
 of the resolved database file, the same of its `-wal` when that is not empty (a reader leaves an
 empty one), and the state's `check`. `<spool>/.fingerprints.json`, outside every spool module
 directory and never in the list, holds per spool name the fingerprint the copy was taken from and
-the copy's own inode, size and modification time. When both match, the copy is not made or
+the copy's own inode, size and modification time. A rows copy (section 7.5) records `rows` in
+place of the check. When both match, the copy is not made or
 checked again and goes to restic as it is, with one line `reused`. Any write to the database
 changes the file or its `-wal`; a write during a copy changes the fingerprint taken before it, so
 the next run copies again. A missing or changed copy, or a fingerprint entry that cannot be read,
@@ -432,11 +460,59 @@ for a night never removes its copies.
 #### 7.4 Free space
 
 Before the first copy, the spool's file system must have free blocks for the copies of this run:
-the sum, over the databases to copy, of the database's size and its `-wal`'s, plus `max_mb` MiB of
-each due command state. The bytes of the files removed before the copies (section 7.1: stale
+the sum, over the databases to copy, of the database's size and its `-wal`'s, twice that for a rows
+copy (section 7.5), whose text holds each blob in hex, plus `max_mb` MiB of each due command
+state. The bytes of the files removed before the copies (section 7.1: stale
 temporary files and previous copies above 1 GiB) count as free. When it has fewer, the run stops before any copy and any restic call with
 one line `paseka-backup: spool: <spool> has <free> MiB free, the copies of this run need up to
 <need> MiB`, exit 1, rather than leave a half-written copy.
+
+#### 7.5 Rows copy
+
+Added 2026-12-07. `copy = "rows"` writes the database as SQL text into `.<name>.sql.tmp-<pid>`
+beside its spool copy `<name>.sql`, from a read-only connection with a 30 s busy timeout, in one
+read transaction, so that the text is the state of one commit while writers go on. It then fsyncs
+it, renames it over the previous copy and fsyncs the directory. The line is
+`copied <path> -> <copy> (rows, <n> ms)`. A pages copy keeps the page layout, but a store whose
+rows are written all day moves its index pages and the b-tree's interior pages through the whole
+file. Every night restic's content-defined chunks of about 1 MiB then change nearly everywhere:
+over 15 hours of the owner's hive, restic stored 37.2 MiB of new packed data for a pages copy, and
+its `integrity_check` took 25 minutes. The text instead writes each table's rows in the order of
+its b-tree, one statement per line, so a row written once keeps its bytes in every later copy and
+only the chunks around rows that changed are new: 6.5 MiB over the same 15 hours, without a check.
+
+The text is a script that `sqlite3 new.db < copy` also runs:
+
+- the line `-- paseka-backup rows 1`, whose number changes with the format;
+- `PRAGMA foreign_keys=OFF;`, `page_size` and `auto_vacuum`, then `BEGIN TRANSACTION;`;
+- each table of `sqlite_schema` in `rowid` order, except `sqlite_sequence` and the statistics
+  tables, then its `CREATE TABLE`;
+- its rows read `NOT INDEXED`, one `INSERT` each. A rowid table without an `INTEGER PRIMARY KEY`
+  keeps each row's rowid under the first of `rowid`, `_rowid_` and `oid` no column takes, as the
+  sqlite3 shell's `--preserve-rowids` does. Generated columns are left to SQLite;
+- `sqlite_sequence`'s rows, then the indexes, views and triggers in `rowid` order, so that indexes
+  are built once and triggers do not fire on the rows;
+- `user_version`, `application_id` and `COMMIT;`.
+
+Values keep their storage class and bits:
+
+- an INTEGER is written in decimal;
+- a REAL is written as Rust's shortest text that reads back to the same bits, which always holds
+  a `.` or an exponent, and infinities as `9.0e999`. SQLite stores no NaN;
+- TEXT is written in single quotes with each line break as `'||char(10)||'`, so that a row stays
+  on one line. TEXT that is not UTF-8 or holds NUL is written as `CAST(X'..' AS TEXT)`;
+- a BLOB is written as `X'..'`.
+
+A schema statement that spans lines follows the comment line `-- next statement bytes <n>`, so the
+rebuild reads it without parsing SQL. A database whose encoding is not UTF-8, or that holds a
+virtual table, is refused at copy time. Its shadow tables would not rebuild the virtual table.
+The refusal names the reason and `copy = "pages"`, keeps the previous copy and fails the run. The
+journal mode is not written: the rebuilt database is in rollback mode, as a pages copy is.
+
+A rows copy gets no check at copy time. Corrupt table pages fail the read. Its indexes are built
+again on restore, which runs `integrity_check` on the rebuilt database (section 10). Fingerprint
+reuse (7.2), gone databases (7.3) and the removal of a previous copy above 1 GiB (7.1) apply as
+to a pages copy. A database found by `scan_sqlite` is always copied as pages.
 
 ### 8. Repositories
 
@@ -494,6 +570,15 @@ check, so that week's part is next read 28 weeks later.
 - `restore`, `restore-test`, the snapshot listing of `restore-test` and `init`'s probe
   `restic cat config` take a non-exclusive lock and pass `--retry-lock 10m`, as the run's commands
   do, so they wait out the weekly prune's exclusive lock of the same repository.
+
+Amended 2026-12-07: `manifest.json` gives a rows copy (section 7.5) `"copy": "rows"`; an entry
+without `copy` is a pages copy, as every entry written before. `restore` rebuilds such a database:
+it runs the text statement by statement into `.<name>.tmp-<pid>` beside the source path under
+TARGET, checks it with `PRAGMA integrity_check`, renames it to the source path and removes the
+text, with the line `rebuilt <copy> -> <path>: integrity_check ok`. A text that is not a rows copy,
+ends before its `COMMIT` or holds a statement SQLite refuses is a failure naming its line; the text
+stays and no database is put in place. Another `copy` value is the failure
+`its copy <value> is unknown`.
 
 Amended 2026-12-04 (hotfix): with restic 0.17.0 or newer, `restore` and `restore-test` pass
 `--exclude-xattr system.posix_acl_access --exclude-xattr system.posix_acl_default`. A POSIX ACL
@@ -894,6 +979,7 @@ over by meaning as listed, with synthetic fixtures.
 | 11. Root output through `paseka-priv` | `crates/priv/src/policy.rs`, `crates/priv/src/wire.rs`, `crates/priv/src/serve.rs`, `crates/priv/src/child.rs`, `crates/priv/src/client.rs`, `crates/priv/tests/serve.rs`, `crates/priv/AGENTS.md`, `ci/priv_run.py` | (1) the policy accepts `stdout = "capture"` and `"caller"` and refuses another value with its line; (2) `paseka-priv run` of a `"caller"` command writes a 64 MiB output into the client's stdout pipe byte for byte, with `stdout_bytes` 0 in the reply and `"stdout":"caller"` in the audit line; (3) a `"caller"` call without a descriptor, or with one that is not a writable pipe or file, is refused `bad_stdout` and the command does not run; (4) a reader that closes the pipe early ends the child by `EPIPE` or `SIGPIPE` within the timeout; (5) `paseka-priv serve`'s `VmHWM` after a 64 MiB `"caller"` call stays within its budget | Rust test lane; job `budgets` (`ci/priv_run.py`) | none: the reference ran `sudo`; the state's own behaviour is carried in step 5 |
 | 12. Root output from inside the installed unit on both host states | `deploy/bootstrap.sh` (`paseka-backup` in `client_units`), `ci/bootstrap_run.py`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`; `deploy/systemd/system/client-no-userns.conf` byte for byte as it is | (1) `deploy/bootstrap.sh --profile system` installs `client-no-userns.conf` as `paseka-backup.service.d/90-system-engine.conf` beside the other clients' and `--uninstall` removes it (`ci/bootstrap_run.py root`); (2) with `paseka-priv.service` installed as root on a synthetic policy holding one `"caller"` command of 20 MiB of synthetic output, the installed `paseka-backup.service` under `kernel.apparmor_restrict_unprivileged_userns=1` with that drop-in ends `Result=success` with the command state's spool file holding those bytes; (3) the same without the drop-in fails that state with the connect refusal in its line, the case the drop-in exists for; (4) under `kernel.apparmor_restrict_unprivileged_userns=0` without the drop-in the unit runs in its own mount namespace and ends `Result=success` with the same bytes | job `systemd-units`: the step sets each state with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1` and `=0`, as its user namespace step already does for `=0` | none |
 | 13. Litestream config | `crates/backup/` | (0) with `enabled` absent a run copies the core's databases into the spool and gives them to restic, and `plan` and `litestream-config` say replication is off; with it `true`: (1) the core's databases of `paseka.toml` and a `replicate = true` state are listed by `plan` with their `file` replica, whose directory restic reads, or their `s3` replica under `litestream/` with the R2 entry, and not among the spool copies; (2) `litestream-config` prints them with the `[replication]` settings and only `${LITESTREAM_...}` references for keys, one line and exit 0 with none; (3) a run neither copies a replicated database nor gives restic its file, `-wal`, `-shm` or shadow directory, while another database of its directory is copied; (4) one refusal per key of `[replication]` and for `replicate` | Rust test lane | none |
+| 14. Rows copy and the hive (sections 4.4, 7.5 and 10, amended 2026-12-07) | `crates/backup/`, `ci/backup_run.py`, `docs/runbooks/backup-restore.md` | (1) a rows copy rebuilds every storage class at its edges, rowids with gaps, `AUTOINCREMENT`, `WITHOUT ROWID`, generated columns, a column named `rowid`, indexes, a view, a trigger and the pragmas, and the rebuilt database dumps to the same bytes; (2) rows written once keep their bytes in the next copy; (3) a virtual table or an encoding other than UTF-8 is refused and leaves no file; (4) `copy` goes through `plan`, a run, fingerprint reuse, `manifest.json` and `restore`, and a text that cannot be rebuilt fails the restore with its line; (5) the core's manifest takes the hive of `hive.toml`, its trees are not walked, a bad value is a failure line, a module manifest naming a hive path keeps it; (6) with the real restic, a second run after 0.5 % more rows stores a small fraction of the rows copy | Rust test lane; job `systemd-units` (`ci/backup_run.py`) | none |
 
 Not carried: `test_profile_config_loads_with_expected_policy` and
 `test_profile_config_covers_everything_backup_sh_takes`. They read the owner's manifest and the
