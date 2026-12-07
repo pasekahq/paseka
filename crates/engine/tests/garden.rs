@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use fake_gateway::{FakeGateway, Scratch, json_bytes};
 use paseka_engine::garden::{self, DEFAULT_POINTERS_DEADLINE};
 use paseka_engine::policy::Origin;
-use paseka_engine::prompt::garden::{CoreProfile, recall, with_core_block};
+use paseka_engine::prompt::garden::{CoreProfile, recall, recall_query, with_core_block};
 use paseka_engine::tools::{
     Context, GardenPropose, GardenReview, GardenSearch, Interrupt, Output, Registry,
 };
@@ -431,6 +431,53 @@ fn recall_puts_the_fact_text_in_fenced_lines_within_the_caps_and_none_on_a_miss(
         recall(&garden::Client::new(miss.socket()), "hello there").unwrap(),
         None
     );
+}
+
+#[test]
+fn recall_queries_the_whole_message_without_the_quote_of_a_reply() {
+    // The channel's reply prefix with a long quote (over 500 characters), with quotes
+    // and line breaks inside it, before a long multi-line owner message.
+    let quote = format!(
+        "The meeting at \"Cafe Mania\"] moved.\n{}\nSo: Thursday at 19:00.",
+        "A long text of the bot's earlier answer. ".repeat(12)
+    );
+    let message = format!(
+        "Remind me where we agreed to meet?\n\n{}\nAnd who else comes.",
+        "One more line about the evening plans. ".repeat(20)
+    );
+    let prompt = format!("[Replying to: \"{quote}\"]\n\n{message}");
+    let fake = garden_answering("POST /v1/search", 200, &json!({"facts": []}));
+
+    assert_eq!(
+        recall(&garden::Client::new(fake.socket()), &prompt).unwrap(),
+        None
+    );
+
+    let sent = bodies(&fake);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["q"], json!(message), "the whole message, not cut");
+    assert!(!sent[0]["q"].as_str().unwrap().contains("Cafe Mania"));
+
+    // A reply quote with an attachment note after it: only the quote goes.
+    assert_eq!(
+        recall_query(
+            "[Replying to: \"look\"]\n\nwhat is in the photo?\n\n[Image attached at: /tmp/a.png]"
+        ),
+        "what is in the photo?\n\n[Image attached at: /tmp/a.png]"
+    );
+    // A reply to a message with no text of its own beyond the quote asks nothing.
+    assert_eq!(recall_query("[Replying to: \"question\"]\n\n  "), "");
+}
+
+#[test]
+fn recall_queries_a_message_without_a_reply_unchanged() {
+    let message =
+        "When is Anna's birthday?\nAnd Boris's? He wrote [Replying to: \"x\"] in the chat.";
+    assert_eq!(recall_query(message), message);
+    assert_eq!(recall_query("  hello there \n"), "hello there");
+    let fake = garden_answering("POST /v1/search", 200, &json!({"facts": []}));
+    recall(&garden::Client::new(fake.socket()), message).unwrap();
+    assert_eq!(bodies(&fake)[0]["q"], json!(message));
 }
 
 #[test]

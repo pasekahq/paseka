@@ -77,7 +77,7 @@ pub fn with_core_block(prompt: &str, block: &str) -> String {
 }
 
 /// The recall of an owner turn whose input is `prompt` (ADR-0156): the text of the facts C7
-/// `search` returns for it, best first, in the fenced memory-context block, within
+/// `search` returns for its [`recall_query`], best first, in the fenced memory-context block, within
 /// [`RECALL_K`] facts and [`RECALL_CHAR_BUDGET`] characters of fact text, a fact longer than
 /// [`RECALL_MAX_FACT_CHARS`] left out; `None` for a blank prompt or a miss. The call asks for
 /// private facts, queues no miss and ends within the client's `pointers` deadline.
@@ -85,18 +85,61 @@ pub fn with_core_block(prompt: &str, block: &str) -> String {
 /// # Errors
 /// [`garden::Error`] of the call, a call past the client's deadline included.
 pub fn recall(garden: &garden::Client, prompt: &str) -> Result<Option<String>, garden::Error> {
-    let q = prompt.trim();
+    let q = recall_query(prompt);
     if q.is_empty() {
         return Ok(None);
     }
     let found = garden.recall(&SearchRequest {
-        q: q.to_owned(),
+        q,
         k: u64::try_from(RECALL_K).ok(),
         as_of: None,
         private: Some(true),
         no_miss: Some(true),
     })?;
     Ok(render_recall(&found.facts))
+}
+
+/// The opening of the quote of a replied-to message the channel puts in front of an owner turn:
+/// `[Replying to: "<quote>"]` and a blank line.
+const REPLY_QUOTE_OPEN: &str = "[Replying to: \"";
+/// The close of that quote.
+const REPLY_QUOTE_CLOSE: &str = "\"]";
+
+/// The query of the recall of an owner turn whose input is `prompt`: the whole message, trimmed,
+/// without the quote of a replied-to message (`[Replying to: "<quote>"]` at the start of a line,
+/// with the blank line after it). The quote stays in the turn the agent reads; in the query it
+/// only adds embedding time and pulls the search toward the old message. Nothing else is cut.
+pub fn recall_query(prompt: &str) -> String {
+    let mut out = String::with_capacity(prompt.len());
+    let mut rest = prompt;
+    while let Some(at) = quote_start(rest) {
+        let body = &rest[at + REPLY_QUOTE_OPEN.len()..];
+        let Some(end) = quote_end(body) else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        rest = body[end + REPLY_QUOTE_CLOSE.len()..].trim_start_matches(['\n', '\r']);
+    }
+    out.push_str(rest);
+    out.trim().to_owned()
+}
+
+/// The byte offset of the first reply quote opening at the start of a line of `text`.
+fn quote_start(text: &str) -> Option<usize> {
+    text.match_indices(REPLY_QUOTE_OPEN)
+        .map(|(at, _)| at)
+        .find(|&at| at == 0 || text[..at].ends_with('\n'))
+}
+
+/// The byte offset in a quote's `body` of its close: the first `"]` followed by a line break or
+/// the end of the text.
+fn quote_end(body: &str) -> Option<usize> {
+    body.match_indices(REPLY_QUOTE_CLOSE)
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let after = &body[at + REPLY_QUOTE_CLOSE.len()..];
+            after.is_empty() || after.starts_with('\n') || after.starts_with("\r\n")
+        })
 }
 
 /// The header and one line per fact of `facts` that fits the caps in the fenced memory-context
