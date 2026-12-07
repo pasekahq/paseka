@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use common::{Root, write};
 use paseka_backup::Dirs;
 use paseka_backup::config::{
-    CORE_MANIFEST, Check, Config, Kind, Manifest, Pre, R2, Replication, Repository, Retention,
-    State, Url, load,
+    CORE_MANIFEST, Check, Config, CopyMethod, Kind, Manifest, Pre, R2, Replication, Repository,
+    Retention, State, Url, load,
 };
 
 fn dir_state(module: &str, path: PathBuf) -> State {
@@ -125,6 +125,7 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
                         path: srv.join("app.db"),
                         optional: false,
                         kind: Kind::Sqlite {
+                            copy: CopyMethod::Pages,
                             check: Check::Quick,
                             name: "app.db".into(),
                             replicate: false,
@@ -165,6 +166,7 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
         ],
         r2: R2::Absent,
         replication: default_replication(d),
+        core_failures: Vec::new(),
     };
     assert_eq!(load(&root.dirs), Ok(expected));
 }
@@ -240,6 +242,7 @@ fn tilde_expands_paths_normalise_and_kind_defaults_apply() {
     assert_eq!(
         db.kind,
         Kind::Sqlite {
+            copy: CopyMethod::Pages,
             check: Check::Auto,
             name: "x.db".into(),
             replicate: false,

@@ -493,7 +493,17 @@ fn keys_of_sqlite_and_command() {
         (
             format!("{STATE}kind = \"sqlite\"\nmax_mb = 1\n"),
             5,
-            "unknown keys for kind=sqlite: max_mb; the keys are module, path, kind, optional, check, name, replicate",
+            "unknown keys for kind=sqlite: max_mb; the keys are module, path, kind, optional, copy, check, name, replicate",
+        ),
+        (
+            format!("{STATE}kind = \"sqlite\"\ncopy = \"dump\"\n"),
+            5,
+            "copy must be one of pages, rows",
+        ),
+        (
+            format!("{STATE}kind = \"sqlite\"\ncopy = \"rows\"\ncheck = \"quick\"\n"),
+            6,
+            "check is for copy = \"pages\"; restore checks the database it builds from a rows copy",
         ),
         (
             format!("{STATE}kind = \"command\"\ncheck = \"quick\"\n"),

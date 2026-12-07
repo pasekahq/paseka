@@ -11,6 +11,7 @@ use paseka_stash::r2;
 use paseka_toml_subset::{Entry, Table, Value};
 
 use crate::day::WEEKDAYS;
+use crate::pattern::escape;
 use crate::{Dirs, escape_controls, shown};
 
 /// The label of the core's manifest in output and errors.
@@ -54,6 +55,24 @@ const GATEWAY_KEYS: [&str; 7] = [
     "token_file",
     "grace_file",
 ];
+/// The root key of the hive's `hive.toml` (ADR-0158) naming its store, which the core's manifest
+/// backs up as a rows copy (ADR-0118 section 4.4).
+const HIVE_STORE: &str = "db";
+/// The root keys of `hive.toml` naming the hive's data directories: its card workspaces, its result
+/// files and its steward's output.
+const HIVE_DIRS: [&str; 3] = ["workspaces", "results_dir", "steward_dir"];
+/// The root key of `hive.toml` naming the rotation's log, whose directory holds it and its state.
+const HIVE_LOG: &str = "rotation_log";
+/// The build output under the card workspaces, which the hive's rotation removes too.
+const WORKSPACE_EXCLUDES: [&str; 5] = [
+    "**/target",
+    "**/node_modules",
+    "**/venv",
+    "**/.venv",
+    "**/__pycache__",
+];
+/// The module of the hive's states in the core's manifest.
+const HIVE_MODULE: &str = "hive";
 /// The keys of `paseka.toml` naming the core's WAL databases Litestream replicates, each the
 /// replica's name in module `paseka`.
 const CORE_REPLICATED: [&str; 3] = ["memory.archive", "engine.journal", "garden.store"];
@@ -105,6 +124,9 @@ pub struct Config {
     pub r2: R2,
     /// `[replication]` and the databases Litestream replicates instead of the spool.
     pub replication: Replication,
+    /// One failure line per value of the hive's `hive.toml` the core's manifest cannot take, whose
+    /// state it leaves out; `plan` and a run report them (ADR-0118 section 4.4).
+    pub core_failures: Vec<String>,
 }
 
 /// `[replication]` with the replicated databases (ADR-0118 section 16).
@@ -283,7 +305,9 @@ pub enum Kind {
     File,
     /// A database copied into the spool.
     Sqlite {
-        /// The check of the copy.
+        /// How it is copied.
+        copy: CopyMethod,
+        /// The check of a pages copy.
         check: Check,
         /// The copy's file name in the module's spool directory, and the replica's name.
         name: String,
@@ -317,6 +341,26 @@ impl Kind {
     }
 }
 
+/// How a database goes into the spool (ADR-0118 sections 7.1 and 7.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyMethod {
+    /// Its pages through the online backup API, checked by `check`.
+    Pages,
+    /// Its schema and rows as SQL text in the order of each table, `<name>.sql` in the spool;
+    /// `restore` builds the database from it and checks that.
+    Rows,
+}
+
+impl CopyMethod {
+    /// As written in a manifest.
+    pub fn name(self) -> &'static str {
+        match self {
+            CopyMethod::Pages => "pages",
+            CopyMethod::Rows => "rows",
+        }
+    }
+}
+
 /// The check of a database copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
@@ -346,9 +390,15 @@ impl Check {
 }
 
 impl State {
-    /// `<module>/<name>` of a `sqlite` or `command` state, its place in the spool.
+    /// `<module>/<name>` of a `sqlite` or `command` state, its place in the spool;
+    /// `<module>/<name>.sql` of a rows copy.
     pub fn spool_name(&self) -> Option<String> {
         match &self.kind {
+            Kind::Sqlite {
+                copy: CopyMethod::Rows,
+                name,
+                ..
+            } => Some(format!("{}/{name}.sql", self.module)),
             Kind::Sqlite { name, .. } | Kind::Command { name, .. } => {
                 Some(format!("{}/{name}", self.module))
             }
@@ -394,7 +444,9 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
         None => (defaults(file, dirs), Given::default()),
     };
     if config.core {
-        config.manifests.push(core_manifest(dirs)?);
+        let (manifest, failures) = core_manifest(dirs)?;
+        config.manifests.push(manifest);
+        config.core_failures = failures;
     }
     for path in manifest_files(&dirs.manifest_dir())? {
         let text = read(&path)?.ok_or_else(|| Error {
@@ -405,6 +457,9 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
         config
             .manifests
             .push(decode_manifest(&path, &text, dirs, config.core)?);
+    }
+    if config.core {
+        settle_hive(&mut config, dirs);
     }
     check_across(&config, &given)?;
     let paseka_toml = load_paseka_toml(&dirs.paseka_toml);
@@ -558,6 +613,7 @@ fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
         },
         manifests: Vec::new(),
         r2: R2::Absent,
+        core_failures: Vec::new(),
         replication: Replication {
             enabled: false,
             sync_interval: "1m".into(),
@@ -1173,7 +1229,7 @@ fn decode_pre(cx: &Ctx<'_>, table: &Table) -> Result<Pre, Error> {
 fn kind_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "dir" => &["exclude", "follow", "scan_sqlite"],
-        "sqlite" => &["check", "name", "replicate"],
+        "sqlite" => &["copy", "check", "name", "replicate"],
         "command" => &["argv", "name", "max_mb", "requires", "timeout_s"],
         _ => &[],
     }
@@ -1285,6 +1341,17 @@ fn plain_name(cx: &Ctx<'_>, name: &str, line: usize) -> Result<String, Error> {
 }
 
 fn decode_sqlite(cx: &Ctx<'_>, table: &Table, path: &Path) -> Result<Kind, Error> {
+    let copy = match cx.string(table, "copy")? {
+        None | Some(("pages", _)) => CopyMethod::Pages,
+        Some(("rows", _)) => CopyMethod::Rows,
+        Some((_, line)) => return cx.err(line, "copy must be one of pages, rows"),
+    };
+    if let (CopyMethod::Rows, Some(entry)) = (copy, get(table, "check")) {
+        return cx.err(
+            entry.line,
+            "check is for copy = \"pages\"; restore checks the database it builds from a rows copy",
+        );
+    }
     let check = match cx.string(table, "check")? {
         None | Some(("auto", _)) => Check::Auto,
         Some(("integrity", _)) => Check::Integrity,
@@ -1313,6 +1380,7 @@ fn decode_sqlite(cx: &Ctx<'_>, table: &Table, path: &Path) -> Result<Kind, Error
         );
     }
     Ok(Kind::Sqlite {
+        copy,
         check,
         name,
         replicate,
@@ -1336,9 +1404,10 @@ fn decode_command(cx: &Ctx<'_>, table: &Table) -> Result<Kind, Error> {
 }
 
 /// The core's manifest (ADR-0118 section 4.4): paseka's three directories, `$HOME/.config/qb` and the
-/// directory of each file qb's `gateway.toml` names, every one optional with `scan_sqlite`; a
-/// directory held by another is dropped.
-fn core_manifest(dirs: &Dirs) -> Result<Manifest, Error> {
+/// directory of each file qb's `gateway.toml` names, every one optional with `scan_sqlite`, a
+/// directory held by another dropped; then the hive's states of `hive.toml`, with the failure
+/// lines of the values it cannot take.
+fn core_manifest(dirs: &Dirs) -> Result<(Manifest, Vec<String>), Error> {
     let mut paths: Vec<(&str, PathBuf)> = vec![
         ("paseka", dirs.state.join("paseka")),
         ("paseka", dirs.config.join("paseka")),
@@ -1375,11 +1444,269 @@ fn core_manifest(dirs: &Dirs) -> Result<Manifest, Error> {
             line: None,
         });
     }
-    Ok(Manifest {
-        file: CORE_MANIFEST.to_owned(),
-        states,
-        pre: Vec::new(),
-    })
+    let (hive, failures) = hive_states(dirs);
+    for state in hive {
+        add_hive(&mut states, state);
+    }
+    Ok((
+        Manifest {
+            file: CORE_MANIFEST.to_owned(),
+            states,
+            pre: Vec::new(),
+        },
+        failures,
+    ))
+}
+
+/// The hive's states of `$XDG_CONFIG_HOME/paseka/hive.toml`, none while it does not exist: its
+/// store as a rows copy, then its data directories without `scan_sqlite`, the card workspaces
+/// without their build output; each optional. A value that is not one absolute path in quotes,
+/// or a directory that holds the home, leaves its state out with a failure line.
+fn hive_states(dirs: &Dirs) -> (Vec<State>, Vec<String>) {
+    let file = dirs.config.join("paseka/hive.toml");
+    let fail = |line: Option<usize>, reason: String| {
+        let at = line.map(|n| format!(" line {n}")).unwrap_or_default();
+        format!("paseka-backup: plan: {}{at}: {reason}", shown(&file))
+    };
+    let text = match std::fs::read(&file).map(String::from_utf8) {
+        Ok(Ok(text)) => text,
+        Ok(Err(_)) => {
+            return (
+                Vec::new(),
+                vec![fail(None, "is not UTF-8; the hive is not backed up".into())],
+            );
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => return (Vec::new(), Vec::new()),
+        Err(e) => {
+            return (
+                Vec::new(),
+                vec![fail(
+                    None,
+                    format!("cannot be read: {e}; the hive is not backed up"),
+                )],
+            );
+        }
+    };
+    let mut keys = vec![HIVE_STORE];
+    keys.extend(HIVE_DIRS);
+    keys.push(HIVE_LOG);
+    let mut states = Vec::new();
+    let mut failures = Vec::new();
+    for (key, line, value) in root_values(&text, &keys) {
+        let Some(path) = toml_path(value) else {
+            failures.push(fail(
+                Some(line),
+                format!(
+                    "{key} must be one absolute path in quotes; the hive's {key} is not backed up"
+                ),
+            ));
+            continue;
+        };
+        if key == HIVE_STORE {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.') && !n.contains(char::is_control))
+                .unwrap_or_else(|| "hive.db".to_owned());
+            states.push(State {
+                module: HIVE_MODULE.to_owned(),
+                path,
+                optional: true,
+                kind: Kind::Sqlite {
+                    copy: CopyMethod::Rows,
+                    check: Check::Auto,
+                    name,
+                    replicate: false,
+                },
+                line: None,
+            });
+            continue;
+        }
+        let dir = if key == HIVE_LOG {
+            path.parent()
+                .map_or_else(|| PathBuf::from("/"), Path::to_path_buf)
+        } else {
+            path
+        };
+        if let Some(reason) = holds_home(&dir, &dirs.home) {
+            failures.push(fail(
+                Some(line),
+                format!("{key}: {reason}; it is not backed up"),
+            ));
+            continue;
+        }
+        let exclude = if key == "workspaces" {
+            WORKSPACE_EXCLUDES.iter().map(|p| (*p).to_owned()).collect()
+        } else {
+            Vec::new()
+        };
+        states.push(State {
+            module: HIVE_MODULE.to_owned(),
+            path: dir,
+            optional: true,
+            kind: Kind::Dir {
+                exclude,
+                follow: false,
+                scan_sqlite: false,
+            },
+            line: None,
+        });
+    }
+    (states, failures)
+}
+
+/// Adds a hive state to the core's `states`. A directory at the path of another state gives that
+/// state its excludes instead; between the hive's own directories one held by another gives the
+/// holder its excludes under its path. A hive directory inside or around one of paseka's or
+/// qb's stays a state of its own, which a scan does not walk (`plan`).
+fn add_hive(states: &mut Vec<State>, state: State) {
+    let Kind::Dir { exclude: own, .. } = &state.kind else {
+        if !states.iter().any(|s| s.path == state.path) {
+            states.push(state);
+        }
+        return;
+    };
+    let hive_dir = |s: &State| s.module == HIVE_MODULE && matches!(s.kind, Kind::Dir { .. });
+    let holder = states.iter_mut().position(|s| {
+        matches!(s.kind, Kind::Dir { .. })
+            && (s.path == state.path || (hive_dir(s) && state.path.starts_with(&s.path)))
+    });
+    if let Some(i) = holder {
+        let rel = state
+            .path
+            .strip_prefix(&states[i].path)
+            .unwrap_or(Path::new(""));
+        let moved: Vec<String> = own.iter().map(|p| under_rel(rel, p)).collect();
+        if let Kind::Dir { exclude, .. } = &mut states[i].kind {
+            exclude.extend(moved);
+        }
+        return;
+    }
+    let mut exclude = own.clone();
+    states.retain(|s| {
+        if hive_dir(s) && s.path.starts_with(&state.path) {
+            if let (Kind::Dir { exclude: inner, .. }, Ok(rel)) =
+                (&s.kind, s.path.strip_prefix(&state.path))
+            {
+                exclude.extend(inner.iter().map(|p| under_rel(rel, p)));
+            }
+            return false;
+        }
+        true
+    });
+    let mut state = state;
+    if let Kind::Dir { exclude: own, .. } = &mut state.kind {
+        *own = exclude;
+    }
+    states.push(state);
+}
+
+/// The pattern `pattern` of a directory, relative to a directory `rel` above it.
+fn under_rel(rel: &Path, pattern: &str) -> String {
+    if rel.as_os_str().is_empty() {
+        pattern.to_owned()
+    } else {
+        format!("{}/{pattern}", escape(rel))
+    }
+}
+
+/// Drops from the core's manifest, the first of the manifests, each hive state whose path or
+/// spool name a manifest under `backup.d` also names, so that a manifest written for the hive
+/// before the core's manifest held it keeps working; and, with a failure line, each hive
+/// directory that holds the spool, the password file, the age key or a local repository, which
+/// the core's own directories never do, so that `hive.toml` cannot get the config refused.
+fn settle_hive(config: &mut Config, dirs: &Dirs) {
+    let mut held: Vec<(String, PathBuf)> = vec![
+        ("spool".into(), config.spool.clone()),
+        ("password_file".into(), config.password_file.clone()),
+        ("age key".into(), config.age_key()),
+    ];
+    for repository in &config.repositories {
+        if let Url::Local(path) = &repository.url {
+            held.push((format!("repository {}", repository.name), path.clone()));
+        }
+    }
+    let Some((core, rest)) = config.manifests.split_first_mut() else {
+        return;
+    };
+    let named: Vec<(&Path, Option<String>)> = rest
+        .iter()
+        .flat_map(|m| &m.states)
+        .map(|s| (s.path.as_path(), s.spool_name()))
+        .collect();
+    let file = dirs.config.join("paseka/hive.toml");
+    let failures = &mut config.core_failures;
+    core.states.retain(|state| {
+        if state.module != HIVE_MODULE {
+            return true;
+        }
+        let spool_name = state.spool_name();
+        if named
+            .iter()
+            .any(|(path, name)| *path == state.path || (name.is_some() && *name == spool_name))
+        {
+            return false;
+        }
+        let holds = held
+            .iter()
+            .find(|(_, path)| matches!(state.kind, Kind::Dir { .. }) && path.starts_with(&state.path));
+        if let Some((key, path)) = holds {
+            failures.push(format!(
+                "paseka-backup: plan: {}: the hive's directory {} holds the {key} {}; it is not backed up",
+                shown(&file),
+                shown(&state.path),
+                shown(path)
+            ));
+            return false;
+        }
+        true
+    });
+}
+
+/// The values of `keys` among the root keys of the TOML text `text`, each with its line and its
+/// raw value, the first of each key: the lines before the first table header, outside multi-line
+/// strings.
+fn root_values<'t>(text: &'t str, keys: &[&'static str]) -> Vec<(&'static str, usize, &'t str)> {
+    let mut found: Vec<(&'static str, usize, &'t str)> = Vec::new();
+    let mut open: Option<&str> = None;
+    for (n, line) in text.lines().enumerate() {
+        if let Some(delim) = open {
+            if line.matches(delim).count() % 2 == 1 {
+                open = None;
+            }
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if let Some((key, value)) = trimmed.split_once('=')
+            && let Some(key) = keys.iter().find(|k| **k == key.trim())
+            && !found.iter().any(|(k, _, _)| k == key)
+        {
+            found.push((key, n + 1, value.trim()));
+        }
+        open = ["\"\"\"", "'''"]
+            .into_iter()
+            .find(|delim| line.matches(delim).count() % 2 == 1);
+    }
+    found
+}
+
+/// The path of a TOML string `value` followed by nothing but a comment: a basic string without
+/// escapes or a literal string, absolute and without control characters, normalised.
+fn toml_path(value: &str) -> Option<PathBuf> {
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let rest = &value[1..];
+    if rest.starts_with(quote) {
+        return None;
+    }
+    let (path, after) = rest.split_once(quote)?;
+    let after = after.trim_start();
+    let plain = (quote == '\'' || !path.contains('\\'))
+        && path.starts_with('/')
+        && !path.contains(char::is_control);
+    (plain && (after.is_empty() || after.starts_with('#'))).then(|| normalise(Path::new(path)))
 }
 
 /// The directory of the file one line of `gateway.toml` names under [`GATEWAY_KEYS`], if any.

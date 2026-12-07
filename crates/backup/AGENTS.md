@@ -6,7 +6,8 @@ the core's manifest; `src/plan.rs` is `paseka-backup plan` and the plan of a run
 databases and excludes; `src/pattern.rs` matches restic's exclude patterns; `src/spool.rs` is the
 spool with its lock; `src/copy.rs` decides by fingerprint which databases to copy, checks the
 spool's free space and copies them with `src/sqlite.rs`, the online backup API in one step and
-the check by size with its time budget;
+the check by size with its time budget, or with `src/rows.rs`, the rows copy of `copy = "rows"`
+(ADR-0118 section 7.5): schema and rows as SQL text in one read transaction, and its rebuild;
 `src/restic.rs` finds restic, checks its version, runs it with the children's environment and
 gives an `sftp:` repository its ssh options; `src/child.rs` runs every child with stdin
 `/dev/null` in a process group of its own, its stdout and stderr polled and read in blocks, the
@@ -20,7 +21,8 @@ source, the source got none, its init with the source's chunker parameters or th
 after its snapshot `forget` and `check`; `src/day.rs` is the run's UTC day, its weekday and ISO
 week; `src/init.rs` is `paseka-backup init`, the key, the age key and the missing repositories;
 `src/restore.rs` is `snapshots`, `restore`, which moves the database copies of the restored
-`manifest.json` to their source paths under the target and checks them, and `restore-test`, which
+`manifest.json` to their source paths under the target, or rebuilds a rows copy there, and checks
+them, and `restore-test`, which
 compares one restored file with its live copy by sha256, with restic's snapshot time read in UTC.
 The repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163): `config.rs`
 finds the stash through `paseka.toml` and adds it last, an `s3:` url copying the first repository,
@@ -52,7 +54,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   that ADR. Every refusal is one line `paseka-backup: config: <file> line <n>: <reason>` and exit
   1, raised before anything else runs. `backup.env` refuses every command while it exists.
 - The files are read with `paseka-toml-subset` (ADR-0119); this crate holds no TOML parsing,
-  except the line scan of qb's `gateway.toml`, which is wider TOML than the subset.
+  except the line scans of qb's `gateway.toml` and of the root keys of the hive's `hive.toml`,
+  which are wider TOML than the subset. A bad value of `hive.toml` is a failure line that leaves
+  its state out, never a refusal (ADR-0118 section 4.4).
 - `plan` reads metadata and, under `scan_sqlite`, at most the first 16 bytes of a file. It opens no
   database, runs no child and writes nothing; `tests/plan.rs` proves it on a snapshot of the tree.
 - No path of the owner's host in code, tests or fixtures: tests use their scratch account under
@@ -66,7 +70,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   file, keeps the previous copy or output (and a copy's fingerprint entry), and fails the run.
   The one exception: a previous copy above 1 GiB is removed with its fingerprint entry, as are the
   copy's stale temporary files of any pid, before its database is copied, so the spool never holds
-  two full copies of a large database (ADR-0118 section 7.1).
+  two full copies of a large database (ADR-0118 section 7.1). A rows copy is whole when its read
+  transaction ends and gets no check until `restore` rebuilds it (section 7.5).
 - The password file's contents are never read; restic gets its path as `RESTIC_PASSWORD_FILE`
   and loses the parent's `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and
   `RESTIC_REPOSITORY_FILE`. Tests run the fake restic of `tests/common`, a POSIX sh script that

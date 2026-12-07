@@ -20,7 +20,8 @@ use crate::day::Day;
 use crate::init::hex;
 use crate::restic::{RETRY_LOCK, Restic, ended};
 use crate::run::{MANIFEST, Report};
-use crate::{Dirs, escape_controls, shown, sqlite};
+use crate::spool::{replace, temporary};
+use crate::{Dirs, escape_controls, rows, shown, sqlite};
 
 /// An instant in UTC: seconds since 1970-01-01 and the nanoseconds within that second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -225,12 +226,15 @@ struct Listed {
     spool: PathBuf,
     source: PathBuf,
     kind: String,
+    /// `copy`: absent for a pages copy and before rows copies existed; `rows` for a rows copy.
+    copy: Option<String>,
 }
 
 /// The files of a restored `manifest.json`.
 ///
 /// # Errors
-/// The one line of a manifest that cannot be read or is not `{"files":[{spool, source, kind}]}`.
+/// The one line of a manifest that cannot be read or is not
+/// `{"files":[{spool, source, kind, copy?}]}`.
 fn listed(manifest: &Path) -> Result<Vec<Listed>, String> {
     let fail = |reason: &dyn std::fmt::Display| {
         format!("paseka-backup: restore: {}: {reason}", shown(manifest))
@@ -255,6 +259,10 @@ fn listed(manifest: &Path) -> Result<Vec<Listed>, String> {
                 spool: PathBuf::from(field("spool")?),
                 source: PathBuf::from(field("source")?),
                 kind: field("kind")?,
+                copy: match file.get("copy") {
+                    None => None,
+                    Some(_) => Some(field("copy")?),
+                },
             })
         })
         .collect()
@@ -283,11 +291,19 @@ fn place(target: &Path, spool: &Path, files: &[Listed], report: &mut Report<impl
             ));
             continue;
         }
-        match move_checked(&copy, &dest) {
+        let (done, verb) = match file.copy.as_deref() {
+            None | Some("pages") => (move_checked(&copy, &dest), "moved"),
+            Some("rows") => (rebuild(&copy, &dest), "rebuilt"),
+            Some(other) => (
+                Err(format!("its copy {} is unknown", escape_controls(other))),
+                "",
+            ),
+        };
+        match done {
             Ok(()) => {
                 moved += 1;
                 report.line(format_args!(
-                    "moved {} -> {}: integrity_check ok",
+                    "{verb} {} -> {}: integrity_check ok",
                     shown(&copy),
                     shown(&dest)
                 ));
@@ -320,6 +336,36 @@ fn move_checked(from: &Path, to: &Path) -> Result<(), String> {
     )
     .map_err(|e| format!("cannot be opened: {e}"))?;
     sqlite::checked(&conn, "integrity_check").map_err(|reason| format!("integrity_check {reason}"))
+}
+
+/// Builds the database `to` from the rows copy `from` (ADR-0118 section 10) through a temporary
+/// file beside it, making its directories, runs `integrity_check` on it, puts it in place and
+/// removes the copy.
+///
+/// # Errors
+/// What failed, for the line.
+fn rebuild(from: &Path, to: &Path) -> Result<(), String> {
+    let (Some(dir), Some(tmp)) = (to.parent(), temporary(to)) else {
+        return Err("has no file name".into());
+    };
+    fs::create_dir_all(dir).map_err(|e| format!("its directory cannot be made: {e}"))?;
+    sqlite::remove(&tmp);
+    let built = rows::load(from, &tmp).and_then(|()| {
+        let conn = Connection::open_with_flags(
+            &tmp,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| format!("cannot be opened: {e}"))?;
+        sqlite::checked(&conn, "integrity_check")
+            .map_err(|reason| format!("integrity_check {reason}"))
+    });
+    if let Err(reason) =
+        built.and_then(|()| replace(&tmp, to).map_err(|e| format!("cannot be put in place: {e}")))
+    {
+        sqlite::remove(&tmp);
+        return Err(reason);
+    }
+    fs::remove_file(from).map_err(|e| format!("the rows copy cannot be removed: {e}"))
 }
 
 /// `restore-test REPO PATH DEST`: the file `path` alone restored from the latest snapshot of the

@@ -28,9 +28,11 @@ What the backup does. `paseka-backup backup`, the unit's command, reads
 `<CONFIG_HOME>/paseka/backup.toml` (where to back up to and how long to keep it; absent, one local
 repository `~/.local/share/paseka-backup/repo` and the default retention) and the module
 manifests `<CONFIG_HOME>/paseka/backup.d/*.toml` (what to back up; the core's manifest, the paseka
-state, config and model directories and qb's directories, is built in). It runs the manifests'
+state, config and model directories, qb's directories and the hive's store and data directories
+named by `<CONFIG_HOME>/paseka/hive.toml`, is built in). It runs the manifests'
 `[[pre]]` commands, copies every database into `<SPOOL>` with SQLite's online backup API while the
-units run, reusing a copy whose database is unchanged, streams each command state's output into
+units run, or as SQL text of its rows for a state with `copy = "rows"` such as the hive's store,
+reusing a copy whose database is unchanged, streams each command state's output into
 `<SPOOL>`, and makes one restic snapshot per repository, or copies the snapshot of a repository's
 `copy_from` source. Then it forgets the host's `nightly` snapshots by the retention, never one
 carrying a tag of `keep_tags`, and runs `restic check`. The schema and its refusals are ADR-0118
@@ -206,14 +208,15 @@ Roll back: start what was stopped, as in step 7.
 
 Expected: restic's restore and its verification; one line `moved
 <RESTORE_DIR><SPOOL>/<copy> -> <RESTORE_DIR><source path>: integrity_check ok` for each database
-copy the snapshot's `manifest.json` lists, so each database lies at its own path under
-`<RESTORE_DIR>`; one line `kept <RESTORE_DIR><SPOOL>/<file>: <kind> output of <source>`, `<kind>`
+copy the snapshot's `manifest.json` lists, and `rebuilt <RESTORE_DIR><SPOOL>/<copy>.sql ->
+<RESTORE_DIR><source path>: integrity_check ok` for each rows copy, built again from its text, so
+each database lies at its own path under `<RESTORE_DIR>`; one line `kept <RESTORE_DIR><SPOOL>/<file>: <kind> output of <source>`, `<kind>`
 being `command` and `<source>` the state's `path`, for each command state's output, which stays in the restored spool for its module's own import; `restore:
 <n> of <n> databases moved and checked`; and `restore <REPO>: snapshot <SNAPSHOT> into
 <RESTORE_DIR>, 0 failures`, exit 0.
 
 Take `<PATHS>`: the snapshot's paths from step 3 outside `<SPOOL>`, and the source path of each
-`moved` line that lies under none of them (a database a manifest names on its own). Then compare:
+`moved` or `rebuilt` line that lies under none of them (a database a manifest names on its own). Then compare:
 
 ```sh
 for p in <PATHS>; do ls -ld "<RESTORE_DIR>$p"; diff -rq "<RESTORE_DIR>$p" "$p"; done
@@ -223,8 +226,9 @@ Expected: every path present under `<RESTORE_DIR>`; `diff` names what changed af
 the databases, and the live databases' `-wal` and `-shm` files, which a snapshot never holds.
 
 Pass: exit 0 and every path present. Fail: `paseka-backup: restore: ...` with the reason: a
-directory that is not empty, an unknown repository, a failed restic restore, or a database copy
-whose `integrity_check` fails (choose an older snapshot).
+directory that is not empty, an unknown repository, a failed restic restore, a database copy
+whose `integrity_check` fails, or a rows copy that cannot be built again, named by its line
+(choose an older snapshot).
 
 Roll back: `rm -r <RESTORE_DIR>`.
 

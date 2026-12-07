@@ -46,7 +46,12 @@ the kept password, ``backup.toml`` and, before its databases, the age key; there
 snapshot and the moves of the runbook's step 5, then per database of ``plan`` its ``replica-restore``
 moved into place. B's files must equal A's at the snapshot, each database must hold every row
 committed one sync interval before A's replicator stopped and rows written after the snapshot, and
-B's replicator must start on them; one notice of its own gives the counts. The passed checks fold
+B's replicator must start on them; one notice of its own gives the counts. The rows check (ADR-0118
+section 7.5) gives another synthetic home a ``hive.toml`` whose store holds 2,000 cards and an
+append-only journal of 400,000 events with an index out of insert order: ``plan`` lists the store
+as a rows copy and the workspaces with their build output excluded and not walked; after a first
+run, 0.5 % more events and 0.5 % changed cards, the second run's restic ``data_added`` is at most
+15 % of the rows copy, and ``restore`` rebuilds the store with every row and ``integrity_check``. The passed checks fold
 into one notice, a failed check is an error of its own; the config files, the drop-in, the
 repositories and the cache are removed at the end.
 
@@ -958,6 +963,12 @@ def replication(work: Path) -> str:
 
 
 FRESH_FOLD = "fresh host restore"
+# The rows copy's check (ADR-0118 section 7.5): the hive's cards and its append-only journal.
+HIVE_CARDS = 2_000
+HIVE_EVENTS = 400_000
+# The second run adds 0.5 % of the journal's rows and changes 0.5 % of the cards; restic must store
+# at most this share of the rows copy's bytes again.
+HIVE_ADDED_MAX = 0.15
 # The repository standing in for the bucket's: `r2` is the stash's, and backup.toml may not name it.
 BUCKET_REPO = "bucket"
 
@@ -1188,6 +1199,105 @@ def fresh_host(work: Path) -> str:
             "before A's replicator stopped; B's replicator runs on them")
 
 
+def hive_store(db: Path) -> None:
+    """The hive's store as the rows check models it: cards whose status changes, an append-only
+    journal of events with an index on a column that is not in insert order, in WAL mode."""
+    db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    conn = sqlite3.connect(db, isolation_level=None)
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.executescript(
+        "CREATE TABLE cards (id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL);\n"
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, card INTEGER NOT NULL, body TEXT NOT NULL);\n"
+        "CREATE INDEX events_card ON events (card, id);\n")
+    conn.execute("BEGIN")
+    conn.executemany("INSERT INTO cards VALUES (?, ?, 'open')",
+                     ((n, payload(n)) for n in range(1, HIVE_CARDS + 1)))
+    conn.executemany("INSERT INTO events VALUES (?, ?, ?)",
+                     ((n, n * 7919 % HIVE_CARDS + 1, payload(n)) for n in range(1, HIVE_EVENTS + 1)))
+    conn.execute("COMMIT")
+    conn.close()
+
+
+def hive_rows(db: Path) -> tuple[int, int, list[tuple]]:
+    """The journal's row count and largest id, and every card."""
+    conn = sqlite3.connect(db)
+    try:
+        count, last = conn.execute("SELECT count(*), max(id) FROM events").fetchone()
+        return count, last, conn.execute("SELECT * FROM cards ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def rows_increment(work: Path) -> str:
+    """The core's manifest takes the hive of ``hive.toml``: its store as a rows copy, its
+    workspaces without their build output and not walked for databases. A second run after the
+    journal grew by 0.5 % and 0.5 % of the cards changed stores a small share of the copy, and
+    ``restore`` rebuilds the store with every row and ``integrity_check``."""
+    base = work / "rows-host"
+    home, repo = base / "home", base / "repo"
+    home.mkdir(mode=0o700, parents=True)
+    env = host_env(home, base)
+    state = home / ".local/state/paseka/hive"
+    db, workspaces = state / "hive.db", state / "workspaces"
+    hive_store(db)
+    database(workspaces / "card-1/app.sqlite3", False, SMALL_ROWS)
+    (workspaces / "card-1/target").mkdir()
+    (workspaces / "card-1/target/build.bin").write_bytes(os.urandom(1 << 20))
+    config = home / ".config/paseka"
+    config.mkdir(mode=0o700, parents=True)
+    (config / "hive.toml").write_text(
+        "# Synthetic hive config of the rows check.\n"
+        f'db = "{db}"\nworkspaces = "{workspaces}"\n\n[delivery]\nmode = "paseka"\n',
+        encoding="utf-8")
+    (config / "backup.toml").write_text(
+        f'[[repository]]\nname = "local"\nurl = "{repo}"\n', encoding="utf-8")
+    copy = home / ".cache/paseka-backup/spool/hive/hive.db.sql"
+    plan = on_host(env, "plan").splitlines()
+    has(plan, f"sqlite hive {db} -> {copy} (rows)", f"dir hive {workspaces}",
+        f"  exclude {workspaces}/**/target")
+    walked = [line for line in plan if "sqlite found" in line and str(workspaces) in line]
+    if walked:
+        raise Failure(f"plan walked the hive's workspaces for databases: {walked}")
+    on_host(env, "init")
+    first = on_host(env, "backup").splitlines()
+    has(first, f"copied {db} -> {copy} (rows, ")
+    size = copy.stat().st_size
+    conn = sqlite3.connect(db, isolation_level=None)
+    conn.execute("BEGIN")
+    grown = HIVE_EVENTS // 200
+    conn.executemany("INSERT INTO events VALUES (?, ?, ?)",
+                     ((n, n * 7919 % HIVE_CARDS + 1, payload(n))
+                      for n in range(HIVE_EVENTS + 1, HIVE_EVENTS + grown + 1)))
+    changed = HIVE_CARDS // 200
+    conn.executemany("UPDATE cards SET status = 'done' WHERE id = ?",
+                     ((n * HIVE_CARDS // changed + 1,) for n in range(changed)))
+    conn.execute("COMMIT")
+    conn.close()
+    second = on_host(env, "backup").splitlines()
+    has(second, f"copied {db} -> {copy} (rows, ")
+    summary = [line for line in second
+               if line.startswith("backup local: ") and "data_added=" in line]
+    added = re.search(r" data_added=(\d+) ", summary[-1] if summary else "")
+    if added is None:
+        raise Failure(f"the second run printed no summary with data_added: {second[-5:]}")
+    share = int(added[1]) / copy.stat().st_size
+    if share > HIVE_ADDED_MAX:
+        raise Failure(f"the second run stored {added[1]} bytes, {share:.1%} of the "
+                      f"{copy.stat().st_size} byte rows copy, above {HIVE_ADDED_MAX:.0%}")
+    target = base / "restore"
+    restored = on_host(env, "restore", "local", str(target)).splitlines()
+    rebuilt = target / db.relative_to("/")
+    spooled = target / copy.relative_to("/")
+    has(restored, f"rebuilt {spooled} -> {rebuilt}: integrity_check ok")
+    if hive_rows(rebuilt) != hive_rows(db):
+        raise Failure(f"the rebuilt store {rebuilt} differs from {db}: "
+                      f"{hive_rows(rebuilt)[:2]} against {hive_rows(db)[:2]}")
+    return (f"the first rows copy of {HIVE_CARDS} cards and {HIVE_EVENTS} events was {size} "
+            f"bytes; after {grown} events and {changed} cards the second run stored {added[1]} "
+            f"bytes, {share:.1%} of its {copy.stat().st_size}; restore rebuilt it with every row "
+            f"and integrity_check ok; the workspaces' build output excluded and not walked")
+
+
 def cleanup() -> None:
     for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
                  MANIFEST_DIR / "host-states.toml", DROPIN, CLIENT_DROPIN):
@@ -1221,6 +1331,7 @@ def round_trip(notices: Notices, work: Path) -> bool:
     ok = notices.check(FOLD, "no restic", lambda: without_restic(work)) and ok
     ok = notices.check(FOLD, "restore refused", lambda: restore_refused(work)) and ok
     ok = notices.check(FOLD, "backup.env refused", refused_env) and ok
+    ok = notices.check(FOLD, "rows copy increment", lambda: rows_increment(work)) and ok
     ok = notices.check(FOLD, "replication", lambda: replication(work)) and ok
     return notices.check(FRESH_FOLD, "fresh host", lambda: fresh_host(work)) and ok
 

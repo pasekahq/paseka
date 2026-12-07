@@ -11,12 +11,15 @@ use serde_json::{Map, Value, json};
 
 use crate::config::Check;
 use crate::plan::Database;
+use crate::rows;
 use crate::shown;
 use crate::spool::{Spool, temporaries, write_atomic};
-use crate::sqlite::{self, CopyError, Limits, Used};
+use crate::sqlite::{self, CopyError, Limits};
 
 /// The fingerprint store, outside every module directory of the spool.
 pub const FINGERPRINTS: &str = ".fingerprints.json";
+/// The check of a rows copy in the fingerprint store and in its `copied` line.
+const ROWS: &str = "rows";
 
 /// One MiB in bytes.
 pub const MIB: u64 = 1 << 20;
@@ -69,7 +72,8 @@ impl Stat {
     }
 }
 
-/// What a copy was taken from: the database file, its `-wal` when not empty, and the check.
+/// What a copy was taken from: the database file, its `-wal` when not empty, and the check, or
+/// `rows` for a rows copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Fingerprint {
     db: Stat,
@@ -96,10 +100,11 @@ impl Entry {
 
     fn from_json(value: &Value) -> Option<Self> {
         let check = match value.get("check")?.as_str()? {
-            "auto" => Check::Auto,
-            "integrity" => Check::Integrity,
-            "quick" => Check::Quick,
-            "none" => Check::None,
+            ROWS => ROWS,
+            "auto" => Check::Auto.name(),
+            "integrity" => Check::Integrity.name(),
+            "quick" => Check::Quick.name(),
+            "none" => Check::None.name(),
             _ => return None,
         };
         let wal = match value.get("wal")? {
@@ -110,7 +115,7 @@ impl Entry {
             source: Fingerprint {
                 db: Stat::from_json(value.get("db")?)?,
                 wal,
-                check: check.name(),
+                check,
             },
             copy: Stat::from_json(value.get("copy")?)?,
         })
@@ -136,7 +141,7 @@ fn fingerprint(db: &Database) -> std::io::Result<Option<Fingerprint>> {
     Ok(Some(Fingerprint {
         db: Stat::of(&meta),
         wal,
-        check: db.check.name(),
+        check: if db.rows { ROWS } else { db.check.name() },
     }))
 }
 
@@ -226,9 +231,16 @@ pub fn copy_databases(
             }
         };
         freed = freed.saturating_add(removals.iter().map(|(_, size)| size).sum());
-        need = need
-            .saturating_add(source.db.size)
+        // A rows copy writes text: blobs in hex, so up to twice the database.
+        let size = source
+            .db
+            .size
             .saturating_add(source.wal.map_or(0, |w| w.size));
+        need = need.saturating_add(if db.rows {
+            size.saturating_mul(2)
+        } else {
+            size
+        });
         todo.push((db, copy, source, removals));
     }
     if need > 0 {
@@ -246,8 +258,14 @@ pub fn copy_databases(
             changed |= store.remove(key).is_some();
         }
         let started = Instant::now();
-        match sqlite::copy(&db.path, &copy, db.check, limits) {
-            Ok(used) => changed |= out.copied(db, &copy, source, used, started, &mut store),
+        let made = if db.rows {
+            rows::dump(&db.path, &copy).map(|()| ROWS.to_owned())
+        } else {
+            sqlite::copy(&db.path, &copy, db.check, limits)
+                .map(|used| format!("check {}", used.name()))
+        };
+        match made {
+            Ok(how) => changed |= out.copied(db, &copy, source, &how, started, &mut store),
             Err(CopyError::Gone) => out.gone(db),
             Err(CopyError::Failed(reason)) => out.failures.push(format!(
                 "paseka-backup: copy: {}: {reason}",
@@ -334,15 +352,14 @@ impl Copies {
         db: &Database,
         copy: &Path,
         source: Fingerprint,
-        used: Used,
+        how: &str,
         started: Instant,
         store: &mut Map<String, Value>,
     ) -> bool {
         self.lines.push(format!(
-            "copied {} -> {} (check {}, {} ms)",
+            "copied {} -> {} ({how}, {} ms)",
             shown(&db.path),
             shown(copy),
-            used.name(),
             started.elapsed().as_millis()
         ));
         let meta = match fs::metadata(copy) {

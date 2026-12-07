@@ -276,13 +276,13 @@ fn verdict(rows: &[String]) -> Result<(), String> {
 }
 
 /// A 4 MiB page cache and no memory map.
-fn bounded(conn: &Connection) -> rusqlite::Result<()> {
+pub(crate) fn bounded(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "cache_size", -4096)?;
     conn.pragma_update(None, "mmap_size", 0)
 }
 
 /// Whether `path` no longer exists.
-fn gone(path: &Path) -> bool {
+pub(crate) fn gone(path: &Path) -> bool {
     matches!(fs::metadata(path), Err(e) if e.kind() == ErrorKind::NotFound)
 }
 
