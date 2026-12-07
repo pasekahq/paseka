@@ -132,6 +132,24 @@ notice after a failed run means the alert failed too; `systemctl --user status
 paseka-alert@paseka-backup.service` shows it, and its journal has the line of `paseka-tg
 notify` naming why, e.g. a missing `telegram` key of `paseka.toml`.
 
+Optional, a nightly budget (ADR-0176): a night that adds or takes more than you expect is not a
+failure, so it sends no notice. To hear of it, add to `backup.toml` any of:
+
+```toml
+[budget]
+max_added_packed = 300   # MiB one repository's backup may add
+max_files_new = 20000    # new files one repository's backup may add
+max_duration = "1h"      # the whole run
+```
+
+`paseka-backup plan` then prints `budget: ...; a night over it is a warning to the owner inbox
+<socket>`. A night over it prints `warning: budget over: ...` lines with the paths that added most,
+keeps its snapshot and its `Result`, and sends the secretary a `backup_warning` event. The secretary
+sends nothing at night and mentions the warning once in its next reply to you. When the event
+cannot reach the inbox (`inbox.root` or `inbox.socket` missing from `paseka.toml`, the inbox
+down, its `producer.key` unreadable), the run fails with `paseka-backup: budget: ...` and the
+notice above goes out instead.
+
 Roll back: `systemctl --user disable --now paseka-backup.timer`, remove the drop-ins, then `rm -r
 ~/.local/share/paseka-backup <CACHE_HOME>/paseka-backup` to drop the local repository and its key.
 

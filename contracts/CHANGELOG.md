@@ -5,6 +5,15 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C1 1.10.0
+- `Kind` gains `backup_warning` (additive, ADR-0176): a night of `paseka-backup` went over a limit
+  of its `[budget]`. The backup publishes it after its repositories, signed with the producer key
+  of `inbox.root`; id `backup:budget:<the first 16 characters of the snapshot id>`, or
+  `backup:budget:run-<the run's start in Unix seconds>` when only the duration went over; payload a JSON object
+  with `source` `backup`, `host`, `over` (each `limit`, `value`, `budget`, `unit`, `repository`)
+  and `top` (each `path`, `added_mib`). The core gives it a policy of its own: nothing now,
+  `NO_REPLY_DONE`, and a mention in the agent's next reply to the owner.
+
 ## C9 0.32.1
 - Description of `garden.pointers_deadline_ms`: the default is 750 ms, not 400 (ADR-0107,
   amended 2026-12-07; the owner's decision after the reference host answered `pointers` in 0.53 to

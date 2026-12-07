@@ -571,19 +571,28 @@ init)
   echo "created restic repository 0123abcd at $repo" ;;
 backup)
   case $repo in /*) [ -e "$repo/config" ] || { echo "Fatal: unable to open config file" >&2; exit 1; } ;; esac
+  verbose=
   while [ $# -gt 0 ]; do
     case $1 in
     --files-from-verbatim) cp "$2" "$calls/files-from-$n"; shift ;;
     --exclude-file) cp "$2" "$calls/excludes-$n"; shift ;;
+    --verbose=2) verbose=1 ;;
     esac
     shift
   done
   echo '{"message_type":"status","percent_done":0.5}'
   echo 'using parent snapshot 89abcdef'
+  if [ -n "$verbose" ] && [ -n "${FAKE_RESTIC_VERBOSE:-}" ]; then
+    cat "$FAKE_RESTIC_VERBOSE"
+  fi
   if [ "${FAKE_RESTIC_EXIT:-0}" = 3 ]; then
     echo '{"message_type":"error","error":{"message":"permission denied"},"during":"archival","item":"/srv/example/locked"}' >&2
   fi
-  echo '{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":2,"dirs_new":4,"dirs_changed":0,"data_added":1234,"data_added_packed":567,"total_files_processed":6,"total_bytes_processed":4321,"total_duration":0.5,"snapshot_id":"0123456789abcdef0123456789abcdef"}'
+  if [ -n "${FAKE_RESTIC_SUMMARY:-}" ]; then
+    printf '%s\n' "$FAKE_RESTIC_SUMMARY"
+  else
+    echo '{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":2,"dirs_new":4,"dirs_changed":0,"data_added":1234,"data_added_packed":567,"total_files_processed":6,"total_bytes_processed":4321,"total_duration":0.5,"snapshot_id":"0123456789abcdef0123456789abcdef"}'
+  fi
   exit "${FAKE_RESTIC_EXIT:-0}" ;;
 copy)
   if [ -n "${FAKE_RESTIC_FAIL_COPY:-}" ]; then

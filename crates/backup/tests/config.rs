@@ -6,11 +6,11 @@ mod common;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
-use common::{Root, write};
+use common::{Root, s, write};
 use paseka_backup::Dirs;
 use paseka_backup::config::{
-    CORE_MANIFEST, Check, Config, CopyMethod, Kind, Manifest, Pre, R2, Replication, Repository,
-    Retention, State, Url, load,
+    Budget, CORE_MANIFEST, Check, Config, CopyMethod, Inbox, Kind, Manifest, Pre, R2, Replication,
+    Repository, Retention, State, Url, load,
 };
 
 fn dir_state(module: &str, path: PathBuf) -> State {
@@ -167,8 +167,59 @@ fn the_example_decodes_with_the_defaults_of_section_4() {
         r2: R2::Absent,
         replication: default_replication(d),
         core_failures: Vec::new(),
+        budget: Budget::default(),
     };
     assert_eq!(load(&root.dirs), Ok(expected));
+}
+
+#[test]
+fn a_budget_reads_where_its_warning_goes_from_paseka_toml() {
+    let root = Root::new();
+    root.backup_toml(
+        "[budget]\nmax_added_packed = 300\nmax_files_new = 20000\nmax_duration = \"30m\"\n",
+    );
+    let config = load(&root.dirs).expect("a budget");
+    assert_eq!(
+        config.budget,
+        Budget {
+            max_added_packed: Some(300),
+            max_files_new: Some(20000),
+            max_duration: Some("30m".into()),
+            inbox: Some(Err(format!("{} does not exist", s(&root.dirs.paseka_toml)))),
+        }
+    );
+    write(
+        &root.dirs.paseka_toml,
+        "[inbox]\nroot = \"/srv/example/inbox\"\n",
+    );
+    let config = load(&root.dirs).expect("a budget");
+    assert_eq!(
+        config.budget.inbox,
+        Some(Err(format!(
+            "{} names no inbox.socket",
+            s(&root.dirs.paseka_toml)
+        )))
+    );
+    write(
+        &root.dirs.paseka_toml,
+        "[inbox]\nroot = \"/srv/example/inbox\"\nsocket = \"/run/example/inbox.sock\"\n",
+    );
+    let config = load(&root.dirs).expect("a budget");
+    assert_eq!(
+        config.budget.inbox,
+        Some(Ok(Inbox {
+            root: "/srv/example/inbox".into(),
+            socket: "/run/example/inbox.sock".into(),
+        }))
+    );
+}
+
+#[test]
+fn without_a_limit_paseka_toml_is_not_read_for_the_inbox() {
+    let root = Root::new();
+    root.backup_toml("[budget]\n");
+    let config = load(&root.dirs).expect("an empty budget");
+    assert_eq!(config.budget, Budget::default());
 }
 
 #[test]

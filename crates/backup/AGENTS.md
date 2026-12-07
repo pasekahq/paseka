@@ -18,7 +18,12 @@ commands, the plan, the copies and the command states, `manifest.json` and the s
 the two lists, then per repository in order its init when it is a new local one, a `restic copy`
 of the snapshot its `copy_from` source got this run, or a direct `restic backup` when it names no
 source, the source got none, its init with the source's chunker parameters or the copy fails, and
-after its snapshot `forget` and `check`; `src/day.rs` is the run's UTC day, its weekday and ISO
+after its snapshot `forget` and `check`, then the night against `[budget]` (ADR-0176):
+`src/budget.rs` turns what each direct backup added (with `--verbose=2`, `restic.rs` sums each
+`verbose_status` message's bytes under the deepest path of the run's list) and the run's duration
+into the warning lines and the C1 `backup_warning`, which `src/inbox.rs` signs with the producer key
+of `inbox.root` and posts to `inbox.socket`; a night over budget keeps the exit code, a warning the
+inbox does not take fails the run; `src/day.rs` is the run's UTC day, its weekday and ISO
 week; `src/init.rs` is `paseka-backup init`, the key, the age key and the missing repositories;
 `src/restore.rs` is `snapshots`, `restore`, which moves the database copies of the restored
 `manifest.json` to their source paths under the target, or rebuilds a rows copy there, and checks
@@ -61,10 +66,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   database, runs no child and writes nothing; `tests/plan.rs` proves it on a snapshot of the tree.
 - No path of the owner's host in code, tests or fixtures: tests use their scratch account under
   cargo's target tmp directory and `/srv/example`, `backup.example.org`, `final-2026`.
-- Dependencies are `paseka-contracts` for the build identity and the lookup of `paseka.toml`
-  (ADR-0109), `paseka-toml-subset` (ADR-0122), `rusqlite` with `backup`, `rustix` and `serde_json`
-  (ADR-0123), `sha2` (ADR-0124) and `paseka-stash` for the R2 entry (ADR-0163); a new one needs
-  an ADR. Budgets are ADR-0118 section 13.
+- Dependencies are `paseka-contracts` for the build identity, the lookup of `paseka.toml`
+  (ADR-0109) and C1 (ADR-0176), `paseka-toml-subset` (ADR-0122), `rusqlite` with `backup`, `rustix`
+  and `serde_json` (ADR-0123), `sha2` (ADR-0124), `paseka-stash` for the R2 entry (ADR-0163) and
+  `hmac` for the C1 MAC (ADR-0176); a new one needs an ADR. Budgets are ADR-0118 section 13.
 - A copy never replaces the previous one until it is checked, nor a command output until it is
   whole (exit 0, not empty, within `max_mb`, before `timeout_s`): a failure removes the temporary
   file, keeps the previous copy or output (and a copy's fingerprint entry), and fails the run.

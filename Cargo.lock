@@ -737,6 +737,7 @@ dependencies = [
 name = "paseka-backup"
 version = "0.0.1"
 dependencies = [
+ "hmac",
  "paseka-contracts",
  "paseka-stash",
  "paseka-toml-subset",

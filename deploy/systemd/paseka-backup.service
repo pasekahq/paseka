@@ -38,7 +38,8 @@ ProtectHome=read-only
 # `paseka-backup plan` prints.
 ReadWritePaths=%h/.local/share/paseka-backup -%S/paseka
 PrivateTmp=yes
-# sftp and rclone repositories; the resolver's address check uses netlink.
+# sftp and rclone repositories; the resolver's address check uses netlink; AF_UNIX also reaches the
+# owner inbox with a budget warning (ADR-0176), which reads inbox.root's producer.key.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM

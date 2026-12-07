@@ -108,6 +108,7 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::GetResponse>("c1/valid/GetResponse.unknown.json");
     roundtrip::<c::Health>("c1/valid/Health.ok.json");
     roundtrip::<c::HealthRequest>("c1/valid/HealthRequest.empty.json");
+    roundtrip::<c::Kind>("c1/valid/Kind.backup_warning.json");
     roundtrip::<c::Kind>("c1/valid/Kind.evening_summary.json");
     roundtrip::<c::Kind>("c1/valid/Kind.goal_nudge.json");
     roundtrip::<c::Kind>("c1/valid/Kind.job_result.json");
@@ -134,6 +135,7 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::UncertainList>("c1/valid/UncertainList.reasons.json");
     roundtrip::<c::UncertainRequest>("c1/valid/UncertainRequest.empty.json");
     roundtrip::<c::UncertainRequest>("c1/valid/UncertainRequest.limit.json");
+    roundtrip::<c::Event>("c1/valid/root.backup_warning.json");
     roundtrip::<c::Event>("c1/valid/root.gate_preview.json");
     roundtrip::<c::Event>("c1/valid/root.job_result.json");
     roundtrip::<c::Event>("c1/valid/root.reminder_due.json");

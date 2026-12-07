@@ -2,7 +2,7 @@
 //! `PATH`, 0.16.0 or newer, its password only as the file `RESTIC_PASSWORD_FILE` names, the S3
 //! keys of the R2 target only in the environment of that repository's commands (ADR-0163).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
@@ -36,6 +36,12 @@ pub const SUMMARY_FIELDS: [&str; 11] = [
     "snapshot_id",
 ];
 
+/// The most paths outside the run's list that bytes are counted under; any later one counts
+/// under [`OTHER`] (ADR-0176 section 3).
+const STRAYS: usize = 64;
+/// The path of the bytes of the paths past [`STRAYS`].
+pub const OTHER: &str = "other";
+
 /// The parent's variables that would give restic another password or repository.
 const DROPPED: [&str; 4] = [
     "RESTIC_PASSWORD",
@@ -64,6 +70,13 @@ pub struct Output {
     pub error_count: usize,
     /// The last 20 lines that are not JSON.
     pub other: VecDeque<String>,
+    /// The bytes `verbose_status` messages added, per deepest path of [`Output::roots`] that holds
+    /// the item, else per the item's own path (ADR-0176 section 3); empty without roots.
+    pub added: BTreeMap<String, u64>,
+    /// The run's list the bytes are counted under.
+    roots: Vec<String>,
+    /// How many paths outside `roots` are in `added`.
+    strays: usize,
 }
 
 impl Restic {
@@ -167,8 +180,30 @@ impl Restic {
     /// cannot be waited for, `restic output cannot be read: <reason>` when the pipe fails; the
     /// child is killed and reaped then.
     pub fn run(&self, command: Command) -> Result<Output, String> {
+        Self::run_into(command, Output::default())
+    }
+
+    /// [`Restic::run`] of a `backup --verbose=2`, its `verbose_status` messages summed per path of
+    /// `roots`, the run's list, in [`Output::added`].
+    ///
+    /// # Errors
+    /// As [`Restic::run`].
+    pub fn run_attributed(&self, command: Command, roots: &[PathBuf]) -> Result<Output, String> {
+        let roots = roots
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect();
+        Self::run_into(
+            command,
+            Output {
+                roots,
+                ..Output::default()
+            },
+        )
+    }
+
+    fn run_into(command: Command, mut out: Output) -> Result<Output, String> {
         let mut lines = Lines::default();
-        let mut out = Output::default();
         let ended = child::run(command, &Stderr::Merged, None, |block| {
             lines.feed(block, |line| out.take(&String::from_utf8_lossy(line)));
             true
@@ -204,8 +239,60 @@ impl Output {
                     self.errors.push(printable(line.as_bytes()));
                 }
             }
+            Some("verbose_status") if !self.roots.is_empty() => self.attribute(&message),
             _ => {}
         }
+    }
+
+    /// Adds the `data_size_in_repo` of one `verbose_status` message under its path.
+    fn attribute(&mut self, message: &Map<String, Value>) {
+        let Some(bytes) = message
+            .get("data_size_in_repo")
+            .and_then(Value::as_u64)
+            .filter(|bytes| *bytes > 0)
+        else {
+            return;
+        };
+        let Some(item) = message.get("item").and_then(Value::as_str) else {
+            return;
+        };
+        let item = match item.strip_suffix('/') {
+            Some(dir) if !dir.is_empty() => dir,
+            _ => item,
+        };
+        let root = self
+            .roots
+            .iter()
+            .filter(|root| holds(root, item))
+            .max_by_key(|root| root.len());
+        let key = match root {
+            Some(root) => root.clone(),
+            None if self.added.contains_key(item) => item.to_owned(),
+            None if self.strays < STRAYS => {
+                self.strays += 1;
+                item.to_owned()
+            }
+            None => OTHER.to_owned(),
+        };
+        let sum = self.added.entry(key).or_default();
+        *sum = sum.saturating_add(bytes);
+    }
+
+    /// The paths of [`Output::added`] that added most, largest first, at most `n`.
+    pub fn most_added(&self, n: usize) -> Vec<(String, u64)> {
+        let mut paths: Vec<(String, u64)> = self
+            .added
+            .iter()
+            .map(|(path, bytes)| (path.clone(), *bytes))
+            .collect();
+        paths.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        paths.truncate(n);
+        paths
+    }
+
+    /// The summary's integer `field`.
+    pub fn summary_u64(&self, field: &str) -> Option<u64> {
+        self.summary.as_ref()?.get(field)?.as_u64()
     }
 
     /// `files_new=<n> ... snapshot_id=<id>` of the summary.
@@ -226,6 +313,12 @@ impl Output {
     pub fn snapshot_id(&self) -> Option<&str> {
         self.summary.as_ref()?.get("snapshot_id")?.as_str()
     }
+}
+
+/// Whether `item` is `root` or under it.
+fn holds(root: &str, item: &str) -> bool {
+    item.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || root.ends_with('/'))
 }
 
 /// The executable `name` in `$HOME/.local/bin`, then on the parent's `PATH`, and the children's

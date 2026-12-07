@@ -51,7 +51,11 @@ section 7.5) gives another synthetic home a ``hive.toml`` whose store holds 2,00
 append-only journal of 400,000 events with an index out of insert order: ``plan`` lists the store
 as a rows copy and the workspaces with their build output excluded and not walked; after a first
 run, 0.5 % more events and 0.5 % changed cards, the second run's restic ``data_added`` is at most
-15 % of the rows copy, and ``restore`` rebuilds the store with every row and ``integrity_check``. The passed checks fold
+15 % of the rows copy, and ``restore`` rebuilds the store with every row and ``integrity_check``.
+That second run has ``[budget] max_added_packed = 1`` and a synthetic owner inbox (ADR-0176): it
+exits 0, prints one ``warning: budget over`` line whose paths start with the rows copy from
+restic's own ``verbose_status`` bytes, and publishes one ``backup_warning`` whose MAC verifies
+under the producer key. The passed checks fold
 into one notice, a failed check is an error of its own; the config files, the drop-in, the
 repositories and the cache are removed at the end.
 
@@ -72,10 +76,12 @@ the sysctl's value is set back and the helper, its files and the backup's are re
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -186,6 +192,72 @@ class Writer(threading.Thread):
     def halt(self) -> None:
         self.halted.set()
         self.join(timeout=30)
+
+
+class FakeInbox(threading.Thread):
+    """The owner inbox of C1 at ``path``: takes one ``POST /v1/publish`` and answers ``200`` with
+    the packet's id; ``packet`` is the packet it took, ``error`` why it took none."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(daemon=True)
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path))
+        self.listener.listen(1)
+        self.listener.settimeout(TIMEOUT)
+        self.packet: dict | None = None
+        self.error = ""
+
+    def run(self) -> None:
+        try:
+            conn, _ = self.listener.accept()
+            with conn:
+                conn.settimeout(30)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        raise OSError("the request ended in its head")
+                    data += chunk
+                head, _, body = data.partition(b"\r\n\r\n")
+                length = int(re.search(rb"(?im)^content-length: *(\d+)", head)[1])
+                while len(body) < length:
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        raise OSError("the request ended in its body")
+                    body += chunk
+                self.packet = json.loads(body[:length])["packet"]
+                answer = json.dumps({"id": self.packet["id"]}).encode()
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                             b"Content-Length: " + str(len(answer)).encode()
+                             + b"\r\nConnection: close\r\n\r\n" + answer)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            self.error = f"{type(e).__name__}: {e}"
+        finally:
+            self.listener.close()
+
+
+def budget_warning(lines: list[str], inbox: FakeInbox, key: bytes, copy: Path) -> str:
+    """The id of the one ``backup_warning`` a run over ``max_added_packed`` printed and published,
+    its paths led by ``copy`` and its MAC verified under ``key``."""
+    over = [line for line in lines if line.startswith("warning: budget over: max_added_packed ")]
+    if len(over) != 1 or not over[0].partition("; most added: ")[2].startswith(f"{copy} "):
+        raise Failure(f"the run over budget printed no line led by {copy}: {over or lines[-5:]}")
+    sent = [line for line in lines
+            if line.startswith("budget warning sent to the owner inbox as backup:budget:")]
+    packet = inbox.packet
+    if packet is None or len(sent) != 1:
+        raise Failure(f"no budget warning reached the inbox: {inbox.error or lines[-5:]}")
+    signed = {k: v for k, v in packet.items() if k != "mac"}
+    canonical = json.dumps(signed, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    mac = hmac.new(key, canonical.encode(), hashlib.sha256).hexdigest()
+    if packet.get("kind") != "backup_warning" or packet.get("mac") != mac:
+        raise Failure(f"the inbox took a packet that is no signed backup_warning: {packet}")
+    if sent[0].rsplit(" ", 1)[1] != packet["id"]:
+        raise Failure(f"the run named {sent[0]} for the packet {packet['id']}")
+    top = json.loads(packet["payload"])["top"]
+    if not top or top[0]["path"] != str(copy):
+        raise Failure(f"the warning's paths are not led by {copy}: {top}")
+    return packet["id"]
 
 
 class Remover(threading.Thread):
@@ -1232,7 +1304,8 @@ def rows_increment(work: Path) -> str:
     """The core's manifest takes the hive of ``hive.toml``: its store as a rows copy, its
     workspaces without their build output and not walked for databases. A second run after the
     journal grew by 0.5 % and 0.5 % of the cards changed stores a small share of the copy, and
-    ``restore`` rebuilds the store with every row and ``integrity_check``."""
+    ``restore`` rebuilds the store with every row and ``integrity_check``. That run is over a
+    1 MiB budget and warns a synthetic owner inbox (ADR-0176)."""
     base = work / "rows-host"
     home, repo = base / "home", base / "repo"
     home.mkdir(mode=0o700, parents=True)
@@ -1273,7 +1346,20 @@ def rows_increment(work: Path) -> str:
                      ((n * HIVE_CARDS // changed + 1,) for n in range(changed)))
     conn.execute("COMMIT")
     conn.close()
+    inbox, key, sock = base / "inbox", os.urandom(32), base / "inbox.sock"
+    inbox.mkdir(mode=0o700)
+    (inbox / "producer.key").write_bytes(key)
+    (inbox / "producer.key").chmod(0o600)
+    (config / "paseka.toml").write_text(
+        f'[inbox]\nroot = "{inbox}"\nsocket = "{sock}"\n', encoding="utf-8")
+    (config / "backup.toml").write_text(
+        f'[[repository]]\nname = "local"\nurl = "{repo}"\n\n[budget]\nmax_added_packed = 1\n',
+        encoding="utf-8")
+    fake = FakeInbox(sock)
+    fake.start()
     second = on_host(env, "backup").splitlines()
+    fake.join(timeout=TIMEOUT)
+    warned = budget_warning(second, fake, key, copy)
     has(second, f"copied {db} -> {copy} (rows, ")
     summary = [line for line in second
                if line.startswith("backup local: ") and "data_added=" in line]
@@ -1295,7 +1381,8 @@ def rows_increment(work: Path) -> str:
     return (f"the first rows copy of {HIVE_CARDS} cards and {HIVE_EVENTS} events was {size} "
             f"bytes; after {grown} events and {changed} cards the second run stored {added[1]} "
             f"bytes, {share:.1%} of its {copy.stat().st_size}; restore rebuilt it with every row "
-            f"and integrity_check ok; the workspaces' build output excluded and not walked")
+            f"and integrity_check ok; the workspaces' build output excluded and not walked; over a "
+            f"1 MiB budget it sent {warned}, led by the rows copy")
 
 
 def cleanup() -> None:
