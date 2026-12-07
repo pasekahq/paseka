@@ -199,7 +199,8 @@ fn an_unknown_telegram_key_stops_it_with_the_decoders_line() {
     assert_eq!(
         err,
         format!(
-            "paseka-tg: config {} line 12: unknown key telegram.colour\n",
+            "paseka-tg: config {0} line 12: unknown key telegram.colour: paseka reads no such \
+             key, delete line 12 from {0}\n",
             config.display()
         )
     );
@@ -212,7 +213,8 @@ fn an_unknown_key_of_a_section_it_does_not_read_stops_it_too() {
     assert_eq!(
         err,
         format!(
-            "paseka-tg: config {} line 14: unknown key qb.port\n",
+            "paseka-tg: config {0} line 14: unknown key qb.port: paseka reads no such key, \
+             delete line 14 from {0}\n",
             config.display()
         )
     );

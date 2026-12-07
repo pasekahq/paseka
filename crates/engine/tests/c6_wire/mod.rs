@@ -121,7 +121,13 @@ pub(crate) fn command(dir: &Path, args: &[&str]) -> Command {
 
 /// Starts `serve` with the settings at `config` and waits for its ready line.
 pub(crate) fn start(dir: &Path, config: &Path) -> Engine {
+    start_with(dir, config, &[])
+}
+
+/// As [`start`], with the variables `vars` set too.
+pub(crate) fn start_with(dir: &Path, config: &Path, vars: &[(&str, &str)]) -> Engine {
     let mut child = command(dir, &["serve", "--config", config.to_str().unwrap()])
+        .envs(vars.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()

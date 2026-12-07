@@ -1379,7 +1379,8 @@ table it contains, the earlier row on a tie, so `claude-opus-4-8-20261001` takes
 The config file accepts only section headers, `key = "string"`, `key = integer`,
 `key = true` or `false`, comments and blank lines; any other line fails with
 `config <path> line <n>: <reason>`, and so do a section or key C9 does not list
-(`unknown section [<name>]`, `unknown key <key>`) and a value of another kind than C9 gives
+(`unknown section [<name>]`, `unknown key <key>: paseka reads no such key, delete line <n> from
+<path>`) and a value of another kind than C9 gives
 its key (`<key> must be a string` and the like). A section `[engine.mcp.<server>]` names a
 server whose name is a bare key; one whose server the server list does not name fails with
 `config <path> line <n>: section [engine.mcp.<server>] is not listed in engine.mcp_servers

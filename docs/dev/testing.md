@@ -15,7 +15,7 @@ Toolchain: stable Rust (CI uses `dtolnay/rust-toolchain` with `stable`); the MSR
 ```sh
 # Everything CONTRIBUTING.md asks before a push: fmt, clippy -D warnings, all tests, xtask check
 python3 -m ci.broad_check
-PASEKA_CHECK_JOBS=4 python3 -m ci.broad_check some_test_name   # extra args go to cargo test
+PASEKA_CHECK_JOBS=4 python3 -m ci.broad_check some_test_name   # extra args go to cargo nextest run
 
 # All tests as CI job `test` runs them: cargo-nextest with profile `ci` of .config/nextest.toml,
 # then the doctests, which nextest does not run
@@ -32,8 +32,8 @@ cargo xtask contracts
 ```
 
 CI runs the tests with [cargo-nextest](https://nexte.st) (`cargo install --locked
-cargo-nextest`; CI pins 0.9.152). `cargo test` with the same arguments runs the same tests,
-and `ci.broad_check` still uses it, but nextest differs in ways a test can notice:
+cargo-nextest`; CI pins 0.9.152), and so does `ci.broad_check`. `cargo test` with the same
+arguments runs the same tests, but nextest differs in ways a test can notice:
 
 - Every test runs in a process of its own, so a process-wide lock (a `static Mutex`) in a test
   file serializes nothing. Tests that must not overlap get a test group in

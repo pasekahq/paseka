@@ -194,6 +194,9 @@ fn main() -> ExitCode {
         }
     };
     let interrupt = Interrupt::new();
+    for warning in config::removed_variables(&env) {
+        let _ = writeln!(std::io::stderr().lock(), "paseka-engine: {warning}");
+    }
     let result = match Config::read(config.as_deref(), &env).and_then(|config| {
         let cache = prompt_cache(&config)?;
         Ok((config, cache))
@@ -507,6 +510,9 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(config) => config,
         Err(e) => return refused(&e),
     };
+    for warning in config::removed_variables(&env) {
+        eprintln!("paseka-engine: {warning}");
+    }
     let settings = (|| {
         let socket = config.path(config::C6_SOCKET, env(config::C6_SOCKET.env))?;
         let owner = required(&config, config::OWNER_SESSION)?;

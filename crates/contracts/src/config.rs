@@ -113,7 +113,11 @@ impl fmt::Display for Error {
                 match fault {
                     Fault::Syntax(reason) => f.write_str(reason),
                     Fault::UnknownSection(name) => write!(f, "unknown section [{name}]"),
-                    Fault::UnknownKey(key) => write!(f, "unknown key {key}"),
+                    Fault::UnknownKey(key) => write!(
+                        f,
+                        "unknown key {key}: paseka reads no such key, delete line {line} from {}",
+                        path.display()
+                    ),
                     Fault::WrongKind(key, kind) => write!(f, "{key} must be {}", kind_text(*kind)),
                     Fault::NotOneOf(key, values) => {
                         write!(f, "{key} must be one of {}", values.join(", "))
