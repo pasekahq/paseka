@@ -44,7 +44,7 @@ The hive (ADR-0158): every install puts the release's ``hive-py/`` files, but it
 pinned wheel, ``current`` pointing at it and ``~/.local/bin/paseka-hive`` linked to
 ``current/bin/paseka-hive``, whose ``--version`` names the identity. With a ``hive.toml`` the install
 migrates its store before any binary; an upgrade to a second release points ``current`` at it and
-``previous`` at the first, a third removes the first, and the first installed again (a rollback)
+``previous`` at the first, a third removes the first, and the first installed again (a reinstall)
 points ``current`` back at it, keeps the store and removes the release neither link names; a
 ``hive.toml`` the new release refuses fails the install with one ``hive`` line, its release neither
 current nor any binary written; a ``python3`` older than 3.12 skips the hive with one line and the
@@ -973,14 +973,14 @@ def run(release: Path, work: Path) -> bool:
         steps.append(f"a third release removing {ident}")
         done = installer.run(release, other)
         if done.returncode != 0:
-            raise Failure(f"the rollback: exit {done.returncode}: {done.stderr.strip()}")
+            raise Failure(f"the reinstall of {ident}: exit {done.returncode}: {done.stderr.strip()}")
         expect_hive(release, other)
         kept = sorted(p.name for p in (root / "releases").iterdir())
         if kept != sorted([ident, f"{ident}.third"]) or os.readlink(root / "previous") != f"releases/{ident}.third":
-            raise Failure(f"after the rollback the releases are {kept}, previous {os.readlink(root / 'previous')}")
+            raise Failure(f"after the reinstall the releases are {kept}, previous {os.readlink(root / 'previous')}")
         if not db.is_file():
-            raise Failure(f"the rollback lost {db}")
-        steps.append(f"a rollback to {ident} keeping the store, releases {kept}")
+            raise Failure(f"the reinstall lost {db}")
+        steps.append(f"a reinstall of {ident} keeping the store, releases {kept}")
         # A release neither link names stays while a live process runs from it (04.12.2026: the
         # dispatcher of a removed release failed every tick until it was restarted).
         busy = root / "releases" / f"{ident}.third"
@@ -1580,7 +1580,7 @@ def run(release: Path, work: Path) -> bool:
         check("install names the keys a replaced slice drops", slice_dropped),
         check("install XDG_CONFIG_HOME", config_home),
         check("install idempotent", again),
-        check("install the hive: migrate, upgrade, rollback, refusal", hive),
+        check("install the hive: migrate, upgrade, reinstall, refusal", hive),
         check("install the hive skipped without python3 3.12", hive_old_python),
         check("install removes a file the next release drops, keeps the owner's", stale),
         check("install interrupted removes nothing, the next run finishes", stale_interrupted),

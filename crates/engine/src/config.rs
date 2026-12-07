@@ -63,6 +63,25 @@ impl ItemSetting {
     }
 }
 
+/// Variables an earlier release read and this one does not, each with the config key it stood
+/// for. A start that finds one set logs [`removed_variables`]' line for it and goes on, so an
+/// environment kept from an upgraded install still starts (ADR-0172).
+pub const REMOVED_VARIABLES: &[(&str, &str)] = &[("PASEKA_ENGINE_INDEX_FILE", "engine.index_file")];
+
+/// One warning for each of [`REMOVED_VARIABLES`] that `env` holds, in that order.
+pub fn removed_variables(env: &dyn Fn(&str) -> Option<OsString>) -> Vec<String> {
+    REMOVED_VARIABLES
+        .iter()
+        .filter(|(var, _)| env(var).is_some())
+        .map(|(var, key)| {
+            format!(
+                "warning: {var} is set, but nothing reads it since {key} was removed \
+                 (ADR-0172); delete it from the environment of the unit"
+            )
+        })
+        .collect()
+}
+
 /// Unix socket of the qb gateway.
 pub const QB_SOCKET: Setting = Setting {
     key: "qb.socket",

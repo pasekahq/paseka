@@ -346,28 +346,57 @@ fn an_item_named_like_a_key_beside_it_is_refused() {
     );
 }
 
+/// The refusal of `key` on `line` of the file at `path`: it names the file, the line and the key
+/// and says to delete the line.
+fn unknown_key(path: &Path, line: usize, key: &str) -> String {
+    let path = path.display();
+    format!(
+        "config {path} line {line}: unknown key {key}: paseka reads no such key, \
+         delete line {line} from {path}"
+    )
+}
+
 #[test]
-fn a_key_outside_the_catalogue_is_refused() {
-    line_error("socket = \"/x\"\n", 1, "unknown key socket");
-    line_error("[engine]\nroutes = 1\n", 2, "unknown key engine.routes");
-    line_error(
-        "[engine.mcp.notes]\nheaders = \"x\"\n",
-        2,
-        "unknown key engine.mcp.notes.headers",
-    );
+fn a_key_outside_the_catalogue_is_refused_with_the_line_to_delete() {
+    for (text, line, key) in [
+        ("socket = \"/x\"\n", 1, "socket"),
+        ("[engine]\nroutes = 1\n", 2, "engine.routes"),
+        (
+            "[engine.mcp.notes]\nheaders = \"x\"\n",
+            2,
+            "engine.mcp.notes.headers",
+        ),
+    ] {
+        let (got, path) = refusal(text);
+        assert_eq!(got, unknown_key(&path, line, key), "{text:?}");
+    }
+}
+
+#[test]
+fn a_key_an_older_release_wrote_is_refused_with_the_line_to_delete() {
+    for (text, line, key) in [
+        (
+            "[engine]\nlanguage = \"en\"\nindex_file = \"/x/INDEX.md\"\n",
+            3,
+            "engine.index_file",
+        ),
+        (
+            "[garden.edge]\nreconcile_min_cosine = 1\n",
+            2,
+            "garden.edge.reconcile_min_cosine",
+        ),
+    ] {
+        let (got, path) = refusal(text);
+        assert_eq!(got, unknown_key(&path, line, key), "{text:?}");
+        assert!(got.ends_with(&format!("delete line {line} from {}", path.display())));
+    }
 }
 
 #[test]
 fn an_inline_telegram_token_is_an_unknown_key_without_its_value() {
     let secret = "123456:synthetic-secret-value";
     let (line, path) = refusal(&format!("[telegram]\ntoken = \"{secret}\"\n"));
-    assert_eq!(
-        line,
-        format!(
-            "config {} line 2: unknown key telegram.token",
-            path.display()
-        )
-    );
+    assert_eq!(line, unknown_key(&path, 2, "telegram.token"));
     assert!(!line.contains(secret));
 }
 

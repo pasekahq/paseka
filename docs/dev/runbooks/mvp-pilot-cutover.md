@@ -182,19 +182,23 @@ list, the install record or `deploy/install-alpha9.manifest` (the files of v0.1.
 with its present bytes, one line `removed <path>` each; an edited one stays, named in one line.
 
 Expected: `git describe` prints `<TAG>-0-g<sha>`. The archive's check prints
-`paseka-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for the 14
-files `SHA256SUMS` lists: the twelve binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-web`,
+`paseka-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for every
+file `SHA256SUMS` lists: the 20 binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-web`,
 `paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`, `paseka-priv`, `paseka-backup`,
-`paseka-garden`, `paseka-garden-embed` and the two files of `connectors/test/`; that `SHA256SUMS`
+`paseka-feedback`, `paseka-feedback-upload`, `paseka-garden`, `paseka-garden-embed`, `paseka-plugins`,
+`paseka-plugin-nutrition`, `paseka-plugin-finances`, `paseka-plugin-activity`, `paseka-plugin-garmin`
+and `paseka-api` (the list `BINS` of `ci/release.sh`), the two files of `connectors/test/`, every file
+of the first-party plugins under `plugins/` and the hive's files under `hive-py/`; that `SHA256SUMS`
 equals the one in the notes of the release `<TAG>`. `--verify` prints `verified <RELEASE_DIR>: ...`
-naming the eleven binaries the script installs (all but `paseka-priv`, which is 5.2's) and one of
-the three record lines. The install prints `installed` or `unchanged` for each of the eleven
-binaries in `$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`, the line
+naming the 19 binaries the script installs (all but `paseka-priv`, which is 5.2's) and the hive's
+identity, and one of the three record lines. The install prints `installed` or `unchanged` for each
+of the 19 binaries in `$HOME/.local/bin`, each unit and each slice in `<CONFIG_HOME>/systemd/user`
+(the lists `units` and `slices` of `deploy/install.sh`), the line
 `write <CONFIG_HOME>/paseka/paseka.toml before the first start` and the `systemctl --user` commands;
 it starts nothing and installs no connector. `paseka --version` prints `paseka <TAG>-0-g<sha>`, the
 output of `git describe` above (ADR-0109).
 
-Pass: exit 0 and the ten binaries in place. Fail: a `FAILED` line of `sha256sum -c`,
+Pass: exit 0 and the 19 binaries in place. Fail: a `FAILED` line of `sha256sum -c`,
 `install.sh: verify: ...` (nothing was copied) or another `install.sh: <step>: <reason>` line.
 
 Roll back: remove what the install printed as `installed`; on a host without an earlier release
@@ -203,12 +207,18 @@ that is every file below. A file it printed as `replaced` or `unchanged` was the
 
 ```sh
 cd ~/.local/bin && rm paseka-install.record paseka paseka-inbox paseka-engine paseka-web paseka-tg \
-  paseka-connectors paseka-memory paseka-hive-mcp paseka-garden paseka-garden-embed paseka-backup
+  paseka-connectors paseka-memory paseka-hive-mcp paseka-backup paseka-feedback paseka-feedback-upload \
+  paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition paseka-plugin-finances \
+  paseka-plugin-activity paseka-plugin-garmin paseka-api
 cd <CONFIG_HOME>/systemd/user && rm paseka-engine.service paseka-inbox.service paseka-tg.service \
-  paseka-connectors.service paseka-memory.service paseka-hive-mcp.service paseka-garden.service \
-  paseka-night.service paseka-night.timer paseka-uncertain.service paseka-uncertain.timer \
-  paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service paseka-backup.timer \
-  paseka-alert@.service \
+  paseka-plugins.service paseka-connectors.service paseka-memory.service paseka-hive-mcp.service \
+  paseka-garden.service paseka-night.service paseka-night.timer paseka-uncertain.service \
+  paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer \
+  paseka-backup.service paseka-backup.timer paseka-backup-replicate.service \
+  paseka-backup-replica-watch.service paseka-backup-replica-watch.timer \
+  paseka-backup-replica-check.service paseka-backup-replica-check.timer paseka-alert@.service \
+  paseka-api.service paseka-hive.service paseka-hive-steward.service paseka-hive-steward.timer \
+  paseka-hive-rotation.service paseka-hive-rotation.timer \
   paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice
 rm "${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest"
 systemctl --user daemon-reload

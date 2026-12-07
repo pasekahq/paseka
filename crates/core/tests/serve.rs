@@ -720,7 +720,8 @@ fn an_unknown_key_is_refused_with_its_file_and_line() {
         (
             Some(1),
             format!(
-                "paseka-inbox: config {} line 4: unknown key inbox.port\n",
+                "paseka-inbox: config {0} line 4: unknown key inbox.port: paseka reads no such \
+                 key, delete line 4 from {0}\n",
                 config.display()
             )
         )

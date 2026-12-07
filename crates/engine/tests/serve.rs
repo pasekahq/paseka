@@ -20,7 +20,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use c6_wire::{
     OWNER, command, config, connect, ended, events_request, exchange, exchange_refused, hold_inbox,
     inject, interrupt, is_idle, open_inbox, parse, prompt, read_inbox, read_page, report,
-    report_delivery, request, set_route, setup, start, status, submit, turn_events, until_ended,
+    report_delivery, request, set_route, setup, start, start_with, status, submit, turn_events,
+    until_ended,
 };
 use fake_gateway::{
     Answer, FakeGateway, SUMMARY_REQUEST, Scratch, call, cancels, dead, error_event, gateway_error,
@@ -823,6 +824,25 @@ fn a_missing_or_invalid_serve_setting_names_its_key_and_variable_and_exits_2() {
         String::from_utf8(out.stderr).unwrap(),
         "paseka-engine: engine.c6_socket (PASEKA_ENGINE_C6_SOCKET) is empty\n"
     );
+}
+
+#[test]
+fn a_removed_variable_is_logged_as_a_warning_and_serve_still_starts() {
+    let fake = FakeGateway::start(Vec::new());
+    let dir = Scratch::new();
+    let config = config(&dir.0, fake.socket(), &dir.path("c6.sock"));
+    let mut engine = start_with(
+        &dir.0,
+        &config,
+        &[("PASEKA_ENGINE_INDEX_FILE", "/synthetic/brain/INDEX.md")],
+    );
+    assert_eq!(
+        engine.stderr_starting("paseka-engine: warning: "),
+        "paseka-engine: warning: PASEKA_ENGINE_INDEX_FILE is set, but nothing reads it since \
+         engine.index_file was removed (ADR-0172); delete it from the environment of the unit\n"
+    );
+    // It serves: the owner session answers, with no turn yet.
+    assert!(status(&engine.socket, OWNER, None).last_turn.is_none());
 }
 
 /// Answers every turn at once as completed.

@@ -14,7 +14,7 @@ use fake_gateway::Scratch;
 use paseka_engine::compress::{Prune, Settings as CompressionSettings};
 use paseka_engine::config::{
     CONCURRENT_TOOL_TIMEOUT, Config, Error, MAX_STEPS, MAX_TIMEOUT, ROUTE_CONTEXT_LENGTH,
-    ROUTE_MAX_TOKENS, WEB_BASE_URL,
+    ROUTE_MAX_TOKENS, WEB_BASE_URL, removed_variables,
 };
 use paseka_engine::garden;
 use paseka_engine::policy::GuardrailConfig;
@@ -485,12 +485,30 @@ fn a_route_alias_with_a_dot_is_refused_by_name() {
 fn an_unknown_key_anywhere_in_the_file_is_refused_with_its_line() {
     assert_eq!(
         refused("journal = \"/synthetic/journal.sqlite3\"\nmax_step = 5"),
-        "config {path} line 3: unknown key engine.max_step"
+        "config {path} line 3: unknown key engine.max_step: paseka reads no such key, \
+         delete line 3 from {path}"
     );
     assert_eq!(
         refused("[telegram]\ntoken = \"x\""),
-        "config {path} line 3: unknown key telegram.token"
+        "config {path} line 3: unknown key telegram.token: paseka reads no such key, \
+         delete line 3 from {path}"
     );
+}
+
+#[test]
+fn a_removed_variable_gives_a_warning_and_no_error() {
+    let none = |_: &str| None;
+    assert_eq!(removed_variables(&none), Vec::<String>::new());
+    let set = |name: &str| (name == "PASEKA_ENGINE_INDEX_FILE").then(|| OsString::from("/x"));
+    assert_eq!(
+        removed_variables(&set),
+        [
+            "warning: PASEKA_ENGINE_INDEX_FILE is set, but nothing reads it since engine.index_file \
+          was removed (ADR-0172); delete it from the environment of the unit"
+        ]
+    );
+    let dir = Scratch::new();
+    assert!(read(&write(&dir, "[engine]\nlanguage = \"en\"\n"), &set).is_ok());
 }
 
 #[test]
