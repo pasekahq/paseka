@@ -138,7 +138,7 @@ the token, the state and the qb credentials; a second uninstall doing nothing.
 
 Every check also requires that no output holds the bot token, nor in mode ``root`` the sign-in
 code, a qb token or the qbd bearer. In mode ``account`` each check's result is one GitHub annotation;
-mode ``root`` folds its passed checks into two notices. Any failed check makes the exit status 1.
+mode ``root`` folds its passed checks into three notices. Any failed check makes the exit status 1.
 """
 
 from __future__ import annotations
@@ -1651,6 +1651,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                         f"{os.environ['PATH']}:/usr/local/sbin:/usr/sbin:/sbin")
     farm.chmod(0o755)
     qb_fold, system_fold = "bootstrap as root, qb and profile minimal", "bootstrap as root, profile system"
+    # A notice of its own: GitHub cuts an annotation at 4096 characters, which qb_fold reaches.
+    upgrade_fold = "bootstrap as root, qb's config on an upgrade"
 
     def account() -> tuple[int, Path]:
         entry = pwd.getpwnam(ACCOUNT)
@@ -2624,11 +2626,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),
             ]
-            upgraded = notices.check(qb_fold, "qb's config of the baseline upgraded around a drained engine",
+            upgraded = notices.check(upgrade_fold, "qb's config of the baseline upgraded around a drained engine",
                                      qb_upgrade)
             results.append(upgraded)
             if upgraded:
-                results.append(notices.check(qb_fold, "an edited qb config kept, then merged by hand",
+                results.append(notices.check(upgrade_fold, "an edited qb config kept, then merged by hand",
                                              qb_edited))
             results += [
                 notices.check(qb_fold, "profile full installs the backup packages", backup_installed),
