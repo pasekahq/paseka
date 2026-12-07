@@ -129,15 +129,18 @@ ansible-playbook -i inventory.ini hardening.yml \
 
 By default systemd (PID 1) freezes when it crashes: what runs keeps running, but nothing starts
 or restarts any more, and a server whose sshd went down with it stays unreachable until a reset
-from the provider's console (systemd 255 on Ubuntu 24.04 once did that in the middle of an sshd
-switch). The run writes `/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf`, with
-`CrashReboot=yes` on systemd older than 256 and `CrashAction=reboot` on 256 and newer, so the
-server reboots instead. systemd reads it at boot and at every `systemctl daemon-reload`. The run
-never reloads systemd for it, because no reload may run while `ssh.service` has a main process
-(that is how systemd 255 froze), so it is live from the next boot or reload: on a first run
-usually at once, by the reboot after the upgrade or by the sshd switch's own reload, which runs
-while `ssh.service` is stopped; on a later run, with the next package upgrade that reloads systemd
-or the next reboot. `paseka_hardening_crash_reboot=false` removes the file.
+from the provider's console. systemd 255 on Ubuntu 24.04 once did that in the middle of an sshd
+switch: `systemctl enable ssh.service` made `sshd.service`, a name cloud-init's units had already
+loaded, an alias of the running `ssh.service` and reloaded, and when sshd's main process then
+exited, systemd crashed (systemd issues 14141 and 38817, fixed in 261). The run writes
+`/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf`, with `CrashReboot=yes` on systemd older
+than 256 and `CrashAction=reboot` on 256 and newer, so the server reboots instead. systemd reads
+it at boot and at every `systemctl daemon-reload`. The run never reloads systemd for it, because
+it runs no reload at all while `ssh.service` has a main process, a margin around that trigger, so
+it is live from the next boot or reload: on a first run usually at once, by the reboot after the
+upgrade or by the sshd switch's own reload, which runs while `ssh.service` is stopped; on a later
+run, with the next package upgrade that reloads systemd or the next reboot.
+`paseka_hardening_crash_reboot=false` removes the file.
 
 The run itself reloads systemd only in the sshd switch, after `ssh.service` has stopped. It turns
 units on with `systemctl enable --no-reload` (the links are what starts them at boot), and it

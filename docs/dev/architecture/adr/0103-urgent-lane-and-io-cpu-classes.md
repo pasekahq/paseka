@@ -4,6 +4,7 @@ Status: accepted
 Date: 2026-11-27
 Affects: hive-py, crates/engine, crates/hive-mcp, crates/core, contract:C2, contract:C9
 Amends: ADR-0042 section 11 (the scheduled units' slice)
+Amended by: ADR-0173 (the amendment of 2026-12-07 in section 2: a config naming a removed key is refused)
 
 ## Context
 
@@ -55,7 +56,10 @@ chain, not a port.
 - Nothing running is preempted, paused or frozen to make room.
 - `urgent_reserve` is removed. A config that still names it, `urgent_max_step`,
   `head_io_read_max` or `head_io_write_max` loads without the key and with one stderr line naming
-  it, once per process and config file (`store.OBSOLETE_KEYS`).
+  it, once per process and config file (`store.OBSOLETE_KEYS`). Amended 2026-12-07: in the
+  releases after v0.1.0-alpha.9, whose template already lacked them (ADR-0173), these four keys
+  are refused instead: the hive does not load a config that names one and says which key and
+  what replaced it (`store.REMOVED_KEYS`, ADR-0068 section 5).
 - The `claimed` event keeps `bypass`: `pressure` when the host gate admitted no ordinary run,
   `cap` when a skipped ceiling was full. `health` and `inspect` snapshots become version 2: their
   `slots` name `urgent_max`, `urgent_used` and each run's `urgent` instead of the reserve.

@@ -12,22 +12,32 @@ the installer expects (ADR-0042 section 10, ADR-0056 section 6, ADR-0070, ADR-00
 
 A release is a tag `v*` on `main`. Its push starts the workflow `Release` (ADR-0112), which builds
 the same way, refuses a tag whose commit is not on `main` or whose build identity is not
-`<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with two assets:
+`<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with four assets:
 `paseka-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
-with its mode) and its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`; the release notes hold the identity
-and `SHA256SUMS`. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The `release` job of every CI
-run makes the same assets and checks them unpacked, so only the publishing differs.
+with its mode), its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`, the garden's
+embedder model `paseka-garden-e5-small.paseka-infer` and its sha256 line
+`paseka-garden-e5-small.paseka-infer.sha256` (ADR-0171); the release notes hold the identity,
+`SHA256SUMS` and the model's line. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The
+`release` job of every CI run makes the same archive and line and checks them unpacked, and job
+`model` of the workflow `encoder.yml` builds the model asset on a change of the encoder or the
+garden, so only the publishing differs.
 
-After publishing, the workflow adds keyless sigstore build provenance of both assets as
-`paseka-x86_64-unknown-linux-musl.intoto.jsonl` (ADR-0120); a release published before that
-carries a signature `<asset>.sigstore.json` of each asset instead, made after the fact by the
-workflow `sign-release.yml` (a signature of the bytes as published, not provenance). From the
-directory of the downloaded assets:
+After publishing, the workflow adds keyless sigstore build provenance of every asset in one
+bundle, `paseka-x86_64-unknown-linux-musl.intoto.jsonl` (ADR-0120). From the directory of the
+downloaded assets, for each `<asset>`:
 
 ```sh
-gh attestation verify paseka-x86_64-unknown-linux-musl.tar.gz --repo pasekahq/paseka \
+gh attestation verify <asset> --repo pasekahq/paseka \
   --bundle paseka-x86_64-unknown-linux-musl.intoto.jsonl \
   --signer-workflow pasekahq/paseka/.github/workflows/release.yml
+```
+
+The first two pre-releases, `v0.1.0-alpha` and `v0.1.0-alpha.2`, came out before the provenance
+and carry instead a signature `<asset>.sigstore.json` of the archive and of its line, made after
+the fact by the workflow `sign-release.yml` (a signature of the bytes as published, not
+provenance); it also signs those two assets of a release whose provenance job failed:
+
+```sh
 cosign verify-blob --bundle <asset>.sigstore.json \
   --certificate-identity https://github.com/pasekahq/paseka/.github/workflows/sign-release.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>

@@ -6,6 +6,22 @@ that answers them in Telegram. You run every command yourself, over ssh. The per
 your questions, opens two links, sends you a sign-in code and presses Start. Never ask them to
 open a shell.
 
+**First, read this page at the release you install.** The copy on `main` may already describe
+flags, lines or steps that the newest release does not have yet. The install takes the newest
+[release](https://github.com/pasekahq/paseka/releases), pre-releases included, and runs that
+release's own `bootstrap.sh`. Find its tag the way the install does (GitHub's "Latest" label
+skips pre-releases, so do not go by it):
+
+```sh
+curl -fsSL 'https://api.github.com/repos/pasekahq/paseka/releases?per_page=1' | grep -m1 '"tag_name"'
+```
+
+Then follow `https://github.com/pasekahq/paseka/blob/<tag>/docs/install-agent.md`, whose links
+stay at that tag; if this page's address already holds `/blob/<tag>/` with that tag, go on here.
+The install's first line, `running bootstrap.sh of <tag>`, names the release it runs: if it is
+another tag, switch to that tag's page. The page at v0.1.0-alpha.9 still says it follows `main`;
+it is the right page for that release all the same.
+
 Rules for the whole run:
 
 - Talk to the person in their language. The texts below that are meant for them are in English:
@@ -15,10 +31,9 @@ Rules for the whole run:
   the person. Keys for services (web search, voice and so on) never pass through you at all: the
   person sends them to the bot with `/secret` (section 5).
 - Tell the person what costs money before you spend it (a server), and get their yes.
-- This page follows `main`. The install takes the newest
-  [release](https://github.com/pasekahq/paseka/releases); `--tag <tag>` picks another. The
-  command runs that release's own `bootstrap.sh`, whose first line is `running bootstrap.sh of
-  <tag>`. When a line you see differs from this page, the release may be older than `main`.
+- `--tag <tag>` installs another release than the newest; read the page at that tag then. When
+  a line you see differs from the page you follow, check that it is the page of the tag the
+  install named.
 
 ## 1. What to ask the person
 

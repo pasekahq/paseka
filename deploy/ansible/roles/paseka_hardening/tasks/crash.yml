@@ -1,13 +1,14 @@
 ---
 # When systemd itself (PID 1) crashes it freezes by default: what runs keeps running, but nothing
 # starts or restarts any more, so a host whose sshd went down with it stays unreachable until a
-# reset from the provider's console (systemd 255 froze that way in an sshd switch, see
-# switch.yml). With this drop-in it reboots instead. systemd reads system.conf.d at boot and again
-# at every daemon-reload, so no daemon-reexec is needed; the role never reloads systemd for it,
-# because no reload may run while ssh.service has a main process (switch.yml). It is live after
-# the next boot or reload: on a first run the reboot after the upgrade (apt.yml) or the switch's
-# own reload, which runs while ssh.service is stopped; on a later run at the next reload of
-# anything (a package upgrade) or the next boot.
+# reset from the provider's console (systemd 255 froze that way in an sshd switch, on a reload
+# that made sshd.service an alias of the running ssh.service, see switch.yml). With this drop-in
+# it reboots instead. systemd reads system.conf.d at boot and again at every daemon-reload, so no
+# daemon-reexec is needed; the role never reloads systemd for it, because no reload may run while
+# ssh.service has a main process (switch.yml). It is live after the next boot or reload: on a
+# first run the reboot after the upgrade (apt.yml) or the switch's own reload, which runs while
+# ssh.service is stopped; on a later run at the next reload of anything (a package upgrade) or the
+# next boot.
 - name: Reboot when systemd crashes
   vars:
     _ph_crash_dropin: /etc/systemd/system.conf.d/50-paseka-crash-reboot.conf
