@@ -1127,7 +1127,7 @@ pub fn send_todo(connector: &Connector) -> String {
 }
 
 /// The line of `connector` named by its name: `ok` when it passed, `ok` with what it adds and how
-/// the owner connects it ([`offer`]) when it is not connected, else a failure with the todo of
+/// the owner connects it (`offer`) when it is not connected, else a failure with the todo of
 /// [`classify`].
 #[must_use]
 pub fn connector(connector: &Connector, checked: &Checked) -> Line {

@@ -46,7 +46,7 @@ struct Watched {
 }
 
 /// `paseka-backup replica-watch`: the lag of each replicated database behind its replica and the
-/// state of [`REPLICATE_UNIT`] from `systemctl --user show`. The second bad check in a row starts an episode and exits 1 with
+/// state of `REPLICATE_UNIT` from `systemctl --user show`. The second bad check in a row starts an episode and exits 1 with
 /// one stderr line per cause; later bad checks print their causes and exit 0, and a good check
 /// ends the episode with one line. Returns the exit code.
 pub fn replica_watch(

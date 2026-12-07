@@ -2588,7 +2588,7 @@ impl Stopper {
     /// their end until `drain.bound`; then the attached ones are interrupted and have
     /// `drain.unwind` to be journaled, and the detached ones are left to the next start, which
     /// ends them `lost`. Each turn that ended less than `drain.handoff` ago is waited for until
-    /// its outcome is read ([`Kept::settled`]), and each queued turn handed back less than
+    /// its outcome is read (`Kept::settled`), and each queued turn handed back less than
     /// `drain.handoff` ago until its hand-back is read; then the connection being served for at
     /// most `drain.linger`. Then the server serves no connection any more. Waits without a
     /// timer but these deadlines, woken by every turn's end, page and delivery read.

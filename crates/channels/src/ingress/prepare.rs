@@ -55,7 +55,7 @@ pub struct Turn {
 }
 
 impl Turn {
-    /// Absolute paths of the turn's images in arrival order, at most [`MAX_IMAGES`], which go
+    /// Absolute paths of the turn's images in arrival order, at most `MAX_IMAGES`, which go
     /// to the engine beside `text`.
     #[must_use]
     pub fn image_paths(&self) -> Vec<String> {

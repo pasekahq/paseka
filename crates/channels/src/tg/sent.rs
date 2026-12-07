@@ -8,7 +8,7 @@ use crate::ingress::{Author, MessageTexts, REACTED_TEXT_CHARS};
 /// Messages the index keeps; the oldest goes first.
 const SENT_KEPT: usize = 256;
 
-/// The last [`SENT_KEPT`] messages of the bot and of the owner by chat and id, shared by the
+/// The last `SENT_KEPT` messages of the bot and of the owner by chat and id, shared by the
 /// sending thread and the ingress (ADR-0088: the owner's too, so a reaction to the owner's own
 /// message shows its text).
 #[derive(Clone, Debug, Default)]

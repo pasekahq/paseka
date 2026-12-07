@@ -146,7 +146,7 @@ impl Trace {
     }
 
     /// The `turn_end` line: how many steps sent a request and how the loop ended, its debug
-    /// text cut to [`ENDED_CHARS`] characters; the journal gets the end's class instead.
+    /// text cut to `ENDED_CHARS` characters; the journal gets the end's class instead.
     pub fn turn_end(&self, steps: usize, ended: &Ended) {
         let text: String = format!("{ended:?}").chars().take(ENDED_CHARS).collect();
         self.record_with(

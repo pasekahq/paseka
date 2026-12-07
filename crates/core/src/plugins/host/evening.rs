@@ -139,7 +139,7 @@ impl Host {
     }
 
     /// The payload of the evening summary of `day` with `blocks`, each block's result dropped
-    /// (largest first) while the text is over [`MAX_PAYLOAD`].
+    /// (largest first) while the text is over `MAX_PAYLOAD`.
     pub fn evening_payload(&self, day: &str, mut blocks: Vec<Value>) -> String {
         loop {
             let payload = json!({

@@ -19,7 +19,7 @@
 //! open question 11), the activation block size B of ADR-0087 section 3, the tokenizer's object
 //! (`meta.tokenizer`) and the caller's provenance object (the SHA-256 of the checkpoint, of the
 //! row order and of `tokenizer.json`). The output is a function of its inputs only, so its
-//! content digest (SHA-256, [`file`]'s module docs), which the caller computes over what
+//! content digest (SHA-256, [`mod@file`]'s module docs), which the caller computes over what
 //! [`convert`] wrote and puts into the preamble with [`file::seal`], identifies the model and
 //! its tokenizer.
 

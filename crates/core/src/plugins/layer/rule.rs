@@ -84,7 +84,7 @@ pub enum FieldType {
     Integer,
     /// A number.
     Decimal,
-    /// A text of at most [`MAX_TEXT`] characters.
+    /// A text of at most `MAX_TEXT` characters.
     Text,
     /// True or false.
     Bool,

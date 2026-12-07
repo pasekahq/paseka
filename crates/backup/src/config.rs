@@ -1109,7 +1109,7 @@ fn is_duration(text: &str) -> bool {
     duration_seconds(text).is_some()
 }
 
-/// The seconds of a duration of [`is_duration`]; none for any other text.
+/// The seconds of a duration of `is_duration`; none for any other text.
 pub fn duration_seconds(text: &str) -> Option<u64> {
     let unit = match text.as_bytes().last()? {
         b's' => 1,

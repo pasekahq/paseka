@@ -1,5 +1,5 @@
 //! Weights of a model: a `safetensors` checkpoint ([`Checkpoint`], fp32, the source of the
-//! converter and of the E1 forward pass) and the engine's own weight file ([`file`], int8,
+//! converter and of the E1 forward pass) and the engine's own weight file ([`mod@file`], int8,
 //! ADR-0087 section 2, mapped read-only through the private module `map`).
 //!
 //! The `safetensors` checkpoint:

@@ -1,6 +1,6 @@
 //! The core data layer (ADR-0167 sections 1 to 4, 7 and 10): typed records in
 //! `<plugins.state>/data.sqlite`, each with every path it came by and the revisions of what it
-//! shows. Only the process holding `host.lock` opens it; [`rule`] holds each type's merge rule.
+//! shows. Only the process holding `host.lock` opens it; `rule` holds each type's merge rule.
 
 mod rule;
 

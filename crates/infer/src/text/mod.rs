@@ -9,8 +9,8 @@
 //!    `<unk>`, `<mask>`), leftmost first and longest at one position, on the raw text; a token
 //!    with `lstrip` / `rstrip` also takes the whitespace before / after it. Each added token is
 //!    its id; each text between them is a section, run through steps 2 to 4 on its own.
-//! 2. **Normaliser.** The precompiled character map ([`charsmap`]), by extended grapheme
-//!    cluster ([`grapheme`]).
+//! 2. **Normaliser.** The precompiled character map (`charsmap`), by extended grapheme
+//!    cluster (`grapheme`).
 //! 3. **Pre-tokeniser**, one of two [`Pipeline`]s:
 //!    - [`Pipeline::WhitespaceSplit`] (what `transformers` 5 builds for XLM-RoBERTa, whatever
 //!      `tokenizer.json` says): the normalised section is split at every whitespace character,
@@ -21,7 +21,7 @@
 //!      one.
 //!
 //!    Either way the text is then split before every `▁`.
-//! 4. **Model.** Each piece is segmented by the Unigram Viterbi of [`unigram`].
+//! 4. **Model.** Each piece is segmented by the Unigram Viterbi of `unigram`.
 //! 5. **Post-processor and truncation.** `<s>` and `</s>` around the first `max_tokens - 2`
 //!    ids.
 //!
