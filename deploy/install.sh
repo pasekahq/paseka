@@ -42,6 +42,20 @@
 # record's nor the release's (docs/dev/runbooks/mvp-pilot-cutover.md part 1.3); without a record
 # they say in one line that they cannot, unless no paseka binary is there either: then the first
 # says it is a first install and the third nothing.
+# The first keeps the manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
+# (ADR-0042 section 12): one line "<sha256>  <path>" per file it put in place, the path bin/<name>
+# in $HOME/.local/bin, plugins/<name>/... in ${XDG_DATA_HOME:-$HOME/.local/share}/paseka or
+# units/<name> in the user unit directory; the drop-ins, the record, the hive and the link
+# paseka-hive are not in it. Once every file of the release is in place, it removes each file
+# that the release no longer ships and that one of these lists with its present bytes: the
+# manifest, the record, or install-alpha9.manifest beside this script, the files v0.1.0-alpha.9
+# put in place, for an install without a manifest. One line "removed <path>" names each file, and
+# each directory under the plugins' directory left empty. A listed file with other bytes stays,
+# named in one line when the manifest or the record lists it, and so does a unit that a link of
+# a *.wants, *.requires or *.upholds directory there still enables, named with the command that
+# disables it and kept in the manifest for the next run. Then it rewrites the manifest by a
+# rename, only when its bytes change. The first and third read the manifest before anything is
+# written and fail on a malformed line.
 # A file already in place with the same bytes is left as it is, and one with other bytes is
 # replaced and named. It never writes paseka.toml or a secret and never calls systemctl: it prints
 # the next steps for the operator. A failure exits 1 (2 for usage) with one line naming the step.
@@ -538,6 +552,156 @@ hive_switch() {
   echo "installed $link -> $want"
 }
 
+# Whether $1 is a path of the manifest: bin/<name>, units/<name> or plugins/<plugin>/<path>, of
+# the characters a release path or a unit name takes, with no empty component and none that starts
+# with a dot.
+owned() {
+  case "$1" in
+    *[!A-Za-z0-9._/@-]* | */ | *//* | */.*) return 1 ;;
+    bin/?* | units/?*)
+      case "${1#*/}" in
+        */*) return 1 ;;
+      esac ;;
+    plugins/?*/?*)
+      plugin=${1#plugins/}
+      is_name "${plugin%%/*}" || return 1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Appends the lines "<sha256> <path> $2" of the manifest $1 to $listed; a malformed line fails the
+# step manifest.
+manifest_read() {
+  { [ -f "$1" ] && [ -r "$1" ]; } || fail manifest "cannot read $1"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      "" | "#"*) continue ;;
+    esac
+    sha=${line%%  *}
+    rel=${line#"$sha"  }
+    case "$sha" in
+      *[!0-9a-f]*) fail manifest "$1 has a malformed line: $line" ;;
+    esac
+    { [ "${#sha}" -eq 64 ] && [ "$rel" != "$line" ] && owned "$rel"; } ||
+      fail manifest "$1 has a malformed line: $line"
+    listed="$listed$sha $rel $2$nl"
+  done < "$1"
+}
+
+# Sets $listed to the files this script may have put in place, "<sha256> <path> <origin>" per
+# line: those of the manifest and of the record (origin installed), and those of
+# install-alpha9.manifest (origin alpha9).
+read_listed() {
+  listed=""
+  [ -f "$baseline" ] || fail verify "${baseline##*/} is missing in $here"
+  manifest_read "$baseline" alpha9
+  if [ -e "$manifest" ] || [ -L "$manifest" ]; then manifest_read "$manifest" installed; fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    listed="$listed${line%% *} bin/${line#*  } installed$nl"
+  done <<RECORDED
+$recorded
+RECORDED
+}
+
+# Sets $by to a link of a *.wants, *.requires or *.upholds directory of $unitdir that enables the
+# unit $1, an instance of it when it is a template, or the timer, socket or path unit of its name;
+# returns 1 without one.
+enabled() {
+  stem=${1%.*}
+  for by in "$unitdir"/*.wants/* "$unitdir"/*.requires/* "$unitdir"/*.upholds/*; do
+    { [ -L "$by" ] || [ -e "$by" ]; } || continue
+    case "${by##*/}" in
+      "$1" | "$stem.timer" | "$stem.socket" | "$stem.path") return 0 ;;
+    esac
+    case "$1" in
+      *@.*)
+        case "${by##*/}" in
+          "${1%%@*}"@*) return 0 ;;
+        esac ;;
+    esac
+  done
+  return 1
+}
+
+# Removes each file of $listed that the release no longer ships ($installing) and that still has
+# a sha256 $listed gives it, naming it, and the directories under $plugindir that leaves empty.
+# Keeps one with other bytes, naming it when its origin is installed, and a unit still enabled,
+# naming it and adding it to $installing for the next run (ADR-0042 section 12).
+remove_stale() {
+  stale=$(listed=$listed installing=$installing awk '
+    BEGIN {
+      n = split(ENVIRON["installing"], lines, "\n")
+      for (i = 1; i <= n; i++) if (split(lines[i], f, " ") >= 2) shipped[f[2]] = 1
+      n = split(ENVIRON["listed"], lines, "\n")
+      for (i = 1; i <= n; i++) {
+        if (split(lines[i], f, " ") < 3 || (f[2] in shipped)) continue
+        if (!(f[2] in sums)) order[++m] = f[2]
+        sums[f[2]] = sums[f[2]] " " f[1]
+        if (f[3] == "installed") mine[f[2]] = 1
+      }
+      for (i = 1; i <= m; i++) print order[i], ((order[i] in mine) ? "installed" : "alpha9") sums[order[i]]
+    }' 2>&1) || fail remove "$stale"
+  while read -r rel origin known; do
+    [ -n "$rel" ] || continue
+    case "$rel" in
+      bin/*) target=$bindir/${rel#bin/} ;;
+      units/*) target=$unitdir/${rel#units/} ;;
+      *) target=$datadir/paseka/$rel ;;
+    esac
+    { [ -f "$target" ] && [ ! -L "$target" ]; } || continue
+    got=$(sha256sum < "$target" 2>&1) || fail remove "$got"
+    got=${got%% *}
+    case " $known " in
+      *" $got "*) ;;
+      *)
+        if [ "$origin" = installed ]; then
+          echo "kept $target: the release no longer ships it, but its bytes changed since this script installed it"
+        fi
+        continue ;;
+    esac
+    case "$rel" in
+      units/*)
+        if enabled "${rel#units/}"; then
+          echo "kept $target: the release no longer ships it, but $by enables it; once systemctl --user disable --now ${by##*/} has run, the next install removes it"
+          installing="$installing$got  $rel$nl"
+          continue
+        fi ;;
+    esac
+    reason=$(rm -f "$target" 2>&1) || fail remove "cannot remove $target: $reason"
+    echo "removed $target"
+    case "$rel" in
+      plugins/*)
+        parent=${target%/*}
+        while [ "$parent" != "$plugindir" ] && rmdir "$parent" 2> /dev/null; do
+          echo "removed $parent"
+          parent=${parent%/*}
+        done ;;
+    esac
+  done <<STALE
+$stale
+STALE
+}
+
+# Writes $installing, by path, to $manifest through a rename when its bytes differ.
+manifest_write() {
+  made=$manifest.install.$$
+  if ! reason=$( {
+    mkdir -p "${manifest%/*}" &&
+      { echo "$manifest_head"; printf '%s' "$installing" | LC_ALL=C sort -k 2; } > "$made" &&
+      chmod 0644 "$made"
+  } 2>&1 ); then
+    rm -f "$made"
+    fail manifest "$reason"
+  fi
+  if [ -f "$manifest" ] && [ ! -L "$manifest" ] && cmp -s "$made" "$manifest"; then
+    rm -f "$made"
+    return 0
+  fi
+  reason=$(mv -f "$made" "$manifest" 2>&1) || { rm -f "$made"; fail manifest "$reason"; }
+  echo "listed the $(($(wc -l < "$manifest") - 1)) files this script put in place in $manifest"
+}
+
 here=$(dirname "$0")
 if [ "${1:-}" = --system ]; then
   [ "$#" -ge 2 ] || usage
@@ -669,9 +833,17 @@ esac
 bins=$*
 bindir=$HOME/.local/bin
 record=$bindir/paseka-install.record
+case "${XDG_DATA_HOME:-}" in
+  /*) datadir=$XDG_DATA_HOME ;;
+  *) datadir=$HOME/.local/share ;;
+esac
+manifest=$datadir/paseka/install.manifest
+manifest_head="# The files deploy/install.sh put in place; the next install removes those its release no longer ships (ADR-0042 section 12)."
+baseline=$here/install-alpha9.manifest
 if [ "$verify_mode" -eq 1 ]; then
   echo "verified $release: SHA256SUMS matches every file it lists, among them the $# binaries this script installs: $* and the hive $hive_identity"
   outside
+  read_listed
   exit 0
 fi
 
@@ -719,14 +891,11 @@ sandbox_dropin=$here/systemd/paseka-engine.service.d/05-sandbox.conf
 host_io "$config/paseka/paseka.toml"
 cpus=$(nproc 2>&1) || fail slices "nproc: $cpus"
 
-case "${XDG_DATA_HOME:-}" in
-  /*) datadir=$XDG_DATA_HOME ;;
-  *) datadir=$HOME/.local/share ;;
-esac
 hive_dir=$datadir/paseka/hive
 hive_config=$config/paseka/hive.toml
 
 outside
+read_listed
 
 hive_stage
 
@@ -772,6 +941,10 @@ while IFS= read -r file; do
 done <<PLUGINS
 $plugin_files
 PLUGINS
+installing=$(printf '%s' "$release_sums" | awk -v bins=" $bins " '
+  index(bins, " " $2 " ") { print $1 "  bin/" $2; next }
+  $2 ~ /^plugins\// { print $1 "  " $2 }
+')$nl
 
 reason=$(mkdir -p "$unitdir" 2>&1) || fail units "$reason"
 for unit in $units; do
@@ -799,6 +972,12 @@ for slice in $slices; do
   place "$made" "$unitdir/$slice" 0644 || { rm -f "$made"; fail slices "$reason"; }
   rm -f "$made"
 done
+# shellcheck disable=SC2086 # unit names hold no space
+unit_sums=$(cd "$unitdir" && sha256sum -- $units $slices 2>&1) || fail units "$unit_sums"
+installing="$installing$(printf '%s\n' "$unit_sums" | sed 's|^\([0-9a-f]*\)  |\1  units/|')$nl"
+# Only now that every file of the release is in place (ADR-0042 section 12).
+remove_stale
+manifest_write
 if [ ! -f "$config/paseka/paseka.toml" ]; then
   echo "write $config/paseka/paseka.toml before the first start (see docs/paseka.example.toml)"
 fi
