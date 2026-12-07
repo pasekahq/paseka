@@ -33,10 +33,11 @@ struct Inbox {
 impl Inbox {
     /// Names the inbox in `paseka.toml` and writes a random key; no socket listens yet.
     fn new(root: &Root) -> Self {
-        let mut bytes = vec![0u8; 32];
+        let mut bytes = Vec::with_capacity(32);
         fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut bytes))
+            .and_then(|f| f.take(32).read_to_end(&mut bytes))
             .expect("random key");
+        assert_eq!(bytes.len(), 32, "a short read of /dev/urandom");
         let inbox = Self {
             root: root.path.join("inbox"),
             socket: root.path.join("inbox.sock"),
