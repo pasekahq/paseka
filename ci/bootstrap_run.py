@@ -268,7 +268,7 @@ QB_REFRESH = "rt:synthetic-refresh-of-the-sign-in"
 POLL_HOLD_SECONDS = 1.0
 # The compatibility baseline (ADR-0173), whose qb templates bootstrap.sh keeps in deploy/qb under
 # its tag as `git show` prints them, and the lines its record readers accept: a record of a later
-# release must keep to them, so that installing that tag again (the rollback) reads it.
+# release keeps to them, so the records' format needs no migration (ADR-0114, 2026-12-07).
 QB_BASELINE = "v0.1.0-alpha.9"
 QB_TEMPLATES = ("gateway.toml.in", "qbd.toml.in")
 BASELINE_RECORD = re.compile(r"profile (minimal|full)|engine system"

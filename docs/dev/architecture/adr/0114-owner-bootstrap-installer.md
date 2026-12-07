@@ -304,9 +304,9 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
   `qbd.toml` and a `FILE.new` it offered (section 2), and `paseka.toml` each time the script
   writes it. A line for a path this script does not know is kept for the release that wrote it.
   `sha256sum -c` of the file names the files changed since.
-- The records keep only the lines of v0.1.0-alpha.9. Its record readers refuse any other line, and
-  installing an older tag is the rollback (`docs/install.md`), so the sums go in a file of their
-  own, which an alpha.9 script never reads. Both uninstalls remove the sums file; root's also
+- The records keep only the lines of v0.1.0-alpha.9, the compatibility baseline (ADR-0173), whose
+  record readers refuse any other line. The sums go in a file of their own, so the records keep
+  the baseline's format and need no migration. Both uninstalls remove the sums file; root's also
   removes each `FILE.new` it names.
 
 ### 2. qb's config pair
@@ -381,7 +381,5 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
 
 - The upgrade from alpha.9 replaces an untouched qb config and restarts qb once, around the
   engine's drain. The engine restarts on that upgrade anyway, for its new binary.
-- Going back to alpha.9 (`--tag v0.1.0-alpha.9`) still reads the records. Alpha.9's script keeps
-  the upgraded qb files (it keeps any `gateway.toml`, and a `qbd.toml` that admits the bearer)
-  and leaves the sums files and any `FILE.new` in place; a later run reads them again. Its
-  uninstall leaves them too.
+- Upgrades only go forward; an older release may refuse stores a newer one wrote. Nothing here
+  makes an install of an older release read the sums files.
