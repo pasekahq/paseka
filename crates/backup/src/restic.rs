@@ -39,7 +39,7 @@ pub const SUMMARY_FIELDS: [&str; 11] = [
 /// The most paths outside the run's list that bytes are counted under; any later one counts
 /// under [`OTHER`] (ADR-0176 section 3).
 const STRAYS: usize = 64;
-/// The path of the bytes of the paths past [`STRAYS`].
+/// The path the bytes are counted under once 64 paths outside the run's list are counted.
 pub const OTHER: &str = "other";
 
 /// The parent's variables that would give restic another password or repository.
@@ -70,8 +70,8 @@ pub struct Output {
     pub error_count: usize,
     /// The last 20 lines that are not JSON.
     pub other: VecDeque<String>,
-    /// The bytes `verbose_status` messages added, per deepest path of [`Output::roots`] that holds
-    /// the item, else per the item's own path (ADR-0176 section 3); empty without roots.
+    /// The bytes `verbose_status` messages added, per deepest path of the run's list that holds
+    /// the item, else per the item's own path (ADR-0176 section 3); empty without the list.
     pub added: BTreeMap<String, u64>,
     /// The run's list the bytes are counted under.
     roots: Vec<String>,
