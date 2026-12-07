@@ -322,8 +322,9 @@ An upgrade is the install again: the root command above (or, as the account, the
 `--user`) with Enter at each question, or with the same flags. It installs the newest release,
 or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.toml` and every
 state directory, and restarts the units it enabled when anything changed. Upgrades only go
-forward; an older release may refuse stores a newer one wrote. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
-the release does the same for the files, and prints the `systemctl --user` commands to run.
+forward; an older release may refuse stores a newer one wrote. Without the bootstrap script,
+`deploy/install.sh <release-dir>` from a checkout of the release does the same for the files, and
+prints the `systemctl --user` commands to run.
 
 As root, an upgrade also brings qb's config to the release (ADR-0114, amendment of 2026-12-07).
 `/etc/qb/qbd.toml` and `~/.config/qb/gateway.toml` are replaced with this release's, filled with
