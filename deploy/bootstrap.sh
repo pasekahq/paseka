@@ -42,7 +42,9 @@
 # as paseka.toml.bak.<UTC time> before it is replaced. It then enables and starts the units of the
 # profile with systemctl --user, restarts the enabled ones when a binary, a unit, paseka.toml or the
 # token changed, disables those of another profile, and keeps the profile, what it enabled and the
-# unit files and drop-ins it installed new in bootstrap.record beside paseka.toml. Before it
+# unit files and drop-ins it installed new in bootstrap.record beside paseka.toml, and the sha256
+# of each paseka.toml it writes in bootstrap.sha256 beside it (sha256sum's format; a release
+# before this one reads no such file, so the record keeps its v0.1.0-alpha.9 lines). Before it
 # restarts the engine it waits up to 2 minutes while `paseka status` reads a turn of the owner
 # session running or queued, saying so, then restarts it all the same. Profile full leaves out each
 # unit whose needs are not met, all in one line naming each such unit (those of one reason
@@ -89,9 +91,22 @@
 # /usr/local/bin/qb after its sha256 check, unless one of that version or higher is there; the
 # group qb-clients with NAME in it; qbd.socket and qbd.service from qb's source archive at the pin
 # and /etc/qb/qbd.toml from qb/qbd.toml.in, refusing a qbd.toml it did not write; as NAME,
-# ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url),
-# the qbd bearer and the credential directory, and qb's user unit qb-gateway.service with the
-# drop-in qb/qb-gateway.conf, enabled. With a terminal it then runs qb login as NAME, the paste
+# ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url,
+# else the current file's, and a base_url line of the current file right after the login's kind
+# line, carried over), the qbd bearer and the credential directory, and qb's user unit
+# qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. A rerun replaces qbd.toml and
+# gateway.toml with this release's, filled with this host's values, when it finds them as it
+# wrote them: with the sha256 /var/lib/paseka/bootstrap.NAME.sha256 holds for each, or without
+# one (an install of v0.1.0-alpha.9) with the bytes of that release's template, kept in
+# qb/v0.1.0-alpha.9, filled the same way. The two change together or not at all: an edited file
+# this release changes stays, with one line naming FILE.new, this release's file to merge by
+# hand, and keeps the other one as it is until the owner removes FILE.new, which marks it merged;
+# an edited file this release does not change just stays. A qbd.toml that does not admit the
+# gateway's bearer is replaced all the same, an edited one kept as qbd.toml.bak.<UTC time>. Before
+# it restarts qbd.service, NAME's qb-gateway.service or NAME's manager it stops the running
+# engine, the system unit or NAME's user unit, after the wait for the owner's turn below: the stop
+# drains it (ADR-0170), and the engine starts again once qb is back, also when the run fails
+# after the stop. With a terminal it then runs qb login as NAME, the paste
 # read from /dev/tty without echo, unless the login's credential exists. Without a terminal (an
 # agent installing over ssh) it starts qb login as NAME in the transient unit
 # paseka-qb-login-NAME.service, which waits 30 minutes for the code on a FIFO only root opens, and
@@ -119,11 +134,12 @@
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files,
 # drop-ins, litestream and garden model, the binaries the install record names and that record, the hive's
 # releases under ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive and its link paseka-hive, and
-# keeps hive.toml, paseka.toml, the token file and the state directory, naming them. As root it
-# first disables and removes the system units of the root record and NAME's qb gateway files it
-# recorded, runs that as NAME, then removes the recorded qbd files, group or membership and qb
-# binary, turns linger off only when it turned it on, and keeps the account, its home and the qb
-# credentials, naming them. A failure exits 1 (2 for usage) with one line naming the step.
+# keeps hive.toml, paseka.toml, the token file and the state directory, naming them; it removes
+# bootstrap.sha256 with the record. As root it first disables and removes the system units of the
+# root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
+# qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
+# linger off only when it turned it on, and keeps the account, its home and the qb credentials,
+# naming them. A failure exits 1 (2 for usage) with one line naming the step.
 set -eu
 
 repo=pasekahq/paseka
@@ -152,6 +168,10 @@ qb_login=anthropic-1
 qb_wait=1800
 # How long, in seconds, a restart of the engine waits for the owner's turn to end.
 turn_wait=120
+# The compatibility baseline (ADR-0173): its qb templates, kept in qb/ under its tag as
+# `git show v0.1.0-alpha.9:deploy/qb/<file>` prints them, are the one older rendering a rerun
+# compares qb's config with when no sha256 of it is recorded, as on an install of that release.
+qb_baseline=v0.1.0-alpha.9
 # The garden's embedder model of profile full (ADR-0171): a release asset beside the archive with
 # its .sha256 line, installed as the weight file of garden.embedder.model_dir.
 model_asset=paseka-garden-e5-small.paseka-infer
@@ -550,6 +570,48 @@ put() {
   wrote=1
 }
 
+# The sha256 of the file $1. Assign it (sum=$(sum_file FILE)), so that a failure stops the run.
+sum_file() {
+  got=$(sha256sum < "$1" 2>&1) || fail write "sha256sum $1: $got"
+  printf '%s\n' "${got%% *}"
+}
+
+# The sha256 the sums file $1 holds for the path $2, empty without a line for it. A sums file has
+# sha256sum's format, one "<sha256>  <path>" line per file this script wrote, so `sha256sum -c`
+# names the files changed since.
+sum_of() {
+  [ -f "$1" ] || return 0
+  # shellcheck disable=SC2016 # an awk program
+  NAMED=$2 awk '
+    substr($0, 65, 2) == "  " && substr($0, 67) == ENVIRON["NAMED"] && substr($0, 1, 64) ~ /^[0-9a-f]+$/ {
+      print substr($0, 1, 64)
+      exit
+    }' "$1"
+}
+
+# Sets the line of the path $2 in the sums file $1 to the sha256 $3, in its place, or drops it when
+# $3 is empty, keeping every other line, those of paths a later release records among them; puts
+# the file (mode 0600) only when its bytes change.
+sums_set() {
+  if [ -f "$1" ]; then
+    # shellcheck disable=SC2016 # an awk program
+    NAMED=$2 SUM=$3 awk '
+      substr($0, 65, 2) == "  " && substr($0, 67) == ENVIRON["NAMED"] {
+        if (!done && ENVIRON["SUM"] != "") print ENVIRON["SUM"] "  " ENVIRON["NAMED"]
+        done = 1
+        next
+      }
+      { print }
+      END { if (!done && ENVIRON["SUM"] != "") print ENVIRON["SUM"] "  " ENVIRON["NAMED"] }
+    ' "$1" > "$work/sums" || fail record "cannot read $1"
+  elif [ -n "$3" ]; then
+    printf '%s  %s\n' "$3" "$2" > "$work/sums" || fail record "cannot write $work/sums"
+  else
+    return 0
+  fi
+  put "$work/sums" "$1" 0600
+}
+
 # The template $1 with each @KEY@ of the KEY=VALUE arguments after $2 filled, a line starting
 # #<tag> without a space kept without that prefix when $2 names the tag and dropped otherwise.
 fill() {
@@ -764,10 +826,21 @@ read_record() {
   done < "$own"
 }
 
-# Turns the terminal's echo back on after an interrupted secret prompt and removes $work and the
-# account's copy $acct.
+# Turns the terminal's echo back on after an interrupted secret prompt, starts the engine again
+# when the run stopped it for a restart of qb and fails before engine_start, and removes $work and
+# the account's copy $acct.
 cleanup() {
   if [ -n "$echo_off" ]; then stty echo < /dev/tty; fi
+  case "${engine_stopped:-}" in
+    system | user)
+      if [ "$engine_stopped" = system ]; then
+        systemctl start paseka-engine.service < /dev/null > /dev/null 2>&1 || true
+      else
+        as_account systemctl --user start paseka-engine.service > /dev/null 2>&1 || true
+      fi
+      engine_stopped=none
+      echo "started paseka-engine.service again, which this run had stopped for qb's restart" >&2 ;;
+  esac
   rm -rf "$work" ${acct:+"$acct"}
 }
 
@@ -842,10 +915,12 @@ uninstall() {
   if [ -d "$hivedir" ] && [ -z "$(ls -A "$hivedir")" ]; then
     rmdir "$hivedir" || fail hive "cannot remove $hivedir"
   fi
-  if [ -e "$own" ]; then
-    rm -f "$own" || fail record "cannot remove $own"
-    echo "removed $own"
-  fi
+  for path in "$own" "$sums"; do
+    if [ -e "$path" ]; then
+      rm -f "$path" || fail record "cannot remove $path"
+      echo "removed $path"
+    fi
+  done
   if [ "$reloaded" -eq 1 ]; then
     reason=$(systemctl --user daemon-reload 2>&1 < /dev/null) || fail units "systemctl --user daemon-reload: $reason"
   fi
@@ -1081,6 +1156,7 @@ account_main() {
   toml=$confdir/paseka.toml
   tokenfile=$confdir/telegram.token
   own=$confdir/bootstrap.record
+  sums=$confdir/bootstrap.sha256
   bindir=$HOME/.local/bin
   record=$bindir/paseka-install.record
   unitdir=$config_home/systemd/user
@@ -1147,9 +1223,11 @@ account_main() {
   fi
   put "$work/paseka.toml" "$toml" 0600
   config_changed=$wrote
-  if [ "$wrote" -eq 1 ]; then
+  if [ "$config_changed" -eq 1 ]; then
     changed=1
     if [ -n "$backup" ]; then echo "wrote $toml, the previous one kept as $backup"; else echo "wrote $toml"; fi
+    toml_sum=$(sum_file "$toml")
+    sums_set "$sums" "$toml" "$toml_sum"
   else
     echo "unchanged $toml"
   fi
@@ -1337,6 +1415,7 @@ qb_paths() {
   qbconf=$home/.config/qb
   qbcreds=$qbconf/credentials
   gw=$qbconf/gateway.toml
+  gwnew=$gw.new
   bearer=$qbcreds/qbd-bearer
   cred=$qbcreds/$qb_login.json
   aunits=$home/.config/systemd/user
@@ -1559,9 +1638,8 @@ qb_system_step() {
 }
 
 # As $user: the qb config and credential directories (0700), the qbd bearer made once and kept 0600,
-# gateway.toml when there is none, and qb's gateway unit with its drop-in unless a unit this script
-# did not install is there. Sets $bearer_sha, $gateway_changed, $qb_unit_ours and
-# $qb_units_changed.
+# and qb's gateway unit with its drop-in unless a unit this script did not install is there;
+# gateway.toml is qb_config_step's. Sets $bearer_sha, $qb_unit_ours and $qb_units_changed.
 qb_account_step() {
   reason=$(as_account install -d -m 0700 "$qbconf" "$qbcreds" 2>&1) || fail qb "cannot make $qbcreds as $user: $reason"
   # shellcheck disable=SC2016 # expanded by the account's shell
@@ -1578,23 +1656,8 @@ qb_account_step() {
   [ "${#bearer_sha}" -eq 64 ] || fail qb "sha256sum $bearer printed no sum"
 
   mkdir "$acct/qb" || fail work "cannot make $acct/qb"
-  keep=""
-  if [ -n "$qb_token_url" ]; then keep=token_url; fi
-  fill "$deploy/qb/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
-    LOGIN="$qb_login" TOKEN_URL="$qb_token_url" > "$acct/qb/gateway.toml" || fail qb "cannot fill $deploy/qb/gateway.toml.in"
   reason=$( { cp "$qb_units/qb-gateway.service" "$acct/qb/" && cp "$deploy/qb/qb-gateway.conf" "$acct/qb/${gwdrop##*/}" &&
     chown -R "$user:" "$acct/qb"; } 2>&1 ) || fail work "$reason"
-
-  gateway_changed=0
-  if as_account test -e "$gw"; then
-    echo "kept $gw"
-  else
-    aput "$acct/qb/gateway.toml" "$gw" 0600
-    if ! listed "$gw" "$afiles"; then afiles="$afiles$gw$nl"; fi
-    save_root_record
-    gateway_changed=1
-    echo "wrote $gw"
-  fi
 
   qb_unit_ours=1 qb_units_changed=0
   if as_account test -e "$gwunit" && ! listed "$gwunit" "$afiles"; then
@@ -1623,31 +1686,275 @@ qb_account_step() {
   done
 }
 
-# /etc/qb/qbd.toml admitting $bearer_sha and qb's qbd units of the pin, then qbd.socket enabled, or
-# qbd restarted on a change; adds the systemctl calls to $calls.
-qbd_step() {
-  qbd_changed=$qb_changed
+# Sets $state, $base and $merged for one file of qb's config pair: $1 a copy of the file there
+# (empty when there is none), $2 this release's file for this host, $3 the baseline release's, $4
+# the sha256 $rsums holds for the file, $5 the one it holds for FILE.new and $6 1 when FILE.new is
+# there. $base is the sha256 of the file as this script wrote it: $4, or without one that of $3,
+# or that of FILE.new once the owner removed it from beside an edited file ($merged 1, as when the
+# file took this release's bytes since this script wrote it: qb must read it again). $state is new
+# (none there), same (the bytes of $2), clean (the bytes of $base), kept (edited, and $2 is the file
+# it was written from: nothing to merge) or stale (edited, and this release changes it).
+qb_file() {
+  state=new base="" merged=0
+  [ -n "$1" ] || return 0
+  base=$4
+  if [ -z "$base" ]; then base=$(sum_file "$3"); fi
+  have=$(sum_file "$1")
+  render=$(sum_file "$2")
+  if [ -n "$5" ] && [ "$6" -eq 0 ] && [ "$have" != "$base" ]; then
+    base=$5
+    merged=1
+  fi
+  if [ "$have" = "$render" ]; then
+    state=same
+    if [ -n "$4" ] && [ "$4" != "$render" ]; then merged=1; fi
+  elif [ "$have" = "$base" ]; then
+    state=clean
+  elif [ "$render" = "$base" ]; then
+    state=kept
+  else
+    state=stale
+  fi
+}
+
+# Prints the filled gateway.toml $1 with the line base_url = "$gw_base" right after its login's
+# kind line when $gw_base is set: a base_url the current gateway.toml has there, as on a host
+# whose login reaches the vendor through another endpoint, is this host's value, carried over
+# like the login's token_url.
+with_base() {
+  # shellcheck disable=SC2016 # an awk program
+  BASE_URL=$gw_base awk '
+    { print }
+    $0 == "kind = \"oauth_anthropic\"" && ENVIRON["BASE_URL"] != "" { print "base_url = \"" ENVIRON["BASE_URL"] "\"" }
+  ' "$1"
+}
+
+# qb's config pair (ADR-0114 section 2, amendment of 2026-12-07): /etc/qb/qbd.toml and, as $user,
+# gateway.toml, each filled from this release's template with this host's values: the login, the
+# sha256 of the gateway's bearer, the account's paths and the login's token_url, --qb-token-url's or
+# else the current gateway.toml's, and its base_url, the current gateway.toml's (with_base). A file
+# there is as this script wrote it when it has the bytes whose sha256 $rsums holds for it or, with
+# none, those of the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's
+# sha256 taken from that qbd.toml). Such files are replaced, both or neither: an edited file this
+# release changes stays, with one line naming FILE.new, this release's file to merge by hand, and
+# holds the other one as it is too until the owner removes FILE.new; an edited one this release does
+# not change stays, and so does a gateway.toml this script did not write, outside the pair. A
+# qbd.toml that does not admit the gateway's bearer is replaced in any case, an edited one kept as
+# qbd.toml.bak.<UTC time>. $rsums then holds the sha256 of each file as this script wrote it. Sets
+# $gateway_changed and $conf_changed when a file the running qb reads changed.
+qb_config_step() {
+  conf=$qb_etc/qbd.toml
+  confnew=$conf.new
+  baseline=$deploy/qb/$qb_baseline
+  { [ -f "$baseline/gateway.toml.in" ] && [ -f "$baseline/qbd.toml.in" ]; } ||
+    fail qb "$baseline lacks the qb templates of $qb_baseline"
   if [ ! -d "$qb_etc" ]; then
     reason=$(mkdir -m 0755 "$qb_etc" 2>&1) || fail qbd "$reason"
     retc=1
     save_root_record
   fi
+
+  gw_old="" gw_url="" gw_base="" gw_there=0
+  if as_account test -e "$gw"; then
+    as_account cat "$gw" > "$work/gateway.old" || fail qb "cannot read $gw as $user"
+    gw_old=$work/gateway.old
+    gw_url=$(sed -n 's/^token_url = "\(.*\)"$/\1/p' "$gw_old" | head -n 1)
+    case "$gw_url" in
+      *'"'* | *\\* | *[[:space:]]*) gw_url="" ;;
+    esac
+    gw_base=$(sed -n 's/^base_url = "\(.*\)"$/\1/p' "$gw_old" | head -n 1)
+    case "$gw_base" in
+      *'"'* | *\\* | *[[:space:]]*) gw_base="" ;;
+    esac
+  fi
+  if as_account test -e "$gwnew"; then gw_there=1; fi
+  url=${qb_token_url:-$gw_url}
+  keep=""
+  if [ -n "$url" ]; then keep=token_url; fi
+  fill "$deploy/qb/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
+    LOGIN="$qb_login" TOKEN_URL="$url" > "$work/gateway.fill" || fail qb "cannot fill $deploy/qb/gateway.toml.in"
+  with_base "$work/gateway.fill" > "$work/gateway.toml" || fail qb "cannot write $work/gateway.toml"
+  keep=""
+  if [ -n "$gw_url" ]; then keep=token_url; fi
+  fill "$baseline/gateway.toml.in" "$keep" RUNTIME_DIR="/run/user/$uid" CREDENTIALS="$qbcreds" \
+    LOGIN="$qb_login" TOKEN_URL="$gw_url" > "$work/gateway.fill" || fail qb "cannot fill $baseline/gateway.toml.in"
+  with_base "$work/gateway.fill" > "$work/gateway.base" || fail qb "cannot write $work/gateway.base"
+  conf_old="" conf_bearer="" conf_there=0
+  if [ -e "$conf" ]; then
+    conf_old=$conf
+    conf_bearer=$(sed -n 's/^bearer_sha256 = "\([0-9a-f]*\)"$/\1/p' "$conf" | head -n 1)
+  fi
+  if [ -e "$confnew" ]; then conf_there=1; fi
   fill "$deploy/qb/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" > "$work/qbd.toml" ||
     fail qbd "cannot fill $deploy/qb/qbd.toml.in"
-  conf=$qb_etc/qbd.toml
-  if [ ! -e "$conf" ]; then
+  fill "$baseline/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="${conf_bearer:-$bearer_sha}" > "$work/qbd.base" ||
+    fail qbd "cannot fill $baseline/qbd.toml.in"
+
+  qb_file "$gw_old" "$work/gateway.toml" "$work/gateway.base" "$(sum_of "$rsums" "$gw")" \
+    "$(sum_of "$rsums" "$gwnew")" "$gw_there"
+  gw_state=$state gw_sum=$base gateway_changed=$merged
+  if [ -n "$gw_old" ] && ! listed "$gw" "$afiles"; then gw_state=foreign gw_sum="" gateway_changed=0; fi
+  qb_file "$conf_old" "$work/qbd.toml" "$work/qbd.base" "$(sum_of "$rsums" "$conf")" \
+    "$(sum_of "$rsums" "$confnew")" "$conf_there"
+  conf_state=$state conf_sum=$base conf_changed=$merged
+  # A qbd.toml that does not admit the gateway's bearer cuts qb off whatever its state, so it is
+  # replaced even while gateway.toml waits to be merged, and gateway.toml then follows it.
+  if [ -n "$conf_old" ] && ! grep -Fqx -e "bearer_sha256 = \"$bearer_sha\"" "$conf"; then
+    if [ "$conf_state" = kept ] || [ "$conf_state" = stale ]; then
+      stamp=$(date -u +%Y%m%dT%H%M%SZ) || fail qbd "date failed"
+      reason=$(cp "$conf" "$conf.bak.$stamp" 2>&1 && chmod 0644 "$conf.bak.$stamp" 2>&1) || fail qbd "$reason"
+      kept_as="; the previous one kept as $conf.bak.$stamp"
+    else
+      kept_as=""
+    fi
     put "$work/qbd.toml" "$conf" 0644
-    if ! listed "$conf" "$qfiles"; then qfiles="$qfiles$conf$nl"; fi
-    save_root_record
-    qbd_changed=1
-    echo "wrote $conf"
-  elif grep -Fqx -e "bearer_sha256 = \"$bearer_sha\"" "$conf"; then
-    echo "kept $conf"
-  else
-    put "$work/qbd.toml" "$conf" 0644
-    qbd_changed=1
-    echo "replaced $conf: it did not admit the gateway's bearer $bearer"
+    conf_state=replaced conf_changed=1
+    echo "replaced $conf: it did not admit the gateway's bearer $bearer$kept_as"
   fi
+
+  wanted=$(sum_file "$work/qbd.toml")
+  confnew_sum=""
+  case "$conf_state" in
+    new)
+      put "$work/qbd.toml" "$conf" 0644
+      if ! listed "$conf" "$qfiles"; then qfiles="$qfiles$conf$nl"; fi
+      save_root_record
+      conf_changed=1 conf_sum=$wanted
+      echo "wrote $conf" ;;
+    replaced) conf_sum=$wanted ;;
+    clean)
+      if [ "$gw_state" = stale ]; then
+        echo "kept $conf as bootstrap.sh wrote it until $gw is merged: the two change together"
+      else
+        put "$work/qbd.toml" "$conf" 0644
+        conf_changed=1 conf_sum=$wanted
+        echo "upgraded $conf to this release's file for this host: it was as bootstrap.sh wrote it"
+      fi ;;
+    stale)
+      put "$work/qbd.toml" "$confnew" 0644
+      confnew_sum=$wanted
+      echo "kept $conf, edited since bootstrap.sh wrote it: merge $confnew, this release's file for this host, into it by hand, then remove $confnew and run bootstrap.sh again" ;;
+    *)
+      if [ "$conf_state" = same ]; then conf_sum=$wanted; fi
+      qb_kept "$conf" "$conf_state" "$conf_changed" ;;
+  esac
+
+  wanted=$(sum_file "$work/gateway.toml")
+  gwnew_sum=""
+  case "$gw_state" in
+    new)
+      gw_put "$gw"
+      if ! listed "$gw" "$afiles"; then afiles="$afiles$gw$nl"; fi
+      save_root_record
+      gateway_changed=1 gw_sum=$wanted
+      echo "wrote $gw" ;;
+    clean)
+      if [ "$conf_state" = stale ]; then
+        echo "kept $gw as bootstrap.sh wrote it until $conf is merged: the two change together"
+      else
+        gw_put "$gw"
+        gateway_changed=1 gw_sum=$wanted
+        echo "upgraded $gw to this release's file for this host: it was as bootstrap.sh wrote it"
+      fi ;;
+    stale)
+      gw_put "$gwnew"
+      gwnew_sum=$wanted
+      echo "kept $gw, edited since bootstrap.sh wrote it: merge $gwnew, this release's file for this host, into it by hand, then remove $gwnew and run bootstrap.sh again" ;;
+    foreign) echo "kept $gw, which this script did not write" ;;
+    *)
+      if [ "$gw_state" = same ]; then gw_sum=$wanted; fi
+      qb_kept "$gw" "$gw_state" "$gateway_changed" ;;
+  esac
+
+  # A FILE.new this script offered goes once its file is no longer edited against this release.
+  if [ -z "$gwnew_sum" ] && [ "$gw_there" -eq 1 ] && [ -n "$(sum_of "$rsums" "$gwnew")" ]; then
+    reason=$(as_account rm -f "$gwnew" 2>&1) || fail qb "cannot remove $gwnew as $user: $reason"
+    echo "removed $gwnew"
+  fi
+  if [ -z "$confnew_sum" ] && [ "$conf_there" -eq 1 ] && [ -n "$(sum_of "$rsums" "$confnew")" ]; then
+    rm -f "$confnew" || fail qbd "cannot remove $confnew"
+    echo "removed $confnew"
+  fi
+  sums_set "$rsums" "$gw" "$gw_sum"
+  sums_set "$rsums" "$gwnew" "$gwnew_sum"
+  sums_set "$rsums" "$conf" "$conf_sum"
+  sums_set "$rsums" "$confnew" "$confnew_sum"
+}
+
+# The line on the file $1 of qb's config pair that stays as it is, in the state $2 (same or kept)
+# of qb_file; $3 is 1 when the owner changed it since this script wrote it, which qb reads at its
+# restart.
+qb_kept() {
+  if [ "$3" -eq 1 ]; then
+    echo "took $1 as merged by hand since bootstrap.sh wrote it; qb restarts to read it"
+  elif [ "$2" = same ]; then
+    echo "unchanged $1"
+  else
+    echo "kept $1, edited since bootstrap.sh wrote it; this release has no change for it"
+  fi
+}
+
+# Puts this release's gateway.toml for this host at $1 as $user (mode 0600).
+gw_put() {
+  reason=$( { cp "$work/gateway.toml" "$acct/qb/gateway.toml" && chown "$user:" "$acct/qb/gateway.toml"; } 2>&1 ) ||
+    fail work "$reason"
+  aput "$acct/qb/gateway.toml" "$1" 0600
+}
+
+# Before a restart of qbd.service, $user's qb-gateway.service or its manager, once per run: a
+# gateway that starts again makes its runtime directory, and with it the socket, anew, so an
+# engine that runs on keeps reaching for a socket that is gone, and a restart of qbd or of the
+# gateway cuts a running turn's model call. So it stops the running engine, the system unit or
+# else $user's user unit, after turn_end's wait for the owner's turn; the stop drains it
+# (ADR-0170): no turn starts, a running one ends within its bound and a queued one goes back to
+# its channel, which holds it until the engine is back. Sets $engine_stopped to system, user or
+# none; engine_start, or cleanup on a failure, starts it again.
+engine_stop() {
+  [ -z "$engine_stopped" ] || return 0
+  engine_stopped=none
+  if systemctl is-active --quiet paseka-engine.service < /dev/null; then
+    stopped=system
+  elif as_account systemctl --user is-active --quiet paseka-engine.service 2> /dev/null; then
+    stopped=user
+  else
+    return 0
+  fi
+  turn_end as_account "$home/.local/bin/paseka" status --config "$home/.config/paseka/paseka.toml"
+  if [ "$stopped" = system ]; then
+    engine_stopped=system
+    reason=$(systemctl stop paseka-engine.service 2>&1 < /dev/null) ||
+      fail engine "systemctl stop paseka-engine.service: $reason"
+    calls="$calls${calls:+; }stopped paseka-engine.service"
+  else
+    engine_stopped=user
+    reason=$(as_account systemctl --user stop paseka-engine.service 2>&1) ||
+      fail engine "systemctl --user stop paseka-engine.service as $user: $reason"
+    calls="$calls${calls:+; }stopped paseka-engine.service of $user"
+  fi
+  echo "stopped the engine, which drained its turns, before qb restarts; it starts again once qb is back"
+}
+
+# Starts the engine engine_stop stopped, unless the account install or the system unit's step
+# started it already.
+engine_start() {
+  stopped=$engine_stopped
+  engine_stopped=none
+  if [ "$stopped" = system ] && ! systemctl is-active --quiet paseka-engine.service < /dev/null; then
+    reason=$(systemctl start paseka-engine.service 2>&1 < /dev/null) ||
+      fail engine "systemctl start paseka-engine.service: $reason"
+    calls="$calls${calls:+; }started paseka-engine.service"
+  elif [ "$stopped" = user ] && ! as_account systemctl --user is-active --quiet paseka-engine.service 2> /dev/null; then
+    reason=$(as_account systemctl --user start paseka-engine.service 2>&1) ||
+      fail engine "systemctl --user start paseka-engine.service as $user: $reason"
+    calls="$calls${calls:+; }started paseka-engine.service of $user"
+  fi
+}
+
+# qb's qbd units of the pin, then qbd.socket enabled, or qbd restarted when they, qb or qbd.toml
+# changed, after engine_stop; adds the systemctl calls to $calls.
+qbd_step() {
+  qbd_changed=$qb_changed
+  if [ "$conf_changed" -eq 1 ]; then qbd_changed=1; fi
   reload=0
   for qbd_unit in qbd.socket qbd.service; do
     dest=/etc/systemd/system/$qbd_unit
@@ -1680,13 +1987,16 @@ qbd_step() {
     reason=$(systemctl enable --now qbd.socket 2>&1 < /dev/null) || fail qbd "systemctl enable --now qbd.socket: $reason"
     calls="$calls${calls:+; }enabled and started qbd.socket"
   elif [ "$qbd_changed" -eq 1 ]; then
+    # try-restart leaves a qbd.service that socket activation has not started yet as it is.
+    if systemctl is-active --quiet qbd.service < /dev/null; then engine_stop; fi
     reason=$(systemctl try-restart qbd.service 2>&1 < /dev/null) || fail qbd "systemctl try-restart qbd.service: $reason"
     calls="$calls${calls:+; }restarted qbd.service"
   fi
 }
 
-# Enables and starts qb's gateway unit as $user, or restarts it on a change; adds the calls to
-# $calls.
+# Enables and starts qb's gateway unit as $user, or restarts it on a change after engine_stop; adds
+# the calls to $calls. After a restart of $user's manager in this run ($qb_regroup) the gateway
+# runs from the files of this run already.
 qb_gateway_step() {
   [ "$qb_unit_ours" -eq 1 ] || return 0
   if [ "$qb_units_changed" -eq 1 ]; then
@@ -1696,7 +2006,8 @@ qb_gateway_step() {
     reason=$(as_account systemctl --user enable --now qb-gateway.service 2>&1) ||
       fail qb "systemctl --user enable --now qb-gateway.service as $user: $reason"
     calls="$calls${calls:+; }enabled and started qb-gateway.service of $user"
-  elif [ "$gateway_changed$qb_units_changed$qb_changed" != 000 ]; then
+  elif [ "$gateway_changed$qb_units_changed$qb_changed" != 000 ] && [ "$qb_regroup" -eq 0 ]; then
+    engine_stop
     reason=$(as_account systemctl --user restart qb-gateway.service 2>&1) ||
       fail qb "systemctl --user restart qb-gateway.service as $user: $reason"
     calls="$calls${calls:+; }restarted qb-gateway.service of $user"
@@ -1827,6 +2138,7 @@ qb_account_uninstall() {
       echo "stopped and disabled qb-gateway.service of $user"
     fi
     printf '%s' "$afiles" > "$work/account-files"
+    if [ -n "$(sum_of "$rsums" "$gwnew")" ]; then printf '%s\n' "$gwnew" >> "$work/account-files"; fi
     while IFS= read -r file; do
       if as_account test -e "$file" || as_account test -L "$file"; then
         reason=$(as_account rm -f "$file" 2>&1) || fail qb "cannot remove $file as $user: $reason"
@@ -1864,6 +2176,9 @@ qb_system_uninstall() {
   fi
   removed=0
   printf '%s' "$qfiles" > "$work/qbd-files"
+  if [ -n "$(sum_of "$rsums" "$qb_etc/qbd.toml.new")" ]; then
+    printf '%s\n' "$qb_etc/qbd.toml.new" >> "$work/qbd-files"
+  fi
   while IFS= read -r file; do
     if [ -e "$file" ] || [ -L "$file" ]; then
       rm -f "$file" || fail qbd "cannot remove $file"
@@ -1957,6 +2272,10 @@ root_uninstall() {
     reason=$(loginctl disable-linger "$user" 2>&1 < /dev/null) || fail linger "loginctl disable-linger $user: $reason"
     echo "turned linger off for $user"
   fi
+  if [ -e "$rsums" ]; then
+    rm -f "$rsums" || fail record "cannot remove $rsums"
+    echo "removed $rsums"
+  fi
   rm -f "$kept_script" "$rrecord" || fail record "cannot remove $rrecord"
   echo "removed $rrecord and $kept_script"
   if [ -z "$(ls -A "$rootdir")" ]; then
@@ -1987,6 +2306,7 @@ root_main() {
   esac
   [ "${#user}" -le 32 ] || fail account "$user is longer than 32 characters"
   rrecord=$rootdir/bootstrap.$user.record
+  rsums=$rootdir/bootstrap.$user.sha256
   kept_script=$rootdir/bootstrap.$user.sh
   waitunit=paseka-qb-login-$user
   waitdir=/run/paseka-qb-login.$user
@@ -2003,7 +2323,7 @@ root_main() {
   fi
   qb_paths
 
-  echo_off="" acct=""
+  echo_off="" acct="" engine_stopped=""
   work=$(mktemp -d) || fail work "mktemp -d failed"
   trap cleanup EXIT
   trap 'exit 130' HUP INT TERM
@@ -2085,8 +2405,10 @@ root_main() {
       if [ -n "$model_from" ]; then mv "$work/model" "$acct/model"; fi && chown -R "$user:" "$acct"
   } 2>&1 ) || fail work "$reason"
   qb_account_step
+  qb_config_step
   qbd_step
   if [ "$qb_regroup" -eq 1 ]; then
+    engine_stop
     reason=$(systemctl restart "user@$uid.service" 2>&1 < /dev/null) ||
       fail manager "systemctl restart user@$uid.service: $reason"
     calls="$calls${calls:+; }restarted user@$uid.service for the group $qb_group"
@@ -2158,6 +2480,7 @@ root_main() {
       calls="$calls${calls:+; }restarted paseka-qb-proxy.socket paseka-engine.service"
     fi
   fi
+  engine_start
   qb_login_step
   where=""
   if [ "$profile" = system ]; then where=" with the engine's system unit $system_unit"; fi

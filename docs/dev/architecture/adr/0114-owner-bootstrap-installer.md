@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
-Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs).
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine).
 
 Builds on ADR-0042 section 10 (the release and `deploy/install.sh`), ADR-0112 (the GitHub
 release assets), ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`) and
@@ -154,13 +154,15 @@ nothing installs into root's home.
     `anthropic` with the windows `five_hour` and `seven_day`, one login `anthropic-1`, the role
     `paseka` whose ladder names it, and the client `gateway` by `bearer_sha256`, because
     `qbd.service` runs with `PrivateUsers=yes`. A rerun keeps that file unless it does not admit
-    the gateway's bearer. Then `systemctl enable --now qbd.socket`, or `try-restart qbd.service`
-    on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
+    the gateway's bearer (amended 2026-12-07: a rerun replaces it with the release's while it is
+    as the script wrote it, see the amendment below). Then `systemctl enable --now qbd.socket`, or
+    `try-restart qbd.service` on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
     difficulty 0 and `claude-opus-5-5` at difficulty 1, and no route runs below Sonnet (owner
     decision 2026-12-06); a step whose model is unavailable on the login falls to the other.
   - As NAME, so root writes through no link in the home: `~/.config/qb` and its `credentials/`
     (0700), the qbd bearer `credentials/qbd-bearer` (32 random bytes in hex, 0600) made once,
-    and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none:
+    and `~/.config/qb/gateway.toml` (0600) from `deploy/qb/gateway.toml.in` when there is none
+    (amended 2026-12-07: and on a rerun while it is as the script wrote it):
     the gateway's socket `/run/user/<uid>/qb-gateway/gateway.sock`, which `qb.socket` of
     `paseka.toml` names, `qbd_bearer_file`, the `oauth_anthropic` login with
     `credentials/anthropic-1.json` and, with `--qb-token-url URL`, its `token_url`, and the routes
@@ -280,3 +282,116 @@ installs.
   prints its arguments, the variable and its input, then exits 7, and checks the piped and the
   downloaded runs, the passed status, the removed directory and the fetches, and that the
   checkout's script and a copy `*.sh` running `--uninstall` resolve nothing.
+
+## Amendment 2026-12-07: a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine
+
+Since v0.1.0-alpha.9 is the compatibility baseline (ADR-0173) and the install command runs the
+release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mode had two gaps:
+
+- A rerun kept an existing `gateway.toml`, and `qbd.toml` unless its bearer changed, so a change
+  of `deploy/qb/*.toml.in` after alpha.9 never reached an alpha.9 install.
+- A rerun restarted `qbd.service`, the account's `qb-gateway.service` or its `user@<uid>.service`
+  while the engine ran (ADR-0170's follow-up). A restart of qbd or of the gateway cuts the running
+  turn's model call. The gateway's restart also makes its runtime directory anew, so an engine
+  that runs on, a sandboxed one above all, keeps reaching for a socket that is gone until it is
+  restarted.
+
+### 1. The sums files
+
+- Root mode keeps `/var/lib/paseka/bootstrap.NAME.sha256` and the account install keeps
+  `bootstrap.sha256` beside `bootstrap.record`, both 0600, in `sha256sum`'s format: one line per
+  file the script wrote, with the sha256 of the bytes it wrote. They hold `gateway.toml`,
+  `qbd.toml` and a `FILE.new` it offered (section 2), and `paseka.toml` each time the script
+  writes it. A line for a path this script does not know is kept for the release that wrote it.
+  `sha256sum -c` of the file names the files changed since.
+- The records keep only the lines of v0.1.0-alpha.9, the compatibility baseline (ADR-0173), whose
+  record readers refuse any other line. The sums go in a file of their own, so the records keep
+  the baseline's format and need no migration. Both uninstalls remove the sums file; root's also
+  removes each `FILE.new` it names.
+
+### 2. qb's config pair
+
+- Each root run fills this release's `qb/gateway.toml.in` and `qb/qbd.toml.in` with the host's
+  values: the login, the sha256 of the gateway's bearer, the account's runtime and credential
+  paths, and the login's `token_url`, that of `--qb-token-url` or else the current
+  `gateway.toml`'s. A `base_url` line of the current `gateway.toml` right after the login's `kind`
+  line is a host value too and goes into the new file at the same place: a host whose login
+  reaches the vendor through another endpoint, as the job `upgrade` points it at its fake vendor,
+  keeps it.
+- A file there is untouched when its sha256 is the one the sums file holds for it. Without a line,
+  as on an alpha.9 install, which records no sums, it is untouched when it has the bytes of
+  v0.1.0-alpha.9's template filled the same way, with the bearer's sha256 read from that
+  `qbd.toml`. `deploy/qb/v0.1.0-alpha.9/` holds that release's two templates as
+  `git show v0.1.0-alpha.9:deploy/qb/<file>` prints them, and job `release` checks that they
+  still do. It is the one older rendering kept: the installs of later releases have sums.
+- Untouched files are replaced with this release's, both or neither: `qbd.toml`'s role ladder
+  and `gateway.toml`'s routes name the same role and steps.
+- An edited file whose template this release changes stays. The run writes this release's file
+  beside it as `FILE.new`, of the same owner and mode, and prints one line: merge it by hand,
+  remove it and run the install again. The other file stays as it is meanwhile, with a line saying
+  so. The next run that finds `FILE.new` gone takes the file as merged with it: its sha256 becomes
+  the base the file was written from, the other file is upgraded when untouched, and qb restarts
+  to read both.
+- An edited file whose template this release does not change stays, with a line, and holds back
+  nothing. A `gateway.toml` the script did not write stays outside the pair, as before.
+- A `qbd.toml` that does not admit the gateway's bearer is replaced in any case, as before; an
+  edited one is kept first as `qbd.toml.bak.<UTC time>`.
+- The routes stay as they were: `main` on `claude-opus-5-5`, `compact` and `small` on
+  `claude-sonnet-5-5`, and no route below Sonnet (owner decision 2026-12-06). Job `release` fails
+  on a template under `deploy/qb` that names a Haiku model.
+- The templates' header comments said that a rerun keeps the file. They now describe the upgrade,
+  so the first upgrade from alpha.9 replaces an untouched pair once.
+
+### 3. Restart order
+
+- Before the first restart in a run of `qbd.service` (only while it runs: `try-restart` leaves a
+  qbd that socket activation has not started yet as it is), of the account's `qb-gateway.service`
+  or of its `user@<uid>.service`, the script stops the running engine: the system unit, else the
+  account's user unit.
+- It first waits for the owner's turn as before (up to 120 s while `paseka status` reads one
+  running or queued), then runs `systemctl stop`, which drains the engine (ADR-0170): no turn
+  starts, a running turn ends within its bound, and a queued one is handed back to the channel,
+  which holds it until the engine is back.
+- Then qb restarts. A restarted manager starts the gateway from this run's files, so the gateway
+  is then not restarted a second time.
+- The engine starts again after the account install and, in profile `system`, the system unit's
+  step, unless one of them started it already. A run that fails after the stop starts the engine
+  again on its way out.
+- The output says so, and the root summary's systemctl calls name the stop and the start. This
+  closes ADR-0170's follow-up for the bootstrap; `deploy/install.sh` restarts no qb.
+
+### 4. Test
+
+- `ci/bootstrap_run.py account` (job `release`) checks:
+  - the two baseline templates against `git show`;
+  - that no template under `deploy/qb` names a Haiku model;
+  - the account's record in alpha.9's lines, and `bootstrap.sha256` with `paseka.toml`'s sha256.
+- Mode `root` (job `systemd-units`) starts from an alpha.9-shaped install: the baseline templates
+  with the host's values, records in alpha.9's lines and no sums file. On it, the script of a
+  later release (this `deploy/` with one more line in each qb template):
+  - replaces both files, keeps the `token_url`, a login's `base_url` the test put in, the
+    bearer and the credential, and records the sums;
+  - stops the engine before qbd and the gateway go down and starts it once they are up, by the
+    units' monotonic timestamps.
+- On the same install, after that:
+  - an owner's edit of `gateway.toml` is kept with the `.new` line, `qbd.toml` is kept, and qb
+    does not restart;
+  - once the owner removed `.new`, the merge is taken and `qbd.toml` upgraded;
+  - with the edit undone, this checkout's script upgrades both files by their recorded sums
+    alone.
+- Job `upgrade` (`ci/upgrade_run.py`, ADR-0173) installs the real v0.1.0-alpha.9 as root, signs
+  qb in with a login `base_url` at its fake vendor, writes data, then reruns this checkout's
+  script. Besides the sign-in it checks that:
+  - both qb files, which were alpha.9's templates filled for the host, are this checkout's
+    templates filled the same way, with the `token_url` and the `base_url`;
+  - the root sums file holds their sha256, and the account's holds `paseka.toml`'s when the
+    upgrade rewrote it;
+  - when qb restarted, the engine stopped before qbd or the gateway went down and started once
+    they were up, by the units' monotonic timestamps.
+
+### Consequences
+
+- The upgrade from alpha.9 replaces an untouched qb config and restarts qb once, around the
+  engine's drain. The engine restarts on that upgrade anyway, for its new binary.
+- Upgrades only go forward; an older release may refuse stores a newer one wrote. Nothing here
+  makes an install of an older release read the sums files.

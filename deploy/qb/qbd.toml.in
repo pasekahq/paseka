@@ -1,8 +1,11 @@
 # /etc/qb/qbd.toml written by deploy/bootstrap.sh in root mode; format: qb's docs/config.md at the
 # commit ecosystem.lock pins. The owner's Claude subscription as one vendor with its windows and one
 # login, the role of the gateway's routes, and the gateway as a client by bearer: qbd.service
-# runs with PrivateUsers=yes, which hides the callers' uids. A rerun keeps this file unless the
-# gateway's bearer changed.
+# runs with PrivateUsers=yes, which hides the callers' uids. A rerun replaces this file and the
+# account's gateway.toml together with the release's, keeping this host's values, while both are as
+# bootstrap.sh wrote them (sha256 in /var/lib/paseka/bootstrap.<account>.sha256); an edited file
+# stays, and when the release changes it the run names this file's .new to merge. A file that does
+# not admit the gateway's bearer is replaced in any case.
 
 [journal]
 mode = "off"

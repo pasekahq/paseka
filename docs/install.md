@@ -101,8 +101,8 @@ two steps, `claude-sonnet-5-5` and `claude-opus-5-5`, the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
 names, `main` on the Opus step and `compact` and `small` on the Sonnet one, the qbd bearer and
 the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. A
-rerun keeps `gateway.toml`, and `qbd.toml` unless the gateway's bearer changed, so an earlier
-install keeps its routes. With a terminal it then runs `qb login`
+rerun replaces the two files with the release's while they are as the script wrote them and
+keeps an edited one (see the upgrade below). With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
 subscription and paste the `code#state` the page shows (not echoed). When the credential exists
 it skips the login and says so.
@@ -321,9 +321,29 @@ so, then restarts it all the same; the engine itself lets a running turn end at 
 An upgrade is the install again: the root command above (or, as the account, the command without
 `--user`) with Enter at each question, or with the same flags. It installs the newest release,
 or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.toml` and every
-state directory, and restarts the units it enabled when anything changed. Installing an older tag
-is the rollback. Without the bootstrap script, `deploy/install.sh <release-dir>` from a checkout of
-the release does the same for the files, and prints the `systemctl --user` commands to run.
+state directory, and restarts the units it enabled when anything changed. Upgrades only go
+forward; an older release may refuse stores a newer one wrote. Without the bootstrap script,
+`deploy/install.sh <release-dir>` from a checkout of the release does the same for the files, and
+prints the `systemctl --user` commands to run.
+
+As root, an upgrade also brings qb's config to the release (ADR-0114, amendment of 2026-12-07).
+`/etc/qb/qbd.toml` and `~/.config/qb/gateway.toml` are replaced with this release's, filled with
+the host's values (the login, the gateway's bearer, the credential, its `token_url` and a
+`base_url` line right after its `kind`), when both are as the script wrote them, and never one
+without the other. An edited file stays as it
+is: when the release changes it, the upgrade writes its own version beside it as `FILE.new`, holds
+the other file back, and prints one line to merge `FILE.new` into the file by hand, remove it and
+run the install again; that run takes the merge and upgrades the other file. A `qbd.toml` that
+does not admit the gateway's bearer is replaced, an edited one kept first as
+`qbd.toml.bak.<time>`. The script records the sha256 of each config file it writes, qb's in
+`/var/lib/paseka/bootstrap.<account>.sha256` and `paseka.toml`'s in
+`~/.config/paseka/bootstrap.sha256`; `sha256sum -c` on either file names what was edited since.
+An install of v0.1.0-alpha.9 has no such file yet; its qb files count as untouched while they
+have the bytes alpha.9's script wrote. When qbd, the gateway or the account's user manager has to
+restart, the upgrade first waits for the owner's running turn as before, then stops the engine,
+which finishes or hands back its turns (ADR-0170), restarts qb, and starts the engine again,
+also when the run fails after the stop.
+
 An upgrade starts from v0.1.0-alpha.9 or a later release, whose files every later release keeps
 reading (ADR-0173). An install of an earlier pre-release is not supported: remove it with
 `--uninstall` and install again.
