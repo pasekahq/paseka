@@ -630,7 +630,7 @@ fn the_garden_pointers_deadline_comes_from_the_environment_then_the_file_and_ref
         |line: &str| read(&write(&dir, &format!("[garden]\n{line}\n")), &|_| None).unwrap();
     assert_eq!(
         garden::pointers_deadline(&empty(), None).unwrap(),
-        Duration::from_millis(400)
+        Duration::from_millis(750)
     );
     let config = garden_file("pointers_deadline_ms = 250");
     assert_eq!(

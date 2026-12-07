@@ -499,13 +499,13 @@ fn a_garden_that_is_down_or_slow_fails_recall_within_the_deadline() {
     assert_eq!(e.to_string(), "garden timed out");
     assert!(took >= DEFAULT_POINTERS_DEADLINE, "{took:?}");
     // The read stops at the deadline; the slack is for a loaded runner.
-    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(took < Duration::from_millis(1500), "{took:?}");
 }
 
 #[test]
-fn the_default_pointers_deadline_of_400_ms_takes_an_answer_after_250_ms() {
-    assert_eq!(DEFAULT_POINTERS_DEADLINE, Duration::from_millis(400));
-    let fake = garden_answering_after(Duration::from_millis(250));
+fn the_default_pointers_deadline_of_750_ms_takes_an_answer_after_600_ms() {
+    assert_eq!(DEFAULT_POINTERS_DEADLINE, Duration::from_millis(750));
+    let fake = garden_answering_after(Duration::from_millis(600));
     let context = recall(
         &garden::Client::new(fake.socket()),
         "When is Anna's birthday?",

@@ -482,7 +482,7 @@
         },
         "pointers_deadline_ms": {
           "type": "integer",
-          "description": "Milliseconds of the engine's whole C7 `pointers` call of an owner turn, above 0, a value past 5000 cut to it; default 400 (ADR-0107)."
+          "description": "Milliseconds of the engine's whole C7 `pointers` call of an owner turn, above 0, a value past 5000 cut to it; default 750 (ADR-0107, amended 2026-12-07)."
         },
         "reranker": {
           "type": "string",

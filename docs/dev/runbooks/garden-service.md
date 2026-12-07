@@ -306,7 +306,7 @@ earlier helper it embeds every stored fact again; the facts themselves are untou
 ## 6. Restart the engine
 
 The engine reads `garden.socket`, `garden.core_file`, `garden.core_char_limit` and
-`garden.pointers_deadline_ms` (default 400) when it starts (ADR-0077, ADR-0107); restart it after the garden serves, so it starts with the socket in place. With the
+`garden.pointers_deadline_ms` (default 750) when it starts (ADR-0077, ADR-0107); restart it after the garden serves, so it starts with the socket in place. With the
 engine's user unit:
 
 ```sh
@@ -365,7 +365,7 @@ each with its `ref`, `source_ref` and `valid_from`; the count is `0`. In case (b
 
 Fail: a line `paseka-engine: garden pointers: garden timed out; the turn runs without them` on
 every owner turn: the garden answers `pointers` slower than `garden.pointers_deadline_ms`, by
-default 400 ms (compare the `pointers` p50 of the `paseka-garden` budgets; the time grows with the
+default 750 ms (compare the `pointers` p50 of the `paseka-garden` budgets; the time grows with the
 length of the message, and with the embedder on, the helper's first query after a start is
 slower). On a slow host raise `garden.pointers_deadline_ms` (at most 5000) and restart the
 engine. `garden socket: ...`: the engine does not reach the socket (step 6). `paseka-engine: garden
