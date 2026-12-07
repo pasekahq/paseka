@@ -100,7 +100,8 @@ others, and without 40 those of 05, 10, 20 and 30 in force (ADR-0111).
 
 The passed checks are folded into four notices (two in MODE ``system``), one line per check with
 its measured value; a failed check is an error annotation of its own. Every check whose units
-started runs, and any failed check makes the exit status 1.
+started runs, and any failed check makes the exit status 1. The log names each check's seconds as
+it ends, which shows where the CI job ``systemd-units`` spends its time.
 """
 
 from __future__ import annotations
@@ -2208,9 +2209,20 @@ def restart(api: FakeBotApi, paseka: Path, config: Path) -> str:
     return f"{restarted}; paseka status exit 0 again"
 
 
+class Timed(Notices):
+    """Notices that also print each check's seconds to the log as it ends."""
+
+    def check(self, fold: str, title: str, probe: Callable[[], str]) -> bool:
+        began = time.monotonic()
+        try:
+            return super().check(fold, title, probe)
+        finally:
+            print(f"{title}: {time.monotonic() - began:.1f} s", flush=True)
+
+
 def run(mode: str, work: Path, bindir: Path) -> bool:
     """Runs every check of ``mode`` whose units started; whether all passed."""
-    notices = Notices()
+    notices = Timed()
     try:
         if mode == "system":
             return system_checks(notices, work, bindir)

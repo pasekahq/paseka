@@ -67,9 +67,9 @@ pub struct Output {
 }
 
 impl Restic {
-    /// Finds restic as [`find_program`] does and builds its children's environment from
+    /// Finds restic as `find_program` does and builds its children's environment from
     /// `parent`: `PATH` with `$HOME/.local/bin` first, `RESTIC_PASSWORD_FILE`,
-    /// `RESTIC_CACHE_DIR`, and none of [`DROPPED`].
+    /// `RESTIC_CACHE_DIR`, and none of `DROPPED`.
     ///
     /// # Errors
     /// The one line `paseka-backup: restic: ...` when no executable restic is found.

@@ -25,7 +25,8 @@ pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     ((acc[0] + acc[4]) + (acc[1] + acc[5])) + ((acc[2] + acc[6]) + (acc[3] + acc[7])) + tail
 }
 
-/// See [`super::scores`].
+/// Attention scores of one query: `out[j] = dot(q, key j) * scale`, key `j` being
+/// `keys[j * stride..j * stride + q.len()]`, each [`dot`] exactly as it computes it.
 ///
 /// # Panics
 /// If `keys` is shorter than `out.len()` rows of `stride` (the last only `q.len()` long).
@@ -37,7 +38,8 @@ pub fn scores(q: &[f32], keys: &[f32], stride: usize, scale: f32, out: &mut [f32
     }
 }
 
-/// See [`super::weighted_sum`].
+/// Adds `p[j] * value j` to `out` for `j` in order, element by element, value `j` being
+/// `values[j * stride..j * stride + out.len()]`: the context of one query in one head.
 ///
 /// # Panics
 /// If `values` is shorter than `p.len()` rows of `stride` (the last only `out.len()` long).

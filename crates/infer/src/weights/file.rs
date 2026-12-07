@@ -19,7 +19,7 @@
 //! byte from 0 to the file's length, with the 32 bytes of [`DIGEST`] read as zeros. It covers
 //! the preamble (magic, version, lengths), the header (`meta` with the tokenizer's, the config,
 //! pooling, prefixes and block size; the tensor table), the padding and every blob, so every
-//! byte that changes the engine's output. [`write`] leaves the digest's bytes zero; its caller
+//! byte that changes the engine's output. [`fn@write`] leaves the digest's bytes zero; its caller
 //! hashes what it wrote (the bytes [`canonical`] gives back) and puts the digest in with
 //! [`seal`]. The hash function is the caller's: this crate has no SHA-256 of its own.
 //! [`WeightFile::digest`] hands it out unchecked; [`WeightFile::open`] checks only what costs
@@ -29,7 +29,7 @@
 //! The JSON header is `{"meta": {...}, "tensors": [{"name", "dtype", "shape", "offset"}, ...]}`,
 //! at most 1 MiB (`n` <= 1 048 576; a reader's limit, not a format change: version 3 had no
 //! limit below 16 MiB, and every file the converter has written is far below 1 MiB, bge-m3's
-//! header being 56 751 bytes). [`write`] refuses a larger header and [`WeightFile::open`] a
+//! header being 56 751 bytes). [`fn@write`] refuses a larger header and [`WeightFile::open`] a
 //! file with one.
 //! `meta` belongs to the model that wrote the file (its config, pooling, tokenizer, provenance);
 //! this module does not read it. `dtype` is `f32`, `f64`, `i8`, `u8` or `u32`; `offset` is
@@ -245,7 +245,7 @@ pub fn write<W: Write>(mut w: W, meta: &Value, tensors: &[Entry<'_>]) -> Result<
 }
 
 /// Puts `digest` (the SHA-256 of the file's [`canonical`] bytes) into the preamble of the
-/// weight file `f`, which [`write`] wrote with the digest's bytes zero; leaves `f`'s offset at
+/// weight file `f`, which [`fn@write`] wrote with the digest's bytes zero; leaves `f`'s offset at
 /// the digest's end.
 ///
 /// # Errors
@@ -489,7 +489,7 @@ impl WeightFile {
     }
 
     /// The content digest of the preamble (SHA-256, see the module docs) as the writer sealed
-    /// it, not checked against the bytes; `None` if it is all zeros (a file [`write`] wrote
+    /// it, not checked against the bytes; `None` if it is all zeros (a file [`fn@write`] wrote
     /// and nobody sealed).
     pub fn digest(&self) -> Option<&[u8; 32]> {
         (self.digest != [0; 32]).then_some(&self.digest)

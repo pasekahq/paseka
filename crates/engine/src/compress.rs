@@ -38,7 +38,7 @@ pub const DEFAULT_ROUTE: &str = routes::COMPACT;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(450);
 /// Messages kept verbatim at the start of a first compaction.
 pub const PROTECT_FIRST_N: usize = 3;
-/// Recent messages the tail keeps at least, up to [`MAX_TAIL_MESSAGE_FLOOR`].
+/// Recent messages the tail keeps at least, up to `MAX_TAIL_MESSAGE_FLOOR`.
 pub const DEFAULT_PROTECT_LAST_N: usize = 20;
 /// Share of the threshold kept as the verbatim tail, clamped to 0.10..=0.80.
 pub const DEFAULT_TARGET_RATIO: f64 = 0.20;

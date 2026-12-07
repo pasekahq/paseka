@@ -199,7 +199,7 @@ fn verdicts_of(item: &Map<String, Value>, fact: &ReconcileItem) -> Option<Vec<Re
 
 /// The verdicts of an answer to `batch`. The answer is one JSON object `{"items": [...]}`,
 /// alone, in a code fence or within prose. Each item names one new fact of the batch by its
-/// `ref` with its `verdicts` (see [`verdicts_of`]). The answer is read per new fact: a fact
+/// `ref` with its `verdicts` (see `verdicts_of`). The answer is read per new fact: a fact
 /// named by a defective item (another key, a hint that is not one of its own, a hint twice, an
 /// unknown relation or a note that is no text), named twice, or not named stays undecided and
 /// waits, with none of its verdicts applied; the other facts are decided. An item naming no new

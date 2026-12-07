@@ -13,10 +13,10 @@
 //!   [`Kernel::best`] on `aarch64` (owner's decision of 2026-11-26, open question 17); Linux
 //!   `aarch64` and a CPU without `dotprod` have not run it natively.
 //!
-//! **What a kernel computes.** The integer part: for each token row and tile of [`TILE`]
+//! **What a kernel computes.** The integer part: for each token row and tile of `TILE`
 //! output channels, the `i32` sum of each block of B input channels, exact in every kernel. Then
 //! the fp32 combination of those block sums (each times its activation scale, summed over the
-//! blocks in order, times the output channel's weight scale, plus the bias): [`combine`] for
+//! blocks in order, times the output channel's weight scale, plus the bias): `combine` for
 //! the portable and NEON kernels; the AVX2 kernel does the same operations in the same order in
 //! its registers, block by block (ADR-0087 E7k). So every kernel's output is bit-identical to
 //! [`portable::linear_i8`]; the fuzz tests of `fuzz` check the block sums and the outputs.
