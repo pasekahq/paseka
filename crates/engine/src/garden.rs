@@ -23,8 +23,10 @@ use crate::gateway::{self, Malformed};
 /// The C7 deadline of every read and write of a connection, used for the connect too.
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// The whole `pointers` call, connect to last byte, when `garden.pointers_deadline_ms` is unset:
-/// a later answer starts the turn without pointers (ADR-0047 section 3b, ADR-0107).
-pub const DEFAULT_POINTERS_DEADLINE: Duration = Duration::from_millis(400);
+/// a later answer starts the turn without pointers (ADR-0047 section 3b, ADR-0107; 750 ms since
+/// the amendment of 2026-12-07: the reference host answers in 0.53 to 0.54 s, past the 400 ms
+/// and the 500 ms its owner had set).
+pub const DEFAULT_POINTERS_DEADLINE: Duration = Duration::from_millis(750);
 /// The connect and every read and write of the second `propose` after the first timed out.
 pub const PROPOSE_RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most bytes of a C7 body.

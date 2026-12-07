@@ -5,6 +5,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.32.1
+- Description of `garden.pointers_deadline_ms`: the default is 750 ms, not 400 (ADR-0107,
+  amended 2026-12-07; the owner's decision after the reference host answered `pointers` in 0.53 to
+  0.54 s and 42 of 56 owner turns of 2026-12-07 ran without pointers). Description only: the key,
+  its type and its bounds are unchanged.
+
 ## C9 0.32.0
 - Breaking (ADR-0172): `engine.index_file` and `garden.edge.reconcile_min_cosine`, kept only so
   that a file an earlier release wrote still started, are removed. A `paseka.toml` that holds

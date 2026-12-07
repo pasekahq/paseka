@@ -188,7 +188,7 @@ redact_secrets = true
 # is the `producer.key` the inbox creates in `inbox.root`. Setup: docs/dev/runbooks/garden-service.md.
 # paseka-engine reads `socket` for its tools `forget`, `archive_search`, `garden_search` and
 # `garden_propose` and the pointers of an owner turn, `pointers_deadline_ms` for the deadline of
-# that `pointers` call (milliseconds above 0, at most 5000, default 400; a later answer starts the
+# that `pointers` call (milliseconds above 0, at most 5000, default 750; a later answer starts the
 # turn without pointers, ADR-0107), and `core_file` and `core_char_limit` for the core profile
 # block that ends the system prompt (ADR-0077).
 [garden]
@@ -197,7 +197,7 @@ socket = "/run/example/garden.sock"
 producer_key_file = "/srv/example/inbox/producer.key"
 core_file = "/srv/example/state/garden/core.md"
 core_char_limit = 1375
-pointers_deadline_ms = 400
+pointers_deadline_ms = 750
 domains_file = "/srv/example/garden/domains.json"
 reranker = "none"
 second_level = "none"

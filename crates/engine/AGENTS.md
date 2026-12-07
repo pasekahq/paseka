@@ -16,7 +16,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; C7 `pointers` at the start of an owner turn into its ephemeral
-  context, within `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 400 ms, when
+  context, within `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when
   unset; ADR-0107), a failure one stderr line and never a
   failed or delayed turn; and the tools `garden_search` and `garden_propose`, registered only
   when the socket is set, with `garden_review` (C7 `reconcile_review`, what the night's judge
@@ -93,7 +93,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   until the owner confirms it. Tests: `tests/core_prompts.rs` and the unit tests of the store.
 - The goal nudges (`src/goals.rs`, ADR-0143 section 5) are an owner-designed addition, not a
   port: only a top-level owner turn (`Origin::TopLevelOwner`) with `plugins.socket` set asks the
-  plugin host's C12 `goals_context`, the whole call within `goals::DEADLINE` (400 ms, as the garden's pointers); a late or
+  plugin host's C12 `goals_context`, the whole call within `goals::DEADLINE` (400 ms, its own bound); a late or
   failed call is one stderr line and the turn runs without it. An offer becomes the
   `<goals-today>` block after the garden's pointers in the turn's ephemeral context, never
   journaled, framed by the core prompt `goal_nudges` in force (a guidance text of the store that
