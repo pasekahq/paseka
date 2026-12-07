@@ -9,7 +9,7 @@ Modules talk to each other only through `paseka-contracts` (types generated from
 | Crate | Path | Class | Role | Contracts | Workspace deps | External deps |
 |---|---|---|---|---|---|---|
 | `paseka-api` | `crates/api` | 2 | Clients' API: the web dashboard and its sessions; core settings, the plugins through the plugin host's client socket (ADR-0130), the core's prompts through the engine's C6 socket (ADR-0138) and qb's models and subscriptions over C4G and C4 (ADR-0130). | C4, C4G, C6, C9, C12 | `paseka-civil`, `paseka-contracts` | miniz_oxide, rustix, serde_json, sha2 |
-| `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | — | `paseka-contracts`, `paseka-stash`, `paseka-toml-subset` | rusqlite, rustix, serde_json, sha2 |
+| `paseka-backup` | `crates/backup` | 2 | Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118). | C1 | `paseka-contracts`, `paseka-stash`, `paseka-toml-subset` | hmac, rusqlite, rustix, serde_json, sha2 |
 | `paseka-channels` | `crates/channels` | 2 | Owner channels (Telegram first). | C1, C6, C9 | `paseka-civil`, `paseka-contracts`, `paseka-stash` | rustix, serde, serde_json, signal-hook, ureq |
 | `paseka-civil` | `crates/civil` | lib (users: `paseka-api`, `paseka-core`, `paseka-channels`, `paseka-engine`) | Civil calendar: proleptic Gregorian day counts and the TZif reader (RFC 8536) with its POSIX TZ rule. | — | — | — |
 | `paseka-connector-mcp-example` | `crates/connector-mcp-example` | 2 | Source connector: the MCP wrapper example of C11, a ready MCP server's listing tool served as paseka_pull pages. | C11 | `paseka-contracts` | listenfd, serde_json |
@@ -114,7 +114,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 
 | Id | Version | Status | Kind | File | Title | Used by |
 |---|---|---|---|---|---|---|
-| C1 | 1.9.0 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
+| C1 | 1.10.0 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-backup`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
 | C2 | 0.11.0 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-engine`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
 | C3 | 0.1.1 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `paseka-hive` |
 | C4 | 0.4.0 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-api`, `paseka-glue` |

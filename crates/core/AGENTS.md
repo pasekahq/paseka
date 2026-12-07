@@ -47,7 +47,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   nothing), ADR-0101; the engine's `job_result` gets its own (tell the owner the result of the earlier request the
   job belongs to), ADR-0102; the core's `evening_summary` its own (one message, the blocks in order, once a day),
   ADR-0139; the core's `goal_nudge` its own (one short message in the agent's usual voice with the given numbers, or
-  `NO_REPLY_DONE` after goodnight, while away or with a serious topic open), ADR-0143 section 8.
+  `NO_REPLY_DONE` after goodnight, while away or with a serious topic open), ADR-0143 section 8; the backup's
+  `backup_warning` its own (send nothing now, `NO_REPLY_DONE`, say it once in the next reply to the owner),
+  ADR-0176.
   `tests/model_text.rs` pins them.
 - C1 `pull` (ADR-0102) carries no content: it sets a flag and wakes the delivery loop, whose next step takes the
   engine's ended jobs over C6 `job_results`, publishes each as a `job_result` signed with the root's producer key

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "backup_warning",
+  "id": "backup:budget:0123456789abcdef",
+  "payload": "{\"source\":\"backup\",\"host\":\"example-host\",\"over\":[{\"limit\":\"max_added_packed\",\"value\":1076,\"budget\":300,\"unit\":\"MiB\",\"repository\":\"local\"}],\"top\":[{\"path\":\"/srv/example/archive.db\",\"added_mib\":766},{\"path\":\"/srv/example/cards\",\"added_mib\":217}]}",
+  "source_ts": 1763290000.5,
+  "trust": "untrusted-source-data",
+  "mac": "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9"
+}

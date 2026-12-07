@@ -43,7 +43,7 @@ const DIR_KEYS: &str = "the keys are module, path, kind, optional, exclude, foll
 const COMMAND_KEYS: &str =
     "the keys are module, path, kind, optional, argv, name, max_mb, requires, timeout_s";
 const BACKUP_TABLES: &str =
-    "backup.toml holds [backup], [[repository]], [retention] and [replication]";
+    "backup.toml holds [backup], [[repository]], [retention], [replication] and [budget]";
 const MANIFEST_TABLES: &str = "a manifest holds [[state]] and [[pre]]";
 const REPO: &str = "[[repository]]\nname = \"r\"\n";
 const SFTP: &str = "an sftp url is sftp:user@host:/path or sftp:host:/path";
@@ -852,6 +852,47 @@ fn replication_table_and_keys() {
             "[replication]\ndir = \"/srv/example/$HOME\"\n",
             2,
             "dir must not hold $: Litestream expands $ in its config".into(),
+        ),
+    ];
+    for (text, n, reason) in cases {
+        backup_toml_refused(text, *n, reason);
+    }
+}
+
+#[test]
+fn budget_table_and_keys() {
+    let cases: &[(&str, usize, &str)] = &[
+        ("[[budget]]\n", 1, "[budget] is a table, not [[budget]]"),
+        (
+            "[budget]\nmax_added = 300\n",
+            2,
+            "unknown keys in [budget]: max_added; the keys are max_added_packed, max_files_new, \
+             max_duration",
+        ),
+        (
+            "[budget]\nmax_added_packed = 0\n",
+            2,
+            "max_added_packed must be at least 1",
+        ),
+        (
+            "[budget]\nmax_added_packed = \"300MiB\"\n",
+            2,
+            "max_added_packed must be an integer",
+        ),
+        (
+            "[budget]\nmax_files_new = 0\n",
+            2,
+            "max_files_new must be at least 1",
+        ),
+        (
+            "[budget]\nmax_duration = \"30 min\"\n",
+            2,
+            "max_duration must be a whole number above 0 of s, m or h, such as 30m",
+        ),
+        (
+            "[budget]\nmax_duration = 1800\n",
+            2,
+            "max_duration must be a string",
         ),
     ];
     for (text, n, reason) in cases {

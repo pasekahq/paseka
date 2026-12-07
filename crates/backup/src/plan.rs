@@ -7,7 +7,9 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::config::{CORE_MANIFEST, Check, Config, CopyMethod, Kind, R2, R2_NAME, State, Url};
+use crate::config::{
+    Budget, CORE_MANIFEST, Check, Config, CopyMethod, Kind, R2, R2_NAME, State, Url,
+};
 use crate::pattern::{escape, excludes};
 use crate::replicate::{OFF, shadow_dir, target};
 use crate::{Dirs, escape_controls, shown};
@@ -534,6 +536,9 @@ impl Planner<'_> {
             "retention daily {}, weekly {}, monthly {}, keep tags {tags}, prune on {}",
             r.keep_daily, r.keep_weekly, r.keep_monthly, r.prune_weekday
         ));
+        if config.budget.is_set() {
+            out.push(budget_line(&config.budget));
+        }
         self.written.push(config.spool.clone());
         for dir in read_write_paths(&self.written, dirs) {
             out.push(dropin_line(&dir));
@@ -542,6 +547,27 @@ impl Planner<'_> {
             out.push(format!("{REPLICATE_DROPIN} {}", dropin_line(&dir)));
         }
     }
+}
+
+/// `budget: added at most <n> MiB packed, at most <n> new files, at most <d>; ...` with where a
+/// night over it is reported (ADR-0176 section 1).
+fn budget_line(budget: &Budget) -> String {
+    let mut limits = Vec::new();
+    if let Some(mib) = budget.max_added_packed {
+        limits.push(format!("added at most {mib} MiB packed"));
+    }
+    if let Some(files) = budget.max_files_new {
+        limits.push(format!("at most {files} new files"));
+    }
+    if let Some(duration) = &budget.max_duration {
+        limits.push(format!("at most {duration}"));
+    }
+    let to = match &budget.inbox {
+        Some(Ok(inbox)) => format!("is a warning to the owner inbox {}", shown(&inbox.socket)),
+        Some(Err(reason)) => format!("fails the run: the owner inbox cannot be reached: {reason}"),
+        None => "fails the run: no paseka.toml was read".to_owned(),
+    };
+    format!("budget: {}; a night over it {to}", limits.join(", "))
 }
 
 /// `argv` as text for one output line.

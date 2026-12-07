@@ -4,7 +4,8 @@
 //! `snapshots`, `restore` and `restore-test`, the Litestream config of the replicated databases,
 //! the age key of their replicas, `replicate` and `replica-restore`, which run Litestream,
 //! `replica-watch` and `replica-check`, which watch and check the replicas; the repository `r2`
-//! comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163).
+//! comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163); a night over `[budget]` is a
+//! warning to the owner inbox (ADR-0176).
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -13,11 +14,13 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 pub mod age;
+pub mod budget;
 mod child;
 mod command;
 pub mod config;
 pub mod copy;
 pub mod day;
+pub mod inbox;
 pub mod init;
 pub mod litestream;
 pub mod pattern;

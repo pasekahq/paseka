@@ -39,9 +39,10 @@ const REPLICATION_KEYS: [&str; 6] = [
     "lag_alert",
     "dir",
 ];
+const BUDGET_KEYS: [&str; 3] = ["max_added_packed", "max_files_new", "max_duration"];
 const PRE_KEYS: [&str; 3] = ["argv", "timeout_s", "fatal"];
 const BACKUP_TABLES: &str =
-    "backup.toml holds [backup], [[repository]], [retention] and [replication]";
+    "backup.toml holds [backup], [[repository]], [retention], [replication] and [budget]";
 const MANIFEST_TABLES: &str = "a manifest holds [[state]] and [[pre]]";
 /// The modules of the core's manifest, refused under `backup.d` while `core = true`.
 const CORE_MODULES: [&str; 2] = ["paseka", "qb"];
@@ -127,6 +128,41 @@ pub struct Config {
     /// One failure line per value of the hive's `hive.toml` the core's manifest cannot take, whose
     /// state it leaves out; `plan` and a run report them (ADR-0118 section 4.4).
     pub core_failures: Vec<String>,
+    /// `[budget]`: what a night may cost before the owner is warned (ADR-0176).
+    pub budget: Budget,
+}
+
+/// `[budget]` (ADR-0176): every limit optional, none set without the table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Budget {
+    /// `max_added_packed`: MiB one `restic backup` may add.
+    pub max_added_packed: Option<u64>,
+    /// `max_files_new`: new files one `restic backup` may add.
+    pub max_files_new: Option<u64>,
+    /// `max_duration`: the run's longest time, as written.
+    pub max_duration: Option<String>,
+    /// Where a warning goes, from `paseka.toml`, or why it cannot go there; set only while a
+    /// limit is.
+    pub inbox: Option<Result<Inbox, String>>,
+}
+
+impl Budget {
+    /// Whether any limit is set.
+    pub fn is_set(&self) -> bool {
+        self.max_added_packed.is_some()
+            || self.max_files_new.is_some()
+            || self.max_duration.is_some()
+    }
+}
+
+/// The owner inbox of `paseka.toml`: `inbox.root`, which holds `producer.key`, and
+/// `inbox.socket`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inbox {
+    /// `inbox.root`.
+    pub root: PathBuf,
+    /// `inbox.socket`.
+    pub socket: PathBuf,
 }
 
 /// `[replication]` with the replicated databases (ADR-0118 section 16).
@@ -479,6 +515,9 @@ pub fn load(dirs: &Dirs) -> Result<Config, Error> {
     } else {
         clear_replicate(&mut config.manifests);
     }
+    if config.budget.is_set() {
+        config.budget.inbox = Some(inbox(dirs, &paseka_toml));
+    }
     config.r2 = match r2_target(dirs, &paseka_toml) {
         Ok(Some(target)) => {
             config
@@ -519,6 +558,29 @@ fn r2_target(
         },
         Err(e) => Err(Some(e.to_string())),
     }
+}
+
+/// The owner inbox of `paseka.toml`, or why a budget warning cannot reach it.
+fn inbox(
+    dirs: &Dirs,
+    paseka_toml: &Result<Option<PasekaToml>, TomlError>,
+) -> Result<Inbox, String> {
+    let file = shown(&dirs.paseka_toml);
+    let toml = match paseka_toml {
+        Ok(Some(toml)) => toml,
+        Ok(None) => return Err(format!("{file} does not exist")),
+        Err(e) => return Err(e.to_string()),
+    };
+    let path = |key: &str| match toml.get(key).map(|e| &e.value) {
+        Some(TomlValue::String(text)) if Path::new(text).is_absolute() => Ok(PathBuf::from(text)),
+        Some(TomlValue::String(_)) => Err(format!("{file}: {key} must be an absolute path")),
+        Some(_) => Err(format!("{file}: {key} must be a string")),
+        None => Err(format!("{file} names no {key}")),
+    };
+    Ok(Inbox {
+        root: path("inbox.root")?,
+        socket: path("inbox.socket")?,
+    })
 }
 
 /// The stash of `paseka.toml`: its `stash.dir`, else the default under the state home, also
@@ -614,6 +676,7 @@ fn defaults(file: PathBuf, dirs: &Dirs) -> Config {
         manifests: Vec::new(),
         r2: R2::Absent,
         core_failures: Vec::new(),
+        budget: Budget::default(),
         replication: Replication {
             enabled: false,
             sync_interval: "1m".into(),
@@ -898,7 +961,8 @@ fn decode_backup(file: &Path, text: &str, dirs: &Dirs) -> Result<(Config, Given)
             ("replication", false) => {
                 decode_replication(&cx, table, &mut config.replication, &mut given)?;
             }
-            ("backup" | "retention" | "replication", true) => {
+            ("budget", false) => config.budget = decode_budget(&cx, table)?,
+            ("backup" | "retention" | "replication" | "budget", true) => {
                 return cx.err(
                     table.line,
                     format!("[{0}] is a table, not [[{0}]]", table.name),
@@ -1158,6 +1222,25 @@ fn decode_replication(
         given.replica_dir = Some(line);
     }
     Ok(())
+}
+
+fn decode_budget(cx: &Ctx<'_>, table: &Table) -> Result<Budget, Error> {
+    cx.known_keys(table, "in [budget]", &BUDGET_KEYS)?;
+    let mut budget = Budget {
+        max_added_packed: cx.int(table, "max_added_packed", 1)?,
+        max_files_new: cx.int(table, "max_files_new", 1)?,
+        ..Budget::default()
+    };
+    if let Some((text, line)) = cx.string(table, "max_duration")? {
+        if !is_duration(text) {
+            return cx.err(
+                line,
+                "max_duration must be a whole number above 0 of s, m or h, such as 30m",
+            );
+        }
+        budget.max_duration = Some(text.to_owned());
+    }
+    Ok(budget)
 }
 
 /// `<n>s`, `<n>m` or `<n>h` with `n` above 0: one unit of Go's durations, which Litestream reads.

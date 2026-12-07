@@ -121,7 +121,7 @@ keep refusing floats.
 #### 4.2 `backup.toml`
 
 Top level: only the tables below. Another table is refused with `unknown table [<name>];
-backup.toml holds [backup], [[repository]], [retention] and [replication]`; `[[state]]` or `[[pre]]` there with
+backup.toml holds [backup], [[repository]], [retention], [replication] and [budget]`; `[[state]]` or `[[pre]]` there with
 `<name> belongs in a manifest under backup.d`. A key outside a table's list is refused with
 `unknown keys in [<table>]: <keys>; the keys are <the table's keys>`, a value of another type with
 `<key> must be <type>` (`a string`, `an integer`, `a bool`, `an array of strings`; a path is a
@@ -166,6 +166,18 @@ string), a missing required key with `<key> is required`.
 | `retention` | string | `"504h"` | the same rule; Litestream's `retention` |
 | `lag_alert` | string | `"20m"` | the same rule; the lag of a replica above which `replica-watch` counts a check as bad |
 | `dir` | path | `~/.local/share/paseka-backup/replica` | the `file` replicas' directory without an R2 target; not under a backed-up `dir` state while a database is replicated; no `$`, else `dir must not hold $: Litestream expands $ in its config` |
+
+Amended 2026-12-07 by ADR-0176: `[budget]`, optional, what a night may cost before the owner is
+warned; a key that is absent is no limit:
+
+| Key | Type | Default | Rule |
+|---|---|---|---|
+| `max_added_packed` | integer | none | at least 1: MiB one `restic backup` of the run may add, its `data_added_packed` (`data_added` with restic 0.16); while set, `restic backup` gets `--verbose=2` |
+| `max_files_new` | integer | none | at least 1: the `files_new` of one `restic backup` |
+| `max_duration` | string | none | the duration rule of `[replication]`, else `max_duration must be a whole number above 0 of s, m or h, such as 30m`: the run from its start to the end of its last repository |
+
+While a limit is set, the run reads `inbox.root` and `inbox.socket` of `paseka.toml`, where a
+night over budget is reported (section 6 step 11).
 
 A `password_file`, the age key beside it (section 16), `spool`, replication `dir` while a database
 is replicated or local repository under a backed-up `dir` state is refused at its line of
@@ -381,6 +393,11 @@ follow, scan_sqlite`.
     counts for `copy` and retention; another exit is a failure and skips that repository's
     retention. Then `forget` and `check` (section 9); a failed `forget` skips `check`.
 11. Remove the two lists and release the lock.
+
+Amended 2026-12-07 by ADR-0176: after step 10, before the lists are removed, the night is checked
+against `[budget]`. Each limit over prints one `warning: budget over: ...` line, and a C1
+`backup_warning` event goes to the owner inbox, signed with `inbox.root/producer.key`. A night
+over budget keeps the run's exit code; a warning the inbox does not take is a failure of the run.
 
 Every restic call that takes the repository's lock passes `--retry-lock 10m`. Each failure in
 steps 4 to 10 is recorded and the run goes on with the rest; the run exits 1 when any was
@@ -614,6 +631,11 @@ No failure is silent; besides those of sections 4 to 10:
 - An entry of the spool the stale removal cannot read is
   `paseka-backup: stale: <path> cannot be read: <reason>`; a file or directory a scan cannot read
   is section 7.3's failure.
+- Amended 2026-12-07 by ADR-0176: a night over `[budget]` prints
+  `warning: budget over: <limit> <value> <unit> above <budget> <unit> (<repository>); most added:
+  <path> <n> MiB, ...` per limit and `budget warning sent to the owner inbox as <id>`; a warning
+  that cannot be published is `paseka-backup: budget: the warning cannot reach the owner inbox:
+  <reason>`.
 
 ### 12. Unit and sandbox
 
@@ -980,6 +1002,7 @@ over by meaning as listed, with synthetic fixtures.
 | 12. Root output from inside the installed unit on both host states | `deploy/bootstrap.sh` (`paseka-backup` in `client_units`), `ci/bootstrap_run.py`, `ci/backup_run.py`, `.github/workflows/ci.yml`, `docs/runbooks/backup-restore.md`; `deploy/systemd/system/client-no-userns.conf` byte for byte as it is | (1) `deploy/bootstrap.sh --profile system` installs `client-no-userns.conf` as `paseka-backup.service.d/90-system-engine.conf` beside the other clients' and `--uninstall` removes it (`ci/bootstrap_run.py root`); (2) with `paseka-priv.service` installed as root on a synthetic policy holding one `"caller"` command of 20 MiB of synthetic output, the installed `paseka-backup.service` under `kernel.apparmor_restrict_unprivileged_userns=1` with that drop-in ends `Result=success` with the command state's spool file holding those bytes; (3) the same without the drop-in fails that state with the connect refusal in its line, the case the drop-in exists for; (4) under `kernel.apparmor_restrict_unprivileged_userns=0` without the drop-in the unit runs in its own mount namespace and ends `Result=success` with the same bytes | job `systemd-units`: the step sets each state with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1` and `=0`, as its user namespace step already does for `=0` | none |
 | 13. Litestream config | `crates/backup/` | (0) with `enabled` absent a run copies the core's databases into the spool and gives them to restic, and `plan` and `litestream-config` say replication is off; with it `true`: (1) the core's databases of `paseka.toml` and a `replicate = true` state are listed by `plan` with their `file` replica, whose directory restic reads, or their `s3` replica under `litestream/` with the R2 entry, and not among the spool copies; (2) `litestream-config` prints them with the `[replication]` settings and only `${LITESTREAM_...}` references for keys, one line and exit 0 with none; (3) a run neither copies a replicated database nor gives restic its file, `-wal`, `-shm` or shadow directory, while another database of its directory is copied; (4) one refusal per key of `[replication]` and for `replicate` | Rust test lane | none |
 | 14. Rows copy and the hive (sections 4.4, 7.5 and 10, amended 2026-12-07) | `crates/backup/`, `ci/backup_run.py`, `docs/runbooks/backup-restore.md` | (1) a rows copy rebuilds every storage class at its edges, rowids with gaps, `AUTOINCREMENT`, `WITHOUT ROWID`, generated columns, a column named `rowid`, indexes, a view, a trigger and the pragmas, and the rebuilt database dumps to the same bytes; (2) rows written once keep their bytes in the next copy; (3) a virtual table or an encoding other than UTF-8 is refused and leaves no file; (4) `copy` goes through `plan`, a run, fingerprint reuse, `manifest.json` and `restore`, and a text that cannot be rebuilt fails the restore with its line; (5) the core's manifest takes the hive of `hive.toml`, its trees are not walked, a bad value is a failure line, a module manifest naming a hive path keeps it; (6) with the real restic, a second run after 0.5 % more rows stores a small fraction of the rows copy | Rust test lane; job `systemd-units` (`ci/backup_run.py`) | none |
+| 15. The budget (sections 4.2, 6 and 11, amended 2026-12-07 by ADR-0176) | `crates/backup/`, `crates/core/src/prompt.rs`, `contracts/c1-event.schema.json`, `ci/backup_run.py`, `docs/runbooks/backup-restore.md` | (1) every refusal of `[budget]` is its one line; (2) `plan` names the limits and the inbox, or why the inbox cannot be reached; (3) a night within budget prints nothing and publishes nothing; (4) a night over budget prints one line per limit with the paths that added most, publishes one `backup_warning` whose MAC verifies under the producer key and keeps exit 0; (5) an inbox that is down, answers another status, or a key open to others fails the run with its line; (6) with the real restic, the hive's second run over a 1 MiB budget names the rows copy first from restic's own bytes and its warning's MAC verifies | Rust test lane; job `systemd-units` (`ci/backup_run.py`) | none |
 
 Not carried: `test_profile_config_loads_with_expected_policy` and
 `test_profile_config_covers_everything_backup_sh_takes`. They read the owner's manifest and the

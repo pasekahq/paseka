@@ -2,7 +2,8 @@
 //! the `[[pre]]` commands, the plan, the database copies and the command states, `manifest.json`
 //! and the stale spool files, the two lists, then per repository its init when it is a new local
 //! one or an `s3:` one its probe does not find, a `restic copy` of its source's new snapshot or a
-//! direct `restic backup`, and after its snapshot `forget` and `check`.
+//! direct `restic backup`, and after its snapshot `forget` and `check`; then the night against its
+//! `[budget]` (ADR-0176).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -12,10 +13,12 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use paseka_contracts::generated::c1;
 use serde_json::json;
 
+use crate::budget::{self, Night};
 use crate::child::{self, Lines, Stderr};
 use crate::command::capture;
 use crate::config::{Config, CopyMethod, Kind, NIGHTLY_TAG, Pre, Repository, Url};
@@ -25,7 +28,7 @@ use crate::init::{create, exists, write_key};
 use crate::plan::{self, CommandState, Plan, shown_argv};
 use crate::restic::{Output, RETRY_LOCK, Restic, ended, sftp_options, url_arg};
 use crate::spool::{LOCK, Spool, write_atomic};
-use crate::{Dirs, shown, sqlite, unwritten};
+use crate::{Dirs, inbox, shown, sqlite, unwritten};
 
 /// The list of spool files with their sources, read by a restore.
 pub const MANIFEST: &str = "manifest.json";
@@ -39,6 +42,14 @@ const READ_DATA_PARTS: i64 = 28;
 
 /// The spool's own files, which are no state's.
 const OWN: [&str; 5] = [LOCK, FINGERPRINTS, MANIFEST, FILES_FROM, EXCLUDES];
+
+/// The run's two lists and, while `max_added_packed` is set, the paths of its list that restic's
+/// `verbose_status` bytes are counted under.
+struct Lists<'a> {
+    files_from: &'a Path,
+    excludes: &'a Path,
+    roots: Option<&'a [PathBuf]>,
+}
 
 /// One spool file a state of this run names.
 struct Named {
@@ -129,6 +140,7 @@ pub fn backup(
     out: impl Write,
 ) -> u8 {
     let started = Instant::now();
+    let start = unix_now().as_secs();
     let mut report = Report::new(out);
     let spool = match Spool::open(&config.spool) {
         Ok(spool) => spool,
@@ -188,6 +200,10 @@ pub fn backup(
     stale(&spool, &mut named, &plan.unread, &mut report);
     let listed = manifest(&spool, &named, &mut report);
     let lists = lists(&spool, &plan, &listed, &mut report);
+    let roots: Option<Vec<PathBuf>> = config
+        .budget
+        .max_added_packed
+        .map(|_| plan.paths.iter().chain(&listed).cloned().collect());
     if let Some((files_from, excludes)) = &lists {
         let keyed = !first_use
             || match write_key(&config.password_file) {
@@ -204,7 +220,13 @@ pub fn backup(
                 }
             };
         if keyed {
-            repositories(&restic, config, (files_from, excludes), today, &mut report);
+            let lists = Lists {
+                files_from,
+                excludes,
+                roots: roots.as_deref(),
+            };
+            let nights = repositories(&restic, config, &lists, today, &mut report);
+            over_budget(config, &nights, started.elapsed(), start, &mut report);
         }
         for list in [files_from, excludes] {
             match fs::remove_file(list) {
@@ -614,23 +636,73 @@ pub fn exclude_line(pattern: &str) -> String {
 }
 
 /// Every repository in order (section 6 step 10), each source's new snapshot kept for the
-/// repositories that copy it.
+/// repositories that copy it; returns what each direct backup added.
 fn repositories(
     restic: &Restic,
     config: &Config,
-    lists: (&Path, &Path),
+    lists: &Lists<'_>,
     today: Day,
     report: &mut Report<impl Write>,
-) {
+) -> Vec<Night> {
     let mut sources = BTreeMap::new();
+    let mut nights = Vec::new();
     for repository in &config.repositories {
         let source = repository
             .copy_from
             .as_deref()
             .map(|from| (from, sources.get(from)));
-        if let Some(id) = store(restic, config, repository, source, lists, today, report) {
-            sources.insert(repository.name.as_str(), (repository, id));
+        if let Some(night) = store(restic, config, repository, source, lists, today, report) {
+            sources.insert(
+                repository.name.as_str(),
+                (repository, night.snapshot.clone()),
+            );
+            nights.push(night);
         }
+    }
+    nights
+}
+
+/// The night against `[budget]` (ADR-0176): one warning line per limit it went over, then the
+/// warning published to the owner inbox; only a warning that cannot be published fails the run.
+fn over_budget(
+    config: &Config,
+    nights: &[Night],
+    elapsed: Duration,
+    start: u64,
+    report: &mut Report<impl Write>,
+) {
+    let Some(warning) = budget::warning(
+        &config.budget,
+        &config.host,
+        nights,
+        elapsed.as_secs(),
+        start,
+    ) else {
+        return;
+    };
+    for line in &warning.lines {
+        report.line(line);
+    }
+    let now = unix_now().as_secs_f64();
+    let sent = match &config.budget.inbox {
+        Some(Ok(target)) => inbox::publish(
+            target,
+            c1::Kind::BackupWarning,
+            &warning.id,
+            warning.payload,
+            now,
+        ),
+        Some(Err(reason)) => Err(reason.clone()),
+        None => Err("no paseka.toml was read".into()),
+    };
+    match sent {
+        Ok(()) => report.line(format_args!(
+            "budget warning sent to the owner inbox as {}",
+            warning.id
+        )),
+        Err(problem) => report.fail(format_args!(
+            "paseka-backup: budget: the warning cannot reach the owner inbox: {problem}"
+        )),
     }
 }
 
@@ -640,16 +712,16 @@ type Source<'a> = (&'a str, Option<&'a (&'a Repository, String)>);
 /// One repository (section 6 step 10, sections 8 and 9): its init when it is a new local one, then
 /// a `restic copy` of its source's new snapshot, or a direct `restic backup` when it names no
 /// source, the source got no snapshot, its init with the source's chunker parameters fails or the
-/// copy fails; after a snapshot, its retention and check. Returns a direct backup's snapshot id.
+/// copy fails; after a snapshot, its retention and check. Returns what a direct backup added.
 fn store(
     restic: &Restic,
     config: &Config,
     repository: &Repository,
     source: Option<Source<'_>>,
-    (files_from, excludes): (&Path, &Path),
+    lists: &Lists<'_>,
     today: Day,
     report: &mut Report<impl Write>,
-) -> Option<String> {
+) -> Option<Night> {
     let name = &repository.name;
     let mut snapshot = match source {
         Some((_, Some((source, id)))) => Some((*source, id.as_str())),
@@ -683,9 +755,9 @@ fn store(
             )),
         }
     }
-    let id = back_up(restic, config, repository, files_from, excludes, report)?;
+    let night = back_up(restic, config, repository, lists, report)?;
     retain(restic, config, repository, today, report);
-    Some(id)
+    Some(night)
 }
 
 /// How the init of [`store`] left a repository.
@@ -877,28 +949,34 @@ fn copy(
     Ok(())
 }
 
-/// `restic backup` into one repository; returns the snapshot id of its summary when the
-/// snapshot counts (exit 0 or 3).
+/// `restic backup` into one repository, `--verbose=2` while the lists carry their roots; returns
+/// what it added, with the snapshot id of its summary, when the snapshot counts (exit 0 or 3).
 fn back_up(
     restic: &Restic,
     config: &Config,
     repository: &Repository,
-    files_from: &Path,
-    excludes: &Path,
+    lists: &Lists<'_>,
     report: &mut Report<impl Write>,
-) -> Option<String> {
+) -> Option<Night> {
     let name = &repository.name;
     let started = Instant::now();
     let mut command = restic.command(Some(repository));
     command
         .args(["backup", "--json", "--files-from-verbatim"])
-        .arg(files_from)
+        .arg(lists.files_from)
         .arg("--exclude-file")
-        .arg(excludes)
+        .arg(lists.excludes)
         .args(["--tag", NIGHTLY_TAG, "--host", &config.host])
         .args(["--group-by", "host,tags", "--compression", "auto"])
         .args(RETRY_LOCK);
-    let out = match restic.run(command) {
+    let ran = match lists.roots {
+        Some(roots) => {
+            command.arg("--verbose=2");
+            restic.run_attributed(command, roots)
+        }
+        None => restic.run(command),
+    };
+    let out = match ran {
         Ok(out) => out,
         Err(problem) => {
             report.fail(format_args!("paseka-backup: backup: {name}: {problem}"));
@@ -915,17 +993,26 @@ fn back_up(
         started.elapsed().as_millis()
     ));
     let snapshot = out.snapshot_id().map(str::to_owned);
-    match (out.status.code(), &snapshot) {
-        (Some(0), Some(_)) => return snapshot,
+    let night = |snapshot: String| Night {
+        repository: name.clone(),
+        snapshot,
+        added: out
+            .summary_u64("data_added_packed")
+            .or_else(|| out.summary_u64("data_added")),
+        files_new: out.summary_u64("files_new"),
+        top: out.most_added(budget::TOP),
+    };
+    match (out.status.code(), snapshot) {
+        (Some(0), Some(id)) => return Some(night(id)),
         (Some(0), None) => report.fail(format_args!(
             "paseka-backup: backup: {name}: restic exited 0 without a snapshot in its summary"
         )),
         (Some(3), Some(id)) => {
             report.fail(format_args!(
                 "paseka-backup: backup: {name}: restic exited 3, some files could not be read; snapshot {} still counts",
-                crate::escape_controls(id)
+                crate::escape_controls(&id)
             ));
-            return snapshot;
+            return Some(night(id));
         }
         _ => report.fail(format_args!(
             "paseka-backup: backup: {name}: restic {}",
@@ -933,6 +1020,13 @@ fn back_up(
         )),
     }
     None
+}
+
+/// The time since 1970-01-01T00:00:00Z, zero before it.
+fn unix_now() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 /// The final line: duration, failures, the run's own and its children's block IO, its `VmHWM`.

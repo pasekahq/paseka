@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 paseka-contracts.workspace = true
+# The C1 MAC of a budget warning (ADR-0176).
+hmac.workspace = true
 # The stash entry of the R2 target (ADR-0163).
 paseka-stash = { path = "../stash" }
 paseka-toml-subset = { path = "../toml-subset" }
@@ -25,4 +27,4 @@ workspace = true
 [package.metadata.paseka]
 class = 2
 role = "Backup of the modules' state over restic from module manifests, with SQLite snapshots and several repositories (ADR-0118)."
-contracts = []
+contracts = ["C1"]

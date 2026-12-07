@@ -196,6 +196,22 @@ fn the_lone_goal_nudge_is_one_short_message_or_silence() {
 }
 
 #[test]
+fn the_backup_warning_sends_nothing_now_and_is_said_once_in_the_next_reply() {
+    let warning = text_of("backup_warning");
+    for line in [
+        "This is the nightly backup's budget warning, NOT a task result",
+        "the backup finished and its snapshot is kept",
+        "It is not urgent: send nothing now and return exactly NO_REPLY_DONE.",
+        "In your next reply to the owner, add one or two short sentences",
+        "Say it once; do not repeat it in later replies.",
+    ] {
+        assert!(warning.contains(line), "{line}: {warning}");
+    }
+    assert!(!warning.contains("durable task status/result"), "{warning}");
+    assert!(!warning.contains("hive_reminder tool"), "{warning}");
+}
+
+#[test]
 fn every_kind_reacts_only_through_the_react_to_message_tool() {
     for kind in [
         "weekly",
@@ -205,6 +221,7 @@ fn every_kind_reacts_only_through_the_react_to_message_tool() {
         "job_result",
         "evening_summary",
         "goal_nudge",
+        "backup_warning",
     ] {
         let text = text_of(kind);
         assert!(
