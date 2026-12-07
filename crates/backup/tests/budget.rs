@@ -20,25 +20,30 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 
 const MIB: u64 = 1 << 20;
-const PRODUCER_KEY: [u8; 32] = [7; 32];
 const BUDGET: &str =
     "[budget]\nmax_added_packed = 300\nmax_files_new = 5000\nmax_duration = \"8h\"\n";
 
-/// The owner inbox of `root`: its directory with `producer.key`, and its socket.
+/// The owner inbox of `root`: its directory with `producer.key`, its socket and the key.
 struct Inbox {
     root: PathBuf,
     socket: PathBuf,
+    key: Vec<u8>,
 }
 
 impl Inbox {
-    /// Names the inbox in `paseka.toml` and writes its key; no socket listens yet.
+    /// Names the inbox in `paseka.toml` and writes a random key; no socket listens yet.
     fn new(root: &Root) -> Self {
+        let mut bytes = vec![0u8; 32];
+        fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .expect("random key");
         let inbox = Self {
             root: root.path.join("inbox"),
             socket: root.path.join("inbox.sock"),
+            key: bytes,
         };
         let key = inbox.root.join("producer.key");
-        write(&key, PRODUCER_KEY);
+        write(&key, &inbox.key);
         fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).expect("chmod key");
         write(
             &root.dirs.paseka_toml,
@@ -107,9 +112,9 @@ fn read_request(stream: &mut impl Read) -> Vec<u8> {
     }
 }
 
-/// The lowercase hex HMAC-SHA256 under [`PRODUCER_KEY`] of the canonical JSON of `packet`
-/// without its `mac`.
-fn mac_of(packet: &Value) -> String {
+/// The lowercase hex HMAC-SHA256 under `key` of the canonical JSON of `packet` without its
+/// `mac`.
+fn mac_of(key: &[u8], packet: &Value) -> String {
     let signed: BTreeMap<String, Value> = packet
         .as_object()
         .expect("packet object")
@@ -117,7 +122,7 @@ fn mac_of(packet: &Value) -> String {
         .filter(|(k, _)| *k != "mac")
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let mut mac = Hmac::<Sha256>::new_from_slice(&PRODUCER_KEY).expect("key");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("key");
     mac.update(Value::from_iter(signed).to_string().as_bytes());
     mac.finalize()
         .into_bytes()
@@ -290,7 +295,7 @@ fn a_night_over_budget_warns_the_owner_inbox_and_keeps_its_exit_code() {
     assert_eq!(packet["id"], id);
     assert_eq!(packet["trust"], "untrusted-source-data");
     assert!(packet["source_ts"].as_f64().is_some_and(|ts| ts > 1.7e9));
-    assert_eq!(packet["mac"], mac_of(packet));
+    assert_eq!(packet["mac"], mac_of(&inbox.key, packet));
     let payload: Value =
         serde_json::from_str(packet["payload"].as_str().expect("payload text")).expect("json");
     assert_eq!(
