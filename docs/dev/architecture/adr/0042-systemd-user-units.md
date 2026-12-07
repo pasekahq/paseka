@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-20
-Affects: deploy/systemd, deploy/install.sh, ci/units_run.py, ci/release.sh, ci/install_run.py, .github/workflows/ci.yml, crates/engine, crates/channels
+Affects: deploy/systemd, deploy/install.sh, deploy/install-alpha9.manifest, ci/units_run.py, ci/release.sh, ci/install_run.py, .github/workflows/ci.yml, crates/engine, crates/channels
 Amended by: ADR-0170 (sections 6 and 7: the engine drains at SIGTERM, `KillMode=mixed` and `TimeoutStopSec=180s`).
 
 ## Context
@@ -226,6 +226,52 @@ at 120 s, and the owner waited 2 to 3 minutes for each reply that filed a card. 
 sets `Slice=` for every `ulei-` unit overrides this section; such a drop-in names the scheduled
 units alone. `ci/units_run.py` checks that each of the six processes runs in `ulei.slice` and that
 the slice's `io.max` is empty, and `systemd-analyze --user verify` covers the slice unit.
+
+### 12. Files a release no longer ships (amendment 2026-12-07)
+
+`deploy/install.sh` copied each release over the installed files and removed none. A binary, a
+plugin file or a unit that a later release drops stayed in place, and a plugin's migration could
+be neither renamed nor removed: the old file would stay beside the new one under its number, which
+the plugin refuses, so ADR-0175 section 4 kept every file of the chains. The hive never had the
+problem: each release has its own directory, `current` and `previous` link two of them and the
+install removes the others (ADR-0158). The system units and drop-ins of `--system`, which that
+mode never removes, and the directory of `--connector` stay as they were.
+
+- **The manifest.** A user install keeps `${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest`,
+  one line `<sha256>  <path>` per file it put in place, by path: `bin/<name>` in
+  `$HOME/.local/bin`, `plugins/<name>/...` in `${XDG_DATA_HOME:-$HOME/.local/share}/paseka` and
+  `units/<name>`, units and class slices, in the user unit directory. A path is read against these
+  three directories only, and one of another form, with an empty component or one that starts with
+  a dot fails the install with one `manifest` line before anything is written, as it fails
+  `--verify`. The drop-ins, which the owner adds or keeps (ADR-0117), the install record, the hive
+  and the link `paseka-hive` are not listed. The manifest is written by a rename when its bytes
+  change, so a rerun changes nothing, and not into `$HOME/.local/bin`.
+- **What goes.** Once every file of the release is in place, slices included, the install removes
+  each file the release no longer ships that one of three lists names with its present sha256: the
+  manifest, the install record (the binaries), and `deploy/install-alpha9.manifest` beside the
+  script, the files v0.1.0-alpha.9's install put in place with that release's sha256, for an install
+  without a manifest (ADR-0173). It names each removed file in one line `removed <path>`, and each
+  directory under the plugins' directory it leaves empty. A listed file with other bytes is the
+  owner's now and stays, named once when the manifest or the record lists it; a file no list names
+  is never touched. A unit that a link of a `*.wants`, `*.requires` or `*.upholds` directory there
+  still enables, itself, an instance of it or a timer, socket or path unit of its name, stays,
+  named with its `systemctl --user disable --now`, and the manifest keeps it for the next run: a
+  unit file removed under an enabled link would leave a dangling link and fail a later `disable`.
+  Then the install rewrites the manifest.
+- **Failures.** An install that fails before its removal has removed nothing and leaves the
+  manifest; one that fails in it (`install.sh: remove: ...`) leaves the manifest too, so the next
+  run removes the rest.
+- **Plugins.** A plugin's migration may be renamed, and a file of a package removed, between
+  releases: the install of the later release removes the old file, on an install of alpha.9 too.
+  The reason of ADR-0175 section 4 and of its rejected squash, alpha.9's files staying beside the
+  new ones, holds no longer; each store's `OLDEST` stays.
+- `install-alpha9.manifest` is written once from the release v0.1.0-alpha.9: its binaries and plugin
+  files with the sha256 of its `SHA256SUMS`, its units with that of the tag's `deploy/systemd`; the
+  slices, written per host, are not listed. `ci/install_run.py` checks it against the tag, and
+  checks a file dropped between two releases removed beside an owner's file kept, an edited one kept
+  and named, a renamed migration of activity that `paseka-plugin-activity` then migrates to 8, an
+  install failing at its units or in its removal, an install of alpha.9's shape without a manifest,
+  and a dropped unit kept while enabled.
 
 ## Consequences
 

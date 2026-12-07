@@ -6,7 +6,7 @@ files and SHA256SUMS of ``ci/release.sh``) with HOME under WORKDIR and a ``syste
 ``sudo`` on PATH that record any call. It checks that every binary, the backup ``paseka-backup``
 among them, and every unit land in place with their modes and bytes and no connector, no ``paseka-priv`` (the owner's root step) or other file is
 written but the install record, which holds the release's identity, the install time and every
-binary's sha256; that ``XDG_CONFIG_HOME`` moves the units, that a second run rewrites nothing,
+binary's sha256, and the install manifest; that ``XDG_CONFIG_HOME`` moves the units, that a second run rewrites nothing,
 and that a corrupted binary is refused before any copy. A first run, without a record or a
 binary, says so in one line, and one without a record over a binary says in one line that it
 cannot name replaced binaries; with a record, ``--verify`` (writing nothing) and the install
@@ -48,15 +48,31 @@ migrates its store before any binary; an upgrade to a second release points ``cu
 points ``current`` back at it, keeps the store and removes the release neither link names; a
 ``hive.toml`` the new release refuses fails the install with one ``hive`` line, its release neither
 current nor any binary written; a ``python3`` older than 3.12 skips the hive with one line and the
-rest installs. Each check's result is one GitHub annotation; any failed check makes the
-exit status 1.
+rest installs.
+The install manifest (ADR-0042 section 12): every install writes
+``~/.local/share/paseka/install.manifest``, which lists exactly the binaries, plugin files, units
+and class slices it put in place, each with its sha256, by path. Over a release derived through
+symlinks that drops a plugin file and a file the owner edited and renames activity's migration
+0008, the install removes the dropped file and the old migration with one ``removed`` line each,
+keeps the edited file with one line and the owner's files beside them, and the release's
+``paseka-plugin-activity`` migrates a new store on the package to 8; a rerun changes nothing. An
+install that fails at its units removes nothing and leaves the manifest; one that fails in its
+removal leaves the manifest, and the next run removes the rest and the plugin directories left
+empty. An install of v0.1.0-alpha.9's shape (the tag's plugin files and units, no manifest) removes
+only the files of ``deploy/install-alpha9.manifest`` that still have its bytes and that the release
+drops, keeping an edited one and the owner's; that list holds the binaries, units and plugin files
+of the tag, the last two with the tag's bytes. A unit the script no longer installs stays, named,
+while a link enables it, and goes with the run after the link is gone.
+Each check's result is one GitHub annotation; any failed check makes the exit status 1.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -152,6 +168,19 @@ EXPOSURE = 58
 # The hive of the release (ADR-0158), under the default XDG_DATA_HOME, and its command's link.
 HIVE = ".local/share/paseka/hive"
 HIVE_LINK = ".local/bin/paseka-hive"
+# The install manifest and the plugin packages under the default XDG_DATA_HOME, and the list of
+# the files v0.1.0-alpha.9 installed beside the script (ADR-0042 section 12).
+MANIFEST = ".local/share/paseka/install.manifest"
+PLUGINS = ".local/share/paseka/plugins"
+BASELINE = ROOT / "deploy/install-alpha9.manifest"
+ALPHA9 = "v0.1.0-alpha.9"
+# A migration of a plugin renamed between two releases: the plugin host takes them by number.
+MIGRATION = "plugins/activity/schema/0008-weight-layer.sql"
+RENAMED = "plugins/activity/schema/0008-weight-in-the-layer.sql"
+MIGRATE = {"type": "request", "id": "install-run", "op": "migrate",
+           "context": {"day": "2026-01-14", "now": 1768440600, "tz": "Etc/UTC", "utc_offset": 0,
+                       "day_start": "02:00", "lang": "en"},
+           "settings": {}, "face": "host", "may_call": False}
 
 
 class Failure(Exception):
@@ -192,16 +221,17 @@ class Installer:
         self.bindir, self.calls = fake_tools(work)
 
     def run(
-        self, release: Path, home: Path, config: Path | None = None, args: tuple[str, ...] = ()
+        self, release: Path, home: Path, config: Path | None = None, args: tuple[str, ...] = (),
+        script: Path = SCRIPT,
     ) -> subprocess.CompletedProcess:
-        return self.invoke([*args, str(release)], home, config)
+        return self.invoke([*args, str(release)], home, config, script)
 
     def system(self, home: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess:
         """``--system`` for the running account with ``args``."""
         return self.invoke(["--system", account()["PASEKA_USER"], *args], home)
 
     def invoke(
-        self, args: list[str], home: Path, config: Path | None = None
+        self, args: list[str], home: Path, config: Path | None = None, script: Path = SCRIPT
     ) -> subprocess.CompletedProcess:
         env = {k: v for k, v in os.environ.items()
                if k not in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "HIVE_CONFIG", "HIVE_DB")}
@@ -210,10 +240,10 @@ class Installer:
         if config is not None:
             env["XDG_CONFIG_HOME"] = str(config)
         done = subprocess.run(
-            ["sh", str(SCRIPT), *args], env=env, capture_output=True, text=True,
+            ["sh", str(script), *args], env=env, capture_output=True, text=True,
             timeout=TIMEOUT, check=False,
         )
-        print(f"$ HOME={home} sh {SCRIPT} {' '.join(args)}: exit {done.returncode}")
+        print(f"$ HOME={home} sh {script} {' '.join(args)}: exit {done.returncode}")
         print(done.stdout + done.stderr, flush=True)
         if self.calls.exists():
             raise Failure(f"the script called {self.calls.read_text().strip()!r}")
@@ -428,13 +458,15 @@ def listing(done: subprocess.CompletedProcess) -> tuple[int, list[str]]:
 
 def expect_installed(
     release: Path, home: Path, units: Path, done: subprocess.CompletedProcess,
-    config: Path | None = None,
+    config: Path | None = None, owner: dict[Path, bytes] | None = None,
 ) -> str:
-    """Exit 0, the binaries in ``home/.local/bin``, the units and class slices in ``units`` and,
-    when given, the ``config`` file left as it was, nothing else; returns the slices' caps."""
+    """Exit 0, the binaries in ``home/.local/bin``, the units and class slices in ``units``, the
+    manifest listing them and the plugin files, the ``owner`` files with their bytes and, when
+    given, the ``config`` file left as it was, nothing else; returns the slices' caps."""
     if done.returncode != 0:
         raise Failure(f"exit {done.returncode}: {done.stderr.strip()}")
-    want = {}
+    want = {path: (data, path.stat().st_mode & 0o7777) for path, data in (owner or {}).items()}
+    want[home / MANIFEST] = (expect_manifest(release, home, units), 0o644)
     for bin in BINS:
         want[home / ".local/bin" / bin] = ((release / bin).read_bytes(), 0o755)
     for unit in UNITS:
@@ -487,6 +519,126 @@ def expect_installed(
             raise Failure(f"no printed enable line names {timer}")
     return (f"{caps}; hive.slice CPUWeight={HIVE_WEIGHT}; {expect_io_controller(done)}; "
             f"{expect_hive(release, home)}")
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def released(release: Path) -> dict[str, str]:
+    """The files of ``release``'s SHA256SUMS with their sums."""
+    found = {}
+    for line in (release / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        digest, name = line.split(maxsplit=1)
+        found[name.lstrip("*")] = digest
+    return found
+
+
+def manifest_entries(release: Path, units: Path, unit_names: tuple[str, ...] = UNITS) -> dict[str, str]:
+    """The paths the manifest lists after an install of ``release`` with the sums of their files:
+    the binaries and plugin files with their SHA256SUMS sums, the units ``unit_names`` and the
+    class slices in ``units`` with the sums of the installed files."""
+    found = {}
+    for name, digest in released(release).items():
+        if name in BINS:
+            found[f"bin/{name}"] = digest
+        elif name.startswith("plugins/"):
+            found[name] = digest
+    for unit in (*unit_names, *SLICES):
+        found[f"units/{unit}"] = sha256(units / unit)
+    return found
+
+
+def manifest_of(home: Path) -> dict[str, str]:
+    """The manifest in ``home`` by path, after its one comment line."""
+    lines = (home / MANIFEST).read_text(encoding="utf-8").splitlines()
+    if not lines or not lines[0].startswith("# "):
+        raise Failure(f"{home / MANIFEST} does not start with its comment line: {lines[:1]}")
+    found = {}
+    for line in lines[1:]:
+        digest, sep, name = line.partition("  ")
+        if not sep or len(digest) != 64 or name in found:
+            raise Failure(f"{home / MANIFEST} has the line {line!r}")
+        found[name] = digest
+    if list(found) != sorted(found):
+        raise Failure(f"{home / MANIFEST} is not ordered by path")
+    return found
+
+
+def expect_manifest(
+    release: Path, home: Path, units: Path, unit_names: tuple[str, ...] = UNITS,
+    more: dict[str, str] | None = None,
+) -> bytes:
+    """The manifest in ``home`` lists exactly ``manifest_entries`` and ``more``; returns its
+    bytes."""
+    want = {**manifest_entries(release, units, unit_names), **(more or {})}
+    got = manifest_of(home)
+    if got != want:
+        diff = sorted(k for k in got.keys() | want.keys() if got.get(k) != want.get(k))
+        raise Failure(f"{home / MANIFEST} differs from the files put in place at {diff[:8]}")
+    return (home / MANIFEST).read_bytes()
+
+
+def derived(
+    release: Path, tree: Path, drop: tuple[str, ...] = (), rename: dict[str, str] | None = None
+) -> Path:
+    """At ``tree``, ``release`` through symlinks without the files of ``drop`` or under a
+    directory of it, each file of ``rename`` under its new name, and SHA256SUMS to match."""
+    rename = rename or {}
+    lines = []
+    for name, digest in released(release).items():
+        if any(name == gone or name.startswith(f"{gone}/") for gone in drop):
+            continue
+        new = rename.get(name, name)
+        target = tree / new
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to((release / name).resolve())
+        lines.append(f"{digest}  {new}")
+    (tree / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return tree
+
+
+def migrated(release: Path, home: Path, store: Path) -> str:
+    """The C12 ``migrate`` of the release's ``paseka-plugin-activity`` on the installed activity
+    package and the new store ``store``, which must reach the package's last migration number."""
+    package = home / PLUGINS / "activity"
+    numbers = [int(p.name[:4]) for p in (package / "schema").glob("*.sql")]
+    store.mkdir(parents=True)
+    request = {**MIGRATE, "package": str(package), "store": str(store)}
+    done = subprocess.run([str(release / "paseka-plugin-activity")], input=json.dumps(request) + "\n",
+                          capture_output=True, text=True, timeout=TIMEOUT, check=False)
+    lines = done.stdout.splitlines()
+    try:
+        response = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        response = {}
+    if done.returncode != 0 or not response.get("ok") or \
+            response.get("result", {}).get("to") != max(numbers, default=-1):
+        raise Failure(f"the migrate of {package}: exit {done.returncode}, {done.stdout.strip()!r} "
+                      f"{done.stderr.strip()!r}, the package numbers {sorted(numbers)}")
+    return f"the migrate of {package.name} from 0 to {response['result']['to']}"
+
+
+def removed(done: subprocess.CompletedProcess) -> list[str]:
+    """The paths of the output's ``removed`` lines."""
+    return sorted(line.removeprefix("removed ") for line in done.stdout.splitlines()
+                  if line.startswith("removed "))
+
+
+def at_tag(path: str) -> bytes:
+    """The bytes of ``path`` at the tag ALPHA9."""
+    return subprocess.run(["git", "-C", str(ROOT), "show", f"{ALPHA9}:{path}"], capture_output=True,
+                          timeout=TIMEOUT, check=True).stdout
+
+
+def baseline() -> dict[str, str]:
+    """The paths of install-alpha9.manifest with their sums."""
+    found = {}
+    for line in BASELINE.read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            digest, _, name = line.partition("  ")
+            found[name] = digest
+    return found
 
 
 def hive_identity(release: Path) -> str:
@@ -887,6 +1039,200 @@ def run(release: Path, work: Path) -> bool:
             raise Failure("the binaries were not installed beside the skipped hive")
         return f"{said[0]!r}, no hive file, the binaries installed"
 
+    stale_home = work / "home-stale"
+    stale_home.mkdir()
+    stale_units = stale_home / ".config/systemd/user"
+    stale_plugins = stale_home / PLUGINS
+    nutrition = "plugins/nutrition/prompts"
+    # The owner's files in the directories install.sh writes, which no install touches.
+    stale_owner = {
+        stale_plugins / "nutrition/owner.md": b"synthetic owner note\n",
+        stale_plugins / "activity/schema/owner.sql.bak": b"-- synthetic owner copy\n",
+        stale_home / ".local/bin/owner-tool": b"#!/bin/sh\n# synthetic owner tool\n",
+        stale_units / "owner.service": b"[Service]\nExecStart=/bin/true\n",
+    }
+    # A file of the package the owner edited, which the next release drops too.
+    stale_edited = stale_plugins / "activity/README.md"
+    stale_next = derived(release, work / "release-next",
+                         drop=(f"{nutrition}/photo.md", "plugins/activity/README.md"),
+                         rename={MIGRATION: RENAMED})
+
+    def stale() -> str:
+        """A file the next release no longer ships is removed, an owner file beside it kept, and a
+        renamed migration leaves the plugin only the new one (ADR-0042 section 12)."""
+        done = installer.run(release, stale_home)
+        expect_installed(release, stale_home, stale_units, done)
+        stale_owner[stale_edited] = stale_edited.read_bytes() + b"\nA synthetic note of the owner.\n"
+        for path, data in stale_owner.items():
+            path.write_bytes(data)
+        done = installer.run(stale_next, stale_home)
+        want = sorted(str(stale_home / ".local/share/paseka" / name)
+                      for name in (f"{nutrition}/photo.md", MIGRATION))
+        kept = f"kept {stale_edited}: the release no longer ships it, but its bytes changed since " \
+               "this script installed it"
+        if done.returncode != 0 or removed(done) != want or done.stdout.splitlines().count(kept) != 1:
+            raise Failure(f"exit {done.returncode}, removed {removed(done)}, not {want}, or not one "
+                          f"line {kept!r}: {done.stdout[-1500:]} {done.stderr.strip()}")
+        expect_installed(stale_next, stale_home, stale_units, done, owner=stale_owner)
+        schema = sorted(p.name for p in (stale_plugins / "activity/schema").glob("0008-*"))
+        if schema != [RENAMED.rsplit("/", 1)[1]]:
+            raise Failure(f"the activity package holds the migrations 0008 {schema}")
+        migrate = migrated(stale_next, stale_home, work / "store-stale")
+        again = unchanged(stale_home, lambda: installer.run(stale_next, stale_home))
+        return (f"removed {', '.join(Path(p).name for p in want)}, each named once; {kept!r}; "
+                f"{len(stale_owner) - 1} owner files beside them kept; the manifest lists the new "
+                f"release's files; 0008 only as {RENAMED.rsplit('/', 1)[1]}, and {migrate}; {again}")
+
+    def stale_interrupted() -> str:
+        """An install that fails before its removal deletes nothing and leaves the manifest; one
+        that fails in its removal leaves the manifest too, and the next run removes the rest."""
+        third = derived(stale_next, work / "release-third", drop=(f"{nutrition}/reply.md", "plugins/garmin"))
+        manifest = stale_home / MANIFEST
+        kept = manifest.read_bytes(), manifest.stat().st_ino
+        dropped = [stale_home / ".local/share/paseka" / name for name in released(stale_next)
+                   if name not in released(third)]
+        blocked = stale_units / "paseka-api.service"
+        blocked.unlink()
+        blocked.mkdir()
+        done = installer.run(third, stale_home)
+        lines = done.stderr.strip().splitlines()
+        if done.returncode != 1 or len(lines) != 1 or not lines[0].startswith("install.sh: units: "):
+            raise Failure(f"exit {done.returncode}, not one units line: {done.stderr!r}")
+        gone = [str(p) for p in dropped if not p.is_file()]
+        if gone or removed(done) or (manifest.read_bytes(), manifest.stat().st_ino) != kept:
+            raise Failure(f"the failed install removed {gone or removed(done)} or changed {manifest}")
+        failed = lines[0]
+        blocked.rmdir()
+        schema = stale_plugins / "garmin/schema"
+        schema.chmod(0o555)
+        try:
+            done = installer.run(third, stale_home)
+        finally:
+            schema.chmod(0o755)
+        lines = done.stderr.strip().splitlines()
+        if done.returncode != 1 or len(lines) != 1 or not lines[0].startswith("install.sh: remove: cannot remove "):
+            raise Failure(f"exit {done.returncode}, not one remove line: {done.stderr!r}")
+        if (manifest.read_bytes(), manifest.stat().st_ino) != kept:
+            raise Failure(f"the install that failed in its removal changed {manifest}")
+        first = removed(done)
+        done = installer.run(third, stale_home)
+        expect_installed(third, stale_home, stale_units, done, owner=stale_owner)
+        left = [str(p) for p in (*dropped, stale_plugins / "garmin", stale_plugins / "nutrition/prompts")
+                if p.exists()]
+        if left:
+            raise Failure(f"after the next run {left} remain")
+        return (f"a units failure: {failed!r}, the {len(dropped)} dropped files and the manifest kept; "
+                f"a removal failure: exit 1, the manifest kept after {len(first)} removals; the next "
+                f"run removes {len(removed(done))} more paths, {stale_plugins / 'garmin'} among them")
+
+    def stale_alpha9() -> str:
+        """An install of v0.1.0-alpha.9's shape, without a manifest: only the files of
+        install-alpha9.manifest that still have its bytes go once the release drops them."""
+        other = work / "home-alpha9"
+        other.mkdir()
+        units = other / ".config/systemd/user"
+        done = installer.run(release, other)
+        expect_installed(release, other, units, done)
+        (other / MANIFEST).unlink()
+        share = other / ".local/share/paseka"
+        listed = baseline()
+        for name in listed:
+            if name.startswith("plugins/"):
+                (share / name).parent.mkdir(parents=True, exist_ok=True)
+                (share / name).write_bytes(at_tag(name))
+            elif name.startswith("units/"):
+                (units / name.removeprefix("units/")).write_bytes(at_tag(f"deploy/systemd/{name[6:]}"))
+        edited = share / "plugins/garmin/views/settings.json"
+        owner = {share / "plugins/garmin/owner.md": b"synthetic owner note\n",
+                 edited: edited.read_bytes() + b"\n"}
+        for path, data in owner.items():
+            path.write_bytes(data)
+        # A file of the release that install-alpha9.manifest does not list is no file of alpha.9's.
+        owner.update({share / name: (share / name).read_bytes() for name in released(release)
+                      if name.startswith("plugins/garmin/") and name not in listed})
+        nxt = derived(release, work / "release-after-alpha9", drop=("plugins/garmin",),
+                      rename={MIGRATION: RENAMED})
+        done = installer.run(nxt, other)
+        files = sorted(str(share / name) for name in listed
+                       if name.startswith("plugins/") and name not in released(nxt)
+                       and share / name != edited)
+        got = [p for p in removed(done) if p in files]
+        dirs = [p for p in removed(done) if p not in files]
+        if done.returncode != 0 or got != files:
+            raise Failure(f"exit {done.returncode}, removed {removed(done)}, want the files {files}: "
+                          f"{done.stdout[-1500:]} {done.stderr.strip()}")
+        garmin = share / "plugins/garmin"
+        if str(garmin / "schema") not in dirs or any(
+                Path(p).exists() or garmin not in Path(p).parents for p in dirs):
+            raise Failure(f"the removed directories {dirs} are not the emptied ones under {garmin}")
+        expect_installed(nxt, other, units, done, owner=owner)
+        migrate = migrated(nxt, other, work / "store-alpha9")
+        return (f"no manifest: the {len(files)} files of install-alpha9.manifest with its bytes "
+                f"that the release drops removed, and the {len(dirs)} directories they leave empty; "
+                f"the owner's note and an edited file of the list kept; the manifest written; {migrate}")
+
+    def alpha9_list() -> str:
+        """install-alpha9.manifest lists what v0.1.0-alpha.9's install.sh put in place, with the
+        bytes of the tag: its binaries, its plugin files and its units."""
+        listed = baseline()
+        script = at_tag("deploy/install.sh").decode()
+        bins = re.search(r"^set -- (paseka .*?)\nunits=", script, re.S | re.M)
+        units = re.search(r'^units="(.*?)"', script, re.S | re.M)
+        if not bins or not units:
+            raise Failure(f"no binary or unit list in deploy/install.sh at {ALPHA9}")
+        tree = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", ALPHA9, "--", "plugins"],
+                              capture_output=True, text=True, timeout=TIMEOUT, check=True).stdout.split()
+        want = {f"bin/{b}" for b in bins.group(1).replace("\\\n", " ").split()}
+        want |= {f"units/{u}" for u in units.group(1).split()} | set(tree)
+        if set(listed) != want:
+            raise Failure(f"install-alpha9.manifest lists {sorted(set(listed) ^ want)[:8]} beside or "
+                          f"instead of the files of {ALPHA9}")
+        for name, digest in listed.items():
+            if name.startswith("bin/"):
+                continue
+            path = name if name.startswith("plugins/") else f"deploy/systemd/{name[6:]}"
+            if hashlib.sha256(at_tag(path)).hexdigest() != digest:
+                raise Failure(f"install-alpha9.manifest: {name} is not {path} at {ALPHA9}")
+        return (f"{len(listed)} files: the binaries, {len(units.group(1).split())} units and "
+                f"{len(tree)} plugin files of {ALPHA9}, the units and plugin files with the tag's sha256")
+
+    def stale_unit() -> str:
+        """A unit the release no longer ships stays while a link enables it, named with the
+        command that disables it, and goes with the next run once it is disabled."""
+        other = work / "home-stale-unit"
+        other.mkdir()
+        units = other / ".config/systemd/user"
+        done = installer.run(release, other)
+        expect_installed(release, other, units, done)
+        gone = "paseka-api.service"
+        deploy = work / "deploy-without-api"
+        shutil.copytree(ROOT / "deploy/systemd", deploy / "systemd")
+        shutil.copyfile(BASELINE, deploy / BASELINE.name)
+        text = SCRIPT.read_text(encoding="utf-8")
+        script = deploy / "install.sh"
+        script.write_text(text.replace(f" {gone} paseka-hive.service ", " paseka-hive.service ", 1),
+                          encoding="utf-8")
+        if script.read_text(encoding="utf-8") == text:
+            raise Failure(f"{gone} is not in the unit list of {SCRIPT} as expected")
+        rest = tuple(u for u in UNITS if u != gone)
+        link = units / "default.target.wants" / gone
+        link.parent.mkdir()
+        link.symlink_to(f"../{gone}")
+        done = installer.run(release, other, script=script)
+        said = f"kept {units / gone}: the release no longer ships it, but {link} enables it; " \
+               f"once systemctl --user disable --now {gone} has run, the next install removes it"
+        if done.returncode != 0 or said not in done.stdout.splitlines() or removed(done) or \
+                not (units / gone).is_file():
+            raise Failure(f"exit {done.returncode}, no line {said!r} or a removal: {done.stdout[-1500:]}")
+        expect_manifest(release, other, units, rest, {f"units/{gone}": sha256(units / gone)})
+        link.unlink()
+        done = installer.run(release, other, script=script)
+        if done.returncode != 0 or removed(done) != [str(units / gone)] or (units / gone).exists():
+            raise Failure(f"exit {done.returncode}, removed {removed(done)}: {done.stdout[-1500:]}")
+        expect_manifest(release, other, units, rest)
+        return (f"{gone} dropped from the units while enabled: {said!r}, kept in the manifest; "
+                "once its link is gone the next run removes it")
+
     def host_io() -> str:
         other = work / "home-host-io"
         config = other / ".config/paseka/paseka.toml"
@@ -1236,6 +1582,11 @@ def run(release: Path, work: Path) -> bool:
         check("install idempotent", again),
         check("install the hive: migrate, upgrade, rollback, refusal", hive),
         check("install the hive skipped without python3 3.12", hive_old_python),
+        check("install removes a file the next release drops, keeps the owner's", stale),
+        check("install interrupted removes nothing, the next run finishes", stale_interrupted),
+        check("install-alpha9.manifest lists the files of v0.1.0-alpha.9", alpha9_list),
+        check("install over v0.1.0-alpha.9 without a manifest", stale_alpha9),
+        check("install keeps a dropped unit while it is enabled", stale_unit),
         check("install --verify names a binary replaced outside the installer", outside_verify),
         check("install names a binary replaced outside it before any copy", outside_install),
         check("install failed leaves the previous record", outside_failed),

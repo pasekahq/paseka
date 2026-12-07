@@ -173,7 +173,17 @@ binaries into `$HOME/.local/bin` (mode 0755) and the units of `deploy/systemd` i
 `$XDG_CONFIG_HOME/systemd/user` (default `$HOME/.config/systemd/user`, mode 0644), and leaves a
 file with the same bytes as it is, so a second run changes nothing. It keeps the install record
 `$HOME/.local/bin/paseka-install.record` and, before it copies a binary, names the installed ones
-replaced outside it (`docs/dev/runbooks/mvp-pilot-cutover.md` part 1.3). It installs no connector and
+replaced outside it (`docs/dev/runbooks/mvp-pilot-cutover.md` part 1.3). It lists every file it
+put in place, the binaries, the plugin packages under `$XDG_DATA_HOME/paseka/plugins` (default
+`$HOME/.local/share/paseka/plugins`) and the units, each with its sha256, in
+`$XDG_DATA_HOME/paseka/install.manifest`. Once every file of a new release is in place, it removes
+the listed files that release no longer ships, one `removed <path>` line each, and the plugin
+directories that leaves empty; an install of v0.1.0-alpha.9, which has no such list, is compared
+with the files of that release (`deploy/install-alpha9.manifest`). It removes a file only while it
+has the bytes it installed: a file you edited stays, named in one line, a file of your own beside
+them is never touched, and a unit still enabled stays, named with the `systemctl --user disable
+--now` after which the next install removes it. An install that fails or stops before then removes
+nothing, and the next run finishes the removal (ADR-0042 section 12). It installs no connector and
 not `paseka-priv`, whose sum it checks: the privileged helper is installed by the owner as root to
 `/usr/local/lib/paseka/` with its system unit and policy (`docs/dev/runbooks/mvp-pilot-cutover.md`
 part 5.2, ADR-0073). It also installs the release's hive with its venv (see [Hive](#hive) below). It
