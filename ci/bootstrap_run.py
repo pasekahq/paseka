@@ -41,7 +41,8 @@ and offering it at the language prompt on a pseudo-terminal, both changing nothi
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
 minimal and ``--profile full`` enabling them again, ``HIVE_CLI`` written to ``hive-watchdog.env``
 making a rerun enable the watchdog timer alone, an uninstall of a profile full install in another
-HOME, a rerun with a fake ``restic`` enabling the backup timer, in another
+HOME without ``install.sh``'s ``install.manifest``, as v0.1.0-alpha.9 left it, a rerun with a fake
+``restic`` enabling the backup timer, in another
 HOME profile full with replication off downloading no Litestream and leaving out
 ``paseka-backup-replicate.service`` with its watch and check timers, with ``[replication] enabled =
 true`` an asset of other bytes than the pin of ``deploy/litestream.toml`` refused with one line and
@@ -54,9 +55,13 @@ profile full refusing a model asset of other bytes than its line with one line a
 written, ``--model FILE`` installed after its ``FILE.sha256`` and recorded, and an uninstall
 removing it,
 reruns keeping the sections, keys and values the owner added to
-``paseka.toml``, a corrupted archive refused before any write, a repository without a release
+``paseka.toml``, a plugin file and then a unit file that ``install.manifest`` lists and the release
+no longer ships removed and named by a rerun, which restarts the units, after a reload of the user
+manager for the unit file, a corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
-``paseka-backup`` among them, through the install record, and the units and keeping the
+``paseka-backup`` among them, through the install record, the units, and the plugin files of
+``install.manifest`` with the manifest, and keeping an edited plugin file, named, a file of the
+owner's beside them, the
 configuration, the token file, the state and a slice that was there before, with a ``hive.toml``
 and ``--profile minimal`` a ``paseka.toml`` without the tables of profile full and the hive's units
 enabled after its store is migrated and an uninstall removing the hive's releases
@@ -139,7 +144,8 @@ the token, the state and the qb credentials; a second uninstall doing nothing.
 
 Every check also requires that no output holds the bot token, nor in mode ``root`` the sign-in
 code, a qb token or the qbd bearer. In mode ``account`` each check's result is one GitHub annotation;
-mode ``root`` folds its passed checks into three notices. Any failed check makes the exit status 1.
+mode ``root`` folds its passed checks into three notices, a long one split into several under
+GitHub's cut of 4096 characters. Any failed check makes the exit status 1.
 """
 
 from __future__ import annotations
@@ -202,6 +208,11 @@ MODEL_ASSET = "paseka-garden-e5-small.paseka-infer"
 BAD_MODEL_TAG = "v0.3.0"
 # Where profile full installs the model, under HOME.
 MODEL = ".local/share/paseka/garden/e5-small/model.paseka-infer"
+# install.sh's list of the files it put in place and the plugin packages' directory (ADR-0042
+# section 12), under a HOME without XDG_DATA_HOME.
+PARTS = ".local/share/paseka"
+MANIFEST = f"{PARTS}/install.manifest"
+PLUGINS = f"{PARTS}/plugins"
 TOKEN = "123456789:SyntheticTokenForTheBootstrapTest_x-1"
 OWNER = "4242"
 MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service", "paseka-api.service")
@@ -1031,6 +1042,34 @@ def run(release: Path, work: Path) -> bool:
                 "rerun without answers (nothing changed) and by one with another owner id, which "
                 f"rewrites only owner_ids and owner_session; {restart}")
 
+    def removed() -> str:
+        """A file of install.sh's manifest that the release no longer ships is removed by a rerun,
+        which then restarts the units like any change; a unit file first reloads the user manager
+        (ADR-0042 section 12)."""
+        manifest = home / MANIFEST
+        plugin = next(p for p in sorted((home / PLUGINS).iterdir()) if p.is_dir())
+        restart = ["--user restart " + " ".join(FULL_SERVICES)]
+        steps = []
+        for dropped, want in ((plugin / "dropped.md", restart),
+                              (unitdir / "paseka-dropped.service", ["--user daemon-reload", *restart])):
+            dropped.write_text("# a file an earlier release shipped\n", encoding="utf-8")
+            rel = (f"plugins/{plugin.name}/{dropped.name}" if dropped.parent == plugin
+                   else f"units/{dropped.name}")
+            sha = hashlib.sha256(dropped.read_bytes()).hexdigest()
+            manifest.write_text(manifest.read_text(encoding="utf-8") + f"{sha}  {rel}\n", encoding="utf-8")
+            calls = len(bootstrap.calls())
+            done = bootstrap(home, ("--release-dir", str(release)))
+            ok(done)
+            if dropped.exists() or f"removed {dropped}" not in done.stdout.splitlines():
+                raise Failure(f"{dropped} is left or not named: {done.stdout[-800:]}")
+            if f"  {rel}\n" in manifest.read_text(encoding="utf-8"):
+                raise Failure(f"install.manifest still lists {rel}")
+            if new_calls(calls) != want:
+                raise Failure(f"removing {rel}: systemctl calls {new_calls(calls)}, want {want}")
+            steps.append(f"{rel}: {want}")
+        return ("a rerun removes and names a file of install.manifest the release no longer ships, "
+                "a change: " + "; ".join(steps))
+
     def again() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release), *answers))
@@ -1165,9 +1204,11 @@ def run(release: Path, work: Path) -> bool:
         return f"with HIVE_CLI in hive-watchdog.env: {want}; still {sorted(lacking)}"
 
     def full_uninstall() -> str:
+        """Uninstalled without install.sh's manifest, which an install of v0.1.0-alpha.9 lacks."""
         other = work / "home-no-restic"
         other.mkdir()
         ok(bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers)))
+        (other / MANIFEST).unlink()
         calls = len(bootstrap.calls())
         done = bootstrap(other, ("--uninstall",))
         ok(done)
@@ -1179,7 +1220,9 @@ def run(release: Path, work: Path) -> bool:
                                  *(other / ".local/bin" / b for b in BINS)) if p.exists()]
         if left:
             raise Failure(f"the uninstall left {left}")
-        return f"profile full without restic, then --uninstall: {want}"
+        if f"/{PLUGINS}/" in done.stdout or "install.manifest" in done.stdout:
+            raise Failure(f"without a manifest the uninstall named a plugin file: {done.stdout[-800:]}")
+        return f"profile full without restic, then --uninstall without install.manifest: {want}"
 
     def hive_on() -> str:
         other = work / "home-hive"
@@ -1368,12 +1411,27 @@ def run(release: Path, work: Path) -> bool:
         return f"an empty releases listing: {message!r}"
 
     def uninstall() -> str:
+        listed = [line.partition("  ")[2] for line in
+                  (home / MANIFEST).read_text(encoding="utf-8").splitlines()
+                  if line and not line.startswith("#")]
+        plugin_files = [home / PARTS / rel for rel in listed if rel.startswith("plugins/")]
+        edited, own = plugin_files[0], home / PLUGINS / "owners" / "notes.md"
+        edited.write_bytes(edited.read_bytes() + b"\n")
+        own.parent.mkdir()
+        own.write_text("the owner's own\n", encoding="utf-8")
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--uninstall",))
         ok(done)
         want = ["--user disable --now " + " ".join(FULL_ENABLED), "--user daemon-reload"]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
+        lines = done.stdout.splitlines()
+        gone = [p for p in plugin_files[1:] if p.exists() or f"removed {p}" not in lines]
+        if (gone or (home / MANIFEST).exists() or f"removed {home / MANIFEST}" not in lines
+                or not own.is_file() or not edited.is_file()
+                or not any(x.startswith(f"kept {edited}: ") for x in lines)):
+            raise Failure(f"the uninstall left or did not name {gone}, or the manifest, or did not "
+                          f"keep {edited} (edited, named) and {own}: {done.stdout[-800:]}")
         left = [b for b in BINS if (bindir / b).exists()]
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
         if sandbox_dir.exists():
@@ -1390,7 +1448,9 @@ def run(release: Path, work: Path) -> bool:
             if not path.exists() or f"kept {path}" not in done.stdout:
                 raise Failure(f"{path} is not kept and named")
         return (f"{want}; binaries, units, the sandbox drop-in, the garden's model and both records removed; {PRESENT_SLICE} of before, "
-                "paseka.toml, the token file and the state directory kept and named")
+                "paseka.toml, the token file and the state directory kept and named; "
+                f"{len(plugin_files) - 1} plugin files of install.manifest and the manifest removed, "
+                "an edited one kept and named, the owner's file beside them kept")
 
     def uninstall_again() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
@@ -1422,6 +1482,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap hive units with hive.toml", hive_on),
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
+            check("bootstrap takes install.sh's removed files as a change", removed),
             check("bootstrap corrupted asset", corrupted),
             check("bootstrap no release", no_release),
             check("bootstrap uninstall", uninstall),
@@ -1655,7 +1716,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                         f"{os.environ['PATH']}:/usr/local/sbin:/usr/sbin:/sbin")
     farm.chmod(0o755)
     qb_fold, system_fold = "bootstrap as root, qb and profile minimal", "bootstrap as root, profile system"
-    # A notice of its own: GitHub cuts an annotation at 4096 characters, which qb_fold reaches.
+    # A notice of its own; Notices.write splits qb_fold, which passes GitHub's cut of 4096
+    # characters, into notices under it.
     upgrade_fold = "bootstrap as root, qb's config on an upgrade"
 
     def account() -> tuple[int, Path]:

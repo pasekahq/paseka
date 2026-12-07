@@ -16,8 +16,6 @@ const ADR_INDEX: &str = "docs/dev/architecture/adr/INDEX.md";
 const ENCODER_LOGS: &str = "docs/dev/architecture/encoder/";
 /// This file, which holds the allowlist and its test cases.
 const GUARD: &str = "xtask/src/names.rs";
-/// The migration runbook names the old install.
-const RUNBOOK: &str = "docs/dev/runbooks/host-migration-to-paseka.md";
 
 /// Text that may hold the old name in any file, with why.
 const ALLOWED_TEXT: &[(&str, &str)] = &[
@@ -93,7 +91,7 @@ pub fn run(root: &Path) -> Res {
 }
 
 fn allowed_file(rel: &str) -> bool {
-    if [RENAME_ADR, GUARD, RUNBOOK, ADR_INDEX].contains(&rel) || rel.starts_with(ENCODER_LOGS) {
+    if [RENAME_ADR, GUARD, ADR_INDEX].contains(&rel) || rel.starts_with(ENCODER_LOGS) {
         return true;
     }
     rel.strip_prefix("docs/dev/architecture/adr/")

@@ -40,11 +40,13 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
   ban       repeated logins of an unknown account get the runner's address banned by fail2ban
             through nftables;
   reloads   after every run above: no reload or reexecution of systemd while ssh.service had a
-            main process (systemd 255 froze PID 1 that way), other than by dpkg's maintainer
-            scripts. Every systemctl call in the box goes through a tracer bind-mounted over
-            systemctl that logs the caller's PID, ssh.service's main PID at the call and whether
-            dpkg runs it; a reloading verb and every reload PID 1 logs with its client's PID are
-            judged by that. The first run's sshd switch must show up as reloads with ssh.service
+            main process, other than by dpkg's maintainer scripts: the role's margin around the
+            reload that froze PID 1 of systemd 255, one that made sshd.service, a name
+            cloud-init's units had loaded, an alias of the running ssh.service. Every systemctl
+            call in the box goes through a tracer bind-mounted over systemctl that logs the
+            caller's PID, ssh.service's main PID at the call and whether dpkg runs it; a
+            reloading verb and every reload PID 1 logs with its client's PID are judged by
+            that. The first run's sshd switch must show up as reloads with ssh.service
             stopped, and at the end a daemon-reload under the running ssh.service must be caught.
 """
 

@@ -41,10 +41,11 @@
 # keys of the answers and adds the template's keys it lacks; a paseka.toml of other bytes is kept
 # as paseka.toml.bak.<UTC time> before it is replaced. It then enables and starts the units of the
 # profile with systemctl --user, restarts the enabled ones when a binary, a unit, paseka.toml or the
-# token changed, disables those of another profile, and keeps the profile, what it enabled and the
-# unit files and drop-ins it installed new in bootstrap.record beside paseka.toml, and the sha256
-# of each paseka.toml it writes in bootstrap.sha256 beside it (sha256sum's format; a release
-# before this one reads no such file, so the record keeps its v0.1.0-alpha.9 lines). Before it
+# token changed or install.sh removed a file, disables those of another profile, and keeps the
+# profile, what it enabled and the unit files and drop-ins it installed new in bootstrap.record
+# beside paseka.toml, and the sha256 of each paseka.toml it writes in bootstrap.sha256 beside it
+# (sha256sum's format; a release before this one reads no such file, so the record keeps its
+# v0.1.0-alpha.9 lines). Before it
 # restarts the engine it waits up to 2 minutes while `paseka status` reads a turn of the owner
 # session running or queued, saying so, then restarts it all the same. Profile full leaves out each
 # unit whose needs are not met, all in one line naming each such unit (those of one reason
@@ -132,9 +133,11 @@
 # by tag, root downloads its model asset after the questions as the account install would, unless
 # NAME's model has the bytes of the asset's .sha256 line, and hands it over as --model FILE.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files,
-# drop-ins, litestream and garden model, the binaries the install record names and that record, the hive's
-# releases under ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/hive and its link paseka-hive, and
-# keeps hive.toml, paseka.toml, the token file and the state directory, naming them; it removes
+# drop-ins, litestream and garden model, the binaries the install record names and that record, the
+# plugin files install.sh's manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
+# names while they have its bytes, the directories that leaves empty and the manifest (an install
+# of v0.1.0-alpha.9 has none), the hive's releases under that paseka/hive and its link paseka-hive,
+# and keeps hive.toml, paseka.toml, the token file and the state directory, naming them; it removes
 # bootstrap.sha256 with the record. As root it first disables and removes the system units of the
 # root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
@@ -901,6 +904,50 @@ uninstall() {
     rm -f "$record" || fail record "cannot remove $record"
     echo "removed $record"
   fi
+  # The plugin files of install.sh's manifest (ADR-0042 section 12) that still have its bytes, the
+  # directories that leaves empty, then the manifest; it is read whole before anything goes. An
+  # install of v0.1.0-alpha.9 that no later release upgraded has no manifest: its plugin files stay.
+  if [ -e "$manifest" ] || [ -L "$manifest" ]; then
+    { [ -f "$manifest" ] && [ ! -L "$manifest" ] && [ -r "$manifest" ]; } ||
+      fail plugins "cannot read $manifest"
+    : > "$work/plugin-files"
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        "" | "#"*) continue ;;
+      esac
+      sha=${line%%  *}
+      rel=${line#"$sha"  }
+      case "$sha$rel" in
+        *[!A-Za-z0-9._/@-]* | */ | *//* | */.*) fail plugins "$manifest has a malformed line: $line" ;;
+      esac
+      case "$sha" in
+        *[!0-9a-f]*) fail plugins "$manifest has a malformed line: $line" ;;
+      esac
+      { [ "${#sha}" -eq 64 ] && [ "$rel" != "$line" ]; } ||
+        fail plugins "$manifest has a malformed line: $line"
+      case "$rel" in
+        plugins/?*/?*) echo "$sha $rel" >> "$work/plugin-files" ;;
+      esac
+    done < "$manifest"
+    while read -r sha rel; do
+      file=$data_home/paseka/$rel
+      { [ -f "$file" ] && [ ! -L "$file" ]; } || continue
+      got=$(sha256sum < "$file") || fail plugins "cannot read $file"
+      if [ "${got%% *}" != "$sha" ]; then
+        echo "kept $file: its bytes changed since install.sh put it in place"
+        continue
+      fi
+      rm -f "$file" || fail plugins "cannot remove $file"
+      echo "removed $file"
+      dir=${file%/*}
+      while [ "$dir" != "$data_home/paseka" ] && rmdir "$dir" 2> /dev/null; do
+        echo "removed $dir"
+        dir=${dir%/*}
+      done
+    done < "$work/plugin-files"
+    rm -f "$manifest" || fail plugins "cannot remove $manifest"
+    echo "removed $manifest"
+  fi
   # The hive's code (ADR-0158); its config and store are where hive.toml puts them and stay.
   if [ -L "$bindir/paseka-hive" ]; then
     rm -f "$bindir/paseka-hive" || fail hive "cannot remove $bindir/paseka-hive"
@@ -1149,6 +1196,7 @@ account_main() {
     *) data_home=$HOME/.local/share ;;
   esac
   hivedir=$data_home/paseka/hive
+  manifest=$data_home/paseka/install.manifest
   modeldir=$data_home/paseka/garden/e5-small
   model=$modeldir/model.paseka-infer
   confdir=$config_home/paseka
@@ -1265,13 +1313,19 @@ account_main() {
   else
     sed '/^next, as this account:$/,$d' "$work/install.out"
   fi
+  # A file install.sh removed, which its release no longer ships (ADR-0042 section 12), is a change
+  # like one it installed; a removed unit file needs the reload of the account's user manager below,
+  # never one of the system manager (system_reload).
   installed=0
-  if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' -e '^switched the hive ' "$work/install.out"; then
+  if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' -e '^switched the hive ' -e '^removed ' \
+    "$work/install.out"; then
     installed=1
     changed=1
   fi
   units_changed=0
-  if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" "$work/install.out"; then units_changed=1; fi
+  if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" -e "^removed $unitdir/" "$work/install.out"; then
+    units_changed=1
+  fi
   sed -n -e "s|^installed \\($unitdir/.*\\)\$|\\1|p" "$work/install.out" > "$work/new-files"
   while IFS= read -r file; do
     if ! listed "$file" "$files"; then files="$files$file$nl"; fi

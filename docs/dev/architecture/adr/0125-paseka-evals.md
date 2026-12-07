@@ -3,6 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 Affects: none
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so no scenario `install.rollback`)
 Relates to: ADR-0045 (the garden's eval and `garden-eval`), ADR-0050 (the real gold outside the repository), ADR-0055 (the seedbed), ADR-0056 (connectors and the test connector), ADR-0068 (the Python hive), ADR-0071 (the hive's MCP tools), ADR-0078 (the night gardener), ADR-0096 (the night's judge and `judge-eval.yml`), ADR-0100 and ADR-0101 (reminders and the stall watchdog), ADR-0102 (the per-call budget), ADR-0103 (IO and CPU classes), ADR-0108 (SQLite one writer per file), ADR-0109 (build identity), ADR-0112 (releases from a tag), ADR-0114 (the one-command install), ADR-0116 (the event journal), ADR-0117 (the engine without a sandbox by default), ADR-0118 and ADR-0124 (backup and restore), ADR-0004 (the A2A gate and its glue)
 
 ## Context

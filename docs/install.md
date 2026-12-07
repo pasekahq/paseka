@@ -1,14 +1,17 @@
 # Release and install
 
-The `release` job of every CI run builds the static `x86_64-unknown-linux-musl` binaries `paseka`,
-`paseka-inbox`, `paseka-engine`, `paseka-web`, `paseka-tg`, `paseka-connectors`, `paseka-memory`, `paseka-hive-mcp`,
-`paseka-priv`, `paseka-backup`, `paseka-garden` and the garden's embedder helper `paseka-garden-embed` with the encoder
-engine (ADR-0075, ADR-0104), and the test connector
-`connectors/test/` (its binary `paseka-connector-test` and its `connector.json`, kept in
-`deploy/connectors/test/`), twice, the second time from a clean target directory at another path,
-and fails unless both builds give the same `SHA256SUMS`, which lists every file by its relative
-path, and `deploy/install.sh --verify` accepts the release, so it holds and lists every binary
-the installer expects (ADR-0042 section 10, ADR-0056 section 6, ADR-0070, ADR-0075, ADR-0104).
+The `release` job of every CI run builds every static `x86_64-unknown-linux-musl` binary of the
+release, the list `BINS` of `ci/release.sh`: the CLI `paseka`, the programs of the units, the
+privileged helper `paseka-priv`, the garden's embedder helper `paseka-garden-embed` with the encoder
+engine (ADR-0075, ADR-0104), the plugins' host `paseka-plugins` with the first-party plugins'
+programs and the dashboard `paseka-api`. Beside them go the plugin packages of `plugins/`, the hive
+of `hive-py/` ([Hive](#hive)) and the test connector `connectors/test/` (its binary
+`paseka-connector-test` and its `connector.json`, kept in `deploy/connectors/test/`). On a push to
+`main` or a manual run it builds twice, the second time from a clean target directory at another
+path, and fails unless both builds give the same `SHA256SUMS`, which lists every file by its
+relative path. It also fails unless `deploy/install.sh --verify` accepts the release, so the release
+holds and lists every binary the installer expects (ADR-0042 section 10, ADR-0056 section 6,
+ADR-0070, ADR-0075, ADR-0104).
 
 A release is a tag `v*` on `main`. Its push starts the workflow `Release` (ADR-0112), which builds
 the same way, refuses a tag whose commit is not on `main` or whose build identity is not
@@ -33,15 +36,8 @@ gh attestation verify <asset> --repo pasekahq/paseka \
 ```
 
 The first two pre-releases, `v0.1.0-alpha` and `v0.1.0-alpha.2`, came out before the provenance
-and carry instead a signature `<asset>.sigstore.json` of the archive and of its line, made after
-the fact by the workflow `sign-release.yml` (a signature of the bytes as published, not
-provenance); it also signs those two assets of a release whose provenance job failed:
-
-```sh
-cosign verify-blob --bundle <asset>.sigstore.json \
-  --certificate-identity https://github.com/pasekahq/paseka/.github/workflows/sign-release.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>
-```
+and carry instead cosign signatures `<asset>.sigstore.json` of the archive and of its line, made
+after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from (ADR-0173).
 
 On a fresh Ubuntu 24.04 host, as root, one command installs the newest release for the account
 that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's name for `<account>`
@@ -82,8 +78,9 @@ same answers changes nothing and says so. A rerun keeps every section, key and v
 current `paseka.toml`, offers its `engine.language` as the language's default, rewrites only the
 keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
-units it enabled, removes the binaries, units and install record `install.sh` wrote and the
-garden's model, and keeps
+units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
+files its list `install.manifest` names with the bytes it names, that list and the garden's model,
+and keeps
 `paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
@@ -160,9 +157,9 @@ mkdir <release-dir> && tar -xzf <download-dir>/paseka-x86_64-unknown-linux-musl.
 
 A commit without a tag installs from its CI run instead: the artifact
 `paseka-x86_64-unknown-linux-musl` on the run's summary page (Actions, the `CI` run of `<commit>`,
-Artifacts; the download needs a GitHub login) holds the eleven binaries, the `connectors/test/`
-tree and `SHA256SUMS`, which is also the `SHA256SUMS` notice of the `release` job, readable without
-a login, beside the `toolchain` notice with the `rustc` and `cargo` versions the build used.
+Artifacts; the download needs a GitHub login) holds the release's files and `SHA256SUMS`, which is
+also the `SHA256SUMS` notice of the `release` job, readable without a login, beside the `toolchain`
+notice with the `rustc` and `cargo` versions the build used.
 `unzip paseka-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
 check and `tar` above, from a checkout of `<commit>`. `ci/release.sh <out-dir>` in a checkout of a
 tag or commit, with that toolchain, its musl target and `musl-tools`, builds the same files and
@@ -316,7 +313,7 @@ to 2 minutes while `paseka status` reads a turn of the owner's session running o
 so, then restarts it all the same; the engine itself lets a running turn end at a stop
 ([systemd user units](systemd.md), ADR-0170).
 
-## Upgrade and rollback
+## Upgrade
 
 An upgrade is the install again: the root command above (or, as the account, the command without
 `--user`) with Enter at each question, or with the same flags. It installs the newest release,
@@ -381,12 +378,12 @@ paseka-hive board
 On an upgrade, `install.sh` stages the new release's hive and venv before it writes any binary,
 and runs that release's `paseka-hive migrate` on `hive.toml`. The migrate checks the config with
 the new code, makes the store when there is none and otherwise checks that it holds the new
-release's schema. The store changes only additively, so the running dispatcher and an older release
-keep working on it. A store made before v0.1.0-alpha.9 is refused naming the file: run
+release's schema. The store changes only additively, so the dispatcher still running keeps working on
+it until its restart. A store made before v0.1.0-alpha.9 is refused naming the file: run
 v0.1.0-alpha.9's `paseka-hive migrate` on it first, or remove it to start a new store. A refused
 config or store fails the install with one `install.sh: hive: ...` line before any file in use
 changes. Then it points `current` at the new release, `previous` at the old one, and the bootstrap
-script restarts `paseka-hive.service`. Installing the older release again is the rollback.
+script restarts `paseka-hive.service`.
 `paseka doctor`'s `hive` line says which release runs. Clients of the hive name the command, not a path into a release:
 `hive_command = "<home>/.local/bin/paseka-hive"` of `[hive_mcp]` in `paseka.toml`, `HIVE_CLI=<home>/.local/bin/paseka-hive` in
 `~/.config/paseka/hive-watchdog.env`, and `card_show_command = "<home>/.local/bin/paseka-hive show"` in `hive.toml`.

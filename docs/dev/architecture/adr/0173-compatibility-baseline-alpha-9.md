@@ -3,9 +3,9 @@
 Status: accepted
 Date: 2026-12-06
 Affects: none
-Amends: ADR-0117 (section 3, no refusal of drop-ins 10 to 40 without 05)
+Amends: ADR-0117 (section 3, no refusal of drop-ins 10 to 40 without 05); by the amendment of 2026-12-07 on downgrades, ADR-0158 (section 2, the rollback), ADR-0068 (section 5), ADR-0153 (section 6, step 3) and ADR-0125 (section 6.1, `install.rollback`)
 Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns and upgrades), ADR-0068 (section 5, the hive's migrations), ADR-0113 (the move from the old names), ADR-0171 (releases with the garden's model), ADR-0172 (the C9 keys and journal versions cut before alpha.9), ADR-0175 (the plugins' paths from before alpha.9)
-Amended by: the amendment of 2026-12-07 below (an upgrade brings qb's config to the release while it is as the bootstrap wrote it).
+Amended by: the amendment of 2026-12-07 below (an upgrade brings qb's config to the release while it is as the bootstrap wrote it); the second amendment of 2026-12-07 below (no downgrades).
 
 ## Context
 
@@ -64,3 +64,19 @@ unedited: `deploy/qb/v0.1.0-alpha.9/` keeps that release's two templates. Later 
 sha256 per file in a file of its own, and the records keep alpha.9's lines, so their format needs no
 migration. The upgrade also stops the engine, drained, around qb's restart. The rules and their
 test: ADR-0114, amendment of 2026-12-07.
+
+## Amendment 2026-12-07: no downgrades
+
+The owner's decision of 2026-12-07: downgrades are not supported. Upgrades only go forward, from
+alpha.9 to a later release. An older release may refuse the stores, journals and records a newer
+one wrote, and installing it over a newer install, by `--tag` or otherwise, is no rollback. The
+README, `docs/install.md` (whose section is "Upgrade" now) and `docs/install-agent.md` say so and
+promise no rollback.
+
+This replaces the rollbacks of other ADRs: the older release installed again of ADR-0158 (its
+context and section 2), the previous release's hive on data a newer one touched of ADR-0068
+section 5, the rollback to the previous release in the release gate of ADR-0153 (section 6, step
+3) and the scenario `install.rollback` of ADR-0125 (section 6.1). Their rules stay for the upgrade
+itself: the hive's store still changes only additively (ADR-0068 section 5), so the dispatcher of
+the previous release in `hive/previous`, which runs until the upgrade restarts it, keeps working on
+a store the new release opened, and wire changes stay additive with fallbacks for the same reason.

@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-02
 Affects: hive-py, deploy/install.sh, deploy/bootstrap.sh, deploy/systemd, ci/release.sh, crates/core
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades; an older release installed again is no rollback)
 Relates to: ADR-0068 (the hive in `hive-py/`, its locks and compatibility promise), ADR-0042
 section 10 (the release and its install script), ADR-0109 (the build identity), ADR-0112 (the
 GitHub release), ADR-0114 (`deploy/bootstrap.sh`), ADR-0153 section 2 (one tag for all of paseka,

@@ -615,8 +615,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
           key: ${{ hashFiles('ci/release.sh') }}
       - run: sudo apt-get install -y --no-install-recommends musl-tools
-      # The uncached rebuild beside the cached build takes the step from about 250 s to 375 s, so a
-      # pull request skips it; main and a manual run still prove the release reproducible.
+      # The uncached rebuild beside the cached build takes the step from about 170 s to 300 s (each
+      # build in the two lanes of ci/release.sh), so a pull request skips it; main and a manual run
+      # still prove the release reproducible.
       - name: Release build, and on main or a manual run the rebuild from a clean target directory
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
@@ -1045,8 +1046,10 @@ jobs:
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
       # ADR-0114: the installer's root mode with sudo on the fake GitHub: a corrupted qb refused,
       # then on a throwaway account the test creates profile minimal with qb, qbd, the gateway and
-      # qb login on a pseudo-terminal, paseka doctor, a rerun and an uninstall keeping the
-      # credentials; then --profile system, an idempotent rerun, an uninstall keeping the account.
+      # qb login on a pseudo-terminal, paseka doctor, a rerun, qb's config of v0.1.0-alpha.9
+      # upgraded around a stopped engine, an edited one kept beside its FILE.new until merged by
+      # hand, and an uninstall keeping the credentials; then --profile system, an idempotent rerun,
+      # an uninstall keeping the account.
       - name: Bootstrap installer as root, qb and profiles minimal and system
         if: ${{ !cancelled() && matrix.shard == 'root' }}
         timeout-minutes: 10

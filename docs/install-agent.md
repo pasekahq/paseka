@@ -291,6 +291,7 @@ To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --us
 only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the
 other answers. To upgrade, run the `curl ... | sudo sh -s -- --user paseka` command of step 3.3
 with no other flag: it installs the newest release and keeps every answer, the config and the
-data; `--tag <tag>` with an older tag rolls back. This works on an install of v0.1.0-alpha.9 or
-later. An install of an earlier pre-release is not supported: remove it with
+data. Upgrades only go forward: never pass `--tag` with an older tag, since an older release may
+refuse the stores a newer one wrote. This works on an install of v0.1.0-alpha.9 or later. An
+install of an earlier pre-release is not supported: remove it with
 `sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka --uninstall` and run step 3.3 again.

@@ -68,8 +68,8 @@
 # runs `paseka-hive migrate` of that release on it, which checks the config and brings the store's
 # schema up to date (additive, ADR-0068 section 5); a refusal fails before any binary is written.
 # After the units it points hive/current at that release and hive/previous at the one before,
-# removes the other releases and links $HOME/.local/bin/paseka-hive to current/bin/paseka-hive. An
-# older release installed again is a rollback. It never writes hive.toml nor the hive's store.
+# removes the other releases and links $HOME/.local/bin/paseka-hive to current/bin/paseka-hive. It
+# never writes hive.toml nor the hive's store.
 set -eu
 
 fail() {
