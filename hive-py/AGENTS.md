@@ -26,8 +26,8 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
   runtime's name, model-vendor hosts and credential paths.
 - What v0.1.0-alpha.9 (`store.OLDEST_STORE_RELEASE`) and later releases write keeps working with every later one:
   the hive's store, its config and its cards. The store changes only additively (ADR-0068 section 5): a new table,
-  index or column, which `store.connect` then adds to an existing store too, so the previous release of a rollback
-  (`hive/previous`, ADR-0158) runs on a store the newer one opened. `store.connect` writes `store.SCHEMA` into a new
+  index or column, which `store.connect` then adds to an existing store too, so the dispatcher of the previous release
+  (`hive/previous`, ADR-0158), still running until an upgrade restarts it, works on a store the newer one opened. `store.connect` writes `store.SCHEMA` into a new
   file and refuses, naming the file and what it lacks, a store without all of it (`store.OldStore`): one older than
   v0.1.0-alpha.9, which that release's `migrate` brings up to it; `store.connect_readonly` refuses it too. A config
   written from v0.1.0-alpha.9's template loads (`tests/hive/alpha9_config.toml`): a key the hive stops reading is

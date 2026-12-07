@@ -148,10 +148,12 @@ Job `systemd-units`, parallel to the others:
   (amendment 2026-12-06: this job builds `ci/release.sh` with a faster profile, LTO off and 16
   codegen units through `CARGO_PROFILE_RELEASE_LTO=false` and
   `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` in its environment, in place of the fat-LTO build of
-  about 4 minutes, and runs its checks in two matrix shards, each with its own build, install and
-  user manager; the units therefore run on bytes that differ from the shipped ones, and the
-  shipped bytes are checked by job `release` of section 10, which runs the install script, the
-  bootstrap installer and the night gardener on its artifact);
+  about 4 minutes, and runs its checks in four matrix shards (amendment 2026-12-07: `default`,
+  `connectors`, `sandbox` and `root`, in place of two), each with its own user manager and all but
+  `connectors`, whose connector runs take the debug binaries, with their own build and install; the
+  units therefore run on bytes that differ from the shipped ones, and the shipped bytes are checked
+  by job `release` of section 10, which runs the install script, the bootstrap installer and the
+  night gardener on its artifact);
 - the start test `ci/units_run.py` under the runner user's manager (lingering enabled), twice on
   fresh state directories: a synthetic `ulei.toml` in the layout of section 3, a fake qb gateway
   and a loopback fake Bot API; each unit running, `ulei status` exit 0, the rule of section 3
@@ -187,11 +189,15 @@ ADR-0001 section 8 and ADR-0027.
 - Job `release`, parallel to the others: `ci/release.sh` builds into `./target` and, at the same
   time, from a clean target directory under the runner's temporary directory; the job fails, naming
   the file, unless both `SHA256SUMS` are identical. The rebuild runs on a push to `main` and on a
-  manual run; a pull request builds once, from the restored cache (amendment 2026-12-06: the
-  uncached rebuild took the step from about 250 s to 375 s), and the tag workflow `release.yml` of
-  ADR-0112 rebuilds every tag. Each binary must be static (`file` shows no interpreter). The
-  released files, the runner and the connector tree among them, `SHA256SUMS` over every file by
-  relative path and the one notice of the static check are those of ADR-0056 section 6;
+  manual run; a pull request builds once, from the restored cache (amendment 2026-12-06), and the
+  tag workflow `release.yml` of ADR-0112 rebuilds every tag. Each build runs its separate cargo
+  builds in two lanes at the same time (amendment 2026-12-07; a fat-LTO link takes about one
+  thread), the second lane in `target/lane-2`, which `--remap-path-prefix` and `-ffile-prefix-map`
+  map to `/target` as well, so no binary's bytes depend on its lane. With the warm cache of `main`
+  the step takes about 170 s on a pull request and 300 s with the uncached rebuild beside it. Each
+  binary must be static (`file` shows no interpreter). The released files, the runner and the
+  connector tree among them, `SHA256SUMS` over every file by relative path and the one notice of
+  the static check are those of ADR-0056 section 6;
   `SHA256SUMS` is one notice and the `rustc`, `cargo` and C compiler versions another, so the public
   check-runs API serves both without the log. The released files and `SHA256SUMS`
   are the artifact `ulei-x86_64-unknown-linux-musl` of the run; the artifact archive keeps no
@@ -272,6 +278,13 @@ mode never removes, and the directory of `--connector` stay as they were.
   and named, a renamed migration of activity that `paseka-plugin-activity` then migrates to 8, an
   install failing at its units or in its removal, an install of alpha.9's shape without a manifest,
   and a dropped unit kept while enabled.
+- **The bootstrap.** `deploy/bootstrap.sh` takes each `removed` line of the install as a change, as
+  it takes `installed` and `replaced`, and one under the user unit directory as a change of a unit,
+  after which it reloads the account's user manager; it never reloads the system manager for it.
+  Its `--uninstall` also removes the plugin files the manifest names while they have the listed
+  bytes, naming an edited one it keeps, the plugin directories that leaves empty and the manifest.
+  An install of alpha.9 that no release has upgraded has no manifest, and its plugin files stay
+  as before. `ci/bootstrap_run.py` checks both.
 
 ## Consequences
 

@@ -140,8 +140,7 @@ tar -xzf <DOWNLOAD_DIR>/paseka-x86_64-unknown-linux-musl.tar.gz -C <RELEASE_DIR>
 ~/.local/bin/paseka --version
 ```
 
-The release's signature (ADR-0120), from `<DOWNLOAD_DIR>`: a release built after ADR-0120 carries
-the build provenance `paseka-x86_64-unknown-linux-musl.intoto.jsonl`, checked with gh 2.49 or later:
+The release's provenance (ADR-0120), from `<DOWNLOAD_DIR>`, checked with gh 2.49 or later:
 
 ```sh
 (cd <DOWNLOAD_DIR> && gh attestation verify paseka-x86_64-unknown-linux-musl.tar.gz \
@@ -149,18 +148,8 @@ the build provenance `paseka-x86_64-unknown-linux-musl.intoto.jsonl`, checked wi
   --signer-workflow pasekahq/paseka/.github/workflows/release.yml)
 ```
 
-A release published before it carries instead `<asset>.sigstore.json` for both assets, signed
-after the fact by the workflow `sign-release.yml`, checked with cosign 2.4 or later for each
-`<asset>`:
-
-```sh
-(cd <DOWNLOAD_DIR> && cosign verify-blob --bundle <asset>.sigstore.json \
-  --certificate-identity https://github.com/pasekahq/paseka/.github/workflows/sign-release.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com <asset>)
-```
-
-Pass: `Verification succeeded!` (gh) or `Verified OK` (cosign). Fail: stop; the assets are not the
-ones the repository's workflow built or signed.
+Pass: `Verification succeeded!`. Fail: stop; the assets are not the ones the repository's workflow
+built.
 
 Without `gh`, the two assets are
 `https://github.com/pasekahq/paseka/releases/download/<TAG>/paseka-x86_64-unknown-linux-musl.tar.gz` and
@@ -185,6 +174,12 @@ cannot be named`; `no binary in <dir> was replaced outside install.sh since it i
 <identity> at <time> (<path>):` followed by one line `  <binary> <first 12 hex of its sha256>` for each
 installed binary whose sha256 is neither the record's nor the release's. The install then replaces
 those binaries like any other; keep a copy of one first if it is still needed.
+
+The install also keeps the list `${XDG_DATA_HOME:-~/.local/share}/paseka/install.manifest`, one line
+`<sha256>  <path>` for each binary, plugin file and unit it put in place (ADR-0042 section 12).
+Once the release is in place it removes each file that the release no longer ships and that the
+list, the install record or `deploy/install-alpha9.manifest` (the files of v0.1.0-alpha.9) names
+with its present bytes, one line `removed <path>` each; an edited one stays, named in one line.
 
 Expected: `git describe` prints `<TAG>-0-g<sha>`. The archive's check prints
 `paseka-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for the 14
@@ -215,6 +210,7 @@ cd <CONFIG_HOME>/systemd/user && rm paseka-engine.service paseka-inbox.service p
   paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service paseka-backup.timer \
   paseka-alert@.service \
   paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice
+rm "${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest"
 systemctl --user daemon-reload
 ```
 

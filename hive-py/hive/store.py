@@ -50,8 +50,8 @@ ENV_TABLES = ('head_env', 'gate_env', 'script_env')
 
 # The store's schema (ADR-0068). connect() writes it into a new file and opens a store that holds all of it: one made
 # by OLDEST_STORE_RELEASE or a later release. It changes only additively: a new table, index or column, which connect()
-# must then add to an existing store too, so a store of OLDEST_STORE_RELEASE keeps opening and the previous release of
-# a rollback runs on a newer one. A store older than OLDEST_STORE_RELEASE lacks part of it and is refused naming its
+# must then add to an existing store too, so a store of OLDEST_STORE_RELEASE keeps opening and the dispatcher of the
+# previous release, still running until an upgrade restarts it, works on a newer one. A store older than OLDEST_STORE_RELEASE lacks part of it and is refused naming its
 # file (OldStore).
 OLDEST_STORE_RELEASE = 'v0.1.0-alpha.9'
 TABLES = f"""

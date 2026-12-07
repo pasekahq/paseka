@@ -313,8 +313,8 @@ prints `paseka <identity>`, its line in the `versions` notice of the run's `rele
 Pass: exit 0 and the six binaries in place. Fail: `install.sh: verify: ...` (a file does not
 match `SHA256SUMS`; nothing was copied) or another `install.sh: <step>: <reason>` line.
 
-Roll back: remove the files the script reported `installed`, or run `deploy/install.sh` of the
-release that was in place before; `systemctl --user daemon-reload`.
+Roll back: remove the files the script reported `installed`; `systemctl --user daemon-reload`. A
+release that was in place before is not installed again: upgrades only go forward (ADR-0173).
 
 ## 6. `paseka.toml`, the brain files and the inbox root
 

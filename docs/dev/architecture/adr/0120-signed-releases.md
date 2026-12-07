@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: .github/workflows/release.yml, .github/workflows/sign-release.yml, docs/dev/runbooks/mvp-pilot-cutover.md, README.md
+Amended by: the amendment of 2026-12-07 below (`sign-release.yml` removed; the provenance of section 1 covers every asset).
 
 Amends ADR-0112 (sections 2 and 6, and its consequence that the assets are neither signed nor
 attested).
@@ -81,3 +82,15 @@ Runbook `mvp-pilot-cutover.md` part 1.3 and README "Release and install" give bo
   signature or provenance is the owner's step.
 - A failed `provenance` job leaves a published release without the bundle; it is rerun, or the
   release is signed with `sign-release.yml`.
+
+## Amendment 2026-12-07: `sign-release.yml` removed
+
+The workflow of section 2 ran only by hand, twice, on 2026-11-29: for `v0.1.0-alpha` and
+`v0.1.0-alpha.2`. Every release since `v0.1.0-alpha.3` carries the provenance of section 1, and its
+`provenance` job has not failed once. Since ADR-0171 that provenance covers all four assets, the
+garden's model and its line included, while the workflow signed only the archive and its line.
+Rather than extend it to the model, the workflow is removed with its docs: a failed `provenance`
+job is rerun (`gh run rerun <run> --failed`), and it attests the bytes its own run built. The two
+pre-releases keep their `.sigstore.json` assets; `cosign verify-blob` as in section 3 still checks
+them, since it reads the certificate in the bundle, not the workflow file. Both are older than the
+baseline v0.1.0-alpha.9 (ADR-0173).

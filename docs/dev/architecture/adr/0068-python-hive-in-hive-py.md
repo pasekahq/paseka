@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-23
 Affects: crates/hive, hive-py, xtask, .github/workflows/ci.yml, dep:py:cronsim, dep:py:pytest
-Amended by: ADR-0173 (the amendments of 2026-12-07 in section 1's table and section 5: the store's migration scripts are gone, and only keys no template since v0.1.0-alpha.9 holds are refused)
+Amended by: ADR-0173 (the amendments of 2026-12-07 in section 1's table and section 5: the store's migration scripts are gone, and only keys no template since v0.1.0-alpha.9 holds are refused; its amendment of 2026-12-07 on downgrades: no release rollback, the store stays additive for the upgrade)
 
 ## Context
 

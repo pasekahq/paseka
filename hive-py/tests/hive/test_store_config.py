@@ -123,7 +123,7 @@ def test_a_store_of_alpha9_opens_unchanged_and_its_cards_read_and_take_new_ones(
 @pytest.mark.parametrize('changes', [
     # Columns in another order: an older store that v0.1.0-alpha.9 brought up to its schema by adding them.
     ('ALTER TABLE cards DROP COLUMN tag', 'ALTER TABLE cards ADD COLUMN tag TEXT'),
-    # What a newer release adds, before a rollback to this one, and what nothing in the hive reads.
+    # What a newer release adds while this one's dispatcher still runs, and what nothing in the hive reads.
     ('ALTER TABLE cards ADD COLUMN extra TEXT', 'CREATE INDEX cards_extra ON cards(title)', 'CREATE TABLE extra(x)'),
 ])
 def test_a_store_holding_the_schema_in_another_order_or_with_more_opens_as_it_is(tmp_path, changes):
