@@ -409,6 +409,20 @@ def rm_tree(p: Path) -> None:
     shutil.rmtree(p, ignore_errors=True)
 
 
+def copy_synced(src: Path, dest: Path) -> None:
+    """Copies a weight file and writes the copy to disk before a helper maps it. A page the copy
+    wrote stays dirty in the page cache until writeback (about 30 s), and smaps counts a dirty
+    page of a file that one process maps as that process's Private_Dirty: the helper's dirty
+    memory would include the model's pages it touched (about 65 MB for e5-small) instead of only
+    its own anonymous memory, which is what ADR-0087's budget bounds."""
+    shutil.copyfile(src, dest)
+    fd = os.open(dest, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 # ----------------------------------------------------------------------------- corpus
 
 

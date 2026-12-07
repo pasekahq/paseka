@@ -85,7 +85,7 @@ class Ctx:
     def model_dir(self, name: str, model: str = E5) -> Path:
         d = self.work / name / "model"
         d.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(self.models[model], d / "model.paseka-infer")
+        C.copy_synced(self.models[model], d / "model.paseka-infer")
         return d
 
     def sound_dir(self, model: str) -> Path:
@@ -93,7 +93,7 @@ class Ctx:
         d = self.work / f"sound-{model}"
         if not (d / "model.paseka-infer").exists():
             d.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(self.models[model], d / "model.paseka-infer")
+            C.copy_synced(self.models[model], d / "model.paseka-infer")
         return d
 
 
@@ -744,7 +744,7 @@ def replace_model(ctx: Ctx) -> C.Result:
         fill(res, d, ctx.passages[:300])
         res.check("e5 index complete", wait_indexed(d.root, 1800, d) is not None, None, 1800)
         tmp = md / "model.paseka-infer.new"
-        shutil.copyfile(ctx.models[OTHER], tmp)
+        C.copy_synced(ctx.models[OTHER], tmp)
         os.rename(tmp, md / "model.paseka-infer")
         sampler.start()
         load = Load(d, ctx.queries, every=4.0, seed=ctx.seed + 5)
@@ -763,7 +763,7 @@ def replace_model(ctx: Ctx) -> C.Result:
         res.check("every fact re-embedded with the other model, no e5 vector left", done is not None, done, 3600)
         res.check("every query answered during the switch", not [x for x in load.rows if x["err"]],
                   len([x for x in load.rows if x["err"]]), 0)
-        res.metrics["other_helper_peak"] = {k: sampler.peak("helper", k) for k in ("dirty_kb", "clean_kb")}
+        res.metrics["other_helper_peak"] = {k: sampler.peak("helper", k) for k in ("dirty_kb", "anon_kb", "clean_kb")}
     finally:
         sampler.stop_.set()
         d.stop()
