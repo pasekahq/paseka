@@ -1155,3 +1155,52 @@ jobs:
           target/x86_64-unknown-linux-musl/release/paseka-engine
           "$(mktemp -d -p /var/tmp paseka-kill.XXXXXX)"
           --events 10000 --kills 300 --seed "$GITHUB_RUN_ID"
+
+  # ADR-0173: an install of the released v0.1.0-alpha.9 as its owner makes it (its bootstrap.sh
+  # piped into sudo sh, profile full with the hive, qb signed in) upgraded in place by this
+  # checkout's bootstrap.sh on this build: the token, the owner, the bot's name, the qb sign-in and
+  # every key of paseka.toml kept, the owner's turn, a garden fact, an archive entry, a nutrition
+  # meal and a hive card that alpha.9 wrote read through the new daemons, every unit active,
+  # paseka doctor and status exit 0 and a new owner turn answered, on a fake GitHub, Bot API and
+  # model vendor on loopback (ci/upgrade_run.py). It builds with the faster profile from the cache
+  # of systemd-units, beside that job rather than after `release`; alpha.9's assets and qb are
+  # cached by tag and pin.
+  upgrade:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      # ci/release.sh needs the whole history and tags for the build identity (ADR-0109); the
+      # scenario takes alpha.9's bootstrap.sh and source archive from its tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      # The cache of systemd-units, whose env above this job shares; only that job saves it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+          shared-key: systemd-units-fast-${{ hashFiles('ci/release.sh') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/upgrade-baseline
+          key: upgrade-baseline-v0.1.0-alpha.9-${{ hashFiles('ecosystem.lock') }}
+          restore-keys: upgrade-baseline-v0.1.0-alpha.9-
+      # Profile full as root installs restic and sqlite3 for the backup unless they are there.
+      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3
+      - name: Release build with the faster profile
+        run: ci/release.sh "$RUNNER_TEMP/release"
+      - name: Upgrade of a v0.1.0-alpha.9 install in place
+        timeout-minutes: 15
+        run: python3 ci/upgrade_run.py "$RUNNER_TEMP/upgrade-baseline" "$RUNNER_TEMP/release" "$(mktemp -d)"
+      - name: Journal of the upgraded account
+        if: failure()
+        run: sudo journalctl --no-pager -o short-precise _UID="$(id -u pasekaup)" | tail -n 400 || true

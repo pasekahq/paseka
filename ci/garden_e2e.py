@@ -2,11 +2,12 @@
 musl daemon and helper on the real e5-small weight file, driven over C7 like ci/garden_run.py.
 
 usage:
-  garden_e2e.py run --bin DIR --e5 FILE --other FILE [--bge FILE] --texts JSONL
+  garden_e2e.py run --bin DIR --e5 FILE --other FILE [--bge FILE] --texts JSONL [--fixtures DIR]
                     --work DIR --out DIR [--runner ci|machine] [--seed N] NAME...
+  garden_e2e.py fixture --old-bin DIR --model FILE --texts JSONL --out DIR [--facts N]
 
 NAME: index_query, index_query_1s, helper_kills, daemon_kills, corrupt_inplace, truncate_inplace, replace_model,
-unusable_while_running, start_states, disk_full, memory_pressure, or all. Each writes OUT/NAME.json with every
+unusable_while_running, start_states, upgrade, disk_full, memory_pressure, or all. Each writes OUT/NAME.json with every
 check (value, limit, pass); exit 1 if any scenario fails. ``--runner ci`` (the `assurance`
 workflow) makes the latency checks informational: a shared runner's timing is not the 1 GB
 machine's, which the BitLaunch run measures. ``disk_full`` mounts a loop device and
@@ -16,8 +17,14 @@ BIN holds paseka-garden and paseka-garden-embed (static musl, native). --e5 is t
 file (ci/encoder_model.py), --other a second weight file of another digest and width (the CI tiny
 model of ci/garden_encoder.py, or bge-m3) for replace_model, --bge (optional) bge-m3 for
 memory_pressure. The corpus is built from --texts (the reference pack's synthetic texts) by
-garden_e2e_lib.build: 6 000 one-line passages, deterministic. Every scenario starts on a fresh
-store.
+garden_e2e_lib.build: 6 000 one-line passages, deterministic. Every scenario but ``upgrade``
+starts on a fresh store.
+
+``fixture`` makes the store of ``upgrade`` (ADR-0173): the daemon and helper of v0.1.0-alpha.9
+(OLD_BIN, the static binaries of its release archive) fill a store with --facts facts on --model,
+that release's e5-small asset, and embed every one; OUT gets the store, the model and FIXTURE.json.
+``upgrade`` opens that store (--fixtures, OUT of ``fixture``) with BIN's daemon and helper on the
+same model, as an owner's upgrade keeps both.
 
 Exactness. Vectors are checked byte for byte: after a scenario an independent helper process on
 a sound copy of the model embeds every stored passage (entity name, ": ", fact text; the helper
@@ -34,6 +41,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -41,7 +49,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import garden_e2e_lib as C  # noqa: E402
 
-E5, BGE, OTHER = "e5", "bge", "other"
+E5, BGE, OTHER, ALPHA9 = "e5", "bge", "other", "alpha9"
 # ADR-0087 section 6 budgets (kB) and ADR-0047's 150 ms target of `pointers` (the engine's
 # deadline is `garden.pointers_deadline_ms`, 400 ms by default since ADR-0107).
 BUDGET = {
@@ -66,6 +74,10 @@ class Ctx:
         self.helper = a.bin.resolve() / "paseka-garden-embed"
         self.models = {E5: a.e5.resolve(), OTHER: a.other.resolve(), BGE: a.bge.resolve() if a.bge else None}
         self.big = BGE if a.bge else E5
+        # The store and model of v0.1.0-alpha.9 that `fixture` made, for `upgrade`.
+        self.fixtures = a.fixtures.resolve() if a.fixtures else None
+        if self.fixtures and (self.fixtures / "model" / "model.paseka-infer").exists():
+            self.models[ALPHA9] = self.fixtures / "model" / "model.paseka-infer"
         self.info = a.runner == "ci"
         self.texts = [json.loads(l) for l in open(a.texts, encoding="utf-8")]
         self.passages, self.queries = C.build(self.texts, 6000, 20261126)
@@ -887,6 +899,54 @@ def start_states(ctx: Ctx) -> C.Result:
     return res
 
 
+def upgrade(ctx: Ctx) -> C.Result:
+    """The store of v0.1.0-alpha.9 (`fixture`) opened by this daemon and helper on that release's
+    e5-small asset, as an owner's upgrade keeps both (ADR-0173): schema 17 as it is, the dense side
+    ready, every query answered from the start, every fact and vector kept without an embedding
+    again, and every vector equal to this helper's bytes."""
+    res = C.Result("upgrade")
+    src = ctx.fixtures / "store" if ctx.fixtures else None
+    if src is None or not (src / "garden.sqlite3").exists() or ALPHA9 not in ctx.models:
+        res.note("no --fixtures with the store and model of v0.1.0-alpha.9: skipped")
+        return res
+    db = src / "garden.sqlite3"
+    before = C.integrity(db)
+    facts = C.store_facts(db)
+    vectors = {k: v[:2] for k, v in C.store_vectors(db).items()}
+    md = ctx.model_dir("upgrade", ALPHA9)
+    d = new_daemon(ctx, "upgrade", md, {"verify_interval": 3600}, store_from=src)
+    took = d.start(ready_timeout=120)
+    try:
+        load = Load(d, ctx.queries, every=1.0, seed=ctx.seed + 6)
+        load.start()
+        up = d.wait_dense("ready", 300)
+        indexed = wait_indexed(d.root, 600, d)
+        # The worker's next rounds after ready: a vector it would embed again shows by then.
+        time.sleep(30)
+        load.stop_.set()
+        load.join()
+    finally:
+        d.stop()
+    errors = [x for x in load.rows if x["err"]]
+    copy = C.store_copy(d.root, d.root / "after.sqlite3")
+    after = C.integrity(copy)
+    kept = {k: v[:2] for k, v in C.store_vectors(copy).items()}
+    res.check("schema 17 opened as it is", before["user_version"] == 17 and after["user_version"] == 17,
+              [before["user_version"], after["user_version"]], "17 -> 17")
+    res.check("dense side ready on the release's model", up is not None, up, 300)
+    res.check("every query answered from the start", bool(load.rows) and not errors,
+              {"queries": len(load.rows), "errors": len(errors), "first": errors[:3]}, 0)
+    res.check("every fact has a vector", indexed is not None, indexed, 600)
+    res.check("every fact kept", C.store_facts(copy) == facts, len(C.store_facts(copy)), len(facts))
+    res.check("every vector kept, none embedded again", kept == vectors,
+              {"before": len(vectors), "after": len(kept),
+               "changed": sum(1 for k, v in kept.items() if vectors.get(k) != v)}, "unchanged")
+    res.metrics["start_s"] = round(took, 2)
+    res.metrics["fixture"] = json.loads((ctx.fixtures / "FIXTURE.json").read_text(encoding="utf-8"))
+    res.metrics["reference"] = reference_check(res, ctx, d.root, ALPHA9)
+    return res
+
+
 def disk_full(ctx: Ctx) -> C.Result:
     """The store on a 256 MiB ext4 that fills up during indexing and during a check: no crash,
     reads keep working, writes fail as values, everything completes once space is back."""
@@ -995,7 +1055,49 @@ def memory_pressure(ctx: Ctx) -> C.Result:
 
 
 ALL = ["index_query", "index_query_1s", "helper_kills", "daemon_kills", "corrupt_inplace", "truncate_inplace",
-       "replace_model", "unusable_while_running", "start_states", "disk_full", "memory_pressure"]
+       "replace_model", "unusable_while_running", "start_states", "upgrade", "disk_full", "memory_pressure"]
+
+
+def fixture(a) -> int:
+    """The store of `upgrade`: v0.1.0-alpha.9's daemon and helper (OLD_BIN) fill it on --model,
+    that release's e5-small asset, and embed every fact; OUT gets the store, the model and
+    FIXTURE.json."""
+    out = a.out.resolve()
+    root = Path(tempfile.mkdtemp(prefix="garden-fixture-"))
+    md = root / "model"
+    md.mkdir(parents=True)
+    shutil.copyfile(a.model, md / "model.paseka-infer")
+    cfg = C.write_config(root, C.embedder_keys(a.old_bin.resolve() / "paseka-garden-embed", md, load_timeout=300))
+    d = C.Daemon(a.old_bin.resolve() / "paseka-garden", root, cfg)
+    d.start(ready_timeout=300)
+    texts = [json.loads(l) for l in open(a.texts, encoding="utf-8")]
+    passages, _ = C.build(texts, 6000, 20261126)
+    try:
+        for p in passages[:a.facts]:
+            answer = C.propose(d.sock, p["entity"], p["text"])
+            if answer.get("status") != "seeded":
+                raise C.Failure(f"propose: {answer}")
+        outcomes = C.night(d.sock)
+        deadline = time.time() + 1800
+        while time.time() < deadline:
+            f, v = counts(root)
+            if f and v >= f:
+                break
+            time.sleep(5)
+        else:
+            raise C.Failure(f"the daemon of v0.1.0-alpha.9 did not embed every fact in 1800 s: {d.stderr()[-400:]}")
+    finally:
+        d.stop()
+    db = root / "store" / "garden.sqlite3"
+    info = {"release": "v0.1.0-alpha.9", "user_version": C.q(db, "PRAGMA user_version")[0][0],
+            "facts": len(C.store_facts(db)), "outcomes": outcomes,
+            "models": C.q(db, "SELECT model, dim, count(*) FROM fact_vectors GROUP BY model, dim")}
+    shutil.copytree(root / "store", out / "store", dirs_exist_ok=True)
+    (out / "model").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(a.model, out / "model" / "model.paseka-infer")
+    (out / "FIXTURE.json").write_text(json.dumps(info, indent=1))
+    print(f"::notice title=garden e2e fixture::{info}")
+    return 0
 
 
 def main() -> int:
@@ -1005,6 +1107,7 @@ def main() -> int:
     for k in ("bin", "e5", "other", "texts", "work", "out"):
         r.add_argument("--" + k, type=Path, required=True)
     r.add_argument("--bge", type=Path)
+    r.add_argument("--fixtures", type=Path, help="upgrade: OUT of `fixture`")
     r.add_argument("--runner", choices=("ci", "machine"), default="ci")
     r.add_argument("--seed", type=int, default=20261126)
     r.add_argument("--passages-1s", dest="passages_1s", type=int, default=12000,
@@ -1012,7 +1115,13 @@ def main() -> int:
     r.add_argument("--no-reference", action="store_true",
                    help="index_query_1s only: skip the byte check of every vector (paid machine time)")
     r.add_argument("names", nargs="+")
+    f = sub.add_parser("fixture")
+    for k in ("old_bin", "model", "texts", "out"):
+        f.add_argument("--" + k.replace("_", "-"), dest=k, type=Path, required=True)
+    f.add_argument("--facts", type=int, default=300)
     a = ap.parse_args()
+    if a.cmd == "fixture":
+        return fixture(a)
     ctx = Ctx(a)
     names = ALL if a.names == ["all"] else a.names
     status = 0
