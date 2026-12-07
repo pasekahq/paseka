@@ -9,9 +9,13 @@ for GitHub and its API.
 
 Mode ``account`` runs the script as the current account with a recording ``systemctl`` on a PATH
 without ``restic`` and with a fake ``sqlite3``, a scratch HOME and no terminal. It checks
-``--user`` and ``--profile system`` refused without root, a fresh install from the newest release
+``--user`` and ``--profile system`` refused without root, the qb templates of v0.1.0-alpha.9 in
+``deploy/qb/v0.1.0-alpha.9`` as ``git show`` prints them at that tag and no qb template naming a
+Haiku model, a fresh install from the newest release
 with the script read from a pipe and no ``--profile`` giving profile full: its ``bootstrap.record``
-naming exactly the unit files it installed new, the units of profile full enabled but those whose
+naming exactly the unit files it installed new, in lines the record reader of v0.1.0-alpha.9
+accepts, ``bootstrap.sha256`` with the sha256 of ``paseka.toml``, the units of profile full
+enabled but those whose
 needs a fresh install lacks, all named in one line with what each lacks (``paseka-backup.timer``
 naming ``restic`` and its ``apt-get install``; connectors, hive tools, hive watchdog and
 replication), the night timer among the enabled ones by the ``[night]`` of the template,
@@ -30,7 +34,8 @@ first and no input, with ``--uninstall`` and no ``--tag``, with ``--tag`` fetchi
 source archive, from a downloaded ``bootstrap.sh`` with the caller's input) while the checkout's
 script and a copy ``*.sh`` running ``--uninstall`` run themselves, an idempotent second run from
 ``--release-dir``, a changed bot name and ``--lang ru`` rewriting only ``paseka.toml`` beside its
-backup and restarting the engine only after a fake engine's owner session stops running its turn,
+backup, and its sha256 in ``bootstrap.sha256``, and restarting the engine only after a fake
+engine's owner session stops running its turn,
 a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a terminal
 and offering it at the language prompt on a pseudo-terminal, both changing nothing,
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
@@ -94,7 +99,17 @@ login waiting, and a run on a pseudo-terminal whose
 ``qb login`` (a fake ``qb`` that exits 1 there) fails, exiting 0 with the root summary line
 last after one line saying the model is not signed in with the root command, which, run as
 root without ``XDG_RUNTIME_DIR``, signs the gateway in and reloads it until doctor prints ``ok qb``;
-an idempotent rerun skipping the login; profile ``full`` over that install refused with the
+an idempotent rerun skipping the login; qb files that are v0.1.0-alpha.9's templates with this
+host's values, beside records holding only lines of v0.1.0-alpha.9 and no sums file, replaced by
+the script of a later release (this ``deploy/`` with a line more in each qb template) with its
+templates, the login's token_url, the bearer and the credential kept and the sha256 of both files
+recorded, the account's engine stopped before the restarts of the gateway and qbd and started
+after them (by the units' monotonic timestamps); the owner's edit of ``gateway.toml`` kept by a
+release that changes the templates again, with the line naming ``gateway.toml.new``, its file for
+the host, and ``qbd.toml`` kept as well, no qb restart; once the owner merged and removed
+``gateway.toml.new``, ``qbd.toml`` upgraded and qb restarted around the engine again; with the
+edit undone, this checkout's script upgrading both files by their recorded sha256 alone; profile
+``full`` over that install refused with the
 ``... is not on PATH after apt-get install ...`` line and nothing written when its ``apt-get
 install`` exits 0 without ``restic``, and with one that puts fake ``restic`` and ``sqlite3`` on
 the PATH, taking the release by tag, printing the ``installed the Ubuntu packages ...`` line and enabling
@@ -103,7 +118,8 @@ garden's model asset downloaded and checked by root and handed to the account in
 there with ``[garden.embedder]`` and ``paseka-garden.service`` answering ``health`` with the dense
 side ready; an
 uninstall removing
-qb, qbd and the gateway files while keeping the credentials and the account. Then from a pipe with
+qb, qbd, the gateway files and the root record with its sums file while keeping the credentials
+and the account. Then from a pipe with
 ``--profile system`` an output naming profile ``system`` and the engine's system unit, with no line
 naming profile ``minimal`` or the engine's user unit, ``bot_name`` the name ``--bot-name`` passes,
 the account's linger on and its manager up, every file of its home its own
@@ -250,6 +266,15 @@ QB_CODE = "SyntheticSignInCode"
 QB_ACCESS = "at:synthetic-access-of-the-sign-in"
 QB_REFRESH = "rt:synthetic-refresh-of-the-sign-in"
 POLL_HOLD_SECONDS = 1.0
+# The compatibility baseline (ADR-0173), whose qb templates bootstrap.sh keeps in deploy/qb under
+# its tag as `git show` prints them, and the lines its record readers accept: a record of a later
+# release must keep to them, so that installing that tag again (the rollback) reads it.
+QB_BASELINE = "v0.1.0-alpha.9"
+QB_TEMPLATES = ("gateway.toml.in", "qbd.toml.in")
+BASELINE_RECORD = re.compile(r"profile (minimal|full)|engine system"
+                             r"|enabled paseka-[A-Za-z0-9._@-]+\.(service|timer)|file /\S.*")
+BASELINE_ROOT_RECORD = re.compile(r"profile (minimal|full|system)|linger on|dir /\S+|qb /usr/local/bin/qb"
+                                  r"|group qb-clients|member qb-clients|file /\S.*")
 RU_NAME = "Ботик"
 # The commands paseka-backup.timer needs, which no test PATH holds unless a test provides them.
 BACKUP_TOOLS = ("restic", "sqlite3")
@@ -606,6 +631,37 @@ def mode(path: Path) -> int:
     return path.stat().st_mode & 0o7777
 
 
+def fill(template: str, keep: tuple[str, ...], **values: str) -> str:
+    """``template`` filled as bootstrap.sh's ``fill`` fills it: a line ``#<tag> ...`` kept without
+    that prefix when ``keep`` names the tag and dropped otherwise, each ``@KEY@`` replaced."""
+    lines = []
+    for line in template.splitlines():
+        tagged = re.match(r"#([a-z_]+)( |$)", line)
+        if tagged:
+            if tagged.group(1) not in keep:
+                continue
+            line = re.sub(r"^#[a-z_]+ ?", "", line)
+        for key, value in values.items():
+            line = line.replace(f"@{key}@", value)
+        lines.append(line + "\n")
+    return "".join(lines)
+
+
+def sums(text: str) -> dict[str, str]:
+    """The paths and sha256 of a sums file bootstrap.sh writes, in sha256sum's format."""
+    found = {}
+    for line in text.splitlines():
+        value, sep, path = line.partition("  ")
+        if not sep or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise Failure(f"a sums file holds the line {line!r}")
+        found[path] = value
+    return found
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def changed(before: dict, after: dict) -> list[str]:
     return sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
 
@@ -714,8 +770,17 @@ def run(release: Path, work: Path) -> bool:
         soul = expect_soul(statedir, "Buzz", "English")
         if not (statedir / "inbox/ENABLED").is_file():
             raise Failure(f"no {statedir / 'inbox/ENABLED'}")
-        if "profile full" not in (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines():
+        record = (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines()
+        if "profile full" not in record:
             raise Failure("bootstrap.record of a fresh install without --profile names no profile full")
+        later = [x for x in record if not BASELINE_RECORD.fullmatch(x)]
+        if later:
+            raise Failure(f"bootstrap.record holds lines the record reader of {QB_BASELINE} refuses: {later}")
+        recorded_sums = sums((confdir / "bootstrap.sha256").read_text(encoding="utf-8"))
+        if recorded_sums != {str(toml): hashlib.sha256(toml.read_bytes()).hexdigest()} or \
+                mode(confdir / "bootstrap.sha256") != 0o600:
+            raise Failure(f"bootstrap.sha256 holds {recorded_sums}, not the sha256 of {toml} alone, "
+                          f"or its mode is {mode(confdir / 'bootstrap.sha256'):o}")
         want_calls = ["--user daemon-reload", "--user enable --now " + " ".join((*MINIMAL, *FULL_READY))]
         if bootstrap.calls() != want_calls:
             raise Failure(f"systemctl calls {bootstrap.calls()}, want {want_calls}")
@@ -738,10 +803,35 @@ def run(release: Path, work: Path) -> bool:
         plugins = plugins_off(listing)
         return (f"from a pipe without --profile, newest release {TAG} and deploy/ from its source "
                 f"archive: profile full, {len(BINS)} binaries 0755, {len(UNIT_FILES)} units 0644, "
-                f"bootstrap.record naming the {len(new_units)} it installed new, paseka.toml and the "
+                f"bootstrap.record naming the {len(new_units)} it installed new in lines {QB_BASELINE} "
+                f"reads, bootstrap.sha256 with the sha256 of paseka.toml, paseka.toml and the "
                 f"token file 0600 with bot Buzz and owner {OWNER}; {config}; {embedder}; {soul}; systemctl: "
                 f"{want_calls}, paseka-plugins.service among them with {plugins}; left out: "
                 f"{BACKUP_TIMER} ({backup}) and {sorted(lacking)}, in one line; {info!r}")
+
+    def baseline() -> str:
+        """The qb templates of the compatibility baseline, which bootstrap.sh fills to tell an
+        install's untouched qb config without a recorded sha256, are the bytes `git show` prints
+        at that tag (the job's checkout has its tags); no qb template names a Haiku model."""
+        kept = ROOT / "deploy/qb" / QB_BASELINE
+        names = sorted(p.name for p in kept.iterdir())
+        if names != sorted(QB_TEMPLATES):
+            raise Failure(f"{kept} holds {names}, not {sorted(QB_TEMPLATES)}")
+        for name in QB_TEMPLATES:
+            shown = subprocess.run(["git", "-C", str(ROOT), "show", f"{QB_BASELINE}:deploy/qb/{name}"],
+                                   capture_output=True, check=False, timeout=60)
+            if shown.returncode != 0:
+                raise Failure(f"git show {QB_BASELINE}:deploy/qb/{name}: "
+                              f"{shown.stderr.decode(errors='replace').strip()}")
+            if shown.stdout != (kept / name).read_bytes():
+                raise Failure(f"{kept / name} is not what git show {QB_BASELINE}:deploy/qb/{name} "
+                              "prints: write it again from that command")
+        below = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "deploy/qb").rglob("*"))
+                 if p.is_file() and "haiku" in p.read_text(encoding="utf-8").lower()]
+        if below:
+            raise Failure(f"{below} name a Haiku model: no route runs below Sonnet")
+        return (f"deploy/qb/{QB_BASELINE}/ holds {', '.join(QB_TEMPLATES)} as git show prints them "
+                "at that tag; no qb template names a model below Sonnet")
 
     def vector() -> str:
         """The installed paseka-garden on the fresh install's paseka.toml, as its unit starts
@@ -977,8 +1067,12 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"want one backup of mode 0600 with the previous bytes, got {backups}")
         rel = str(backups[0].relative_to(home))
         diff = changed(before, snapshot(home))
-        if diff != sorted([str(toml.relative_to(home)), rel]):
+        summed = confdir / "bootstrap.sha256"
+        if diff != sorted([str(toml.relative_to(home)), rel, str(summed.relative_to(home))]):
             raise Failure(f"the run changed {diff}")
+        if sums(summed.read_text(encoding="utf-8")).get(str(toml)) != \
+                hashlib.sha256(toml.read_bytes()).hexdigest():
+            raise Failure(f"{summed} does not hold the sha256 of the paseka.toml written")
         if not {'bot_name = "Ботик"', 'language = "ru"'} <= config_lines():
             raise Failure("paseka.toml does not name the bot Ботик with the language ru")
         want = ["--user restart " + " ".join(u for u in (*MINIMAL, *FULL_READY)
@@ -986,7 +1080,8 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         return (f"--tag {TAG}, --lang ru over the stored en, bot Ботик: only paseka.toml rewritten "
-                f"with language ru, the previous kept as {rel}; {want} after {waited[0]!r} and "
+                f"with language ru and its sha256 recorded, the previous kept as {rel}; {want} "
+                f"after {waited[0]!r} and "
                 f"{ended[0]!r}")
 
     def language_kept() -> str:
@@ -1079,6 +1174,7 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         left = [str(p) for p in (other / ".config/paseka/bootstrap.record",
+                                 other / ".config/paseka/bootstrap.sha256",
                                  *(other / ".local/bin" / b for b in BINS)) if p.exists()]
         if left:
             raise Failure(f"the uninstall left {left}")
@@ -1281,7 +1377,8 @@ def run(release: Path, work: Path) -> bool:
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
         if sandbox_dir.exists():
             left.append(str(sandbox_dir))
-        for path in (bindir / "paseka-install.record", confdir / "bootstrap.record", home / MODEL):
+        for path in (bindir / "paseka-install.record", confdir / "bootstrap.record",
+                     confdir / "bootstrap.sha256", home / MODEL):
             if path.exists():
                 left.append(str(path))
         if left:
@@ -1307,6 +1404,7 @@ def run(release: Path, work: Path) -> bool:
     try:
         results = [
             check("bootstrap without root", without_root),
+            check("bootstrap qb templates of the compatibility baseline", baseline),
             check("bootstrap fresh install", fresh),
             check("bootstrap garden in vector mode on the release's model", vector),
             check("bootstrap piped beside decoys", decoy),
@@ -1534,6 +1632,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     cwd = work / "cwd"
     cwd.mkdir()
     rrecord = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.record")
+    rsums = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256")
     linger = Path(f"/var/lib/systemd/linger/{ACCOUNT}")
     github = ("--github", base, "--github-api", base)
     answers = ("--lang", "en", "--token-file", str(token_file), "--owner-id", OWNER,
@@ -2112,6 +2211,188 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"the rerun changed {diff[:5]}")
         return "a rerun without a terminal: qb kept, the login skipped, no file written, no systemctl call"
 
+    def later_template(name: str, step: int) -> str:
+        """The qb template ``name`` of a later release: this checkout's with ``step`` more lines."""
+        text = (ROOT / "deploy/qb" / name).read_text(encoding="utf-8")
+        return text + "".join(f"# a later release, change {n}\n" for n in range(1, step + 1))
+
+    def later_release(step: int) -> Path:
+        """The bootstrap.sh of a checkout of a later release: this deploy/ and ecosystem.lock with
+        the qb templates of ``later_template``."""
+        source = work / "later"
+        shutil.rmtree(source, ignore_errors=True)
+        shutil.copytree(ROOT / "deploy", source / "deploy")
+        shutil.copy2(ROOT / "ecosystem.lock", source / "ecosystem.lock")
+        for name in QB_TEMPLATES:
+            (source / "deploy/qb" / name).write_text(later_template(name, step), encoding="utf-8")
+        return source / "deploy/bootstrap.sh"
+
+    def host_values() -> tuple[dict[str, str], dict[str, str]]:
+        """This host's values of gateway.toml and of qbd.toml, as the fresh install filled them."""
+        uid, home = account()
+        paths = qb_paths(home)
+        return ({"RUNTIME_DIR": f"/run/user/{uid}", "CREDENTIALS": paths["creds"], "LOGIN": QB_LOGIN,
+                 "TOKEN_URL": token_url},
+                {"LOGIN": QB_LOGIN, "BEARER_SHA256": digest(root_read(paths["bearer"]))})
+
+    def put_as(path: str, text: str, owner: str, file_mode: str) -> None:
+        """Puts ``text`` at ``path`` as root, owned by ``owner`` with ``file_mode``."""
+        source = work / "put"
+        source.write_text(text, encoding="utf-8")
+        done = sudo("install", "-o", owner, "-g", owner, "-m", file_mode, str(source), path)
+        if done.returncode != 0:
+            raise Failure(f"sudo install {path}: {done.stderr.strip()}")
+
+    def unit_times(unit: str, user: bool) -> dict[str, str]:
+        """The state and the monotonic timestamps of ``unit``, a unit of the account's manager
+        when ``user``."""
+        keys = ("ActiveState", "ActiveEnterTimestampMonotonic", "ActiveExitTimestampMonotonic",
+                "InactiveEnterTimestampMonotonic", "InactiveExitTimestampMonotonic")
+        command = ("systemctl", *(("--user",) if user else ()), "show", "-p", ",".join(keys), unit)
+        done = as_account(*command) if user else sudo(*command)
+        return dict(x.split("=", 1) for x in done.stdout.splitlines() if "=" in x)
+
+    def drained_around_qb(since: int) -> str:
+        """The account's engine stopped after ``since`` (CLOCK_MONOTONIC, µs), before the restart
+        of its qb gateway and, when it was restarted, of qbd began, and started again only once
+        they were up; it runs."""
+        engine = unit_times("paseka-engine.service", True)
+        stopped = int(engine.get("InactiveEnterTimestampMonotonic", "0"))
+        started = int(engine.get("InactiveExitTimestampMonotonic", "0"))
+        if engine.get("ActiveState") != "active" or not since < stopped <= started:
+            raise Failure(f"the engine did not stop and start again in the run: {engine}")
+        restarted = {"qb-gateway.service": unit_times("qb-gateway.service", True)}
+        qbd = unit_times("qbd.service", False)
+        if int(qbd.get("ActiveExitTimestampMonotonic", "0")) > since:
+            restarted["qbd.service"] = qbd
+        for unit, times in restarted.items():
+            down = int(times.get("ActiveExitTimestampMonotonic", "0"))
+            up = int(times.get("ActiveEnterTimestampMonotonic", "0"))
+            if not stopped <= down < up <= started:
+                raise Failure(f"{unit} went down at {down} and up at {up} µs, not between the "
+                              f"engine's stop at {stopped} and its start at {started}")
+        return (f"the engine stopped at {stopped} µs, then {' and '.join(sorted(restarted))} "
+                f"restarted, then the engine started at {started} µs")
+
+    def lines_of(done: subprocess.CompletedProcess[str], *want: str) -> None:
+        missing = [x for x in want if x not in done.stdout.splitlines()]
+        if missing:
+            raise Failure(f"the output lacks the lines {missing}: {done.stdout[-1500:]}")
+
+    def qb_upgrade() -> str:
+        """An install of the baseline: its qb files are that release's templates filled with this
+        host's values, its records hold no line of a later release and there is no sums file. The
+        bootstrap.sh of a later release whose qb templates differ, run without --qb-token-url,
+        reads those records, replaces both files with its own templates filled with this host's
+        values, the login's token_url among them, keeps the bearer and the credential, records
+        the sha256 of both files, and stops the engine before qb restarts and starts it after."""
+        _, home = account()
+        paths = qb_paths(home)
+        gateway, qbd = host_values()
+        conf = f"{QB_ETC}/qbd.toml"
+        baseline = ROOT / "deploy/qb" / QB_BASELINE
+        put_as(paths["gateway"], fill((baseline / "gateway.toml.in").read_text(encoding="utf-8"),
+                                      ("token_url",), **gateway), ACCOUNT, "0600")
+        put_as(conf, fill((baseline / "qbd.toml.in").read_text(encoding="utf-8"), (), **qbd), "root", "0644")
+        if sudo("rm", "-f", str(rsums), f"{home}/.config/paseka/bootstrap.sha256").returncode != 0:
+            raise Failure("cannot remove the sums files")
+        for record, grammar in ((str(rrecord), BASELINE_ROOT_RECORD),
+                                (f"{home}/.config/paseka/bootstrap.record", BASELINE_RECORD)):
+            later = [x for x in root_read(record).splitlines() if not grammar.fullmatch(x)]
+            if later:
+                raise Failure(f"{record} holds lines the reader of {QB_BASELINE} refuses: {later}")
+        credentials = entries(paths["creds"])
+        script = later_release(1)
+        since = time.monotonic_ns() // 1000
+        done = sudo("sh", str(script), "--user", ACCOUNT, "--release-dir", str(release), *github)
+        ok(done)
+        lines_of(done, *(f"upgraded {path} to this release's file for this host: it was as "
+                         "bootstrap.sh wrote it" for path in (conf, paths["gateway"])))
+        want_gateway = fill(later_template("gateway.toml.in", 1), ("token_url",), **gateway)
+        want_qbd = fill(later_template("qbd.toml.in", 1), (), **qbd)
+        if f'token_url = "{token_url}"' not in want_gateway.splitlines() or \
+                root_read(paths["gateway"]) != want_gateway or root_read(conf) != want_qbd:
+            raise Failure("gateway.toml or qbd.toml is not the later release's template with this "
+                          "host's values and the login's token_url")
+        if entries(paths["creds"]) != credentials:
+            raise Failure(f"the bearer or the credential changed: {credentials}")
+        recorded = sums(root_read(str(rsums)))
+        want = {paths["gateway"]: digest(want_gateway), conf: digest(want_qbd)}
+        if recorded != want:
+            raise Failure(f"{rsums} holds {recorded}, not {want}")
+        order = drained_around_qb(since)
+        return (f"baseline-shaped qb files and records without sums: both files upgraded to the "
+                f"later templates with this host's values and the token_url, the bearer and the "
+                f"credential kept, {rsums} with their sha256; {order}")
+
+    def qb_edited() -> str:
+        """Over qb_upgrade's install, gateway.toml edited by the owner: a later release that
+        changes the templates again keeps it with one line naming gateway.toml.new, its file for
+        this host, keeps qbd.toml as it is, the pair changing together, and restarts no qb. Once
+        the owner merged gateway.toml.new and removed it, a rerun takes the file as merged and
+        upgrades qbd.toml, restarting qb. With the owner's edit undone, this checkout's script
+        tells both files as it wrote them by their recorded sha256 alone and upgrades them."""
+        _, home = account()
+        paths = qb_paths(home)
+        gw, new = paths["gateway"], f"{paths['gateway']}.new"
+        conf = f"{QB_ETC}/qbd.toml"
+        gateway, qbd = host_values()
+        edit = "# an edit of the owner\n"
+        put_as(gw, root_read(gw) + edit, ACCOUNT, "0600")
+        before = {path: root_read(path) for path in (gw, conf)}
+        kept_sums = sums(root_read(str(rsums)))
+        done = sudo("sh", str(later_release(2)), "--user", ACCOUNT, "--release-dir", str(release), *github)
+        ok(done)
+        notice = (f"kept {gw}, edited since bootstrap.sh wrote it: merge {new}, this release's file "
+                  f"for this host, into it by hand, then remove {new} and run bootstrap.sh again")
+        lines_of(done, notice, f"kept {conf} as bootstrap.sh wrote it until {gw} is merged: the two "
+                 "change together")
+        offered = fill(later_template("gateway.toml.in", 2), ("token_url",), **gateway)
+        if {path: root_read(path) for path in (gw, conf)} != before or root_read(new) != offered:
+            raise Failure(f"the edited pair changed, or {new} is not the release's file for this host")
+        if entries(paths["conf"]).get(new, "- -").split()[1] != "600":
+            raise Failure(f"{new} is not of mode 0600")
+        restarts = [x for x in ("stopped paseka-engine.service", "restarted qbd.service",
+                                "restarted qb-gateway") if x in done.stdout]
+        if restarts:
+            raise Failure(f"the run that kept qb's files made {restarts}")
+        if sums(root_read(str(rsums))) != {**kept_sums, new: digest(offered)}:
+            raise Failure(f"{rsums} holds {sums(root_read(str(rsums)))}")
+
+        merged = root_read(new) + edit
+        put_as(gw, merged, ACCOUNT, "0600")
+        if sudo("rm", new).returncode != 0:
+            raise Failure(f"sudo rm {new} failed")
+        since = time.monotonic_ns() // 1000
+        done = sudo("sh", str(later_release(2)), "--user", ACCOUNT, "--release-dir", str(release), *github)
+        ok(done)
+        lines_of(done, f"took {gw} as merged by hand since bootstrap.sh wrote it; qb restarts to read it",
+                 f"upgraded {conf} to this release's file for this host: it was as bootstrap.sh wrote it")
+        want_qbd = fill(later_template("qbd.toml.in", 2), (), **qbd)
+        if root_read(gw) != merged or root_read(conf) != want_qbd or sudo("test", "-e", new).returncode == 0:
+            raise Failure("the merged gateway.toml changed, qbd.toml is not the release's, or "
+                          f"{new} is left")
+        if sums(root_read(str(rsums))) != {gw: digest(offered), conf: digest(want_qbd)}:
+            raise Failure(f"{rsums} holds {sums(root_read(str(rsums)))}")
+        merge_order = drained_around_qb(since)
+
+        put_as(gw, offered, ACCOUNT, "0600")
+        since = time.monotonic_ns() // 1000
+        done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release), *github)
+        ok(done)
+        current = {gw: fill((ROOT / "deploy/qb/gateway.toml.in").read_text(encoding="utf-8"),
+                            ("token_url",), **gateway),
+                   conf: fill((ROOT / "deploy/qb/qbd.toml.in").read_text(encoding="utf-8"), (), **qbd)}
+        lines_of(done, *(f"upgraded {path} to this release's file for this host: it was as "
+                         "bootstrap.sh wrote it" for path in (conf, gw)))
+        if {path: root_read(path) for path in current} != current or \
+                sums(root_read(str(rsums))) != {path: digest(text) for path, text in current.items()}:
+            raise Failure("this checkout's run did not upgrade both files by their recorded sha256")
+        drained_around_qb(since)
+        return (f"the owner's edit of gateway.toml kept with {notice!r}, qbd.toml kept, no qb restart; "
+                f"once merged and {new} removed, qbd.toml upgraded and qb restarted ({merge_order}); "
+                "with the edit undone, both upgraded by their recorded sha256 alone")
+
     def qb_uninstall() -> str:
         _, home = account()
         paths = qb_paths(home)
@@ -2120,6 +2401,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         listed = entries(str(home))
         left = qb_absent() + [p for p in (paths["gateway"], paths["unit"], paths["dropin"])
                               if p in listed]
+        left += [str(p) for p in (rrecord, rsums) if p.exists()]
         if left:
             raise Failure(f"the uninstall left {left}")
         for path in (paths["bearer"], paths["cred"]):
@@ -2127,8 +2409,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 raise Failure(f"{path} is not kept and named")
         if account()[1] != home or linger.exists():
             raise Failure("the uninstall changed the account or kept the linger it turned on")
-        return (f"{QB_BIN}, qbd's units and config, the group, gateway.toml and the gateway's unit "
-                f"removed; the bearer, the credential and {ACCOUNT} kept and named")
+        return (f"{QB_BIN}, qbd's units and config, the group, gateway.toml, the gateway's unit and "
+                f"the root record with its sums file removed; the bearer, the credential and "
+                f"{ACCOUNT} kept and named")
 
     def system() -> str:
         done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--sandbox", "--deny", DENY,
@@ -2340,6 +2623,14 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 notices.check(qb_fold, "paseka doctor", doctor),
                 notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),
+            ]
+            upgraded = notices.check(qb_fold, "qb's config of the baseline upgraded around a drained engine",
+                                     qb_upgrade)
+            results.append(upgraded)
+            if upgraded:
+                results.append(notices.check(qb_fold, "an edited qb config kept, then merged by hand",
+                                             qb_edited))
+            results += [
                 notices.check(qb_fold, "profile full installs the backup packages", backup_installed),
                 notices.check(qb_fold, "uninstall", qb_uninstall),
             ]

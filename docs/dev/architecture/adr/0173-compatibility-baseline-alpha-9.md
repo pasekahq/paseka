@@ -5,6 +5,7 @@ Date: 2026-12-06
 Affects: none
 Amends: ADR-0117 (section 3, no refusal of drop-ins 10 to 40 without 05)
 Relates to: ADR-0114 (`deploy/bootstrap.sh`, its reruns and upgrades), ADR-0068 (section 5, the hive's migrations), ADR-0113 (the move from the old names), ADR-0171 (releases with the garden's model), ADR-0172 (the C9 keys and journal versions cut before alpha.9), ADR-0175 (the plugins' paths from before alpha.9)
+Amended by: the amendment of 2026-12-07 below (an upgrade brings qb's config to the release while it is as the bootstrap wrote it).
 
 ## Context
 
@@ -51,3 +52,15 @@ say that an upgrade starts from alpha.9.
   own record, the `paseka.toml` merge adding the template's new keys, and units outside the
   profile disabled.
 - An install of an earlier pre-release is removed with `--uninstall` and installed again.
+
+## Amendment 2026-12-07: qb's config on an upgrade
+
+Decision 3 kept qb's config as it was. A change of `deploy/qb/*.toml.in` after alpha.9 then never
+reached an alpha.9 install. Now an upgrade replaces `/etc/qb/qbd.toml` and `gateway.toml` with
+the release's, filled with the host's values and keeping the login, the bearer, the credential
+and its `token_url`, while both are as the bootstrap wrote them. An edited file stays, and the
+release's file is put beside it to merge by hand. A file with alpha.9's bytes counts as unedited:
+`deploy/qb/v0.1.0-alpha.9/` keeps that release's two templates. Later releases record a sha256 per
+file in a file of its own, and the records keep alpha.9's lines, so going back to alpha.9 still
+reads them. The upgrade also stops the engine, drained, around qb's restart. The rules and their
+test: ADR-0114, amendment of 2026-12-07.
