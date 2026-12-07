@@ -8,10 +8,10 @@ from collections.abc import Callable
 
 from inbox_load import Failure
 
-# Workflow command escapes: the data escapes `%` and line ends, a property also `:` and `,`.
 # GitHub cuts an annotation's message at 4096 characters: a fold of Notices is written in notices
-# of at most NOTICE_BYTES of UTF-8 each, so no line of it is cut away.
+# of at most NOTICE_BYTES of UTF-8 each, so nothing of it is cut away.
 NOTICE_BYTES = 4000
+# Workflow command escapes: the data escapes `%` and line ends, a property also `:` and `,`.
 DATA = (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"))
 PROPERTY = (*DATA, (":", "%3A"), (",", "%2C"))
 
@@ -20,6 +20,21 @@ def escape(text: str, escapes: tuple[tuple[str, str], ...]) -> str:
     for raw, escaped in escapes:
         text = text.replace(raw, escaped)
     return text
+
+
+def pieces(line: str) -> list[str]:
+    """``line`` in pieces of at most NOTICE_BYTES of UTF-8, each cut after its last ``; `` when
+    it has one."""
+    out = []
+    while len(line.encode()) > NOTICE_BYTES:
+        head = line.encode()[:NOTICE_BYTES].decode("utf-8", "ignore")
+        cut = head.rfind("; ") + 2
+        if cut < 2:
+            cut = len(head)
+        out.append(line[:cut])
+        line = line[cut:]
+    out.append(line)
+    return out
 
 
 def annotate(level: str, title: str, message: str) -> None:
@@ -61,11 +76,11 @@ class Notices:
 
     def write(self) -> None:
         """One notice per fold, or several, the second titled ``<fold> (2)``, when its lines pass
-        NOTICE_BYTES; a single longer line is still cut by GitHub."""
+        NOTICE_BYTES; a longer line goes in pieces."""
         for fold, lines in self.folds.items():
             parts: list[list[str]] = [[]]
             size = 0
-            for line in lines:
+            for line in (piece for whole in lines for piece in pieces(whole)):
                 length = len(line.encode()) + 1
                 if parts[-1] and size + length > NOTICE_BYTES:
                     parts.append([])
