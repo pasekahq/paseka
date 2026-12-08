@@ -78,7 +78,7 @@ and the system):
 
 | RAM | Runs | Does not run |
 |---|---|---|
-| 4 GB, 2 vCPU | the bot, the memory archive, the garden of facts with its vector search and the night gardener that fills it, Gmail, Calendar and Drive through Google, the plugins (nutrition, finances, sport and movement, Garmin), backups, the dashboard | several hive agents at once, an Android emulator |
+| 4 GB, 2 vCPU | the bot, the memory archive, the garden of facts with its vector search and the night gardener that fills it, Gmail, Calendar and Drive through Google, the plugins (nutrition, finances, sport and movement), the Garmin connector, backups, the dashboard | several hive agents at once, an Android emulator |
 | 8 GB or more, 4 vCPU | all of the above, plus the hive (the task queue) running several agents in parallel, and room for an Android emulator for apps such as food delivery or taxi (not part of paseka yet) | |
 | any size without a GPU | | local models: every model call goes to the subscription |
 
@@ -244,12 +244,12 @@ a key.
 |---|---|---|
 | `EXA_API_KEY` | web search and page reading for the agent (`web_search`, `web_extract`) | an API key from https://exa.ai |
 | `GROQ_API_KEY` | speech to text of voice messages | a Groq API key from https://console.groq.com |
-| `GARMIN_API_KEY` | steps, workouts, weigh-ins and nights from Garmin Connect | Garmin Connect, Settings → Personal API; turn the plugin on first (below) |
+| `GARMIN_API_KEY` | steps, workouts, weigh-ins and nights from Garmin Connect | Garmin Connect, Settings → Personal API; turn the connector on first (below) |
 | `GITHUB_TOKEN` | GitHub for the agent, within the token's rights | a GitHub personal access token; the steps are on the dashboard's Settings → Connectors |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare for the agent, within the token's rights, and backups to R2 (the bot makes the bucket) | a Cloudflare API token; the steps are on Settings → Connectors |
 | `GOOGLE_OAUTH_CLIENT` | Gmail, Calendar, Drive, Sheets, Docs, Contacts and Tasks for the agent | the JSON of a Web application OAuth client of the person's own Google Cloud project; then the consent on Settings → Connectors, whose guide walks them through the project ([connectors](connectors.md#the-connector-registry)) |
 
-Garmin is a plugin too, so turn it on before its key is sent (or the person turns it on in
+Garmin is a connector that is off by default, so turn it on before its key is sent (or the person turns it on in
 Settings → Connectors → Garmin):
 
 ```sh
