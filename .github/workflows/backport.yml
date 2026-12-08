@@ -1,0 +1,127 @@
+name: Backport
+
+# ADR-0153, amendment of 2026-12-08 (automation): a pull request merged into main with the label
+# `backport` (put on before or after the merge) gets a backport: its commit cherry-picked with -x
+# onto the current release branch (the release/0.M of the highest M) as the branch
+# backport/<number>-to-0.M, and a pull request of it into the release branch titled
+# `backport: <title> (#<number>)`. A squash merge is one commit, a merge commit is picked against
+# its first parent, a rebase merge is its commits in order. A conflict, or a commit the branch
+# already has, opens no pull request: it opens an issue naming the conflicting files and says so
+# on the original pull request. A backport whose branch exists already is a line, not a failure.
+# A pull request opened with the workflow token starts no workflow, so this run starts ci.yml and
+# assurance.yml at the backport branch by workflow_dispatch: their checks are on its head commit,
+# which the pull request shows. A pull request from a fork gets a read-only token here: a
+# maintainer runs this workflow by hand with its number. Nothing is fixed only on the branch.
+on:
+  pull_request:
+    types: [closed, labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the merged pull request into main to backport
+        type: number
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: backport-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  backport:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged && github.event.pull_request.base.ref == 'main' &&
+      ((github.event.action == 'closed' && contains(github.event.pull_request.labels.*.name, 'backport')) ||
+      (github.event.action == 'labeled' && github.event.label.name == 'backport')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the backport branch
+      pull-requests: write # open the backport's pull request, comment on the original
+      issues: write # open an issue on a conflict
+      actions: write # start ci.yml and assurance.yml at the backport branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - name: Cherry-pick and open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          SERVER: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          info=$(gh pr view "$PR" --repo "$REPO" --json state,baseRefName,mergeCommit,title,commits,url)
+          state=$(jq -r .state <<< "$info")
+          base=$(jq -r .baseRefName <<< "$info")
+          if [ "$state" != MERGED ] || [ "$base" != main ]; then
+            echo "::error title=backport::#$PR is $state into $base, not merged into main"
+            exit 1
+          fi
+          sha=$(jq -r .mergeCommit.oid <<< "$info")
+          title=$(jq -r .title <<< "$info")
+          count=$(jq -r '.commits | length' <<< "$info")
+          url=$(jq -r .url <<< "$info")
+          branch=$(git ls-remote --heads origin 'refs/heads/release/*' | cut -f 2 |
+            python3 -I ci/release_cycle.py branch)
+          target="backport/$PR-to-${branch#release/}"
+          if git ls-remote --exit-code --heads origin "refs/heads/$target" > /dev/null; then
+            say "the backport of #$PR exists already: $target"
+            exit 0
+          fi
+          git fetch -q --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+          git switch -q -c "$target" "refs/remotes/origin/$branch"
+          parents=$(git rev-list --parents -n 1 "$sha" | wc -w)
+          subject=$(git log -1 --format=%s "$sha")
+          if [ "$parents" -gt 2 ]; then
+            picks=(-m 1 "$sha")
+          elif [ "$count" -gt 1 ] && [[ "$subject" != *"(#$PR)" ]]; then
+            picks=("$sha~$count..$sha")
+          else
+            picks=("$sha")
+          fi
+          export GIT_AUTHOR_NAME="github-actions[bot]" GIT_COMMITTER_NAME="github-actions[bot]"
+          export GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          # An issue instead of the pull request: $1 says why, $2 lists files.
+          failed() {
+            body=$(printf '%s\n' \
+              "The backport of $url into \`$branch\` (\`git cherry-pick -x ${picks[*]}\`) failed: $1." \
+              "" "${2:-}" "" \
+              "Backport it by hand as RELEASING.md of pasekahq/.github says, or close this issue." \
+              "" "Run: $SERVER/$REPO/actions/runs/$GITHUB_RUN_ID")
+            issue=$(gh issue create --repo "$REPO" --title "backport of #$PR into $branch failed" --body "$body")
+            gh pr comment "$PR" --repo "$REPO" --body "The backport into \`$branch\` failed ($1): $issue"
+            say "the backport of #$PR into $branch failed ($1): $issue"
+            exit 0
+          }
+          if ! git cherry-pick -x "${picks[@]}" > "$RUNNER_TEMP/pick.log" 2>&1; then
+            cat "$RUNNER_TEMP/pick.log"
+            conflicts=$(git diff --name-only --diff-filter=U | awk '{ print "- \140" $0 "\140" }')
+            git cherry-pick --abort || true
+            if [ -n "$conflicts" ]; then
+              failed "the cherry-pick conflicts" "$(printf 'Conflicting files:\n\n%s' "$conflicts")"
+            fi
+            failed "the cherry-pick stopped without a conflict, e.g. the branch has the change already"
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+          if ! git -c "http.extraheader=AUTHORIZATION: basic $auth" push -q origin "HEAD:refs/heads/$target"; then
+            # The workflow token may not push a change of .github/workflows.
+            failed "the push of $target was refused, e.g. for a change of .github/workflows"
+          fi
+          body=$(printf '%s\n' \
+            "Backport of $url into \`$branch\`: \`git cherry-pick -x ${picks[*]}\`." \
+            "" \
+            "CI (ci.yml) and the heavy checks (assurance.yml) were started at \`$target\` by the backport run; their checks are on this head. After the merge, release-gate.yml tags the next candidate.")
+          new=$(gh pr create --repo "$REPO" --base "$branch" --head "$target" \
+            --title "backport: $title (#$PR)" --body "$body")
+          gh workflow run ci.yml --repo "$REPO" --ref "$target"
+          gh workflow run assurance.yml --repo "$REPO" --ref "$target"
+          gh pr comment "$PR" --repo "$REPO" --body "Backport into \`$branch\`: $new"
+          say "opened $new"

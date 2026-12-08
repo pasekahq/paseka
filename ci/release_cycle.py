@@ -1,0 +1,196 @@
+"""The version numbers of the release cycle (ADR-0153, amendments of 2026-12-08).
+
+Reads the repository's tag names (``git tag -l 'v*'``), or branch names for ``branch``, one per
+line on stdin, and prints one answer on stdout:
+
+- ``nightly --date YYYYMMDD``: the tag of tonight's nightly of ``main``,
+  ``v0.M.P-nightly.YYYYMMDD``, where ``0.M.P`` is the release the nightly leads to (``upcoming``).
+- ``cut [--minor]``: the Thursday cut, as ``key=value`` lines for ``$GITHUB_OUTPUT``: ``version``
+  (``0.M.P``), ``branch`` (``release/0.M``) and ``base``, the tag a new branch starts at.
+- ``candidate --branch release/0.M``: the next release candidate tag of that branch,
+  ``v0.M.P-rc.N``.
+- ``branch``: the current release branch, the ``release/0.M`` of the highest ``M``.
+
+The rules, which the ADR states in words:
+
+- A *release* is a plain tag ``v0.M.P``. A *candidate* is ``v0.M.P-rc.N``; it is *open* while no
+  release ``v0.M.P`` exists. Every other tag with a ``-`` (``-alpha.N``, ``-nightly.D``) is a build
+  of ``main``.
+- The *upcoming* release, the one ``main`` leads to, is the patch after the highest version that is
+  released or has a candidate. With neither (before the first Thursday cut) it is the highest core
+  version ``0.M.P`` of any tag, the version the alphas and nightlies already lead to. So a nightly
+  sorts by semver after the current release and its candidates and before the release it leads to,
+  and every next nightly after the one before.
+- The cut takes the open candidate's version when there is one (a hotfix candidate made by a
+  backport earlier in the week), else the upcoming release, else, with ``--minor``, ``0.(M+1).0``.
+  Its branch is ``release/0.M`` of that version; a branch that does not exist yet starts at the
+  newest release tag, or at the newest tag while there is no release.
+- A branch's candidate: the open candidate version of its minor, else the patch after its newest
+  release, else ``0.M.0``; ``N`` is one more than the highest of that version.
+
+Exit 1 with one line on stderr when there is no answer (no tag at all, a malformed argument).
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+
+TAG = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?$")
+RC = re.compile(r"^rc\.([1-9]\d*)$")
+BRANCH = re.compile(r"^release/(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+DATE = re.compile(r"^\d{8}$")
+
+Core = tuple[int, int, int]
+
+
+class CycleError(Exception):
+    pass
+
+
+def parse(tag: str) -> tuple[Core, str | None] | None:
+    """``(core, pre-release)`` of a tag ``vX.Y.Z[-PRE]``, or None for any other name."""
+    m = TAG.match(tag.strip())
+    if not m:
+        return None
+    return (int(m[1]), int(m[2]), int(m[3])), m[4]
+
+
+def _pre_key(pre: str) -> tuple:
+    # Semver 11.4: numeric identifiers sort numerically and before alphanumeric ones.
+    return tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split("."))
+
+
+def sort_key(tag: str) -> tuple:
+    """The semver order of a tag: a release after each of its pre-releases."""
+    parsed = parse(tag)
+    if parsed is None:
+        raise CycleError(f"not a version tag: {tag}")
+    core, pre = parsed
+    return (core, 1, ()) if pre is None else (core, 0, _pre_key(pre))
+
+
+def _tags(names: list[str]) -> list[tuple[Core, str | None]]:
+    return [p for p in (parse(n) for n in names) if p is not None]
+
+
+def releases(names: list[str]) -> set[Core]:
+    return {core for core, pre in _tags(names) if pre is None}
+
+
+def candidates(names: list[str]) -> dict[Core, int]:
+    """The highest ``N`` of each version's ``-rc.N``."""
+    found: dict[Core, int] = {}
+    for core, pre in _tags(names):
+        m = RC.match(pre or "")
+        if m:
+            found[core] = max(found.get(core, 0), int(m[1]))
+    return found
+
+
+def open_candidates(names: list[str]) -> list[Core]:
+    done = releases(names)
+    return sorted(core for core in candidates(names) if core not in done)
+
+
+def upcoming(names: list[str]) -> Core:
+    """The release ``main`` leads to."""
+    cut = releases(names) | set(candidates(names))
+    if cut:
+        major, minor, patch = max(cut)
+        return (major, minor, patch + 1)
+    cores = [core for core, _ in _tags(names)]
+    if not cores:
+        raise CycleError("no version tag v<major>.<minor>.<patch>[-<pre>] in the input")
+    return max(cores)
+
+
+def text(core: Core) -> str:
+    return ".".join(map(str, core))
+
+
+def nightly(names: list[str], date: str) -> str:
+    if not DATE.match(date):
+        raise CycleError(f"--date must be YYYYMMDD, not {date}")
+    return f"v{text(upcoming(names))}-nightly.{date}"
+
+
+def cut(names: list[str], minor: bool) -> dict[str, str]:
+    pending = open_candidates(names)
+    if pending:
+        version = pending[-1]
+        if minor and version[2] != 0:
+            raise CycleError(
+                f"the candidate v{text(version)} is open: release it (or let a later patch "
+                "candidate replace it) before cutting a new minor"
+            )
+    else:
+        version = upcoming(names)
+        if minor and version[2] != 0:
+            version = (version[0], version[1] + 1, 0)
+    plain = sorted(releases(names))
+    if plain:
+        base = f"v{text(plain[-1])}"
+    else:
+        base = max((n.strip() for n in names if parse(n)), key=sort_key)
+    return {
+        "version": text(version),
+        "branch": f"release/{version[0]}.{version[1]}",
+        "base": base,
+    }
+
+
+def candidate(names: list[str], branch: str) -> str:
+    m = BRANCH.match(branch)
+    if not m:
+        raise CycleError(f"not a release branch release/<major>.<minor>: {branch}")
+    major, minor = int(m[1]), int(m[2])
+    pending = [c for c in open_candidates(names) if c[:2] == (major, minor)]
+    if pending:
+        version = pending[-1]
+    else:
+        patches = [c[2] for c in releases(names) if c[:2] == (major, minor)]
+        version = (major, minor, max(patches) + 1) if patches else (major, minor, 0)
+    return f"v{text(version)}-rc.{candidates(names).get(version, 0) + 1}"
+
+
+def branch(names: list[str]) -> str:
+    found = []
+    for n in names:
+        m = BRANCH.match(n.strip().removeprefix("refs/heads/"))
+        if m:
+            found.append((int(m[1]), int(m[2])))
+    if not found:
+        raise CycleError("no release branch release/<major>.<minor> in the input")
+    major, minor = max(found)
+    return f"release/{major}.{minor}"
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="release_cycle.py")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("nightly").add_argument("--date", required=True)
+    sub.add_parser("cut").add_argument("--minor", action="store_true")
+    sub.add_parser("candidate").add_argument("--branch", required=True)
+    sub.add_parser("branch")
+    args = parser.parse_args(argv)
+    names = [line.strip() for line in sys.stdin if line.strip()]
+    try:
+        if args.command == "nightly":
+            print(nightly(names, args.date))
+        elif args.command == "cut":
+            for key, value in cut(names, args.minor).items():
+                print(f"{key}={value}")
+        elif args.command == "candidate":
+            print(candidate(names, args.branch))
+        else:
+            print(branch(names))
+    except CycleError as e:
+        print(f"release_cycle.py: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

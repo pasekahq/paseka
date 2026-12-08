@@ -1,0 +1,94 @@
+name: Cut
+
+# ADR-0153, amendment of 2026-12-08 (automation): the Thursday cut. Opens the pull request of main
+# into the release branch release/0.M of the release it cuts (ci/release_cycle.py cut: the open
+# candidate's version, else the release main leads to; a manual run with `minor` cuts 0.(M+1).0),
+# creating the branch first at the newest release tag when it does not exist. The maintainer
+# merges it with a merge commit; its push runs release-gate.yml, whose job `candidate` tags
+# v0.M.P-rc.N once the gate passes. Nothing to cut (main already in the branch) or a cut already
+# open is a line, not a failure.
+# A pull request opened with the workflow token starts no workflow: the checks of its head, main's
+# commit, are those of main's push (ci.yml); this run starts assurance.yml at main by
+# workflow_dispatch, the heavy checks of a pull request into a release branch.
+on:
+  schedule:
+    # Thursday 05:23 UTC, 07:23 in Nicosia in winter: after the canary's night on the nightly.
+    - cron: "23 5 * * 4"
+  workflow_dispatch:
+    inputs:
+      minor:
+        description: Cut the next minor 0.(M+1).0 instead of the next patch
+        type: boolean
+        default: false
+      dry_run:
+        description: Only say what the cut would be
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: cut
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release branch
+      pull-requests: write # open the cut's pull request
+      actions: write # start assurance.yml at main
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - name: Open the cut's pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          MINOR: ${{ github.event_name == 'workflow_dispatch' && inputs.minor }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          args=()
+          if [ "$MINOR" = true ]; then args=(--minor); fi
+          plan=$(git tag -l 'v*' | python3 -I ci/release_cycle.py cut "${args[@]}")
+          version=$(printf '%s\n' "$plan" | sed -n 's/^version=//p')
+          branch=$(printf '%s\n' "$plan" | sed -n 's/^branch=//p')
+          base=$(printf '%s\n' "$plan" | sed -n 's/^base=//p')
+          main=$(git rev-parse HEAD)
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch" > /dev/null; then
+            git fetch -q --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+            if git merge-base --is-ancestor "$main" "refs/remotes/origin/$branch"; then
+              say "nothing to cut: main $main is already in $branch"
+              exit 0
+            fi
+          elif [ "$DRY_RUN" = true ]; then
+            say "dry run: would create $branch at $base"
+          else
+            start=$(git rev-list -n 1 "$base")
+            gh api "repos/$REPO/git/refs" -f ref="refs/heads/$branch" -f sha="$start" > /dev/null
+            say "created $branch at $base ($start)"
+          fi
+          open=$(gh pr list --repo "$REPO" --base "$branch" --head main --state open --json url --jq '.[0].url // ""')
+          if [ -n "$open" ]; then
+            say "the cut of $version is open already: $open"
+            exit 0
+          fi
+          if [ "$DRY_RUN" = true ]; then
+            say "dry run: would open the pull request of main ($main) into $branch, release: cut $version"
+            exit 0
+          fi
+          body=$(printf '%s\n' \
+            "The Thursday cut of $version (ADR-0153, amendment of 2026-12-08; RELEASING.md of pasekahq/.github)." \
+            "" \
+            "- Merge with a **merge commit** (never squash or rebase): the commits of the earlier tags stay on the branch." \
+            "- The checks of main's head come from main's push; this run started assurance.yml at main." \
+            "- After the merge, release-gate.yml runs on the branch and, once it passes, tags the candidate v$version-rc.N for the canary.")
+          url=$(gh pr create --repo "$REPO" --base "$branch" --head main --title "release: cut $version" --body "$body")
+          gh workflow run assurance.yml --repo "$REPO" --ref main
+          say "opened $url and started assurance.yml at main"
