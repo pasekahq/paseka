@@ -85,9 +85,40 @@ jobs:
           path: ${{ runner.temp }}/assets/
           if-no-files-found: error
 
+  # The changelog that opens the release description: the commits since the previous tag, grouped by
+  # their conventional-commit type with git-cliff (config .github/cliff.toml), read access only.
+  notes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The range from the previous tag to this one
+        id: range
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if prev=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "refs/tags/$TAG^" 2>/dev/null); then
+            echo "range=$prev..$TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "range=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        with:
+          config: .github/cliff.toml
+          args: --strip all ${{ steps.range.outputs.range }}
+        env:
+          OUTPUT: ${{ runner.temp }}/changelog/changelog.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paseka-release-changelog
+          path: ${{ runner.temp }}/changelog/changelog.md
+          if-no-files-found: error
+
   # The one job with write access: publishes the checked assets with gh.
   publish:
-    needs: build
+    needs: [build, notes]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -97,6 +128,10 @@ jobs:
         with:
           name: paseka-release-assets
           path: assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: paseka-release-changelog
+          path: changelog
       - name: Publish the release
         working-directory: assets
         env:
@@ -115,16 +150,23 @@ jobs:
             echo "The static x86_64-unknown-linux-musl release of \`$IDENTITY\`."
             echo "Install: docs/install.md at this tag."
             echo
-            echo "SHA256SUMS of the unpacked $archive:"
+            echo "## What's changed"
             echo
-            echo '```'
-            tar -xzOf "$archive" SHA256SUMS
-            echo '```'
+            cat ../changelog/changelog.md
             echo
             echo "\`$model\` is the garden's embedder model, intfloat/multilingual-e5-small"
             echo "(MIT, Copyright (c) Microsoft Corporation) converted by paseka-garden-embed;"
             echo "deploy/bootstrap.sh installs it with profile full. Its notice:"
             echo "THIRD_PARTY_NOTICES.md#e5-small at this tag. $(cat "$model.sha256")"
+            echo
+            echo "<details>"
+            echo "<summary>SHA256SUMS of the unpacked $archive</summary>"
+            echo
+            echo '```'
+            tar -xzOf "$archive" SHA256SUMS
+            echo '```'
+            echo
+            echo "</details>"
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" "$archive" "$archive.sha256" \

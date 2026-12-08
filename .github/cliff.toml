@@ -1,0 +1,32 @@
+# git-cliff configuration of release.yml (job `notes`): the changelog that opens a release's
+# description, the commits since the previous tag grouped by their conventional-commit type.
+# The squash-merge subject ends with the pull request number; the postprocessor links it.
+
+[changelog]
+body = """
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim | upper_first }}
+{% endfor %}
+{% endfor %}
+"""
+trim = true
+postprocessors = [
+  { pattern = '\(#(\d+)\)', replace = "([#${1}](https://github.com/pasekahq/paseka/pull/${1}))" },
+]
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+filter_commits = false
+protect_breaking_commits = true
+sort_commits = "oldest"
+tag_pattern = "v[0-9].*"
+# The <!-- n --> prefixes order the groups; `striptags` in the body removes them.
+commit_parsers = [
+  { message = '^feat', group = "<!-- 0 -->Features" },
+  { message = '^fix', group = "<!-- 1 -->Fixes" },
+  { message = '.*', group = "<!-- 2 -->Other changes" },
+]
