@@ -13,14 +13,17 @@ relative path. It also fails unless `deploy/install.sh --verify` accepts the rel
 holds and lists every binary the installer expects (ADR-0042 section 10, ADR-0056 section 6,
 ADR-0070, ADR-0075, ADR-0104).
 
-A release is a tag `v*` on `main`. Its push starts the workflow `Release` (ADR-0112), which builds
-the same way, refuses a tag whose commit is not on `main` or whose build identity is not
+A release is a tag `v*` on `main` or on a release branch `release/*`. Its push starts the workflow
+`Release` (ADR-0112), which builds the same way, refuses a tag whose commit is on neither or whose
+build identity is not
 `<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with four assets:
 `paseka-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
 with its mode), its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`, the garden's
 embedder model `paseka-garden-e5-small.paseka-infer` and its sha256 line
 `paseka-garden-e5-small.paseka-infer.sha256` (ADR-0171); the release notes hold the identity,
-`SHA256SUMS` and the model's line. A tag with a `-` (`v0.1.0-alpha`) is a pre-release. The
+`SHA256SUMS` and the model's line. A tag with a `-` (`v0.1.0-alpha`, a nightly
+`v0.1.1-nightly.20261210`, a candidate `v0.1.1-rc.1`) is a pre-release; a plain `v0.M.P`, the
+weekly Saturday release, is a stable one, which GitHub marks latest (ADR-0153). The
 `release` job of every CI run makes the same archive and line and checks them unpacked, and job
 `model` of the workflow `encoder.yml` builds the model asset on a change of the encoder or the
 garden, so only the publishing differs.
@@ -39,7 +42,7 @@ The first two pre-releases, `v0.1.0-alpha` and `v0.1.0-alpha.2`, came out before
 and carry instead cosign signatures `<asset>.sigstore.json` of the archive and of its line, made
 after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from (ADR-0173).
 
-On a fresh Ubuntu 24.04 host, as root, one command installs the newest release for the account
+On a fresh Ubuntu 24.04 host, as root, one command installs the newest stable release for the account
 that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's name for `<account>`
 (from an account with sudo, pipe into `sudo sh -s -- --user <account>` instead):
 
@@ -325,8 +328,8 @@ so, then restarts it all the same; the engine itself lets a running turn end at 
 ## Upgrade
 
 An upgrade is the install again: the root command above (or, as the account, the command without
-`--user`) with Enter at each question, or with the same flags. It installs the newest release,
-or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.toml` and every
+`--user`) with Enter at each question, or with the same flags. It installs the newest release of
+the install's channel, or `--tag <tag>`. It migrates the stores, keeps `paseka.toml`, the token, `hive.toml` and every
 state directory, and restarts the units it enabled when anything changed. Upgrades only go
 forward; an older release may refuse stores a newer one wrote. Without the bootstrap script,
 `deploy/install.sh <release-dir>` from a checkout of the release does the same for the files, and
@@ -349,6 +352,19 @@ have the bytes alpha.9's script wrote. When qbd, the gateway or the account's us
 restart, the upgrade first waits for the owner's running turn as before, then stops the engine,
 which finishes or hands back its turns (ADR-0170), restarts qb, and starts the engine again,
 also when the run fails after the stop.
+
+### Channels
+
+`--channel stable`, the default, installs the weekly Saturday release, the one GitHub marks latest;
+`--channel nightly` installs the newest release of any kind, the nightly builds of `main` included
+(ADR-0153, amendment of 2026-12-08). The install keeps its channel in
+`~/.config/paseka/bootstrap.channel`, so a rerun without `--channel` stays on it, and
+`paseka doctor` prints one `update` line naming a newer release of that channel when one is out.
+`--print-tag` prints the tag the command would install and installs nothing. There is no stable
+release yet: until the first one (`v0.1.0`), stable takes the newest release as nightly does and
+says so. Upgrades never go down: an install newer than its channel's newest release (a nightly
+install switched to stable before the next stable release) is refused with one line naming
+`--channel nightly` and `--tag`; it stays as it is.
 
 An upgrade starts from v0.1.0-alpha.9 or a later release, whose files every later release keeps
 reading (ADR-0173). An install of an earlier pre-release is not supported: remove it with

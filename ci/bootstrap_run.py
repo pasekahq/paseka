@@ -195,14 +195,18 @@ ASSET = "paseka-x86_64-unknown-linux-musl.tar.gz"
 TAG = "v0.1.0"
 CORRUPT_TAG = "v0.2.0"
 # The release whose source archive holds STUB as deploy/bootstrap.sh: the script a run outside a
-# checkout runs, which prints its arguments, PASEKA_BOOTSTRAP_RELEASED, its directory and its
-# input's first line, then exits 7.
+# checkout runs, which prints its arguments, PASEKA_BOOTSTRAP_RELEASED, PASEKA_BOOTSTRAP_CHANNEL,
+# its directory and its input's first line, then exits 7. STUB_TAG is the newest release the
+# listing names (channel nightly), STABLE_TAG the one `releases/latest` names once the check serves
+# it (channel stable), with the same source archive.
 STUB_TAG = "v0.4.0"
+STABLE_TAG = "v0.3.5"
 STUB = """#!/bin/sh
 printf 'stub args:'
 printf ' %s' "$@"
 printf '\\n'
 echo "stub released: ${PASEKA_BOOTSTRAP_RELEASED:-}"
+echo "stub channel: ${PASEKA_BOOTSTRAP_CHANNEL:-}"
 echo "stub dir: $(dirname "$0")"
 if IFS= read -r line; then echo "stub input: $line"; else echo "stub input: empty"; fi
 exit 7
@@ -1056,11 +1060,17 @@ def run(release: Path, work: Path) -> bool:
                 "systemd/: the tag's source archive fetched, the decoy never run")
 
     def released() -> str:
-        """Outside a checkout the script runs the bootstrap.sh of the release it installs."""
+        """Outside a checkout the script runs the bootstrap.sh of the release it installs, the
+        newest of the channel (ADR-0153, amendment of 2026-12-08)."""
         stub_home = work / "home-released"
         stub_home.mkdir()
         releases = f"/repos{REPO}/releases?per_page=1"
+        latest = f"/repos{REPO}/releases/latest"
         source = f"{REPO}/archive/refs/tags/{STUB_TAG}.tar.gz"
+        stable_source = f"{REPO}/archive/refs/tags/{STABLE_TAG}.tar.gz"
+        channel_file = stub_home / ".config/paseka/bootstrap.channel"
+        record = stub_home / ".local/bin/paseka-install.record"
+        no_stable = "has no stable release yet: channel stable takes the newest release"
         downloaded, kept = work / "downloaded/bootstrap.sh", work / "kept/bootstrap.released.sh"
         for copy in (downloaded, kept):
             copy.parent.mkdir()
@@ -1075,21 +1085,33 @@ def run(release: Path, work: Path) -> bool:
             return done
 
         def stub(start: Callable[[], subprocess.CompletedProcess[str]], args: tuple[str, ...],
-                 given: str, fetched: list[str]) -> None:
+                 given: str, fetched: list[str], tag: str = STUB_TAG, channel: str = "stable",
+                 note: bool = False) -> None:
             seen = len(Fake.seen)
             result = start()
             lines = result.stdout.splitlines()
-            want = [f"running bootstrap.sh of {STUB_TAG}", "stub args: " + " ".join(args),
-                    "stub released: 1"]
-            if result.returncode != 7 or lines[:3] != want or f"stub input: {given}" not in lines:
+            want = [f"running bootstrap.sh of {tag}", "stub args: " + " ".join(args),
+                    "stub released: 1", f"stub channel: {channel}"]
+            if result.returncode != 7 or lines[:4] != want or f"stub input: {given}" not in lines:
                 raise Failure(f"want exit 7 and the lines {want} with the input {given!r}, got "
                               f"exit {result.returncode}: {result.stdout!r} {result.stderr!r}")
+            if (no_stable in result.stderr) != note:
+                raise Failure(f"the line that there is no stable release yet is {'not ' * note}"
+                              f"on stderr: {result.stderr!r}")
             ran = [x.removeprefix("stub dir: ") for x in lines if x.startswith("stub dir: ")]
             if len(ran) != 1 or not ran[0].startswith(f"{bootstrap.tmp}/") or Path(ran[0]).exists():
                 raise Failure(f"the release's script ran in {ran}, not in a temporary directory "
                               f"under {bootstrap.tmp} removed after it")
             if Fake.seen[seen:] != fetched:
                 raise Failure(f"the run fetched {Fake.seen[seen:]}, not {fetched}")
+
+        def printed(args: tuple[str, ...], tag: str, fetched: list[str]) -> None:
+            seen = len(Fake.seen)
+            done = bootstrap(stub_home, args, piped=True)
+            ok(done)
+            if done.stdout != f"{tag}\n" or Fake.seen[seen:] != fetched:
+                raise Failure(f"{args} printed {done.stdout!r} fetching {Fake.seen[seen:]}, not "
+                              f"{tag} fetching {fetched}")
 
         def itself(start: Callable[[], subprocess.CompletedProcess[str]], where: str) -> None:
             seen = len(Fake.seen)
@@ -1101,26 +1123,66 @@ def run(release: Path, work: Path) -> bool:
                 raise Failure(f"{where} fetched {Fake.seen[seen:]}")
 
         Fake.routes[source] = stub_archive()
+        Fake.routes[stable_source] = stub_archive()
         Fake.routes[releases] = f'[{{"tag_name": "{STUB_TAG}", "prerelease": true}}]'.encode()
         try:
+            # No stable release yet: GitHub answers releases/latest with 404.
             stub(lambda: bootstrap(stub_home, ("--lang", "en"), piped=True),
-                 ("--tag", STUB_TAG, "--lang", "en"), "empty", [releases, source])
+                 ("--tag", STUB_TAG, "--lang", "en"), "empty", [latest, releases, source], note=True)
             stub(lambda: bootstrap(stub_home, ("--uninstall",), piped=True),
-                 ("--uninstall",), "empty", [releases, source])
+                 ("--uninstall",), "empty", [releases, source], channel="nightly")
             stub(lambda: bootstrap(stub_home, ("--tag", STUB_TAG, "--lang", "en"), piped=True),
                  ("--tag", STUB_TAG, "--lang", "en"), "empty", [source])
             stub(lambda: from_file(downloaded, ("--lang", "en")),
-                 ("--tag", STUB_TAG, "--lang", "en"), "from the caller", [releases, source])
+                 ("--tag", STUB_TAG, "--lang", "en"), "from the caller", [latest, releases, source],
+                 note=True)
             itself(lambda: bootstrap(stub_home, ("--uninstall",)), "the checkout's script")
             itself(lambda: from_file(kept, ("--uninstall",)), f"the copy {kept.name}")
+            # A stable release: the default takes it, nightly the newest of the listing.
+            Fake.routes[latest] = f'{{"tag_name": "{STABLE_TAG}", "prerelease": false}}'.encode()
+            stub(lambda: bootstrap(stub_home, ("--lang", "en"), piped=True),
+                 ("--tag", STABLE_TAG, "--lang", "en"), "empty", [latest, stable_source],
+                 tag=STABLE_TAG)
+            stub(lambda: bootstrap(stub_home, ("--channel", "nightly", "--lang", "en"), piped=True),
+                 ("--tag", STUB_TAG, "--lang", "en"), "empty", [releases, source], channel="nightly")
+            printed(("--print-tag",), STABLE_TAG, [latest])
+            printed(("--channel", "nightly", "--print-tag"), STUB_TAG, [releases])
+            channel_file.parent.mkdir(parents=True)
+            channel_file.write_text("nightly\n", encoding="utf-8")
+            stub(lambda: bootstrap(stub_home, ("--lang", "en"), piped=True),
+                 ("--tag", STUB_TAG, "--lang", "en"), "empty", [releases, source], channel="nightly")
+            printed(("--channel", "stable", "--print-tag"), STABLE_TAG, [latest])
+            channel_file.unlink()
+            # No downgrades (ADR-0173): an install newer than the channel's newest stays.
+            record.parent.mkdir(parents=True)
+            record.write_text("identity v0.4.0-0-g0123abc\ninstalled 2026-12-08T00:00:00Z\n",
+                              encoding="utf-8")
+            seen = len(Fake.seen)
+            done = bootstrap(stub_home, ("--lang", "en"), piped=True)
+            message = refused(done, "release", "v0.4.0", STABLE_TAG, "--channel nightly",
+                              "--tag v0.4.0")
+            if Fake.seen[seen:] != [latest] or "stub" in done.stdout:
+                raise Failure(f"the refused downgrade fetched {Fake.seen[seen:]}: {done.stdout!r}")
+            record.write_text(f"identity {STABLE_TAG}-3-g0123abc\n", encoding="utf-8")
+            stub(lambda: bootstrap(stub_home, ("--lang", "en"), piped=True),
+                 ("--tag", STABLE_TAG, "--lang", "en"), "empty", [latest, stable_source],
+                 tag=STABLE_TAG)
+            record.unlink()
         finally:
             Fake.routes[releases] = RELEASES
-        return (f"outside a checkout the bootstrap.sh of {STUB_TAG}'s source archive ran with "
-                "PASEKA_BOOTSTRAP_RELEASED=1 from a removed temporary directory and its exit 7 "
-                "came through: from a pipe with --tag of the newest release first and no input, "
-                "with --uninstall and no --tag, with --tag fetching only the source archive, from "
-                "a downloaded bootstrap.sh with the caller's input; the checkout's script and a "
-                "copy *.sh running --uninstall ran themselves, fetching nothing")
+            Fake.routes.pop(latest, None)
+            channel_file.unlink(missing_ok=True)
+            record.unlink(missing_ok=True)
+        return (f"outside a checkout the bootstrap.sh of the tag's source archive ran with "
+                "PASEKA_BOOTSTRAP_RELEASED=1 and the channel from a removed temporary directory and "
+                "its exit 7 came through: without a stable release the newest release with a line "
+                "saying so, from a pipe with --tag first and no input, with --uninstall and no "
+                "--tag on channel nightly, with --tag fetching only the source archive, from a "
+                f"downloaded bootstrap.sh with the caller's input; with a stable release {STABLE_TAG} "
+                f"by default, {STUB_TAG} with --channel nightly or a recorded nightly, --print-tag "
+                f"printing each; {message!r} for an install of v0.4.0 and the stable release over "
+                "an install a few commits past its tag; the checkout's script and a copy *.sh "
+                "running --uninstall ran themselves, fetching nothing")
 
     def owner_kept() -> str:
         text = toml.read_text(encoding="utf-8")
@@ -1342,7 +1404,8 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         left = [str(p) for p in (other / ".config/paseka/bootstrap.record",
-                                 other / ".config/paseka/bootstrap.sha256", other / WRAPPER,
+                                 other / ".config/paseka/bootstrap.sha256",
+                                 other / ".config/paseka/bootstrap.channel", other / WRAPPER,
                                  *(other / ".local/bin" / b for b in BINS)) if p.exists()]
         if left:
             raise Failure(f"the uninstall left {left}")
@@ -1527,7 +1590,7 @@ def run(release: Path, work: Path) -> bool:
         calls = len(bootstrap.calls())
         Fake.routes[f"/repos{REPO}/releases?per_page=1"] = b"[]"
         try:
-            done = bootstrap(empty, ("--github-api", base, *answers),
+            done = bootstrap(empty, ("--github-api", base, "--channel", "nightly", *answers),
                              env={"PASEKA_GITHUB_API": "http://127.0.0.1:9"})
         finally:
             Fake.routes[f"/repos{REPO}/releases?per_page=1"] = RELEASES

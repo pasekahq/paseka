@@ -751,7 +751,7 @@ units="paseka-engine.service paseka-inbox.service paseka-tg.service paseka-plugi
   paseka-uncertain.timer paseka-hive-watchdog.service paseka-hive-watchdog.timer paseka-backup.service
   paseka-backup.timer paseka-backup-replicate.service paseka-backup-replica-watch.service paseka-backup-replica-watch.timer
   paseka-backup-replica-check.service paseka-backup-replica-check.timer paseka-alert@.service paseka-api.service paseka-hive.service paseka-hive-steward.service paseka-hive-steward.timer
-  paseka-hive-rotation.service paseka-hive-rotation.timer paseka-github-watch.service paseka-github-watch.timer"
+  paseka-hive-rotation.service paseka-hive-rotation.timer"
 slices="paseka.slice hive.slice hive-heads.slice hive-urgent.slice background.slice"
 
 [ "$(id -u)" -ne 0 ] || fail account "run as the account that owns the deployment, not root"
@@ -1039,10 +1039,6 @@ the hive's stall watchdog, once $config/paseka/hive-watchdog.env names the hive 
 HIVE_CONFIG), a drop-in its root and the hive's config has [watchdog]
 (docs/dev/runbooks/mvp-pilot-cutover.md part 7):
   systemctl --user enable --now paseka-hive-watchdog.timer
-the GitHub watch of outside activity, once $config/paseka/github-watch.env names its command
-(GITHUB_WATCH_CLI=$bindir/paseka-hive github-watch), HIVE_CONFIG, the organization and its GitHub App
-(docs/systemd.md):
-  systemctl --user enable --now paseka-github-watch.timer
 the garden, once paseka.toml has [garden] (docs/dev/runbooks/garden-service.md); the embedder
 paseka-garden-embed also needs the weight file its convert writes, which this script does not install:
   systemctl --user enable --now paseka-garden.service

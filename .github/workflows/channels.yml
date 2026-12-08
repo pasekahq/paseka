@@ -1,0 +1,46 @@
+name: Channels
+
+# ADR-0153, amendment of 2026-12-08: the install command of the README, main's deploy/bootstrap.sh
+# read from a pipe, installs the newest stable release by default and the newest release of any
+# kind with --channel nightly. This checks it against the real GitHub: the tag the script would
+# install (--print-tag) is the one GitHub's API marks latest, or while there is no stable release
+# the newest release, and with --channel nightly the newest release. Daily (a release published or
+# marked latest by hand changes the answer), on each change of the script on main, on pull requests
+# that change it, and on demand (ci/channel_check.py). The logic itself is tested offline by job
+# systemd-units of ci.yml (ci/bootstrap_run.py, check "bootstrap outside a checkout runs the
+# release's script").
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/bootstrap.sh"
+      - "ci/channel_check.py"
+      - ".github/workflows/channels.yml"
+  pull_request:
+    paths:
+      - "deploy/bootstrap.sh"
+      - "ci/channel_check.py"
+      - ".github/workflows/channels.yml"
+  schedule:
+    - cron: "17 6 * * *" # daily 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  newest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Through a loopback proxy that adds the token: unauthenticated calls from a shared runner
+      # address hit GitHub's rate limit (HTTP 403).
+      - name: bootstrap.sh from a pipe names the newest release of each channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          python3 -I ci/channel_check.py | tee -a "$GITHUB_STEP_SUMMARY"
