@@ -245,6 +245,17 @@ views (Q4 below) stay open.
 - Quality is measured by an eval on past turns: the share of misses of the top 5 (a turn whose
   needed tool was not in it).
 
+### 17. Assumptions confirmed by the owner (msg 18091)
+
+These were assumptions of the draft; they are accepted decisions now:
+
+- Section 3: a name in `rights.secrets` that belongs neither to the package's own `[connector]` nor
+  to the built-in registry is refused at `paseka plugin check` and at install.
+- Section 8: a replay in a `host` run may resend the `<plugin>:hand:` records the layer already
+  holds, and may add none.
+- Section 5: `[connector]` uses flat keys and only the header check; an OAuth check stays in the
+  compiled table.
+
 ## Open questions
 
 Q1 (how a plugin wakes the agent) and Q2 (the shortest interval of a job) are decided in sections 14
