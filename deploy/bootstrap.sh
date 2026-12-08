@@ -1253,7 +1253,9 @@ token_file() {
     chmod 0600 "$1" || fail hive "cannot chmod $1"
     return 0
   fi
-  reason=$( { (umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$1.new.$$") &&
+  # The mode is set before the token is written: a default ACL of the directory overrides umask.
+  reason=$( { (umask 077 && : > "$1.new.$$") && chmod 0600 "$1.new.$$" &&
+    head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$1.new.$$" &&
     mv -f "$1.new.$$" "$1"; } 2>&1 ) || { rm -f "$1.new.$$"; fail hive "cannot write $1: $reason"; }
   made=1
 }
@@ -1355,7 +1357,8 @@ hive_step() {
   # The owner inbox's producer key, which the hive signs its events with: made as paseka-inbox
   # makes it at its first start (32 random bytes, 0600), which then reads this one.
   if [ ! -e "$inbox/producer.key" ] && [ ! -L "$inbox/producer.key" ]; then
-    reason=$( { (umask 077 && head -c 32 /dev/urandom > "$inbox/.producer.key.$$") &&
+    reason=$( { (umask 077 && : > "$inbox/.producer.key.$$") && chmod 0600 "$inbox/.producer.key.$$" &&
+      head -c 32 /dev/urandom > "$inbox/.producer.key.$$" &&
       mv -n "$inbox/.producer.key.$$" "$inbox/producer.key"; } 2>&1 ) ||
       { rm -f "$inbox/.producer.key.$$"; fail hive "cannot write $inbox/producer.key: $reason"; }
     rm -f "$inbox/.producer.key.$$"

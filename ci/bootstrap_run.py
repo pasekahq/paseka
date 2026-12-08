@@ -249,6 +249,12 @@ SOUL_TEMPLATE = ROOT / "deploy/SOUL.md.in"
 # both models (crates/engine/src/window.rs).
 ROUTES = ("main", "compact", "small")
 MODELS = {"main": "claude-opus-5-5", "compact": "claude-sonnet-5-5", "small": "claude-sonnet-5-5"}
+# The hive's routes of the gateway (ADR-0114, 2026-12-08) and the model each runs on: its heads'
+# through the front, its judge's and steward's on the socket. The engine runs no turn on them, so
+# paseka.toml gives them no window.
+HIVE_MODELS = {"claude-large": "claude-opus-5-5", "claude-small": "claude-sonnet-5-5",
+               "judge-light": "claude-sonnet-5-5", "judge-standard": "claude-opus-5-5",
+               "judge-deep": "claude-opus-5-5", "steward": "claude-sonnet-5-5"}
 WINDOW = 1000000
 # What install.sh no longer prints as lines of their own: its one info line and the one line of
 # the units left out say it.
@@ -2143,8 +2149,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 f"account's bootstrap.record of profile minimal no apt-get call, then {stopped!r}")
 
     def windows() -> str:
-        """The account's engine logs at its start a window for every route: paseka.toml gives
-        main, compact and small one each, as the gateway's routes pin no model."""
+        """The account's engine logs at its start a window for every route it runs turns on:
+        paseka.toml gives main, compact and small one each, as the gateway's routes pin no model;
+        only the hive's routes have none."""
         uid, _ = account()
         found: list[str] = []
         for _ in range(20):
@@ -2156,16 +2163,18 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 break
             time.sleep(0.5)
         want = [f"{alias} {WINDOW} (setting)" for alias in ROUTES]
+        hive_only = "; without a window: " + ", ".join(sorted(HIVE_MODELS))
         if not found or not all(w in found[-1] for w in want) or \
-                not found[-1].endswith("; every route has a window"):
+                not found[-1].endswith(hive_only):
             raise Failure(f"no windows line of the engine naming {want} with a window for every "
-                          f"route: {found[-3:]}")
+                          f"route but the hive's: {found[-3:]}")
         return found[-1]
 
     def models() -> str:
-        """The account's gateway runs each route on its model of ``MODELS``: its C4G ladder of
-        the role names main on the step of claude-opus-5-5 and compact and small on the cheaper
-        step of claude-sonnet-5-5; and compaction runs on route compact."""
+        """The account's gateway runs each route on its model of ``MODELS`` and ``HIVE_MODELS``:
+        its C4G ladder of the role names main on the step of claude-opus-5-5 and compact and small
+        on the cheaper step of claude-sonnet-5-5, the hive's routes likewise; and compaction runs
+        on route compact."""
         uid, home = account()
         done = as_account("python3", "-I", "-c", LADDER, f"/run/user/{uid}/qb-gateway/gateway.sock",
                           QB_ROLE)
@@ -2178,7 +2187,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                  for step in steps for route in step.get("routes", [])}
         if status.split()[1:2] != ["200"] or \
                 {alias: models for alias, (_, models) in found.items()} != \
-                {alias: [model] for alias, model in MODELS.items()}:
+                {alias: [model] for alias, model in {**MODELS, **HIVE_MODELS}.items()}:
             raise Failure(f"the gateway's ladder of role {QB_ROLE} answered {status!r} with the "
                           f"routes (step, models) {found}, not {MODELS}: {done.stderr.strip()[-300:]}")
         engine = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml"))["engine"]
