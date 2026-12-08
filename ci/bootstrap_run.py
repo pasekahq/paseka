@@ -201,6 +201,9 @@ CORRUPT_TAG = "v0.2.0"
 # it (channel stable), with the same source archive.
 STUB_TAG = "v0.4.0"
 STABLE_TAG = "v0.3.5"
+# A Saturday: the night's nightly v0.4.1-nightly.20261212 is older by creation than the day's
+# release v0.4.0 the API lists first, though it is the higher version (v0.4.0 < NIGHTLY_TAG < v0.4.1).
+NIGHTLY_TAG = "v0.4.1-nightly.20261212"
 STUB = """#!/bin/sh
 printf 'stub args:'
 printf ' %s' "$@"
@@ -814,7 +817,7 @@ def serve(release: Path, work: Path) -> tuple[http.server.ThreadingHTTPServer, s
     bad_model = bytearray(model)
     bad_model[len(bad_model) // 2] ^= 0xFF
     Fake.routes = {
-        f"/repos{REPO}/releases?per_page=1": RELEASES,
+        f"/repos{REPO}/releases?per_page=30": RELEASES,
         f"{REPO}/releases/download/{TAG}/{ASSET}": archive,
         f"{REPO}/releases/download/{TAG}/{ASSET}.sha256": line,
         model_path(TAG): model,
@@ -913,7 +916,7 @@ def run(release: Path, work: Path) -> bool:
         hive = expect_hive(home, release, bootstrap.runtime, done)
         info = quiet(done, bindir)
         source = f"{REPO}/archive/refs/tags/{TAG}.tar.gz"
-        if f"/repos{REPO}/releases?per_page=1" not in Fake.seen or source not in Fake.seen:
+        if f"/repos{REPO}/releases?per_page=30" not in Fake.seen or source not in Fake.seen:
             raise Failure(f"the fake GitHub saw {Fake.seen}")
         if f"checked {ASSET} of {TAG} against its .sha256" not in done.stdout:
             raise Failure("the output does not say the archive was checked")
@@ -1064,7 +1067,7 @@ def run(release: Path, work: Path) -> bool:
         newest of the channel (ADR-0153, amendment of 2026-12-08)."""
         stub_home = work / "home-released"
         stub_home.mkdir()
-        releases = f"/repos{REPO}/releases?per_page=1"
+        releases = f"/repos{REPO}/releases?per_page=30"
         latest = f"/repos{REPO}/releases/latest"
         source = f"{REPO}/archive/refs/tags/{STUB_TAG}.tar.gz"
         stable_source = f"{REPO}/archive/refs/tags/{STABLE_TAG}.tar.gz"
@@ -1168,8 +1171,27 @@ def run(release: Path, work: Path) -> bool:
                  ("--tag", STABLE_TAG, "--lang", "en"), "empty", [latest, stable_source],
                  tag=STABLE_TAG)
             record.unlink()
+            # The listing is ordered by creation, not by version: the Saturday release v0.4.0 is
+            # listed before the night's v0.4.1-nightly, and the nightly is the higher version. Channel
+            # nightly takes the highest of the page, so an account on the nightly reinstalls it
+            # instead of being refused as a downgrade to v0.4.0.
+            nightly_source = f"{REPO}/archive/refs/tags/{NIGHTLY_TAG}.tar.gz"
+            Fake.routes[nightly_source] = stub_archive()
+            Fake.routes[releases] = json.dumps([
+                {"tag_name": STUB_TAG, "prerelease": False},
+                {"tag_name": NIGHTLY_TAG, "prerelease": True},
+                {"tag_name": "v0.4.0-nightly.20261205", "prerelease": True},
+                {"tag_name": "v0.3.5", "prerelease": False},
+            ]).encode()
+            printed(("--channel", "nightly", "--print-tag"), NIGHTLY_TAG, [releases])
+            record.write_text(f"identity {NIGHTLY_TAG}-0-g0123abc\n", encoding="utf-8")
+            stub(lambda: bootstrap(stub_home, ("--channel", "nightly", "--lang", "en"), piped=True),
+                 ("--tag", NIGHTLY_TAG, "--lang", "en"), "empty", [releases, nightly_source],
+                 tag=NIGHTLY_TAG, channel="nightly")
+            record.unlink()
         finally:
             Fake.routes[releases] = RELEASES
+            Fake.routes.pop(f"{REPO}/archive/refs/tags/{NIGHTLY_TAG}.tar.gz", None)
             Fake.routes.pop(latest, None)
             channel_file.unlink(missing_ok=True)
             record.unlink(missing_ok=True)
@@ -1181,7 +1203,9 @@ def run(release: Path, work: Path) -> bool:
                 f"downloaded bootstrap.sh with the caller's input; with a stable release {STABLE_TAG} "
                 f"by default, {STUB_TAG} with --channel nightly or a recorded nightly, --print-tag "
                 f"printing each; {message!r} for an install of v0.4.0 and the stable release over "
-                "an install a few commits past its tag; the checkout's script and a copy *.sh "
+                f"an install a few commits past its tag; with {STUB_TAG} listed before {NIGHTLY_TAG} "
+                f"channel nightly takes {NIGHTLY_TAG}, the higher version, and an account on it "
+                "reinstalls it; the checkout's script and a copy *.sh "
                 "running --uninstall ran themselves, fetching nothing")
 
     def owner_kept() -> str:
@@ -1588,12 +1612,12 @@ def run(release: Path, work: Path) -> bool:
         empty = work / "home-empty"
         empty.mkdir()
         calls = len(bootstrap.calls())
-        Fake.routes[f"/repos{REPO}/releases?per_page=1"] = b"[]"
+        Fake.routes[f"/repos{REPO}/releases?per_page=30"] = b"[]"
         try:
             done = bootstrap(empty, ("--github-api", base, "--channel", "nightly", *answers),
                              env={"PASEKA_GITHUB_API": "http://127.0.0.1:9"})
         finally:
-            Fake.routes[f"/repos{REPO}/releases?per_page=1"] = RELEASES
+            Fake.routes[f"/repos{REPO}/releases?per_page=30"] = RELEASES
         message = refused(done, "release", "--release-dir")
         if any(empty.iterdir()) or new_calls(calls):
             raise Failure("the refused run wrote into HOME or called systemctl")

@@ -10,10 +10,12 @@ open a shell.
 flags, lines or steps that the newest release does not have yet. The install takes the newest
 [release](https://github.com/pasekahq/paseka/releases), pre-releases included, and runs that
 release's own `bootstrap.sh`. Find its tag the way the install does (GitHub's "Latest" label
-skips pre-releases, so do not go by it):
+skips pre-releases, and its list is ordered by creation, not by version, so neither the first
+line of the list nor the label is the tag; the install takes the highest version of the first
+page):
 
 ```sh
-curl -fsSL 'https://api.github.com/repos/pasekahq/paseka/releases?per_page=1' | grep -m1 '"tag_name"'
+curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --channel nightly --print-tag
 ```
 
 Then follow `https://github.com/pasekahq/paseka/blob/<tag>/docs/install-agent.md`, whose links
