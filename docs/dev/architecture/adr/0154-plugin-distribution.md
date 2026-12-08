@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: none
-Amended by: ADR-0177 (section 3: the consent screen and the «Права» tab; section 4: the own plugin is decided)
+Amended by: ADR-0177 (section 3: the consent screen and the "Rights" tab; section 4: the own plugin is decided)
 Amends: ADR-0129 (section 10, every first-party plugin's tree ships in the release and is installed with it)
 Relates to: ADR-0153 (the release cycle and the common tag), ADR-0126 (the plugin package and its manifest), ADR-0129 (C12 and the host `paseka-plugins`), ADR-0151 (C12 0.1.6: the network through the core's broker, the secrets through the stash), ADR-0120 (signed releases)
 
@@ -60,9 +60,9 @@ without the index. It is mentioned here only; nothing about it is decided.
 ## Amendment of 2026-12-08: the own plugin and the consent (ADR-0177)
 
 - Section 3: the rights are shown on a consent screen before the first enable, optional ones may
-  be unticked, a «Права» tab revokes them without a reinstall, and an update with a new right waits
+  be unticked, a "Rights" tab revokes them without a reinstall, and an update with a new right waits
   for the owner's confirmation (ADR-0177 section 10). `*:443` in `rights.network` is refused by the
   index (ADR-0177 section 4).
 - Section 4 is decided by ADR-0177 section 12: `paseka plugin install <folder>`, the program in the
-  plugin's folder, the mark «свой», the same sandbox, updates outside the releases; one useful to
+  plugin's folder, the mark "own", the same sandbox, updates outside the releases; one useful to
   others goes to the index under this ADR.

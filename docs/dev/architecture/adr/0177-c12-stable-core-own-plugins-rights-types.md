@@ -41,7 +41,7 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   - the wire: one JSON line in (`Request` with `Context`), `Call` and `CallResult` lines, one line
     out (`Response`, `Refusal`, `EventOut`); the ops `call`, `migrate` and `seed`;
   - `Manifest` with `[[tool]]` and `[rights]`;
-  - «Ждёт вас»: the `<name>_waiting` tool and `WaitingEntry`;
+  - "Waiting for you": the `<name>_waiting` tool and `WaitingEntry`;
   - `[[schedule]]` (cron, `at_setting`, jobs);
   - `[[setting]]` and `Request.settings`;
   - the views: `View`, `Component`, `ComponentType`, `Stat`;
@@ -153,7 +153,7 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   secrets with their connector and whether the stash holds them, network entries (the `*`
   warning), archive write, the types read, written and introduced, `[[uses]]`. Required rights are
   on; optional ones are on and may be unticked. Nothing runs before the owner confirms.
-- **The tab «Права»** of each plugin shows what is granted and revokes an optional right without
+- **The tab "Rights"** of each plugin shows what is granted and revokes an optional right without
   a reinstall; the host stops passing it at the next run.
 - **An update that adds a right** is not turned on until the owner confirms it; until then the
   installed version keeps running.
@@ -194,7 +194,7 @@ no hand edit of the install, no experimental key needed for their main work):
   and key as `rights.secrets` of its own `[connector]`, its state in its store, and the events it
   finds reaching the owner;
 - the side hustle plugin (`vladmesh/paseka-side-hustle`): installed with `paseka plugin install`,
-  «Ждёт вас», its views, its settings.
+  "Waiting for you", its views, its settings.
 
 What each still lacks (the poll interval, the wake-up, links in views) is in the open questions
 below; until they are answered the criterion is not met.
@@ -204,7 +204,7 @@ below; until they are answered the criterion is not met.
 - **Q1. How a plugin wakes the agent.** Proposed: an event `notify` from the plugin, which the host
   puts into the owner inbox as data (C1), never as an instruction, with a frequency limit per
   plugin (for example at most 6 an hour, the excess folded into one line). The GitHub watcher and
-  the side hustle's answered «Ждёт вас» need it (gap 7). Variants: (a) `notify` to the inbox as
+  the side hustle's answered "Waiting for you" need it (gap 7). Variants: (a) `notify` to the inbox as
   proposed; (b) a host event `core.waiting_answered {plugin, id}` the engine subscribes to; (c) no
   wake-up, the agent reads on its own schedule.
 - **Q2. The shortest interval of a job.** 15 minutes now (ADR-0151 section 4); the watcher needs
