@@ -5,6 +5,7 @@ run time."""
 import base64
 import json
 import subprocess
+from datetime import datetime, timezone
 
 import pytest
 
@@ -34,13 +35,16 @@ def pr_stub(n):
 
 
 class FakeGitHub:
-    """GET answers: the org's members, its event stream (newest first, ETag `"e<len>"`, 304 on a matching
-    If-None-Match) and pull requests by API url."""
+    """GET answers: the org's members and repositories, its event stream (newest first, ETag `"e<len>"`, 304 on a
+    matching If-None-Match), pull requests by API url, and per repository its open pull requests and issues, the
+    comments and events of an issue and the check runs and status of a commit."""
 
     def __init__(self, members=('owner-one',)):
         self.members = list(members)
         self.events = []
         self.pulls = {}
+        self.open_pulls, self.issues, self.comments, self.issue_events = [], [], {}, {}
+        self.checks, self.statuses = {}, {}
         self.calls = []
 
     def add(self, *events):
@@ -48,18 +52,38 @@ class FakeGitHub:
 
     def __call__(self, url, headers):
         self.calls.append(url)
-        if '/members' in url:
-            return 200, {}, json.dumps([{'login': m} for m in self.members]).encode()
-        if '/events' in url:
+        path = url.removeprefix(gw.API).split('?')[0]
+        page = int(url.split('page=')[-1]) if '&page=' in url else 1
+        rows = None
+        if path == f'/orgs/{ORG}/members':
+            rows = [{'login': m} for m in self.members]
+        elif path == f'/orgs/{ORG}/repos':
+            rows = [{'full_name': REPO, 'private': False, 'archived': False}]
+        elif path == f'/orgs/{ORG}/events':
             etag = f'"e{len(self.events)}"'
             if headers.get('If-None-Match') == etag:
                 return 304, {'etag': etag}, b''
-            page = int(url.split('page=')[-1]) if '&page=' in url else 1
             rows = self.events[(page - 1) * gw.PAGE: page * gw.PAGE]
             return 200, {'etag': etag}, json.dumps(rows).encode()
-        if url in self.pulls:
+        elif url in self.pulls:
             return 200, {}, json.dumps(self.pulls[url]).encode()
-        return 404, {}, b'{}'
+        elif path == f'/repos/{REPO}/pulls':
+            rows = self.open_pulls
+        elif path == f'/repos/{REPO}/issues':
+            rows = self.issues
+        elif path.endswith('/comments'):
+            rows = self.comments.get(int(path.split('/')[-2]), [])
+        elif path.endswith('/events'):
+            rows = self.issue_events.get(int(path.split('/')[-2]), [])
+        elif path.endswith('/check-runs'):
+            runs = self.checks.get(path.split('/')[-2], [])
+            return 200, {}, json.dumps({'total_count': len(runs), 'check_runs': runs}).encode()
+        elif path.endswith('/status'):
+            return 200, {}, json.dumps({'statuses': self.statuses.get(path.split('/')[-2], [])}).encode()
+        if rows is None:
+            return 404, {}, b'{}'
+        return 200, {}, json.dumps(rows[(page - 1) * gw.PAGE: page * gw.PAGE] if page > 1 or len(rows) > gw.PAGE
+                                   else rows).encode()
 
 
 @pytest.fixture
@@ -223,3 +247,102 @@ def test_app_token_signs_a_jwt_the_key_verifies(tmp_path):
     seen.clear()
     gw.app_token(ORG, '123', key, NOW, installation='88', get=get, post=post)
     assert 'get' not in seen and seen['post'][0].endswith('/app/installations/88/access_tokens')
+
+
+def ts(days_ago):
+    """An ISO time `days_ago` days and an hour before NOW."""
+    return datetime.fromtimestamp(NOW - days_ago * gw.DAY_S - 3600, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def run_check(name, conclusion, status='completed'):
+    return {'name': name, 'status': status, 'conclusion': conclusion, 'html_url': f'https://ci.example/{name}'}
+
+
+def test_ci_changes_of_outside_pull_requests_go_once_each(tmp_path, gh):
+    gh.open_pulls = [
+        {'number': 5, 'title': 'Add a flag', 'user': {'login': 'stranger'}, 'head': {'sha': 'a' * 40},
+         'html_url': f'https://github.com/{REPO}/pull/5'},
+        {'number': 6, 'title': 'Inside', 'user': {'login': 'owner-one'}, 'head': {'sha': 'b' * 40}},
+        {'number': 7, 'title': 'Bump', 'user': {'login': 'dependabot[bot]'}, 'head': {'sha': 'c' * 40}},
+    ]
+    gh.checks['b' * 40] = gh.checks['c' * 40] = [run_check('test', 'failure')]
+    gh.checks['a' * 40] = [run_check('test', 'success')]
+    adapter = FakeAdapter()
+    first = gw.ci_poll(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, get=gh)
+    assert first['pull_requests'] == 1 and adapter.events == []  # the first run records the states only
+    gh.checks['a' * 40] = [run_check('test', 'success'), run_check('lint', None, 'in_progress')]
+    gh.open_pulls[0]['head']['sha'] = 'd' * 40
+    gh.checks['d' * 40] = [run_check('test', None, 'in_progress')]
+    gw.ci_poll(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, get=gh)
+    assert adapter.events == []  # pending is never handed over
+    gh.checks['d' * 40] = [run_check('test', 'failure'), run_check('lint', 'success')]
+    gh.statuses['d' * 40] = [{'context': 'ext/ci', 'state': 'error', 'target_url': 'https://ext.example/1'}]
+    gw.ci_poll(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, get=gh)
+    gw.ci_poll(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, get=gh)  # unchanged: nothing new
+    gh.checks['d' * 40] = [run_check('test', 'success'), run_check('lint', 'success')]
+    gh.statuses['d' * 40] = [{'context': 'ext/ci', 'state': 'success'}]
+    gw.ci_poll(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, get=gh)
+    gh.open_pulls[0]['head']['sha'] = 'e' * 40
+    gh.checks['e' * 40] = [run_check('test', 'action_required')]
+    gw.ci_poll(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, get=gh)
+    sha = 'd' * 12
+    assert [e.id for e in adapter.events] == [f'github:ci:example-org_widget:5:{sha}:red',
+                                              f'github:ci:example-org_widget:5:{sha}:green',
+                                              f'github:ci:example-org_widget:5:{"e" * 12}:needs_approval']
+    red = payloads(adapter)[0]
+    assert red['what'] == 'ci_red' and red['url'].endswith('/pull/5') and red['note'] == gw.CI_NOTE
+    assert red['checks'] == [{'name': 'test', 'conclusion': 'failure', 'url': 'https://ci.example/test'},
+                             {'name': 'ext/ci', 'conclusion': 'error', 'url': 'https://ext.example/1'}]
+    assert payloads(adapter)[1]['checks'] == []
+    gh.open_pulls = []
+    gw.ci_poll(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, get=gh)
+    assert json.loads((tmp_path / 'state.json').read_text())['ci'] == {}  # closed pull requests are forgotten
+
+
+def comment(who, days_ago):
+    return {'user': {'login': who}, 'created_at': ts(days_ago)}
+
+
+def test_due_list_names_the_timers_that_came_once_a_day(tmp_path, gh):
+    bot = 'helper-app[bot]'
+    gh.issues = [
+        # asked by the bot 12 days ago, author silent: warn
+        {'number': 1, 'title': 'Bug A', 'user': {'login': 'stranger'}, 'created_at': ts(20), 'comments': 1,
+         'html_url': 'u1'},
+        # asked 15 days ago, then a member commented: close, member_commented
+        {'number': 2, 'title': 'Bug B', 'user': {'login': 'stranger'}, 'created_at': ts(20), 'comments': 2},
+        # asked 15 days ago but the author answered since: nothing
+        {'number': 3, 'title': 'Bug C', 'user': {'login': 'stranger'}, 'created_at': ts(20), 'comments': 2},
+        # asked 5 days ago: nothing yet
+        {'number': 4, 'title': 'Bug D', 'user': {'login': 'stranger'}, 'created_at': ts(20), 'comments': 1},
+        # a member's own issue claimed by an outsider 11 days ago: nudge; another 15 days ago commented 3 days ago
+        {'number': 5, 'title': 'Task', 'user': {'login': 'owner-one'}, 'created_at': ts(30), 'comments': 0,
+         'assignees': [{'login': 'helper'}, {'login': 'owner-one'}]},
+        {'number': 6, 'title': 'Task 2', 'user': {'login': 'owner-one'}, 'created_at': ts(30), 'comments': 1,
+         'assignees': [{'login': 'helper2'}]},
+        # an outside pull request asked by a member 14 days ago: close
+        {'number': 7, 'title': 'PR', 'user': {'login': 'stranger'}, 'created_at': ts(20), 'comments': 1,
+         'pull_request': {}},
+        # an unrelated bot asking: not a request
+        {'number': 8, 'title': 'Bug E', 'user': {'login': 'stranger'}, 'created_at': ts(20), 'comments': 1},
+    ]
+    gh.comments = {1: [comment(bot, 12)], 2: [comment(bot, 15), comment('owner-one', 13)],
+                   3: [comment(bot, 15), comment('stranger', 14)], 4: [comment(bot, 5)],
+                   6: [comment('helper2', 3)], 7: [comment('owner-one', 14)], 8: [comment('other[bot]', 20)]}
+    gh.issue_events = {5: [{'event': 'assigned', 'assignee': {'login': 'helper'}, 'created_at': ts(11)}],
+                       6: [{'event': 'assigned', 'assignee': {'login': 'helper2'}, 'created_at': ts(15)}]}
+    adapter = FakeAdapter()
+    summary = gw.due_scan(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, '2020-03-01', get=gh, bot_logins=(bot,))
+    assert summary == {'day': '2020-03-01', 'items': 4, 'published': 'github:due:2020-03-01'}
+    got = payloads(adapter)[0]
+    assert got['what'] == 'due' and got['note'] == gw.DUE_NOTE
+    short = [(i['number'], i['timer'], i['stage'], i['days']) for i in got['items']]
+    assert short == [(1, 'awaiting_author', 'warn_owner', 12), (2, 'awaiting_author', 'close', 15),
+                     (5, 'claim', 'nudge', 11), (7, 'awaiting_author', 'close', 14)]
+    assert got['items'][1]['member_commented'] and not got['items'][0]['member_commented']
+    assert got['items'][2]['assignee'] == 'helper' and got['items'][3]['pull_request']
+    # the same day again: nothing; an empty list on another day: no event
+    assert gw.due_scan(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, '2020-03-01', get=gh) is None
+    gh.issues = []
+    assert gw.due_scan(ORG, tmp_path / 'state.json', adapter, 'tok', NOW, '2020-03-02', get=gh)['published'] is None
+    assert len(adapter.events) == 1

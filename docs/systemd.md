@@ -125,6 +125,12 @@ from `$XDG_CONFIG_HOME/paseka/github-watch.env`: `GITHUB_WATCH_CLI`
 organization). It allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`;
 `paseka-github-watch.timer` starts it every 2 minutes. An installation token reads only the public
 members of the organization; the journal line of each run names what it read and handed over.
+Each run also hands over a change of CI (`ci_red` with the failed checks and their links,
+`ci_green`, `ci_needs_approval`) of every open pull request an outside person opened, and once a
+local day (the hive's `owner_tz`, from `--due-hour`, 9 by default) one `github:due:<day>` event
+listing the outside issues and pull requests whose timer has come: waiting on the author 12 days
+after a request (`warn_owner`) or 14 (`close`), a claim without movement 10 days (`nudge`) or 14
+(`unassign`). The secretary acts on them; the watch closes or comments nothing itself.
 
 `paseka-hive.service` is the hive's dispatcher, `paseka-hive daemon --interval 10` of the release
 `deploy/install.sh` made current (ADR-0158). It runs in `paseka.slice` with `Nice=5`, the idle IO
