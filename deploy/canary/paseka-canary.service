@@ -1,0 +1,16 @@
+# paseka-canary (ADR-0153, amendment of 2026-12-08): one canary update of this install, started by
+# paseka-canary.timer; off unless canary.toml beside paseka.toml enables it. Not installed by
+# deploy/bootstrap.sh: `paseka-canary install` puts it into ~/.config/systemd/user
+# (docs/runbooks/canary.md). No sandbox: the run stops and starts the account's units, restores
+# its paths and, with canary.bootstrap = "root", runs the install command through sudo.
+[Unit]
+Description=paseka canary update (snapshot, update, doctor, restore when red)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/paseka-canary run
+TimeoutStartSec=4h
+Nice=10
+# The IO and CPU class of background work (ADR-0103), shipped by every install.
+Slice=background.slice

@@ -1,0 +1,12 @@
+# paseka-canary.timer: the canary update every night at about 04:00 local time, after the nightly
+# pre-release is published (workflow nightly.yml, 23:17 UTC).
+[Unit]
+Description=paseka canary update every night at about 04:00
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+RandomizedDelaySec=10min
+Persistent=false
+
+[Install]
+WantedBy=timers.target
