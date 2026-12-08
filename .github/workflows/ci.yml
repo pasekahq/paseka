@@ -861,7 +861,7 @@ jobs:
             name="${unit##*/}"
             case "$name" in
               # Tenths: measured 5.8 on ubuntu-24.04, systemd 255.4.
-              paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service | paseka-uncertain.service | paseka-hive-watchdog.service | paseka-github-watch.service | paseka-alert@.service) threshold=58 ;;
+              paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service | paseka-uncertain.service | paseka-hive-watchdog.service | paseka-alert@.service) threshold=58 ;;
               # AF_UNIX only.
               paseka-memory.service | paseka-garden.service | paseka-night.service) threshold=55 ;;
               # Measured 5.8 on ubuntu-24.04, systemd 255.4: the sandbox of paseka-tg.service with
