@@ -178,8 +178,7 @@ The canary is the owner's own live secretary (section 4's 5wce), not a test host
   follows nightly again.
 
 The procedure is in `RELEASING.md` of `pasekahq/.github`. The nightly build, the Thursday cut,
-the candidates and the backports are automated as the section "Automation" below says; the
-canary's script follows in its own change.
+the candidates, the backports and the canary are automated as the section "Automation" below says.
 
 ### Heavy checks and evals (replaces section 3)
 
@@ -272,3 +271,21 @@ cut starts `assurance.yml` at `main`). The checks of such a run are on the head 
 pull request shows. The pull requests need the setting "Allow GitHub Actions to create and approve
 pull requests" of the organization and the repository; no ruleset requires an approval, so the
 approving half of the setting grants nothing more.
+
+**The canary** (`deploy/canary/paseka-canary.py`, `docs/runbooks/canary.md`). A script with a
+user timer at about 04:00 and a report timer at about 08:00, kept in this repository as an option
+of every install, off by default and never installed by `deploy/bootstrap.sh`: any owner may run
+their install as a canary, the script is checked in CI on a disposable install (`canary.yml`,
+`ci/canary_run.py`: a red night restored from its snapshot, a green night kept, the report
+published), and it carries no path or name of the maintainer's host; `canary.toml` beside
+`paseka.toml` holds what differs. It is Python of the standard library, not shell, because it reads
+TOML and JSON and signs the inbox event as the backup does (ADR-0176). Its days: the nightly
+(GitHub's newest release that is no candidate) but on `candidate_days`, Friday and Saturday by
+default, when it takes the open candidate; the Thursday run at 04:00 comes before the cut and takes
+the nightly. A candidate made by a backport outside those days is not taken, since it lacks the
+commits of `main` the nightly before it has. The snapshot is tagged `canary` (restic's
+`--keep-tag` matches whole tags, so `canary-*` cannot be kept by a pattern) and the run's own
+`canary-<local time>`, by which the run finds it again (a change of tags gives a snapshot a new id);
+a green update gives the older `canary` snapshots back to the retention. The morning report is a
+`task_result` event signed with the inbox's `producer.key`, published only after a night that
+updated, restored or failed; no new event kind is needed.

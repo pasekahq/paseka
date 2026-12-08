@@ -1,0 +1,18 @@
+# canary.toml beside paseka.toml (~/.config/paseka/canary.toml, mode 0600): the canary of
+# deploy/canary/paseka-canary.py. docs/runbooks/canary.md explains each key.
+[canary]
+enabled = true
+# The paseka-backup repository of backup.toml to snapshot and restore; the first one when empty.
+repository = ""
+# "root": the install command runs as root for this account (sudo -n sh -s -- --user <account>),
+# as the README's install does; "account": as the account, without the root steps (qb).
+bootstrap = "root"
+# bootstrap_url = "https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh"
+# bootstrap_args = []
+# github_api = "https://api.github.com"
+# github_repo = "pasekahq/paseka"
+# The days on which the canary takes the open release candidate instead of the nightly.
+# candidate_days = ["fri", "sat"]
+# The check after an update, by default ~/.local/bin/paseka doctor, and how long it may retry.
+# doctor = []
+# doctor_wait = 180

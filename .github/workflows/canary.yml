@@ -1,0 +1,55 @@
+name: Canary
+
+# ADR-0153, amendment of 2026-12-08: the canary's script (deploy/canary/paseka-canary.py) on a
+# disposable install on a fresh runner VM, the non-live copy it is checked on before an owner's
+# host enables it (ci/canary_run.py): an install of FROM, a red night (the update to TARGET with a
+# doctor that fails, restored from its restic snapshot to FROM) and a green night (the update to
+# TARGET kept), then the morning report to the owner inbox. GitHub, the Bot API and the model
+# vendor are fakes on loopback around the real release assets of both releases. On pull requests
+# that change the canary or this scenario, and on demand.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/canary.yml"
+      - "ci/canary_run.py"
+      - "deploy/canary/**"
+  workflow_dispatch:
+    inputs:
+      from:
+        description: The release installed first
+        type: string
+        default: v0.1.0-alpha.11
+      target:
+        description: The newer release the canary updates to
+        type: string
+        default: v0.1.0-alpha.12
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3
+      - name: Unit tests of the canary's choices
+        run: python3 -m unittest ci.test_canary
+      - name: The red and the green night of the canary
+        timeout-minutes: 50
+        env:
+          FROM: ${{ inputs.from || 'v0.1.0-alpha.11' }}
+          TARGET: ${{ inputs.target || 'v0.1.0-alpha.12' }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/canary_run.py "$FROM" "$TARGET" "$RUNNER_TEMP/canary-cache" "$(mktemp -d)"
+      - name: Journal of the account
+        if: failure()
+        run: sudo journalctl --no-pager -o short-precise _UID="$(id -u pasekaup)" | tail -n 600 || true

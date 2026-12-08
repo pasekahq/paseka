@@ -1,0 +1,10 @@
+# paseka-canary-report: the last canary run's report to the owner inbox, once, as a task_result
+# event, started by paseka-canary-report.timer in the morning (docs/runbooks/canary.md).
+[Unit]
+Description=paseka canary report to the owner inbox
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/paseka-canary report
+TimeoutStartSec=2min
+Slice=background.slice
