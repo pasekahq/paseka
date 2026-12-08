@@ -1051,6 +1051,8 @@ const RELEASE_REPO: &str = "pasekahq/paseka";
 const GITHUB_API: &str = "https://api.github.com";
 /// The file beside `paseka.toml` in which `deploy/bootstrap.sh` records the install's channel.
 const CHANNEL_FILE: &str = "bootstrap.channel";
+/// The size of the page of releases that nightly takes the highest of, as `deploy/bootstrap.sh` asks.
+const RELEASE_PAGE: u32 = 30;
 /// Bound of curl's own transfer, below [`COMMAND_TIMEOUT`] so its reason comes first.
 const RELEASE_FETCH_SECONDS: &str = "8";
 
@@ -1264,10 +1266,31 @@ fn tag_name(release: &serde_json::Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The highest by semver of the releases of `list`, as the API lists them: the first of those on
+/// a tie. Tags that are not `v<major>.<minor>.<patch>[-<pre-release>]` are passed over; when there
+/// is none of that shape, the first tag listed, as `deploy/bootstrap.sh` takes it.
+#[must_use]
+pub fn highest_release(list: &[serde_json::Value]) -> Option<String> {
+    let tags: Vec<String> = list.iter().filter_map(tag_name).collect();
+    let mut best: Option<(&String, Semver)> = None;
+    for tag in &tags {
+        let Some(version) = Semver::parse(tag) else {
+            continue;
+        };
+        if best.as_ref().is_none_or(|(_, top)| version > *top) {
+            best = Some((tag, version));
+        }
+    }
+    best.map(|(tag, _)| tag.clone())
+        .or_else(|| tags.into_iter().next())
+}
+
 /// The newest release of `channel` from the release API at `api`, asked with `curl`: stable is
 /// `releases/latest`, the release GitHub marks latest; while there is none (HTTP 404) the newest
 /// release of any channel, marked a fallback, as `deploy/bootstrap.sh` takes it; nightly is the
-/// first of `releases?per_page=1`, pre-releases included.
+/// highest by semver of the first page, `releases?per_page=30`, pre-releases included: the API
+/// lists by creation, and on a Saturday the day's release `v0.M.P` is created after the night's
+/// `v0.M.(P+1)-nightly` and listed first, though it is the lower version.
 ///
 /// # Errors
 /// curl cannot run or fails, the API answers another status, or its answer names no tag.
@@ -1294,15 +1317,13 @@ pub fn newest_release(api: &str, channel: Channel) -> Result<Newest, String> {
             (code, _) => return Err(format!("{url}: HTTP {code}")),
         }
     }
-    let url = format!("{base}?per_page=1");
+    let url = format!("{base}?per_page={RELEASE_PAGE}");
     match release_api(&url)? {
         (200, body) => match serde_json::from_str::<serde_json::Value>(&body) {
             Ok(serde_json::Value::Array(list)) if list.is_empty() => {
                 Err(format!("{RELEASE_REPO} has no release yet"))
             }
-            Ok(serde_json::Value::Array(list)) => list
-                .first()
-                .and_then(tag_name)
+            Ok(serde_json::Value::Array(list)) => highest_release(&list)
                 .map(|tag| Newest {
                     tag,
                     fallback: channel == Channel::Stable,

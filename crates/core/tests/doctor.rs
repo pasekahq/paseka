@@ -1222,6 +1222,45 @@ fn newest(tag: &str, fallback: bool) -> impl FnOnce(Channel) -> Result<Newest, S
 }
 
 #[test]
+fn nightly_takes_the_highest_release_not_the_first_listed() {
+    let list = |tags: &[&str]| -> Vec<serde_json::Value> {
+        tags.iter()
+            .map(|tag| serde_json::json!({ "tag_name": tag }))
+            .collect()
+    };
+    // Saturday: the day's release is created after the night's nightly and listed first.
+    assert_eq!(
+        doctor::highest_release(&list(&[
+            "v0.4.0",
+            "v0.4.1-nightly.20261212",
+            "v0.3.9-nightly.20261211",
+        ]))
+        .as_deref(),
+        Some("v0.4.1-nightly.20261212")
+    );
+    // A release is above its own pre-releases; a numeric identifier is compared as a number.
+    assert_eq!(
+        doctor::highest_release(&list(&[
+            "v0.4.1-nightly.20261212",
+            "v0.4.1",
+            "v0.4.1-nightly.9",
+        ]))
+        .as_deref(),
+        Some("v0.4.1")
+    );
+    // Tags of another shape are passed over; with none of the shape, the first listed.
+    assert_eq!(
+        doctor::highest_release(&list(&["latest", "v0.1.0", "nightly"])).as_deref(),
+        Some("v0.1.0")
+    );
+    assert_eq!(
+        doctor::highest_release(&list(&["latest", "nightly"])).as_deref(),
+        Some("latest")
+    );
+    assert_eq!(doctor::highest_release(&[]), None);
+}
+
+#[test]
 fn release_tags_sort_in_semver_order() {
     for (newer, older) in [
         ("v0.1.1", "v0.1.0"),
