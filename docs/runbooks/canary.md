@@ -21,7 +21,8 @@ that is not newer than the installed one by semver is no update.
    installed release (the identity of `~/.local/bin/paseka-install.record`): the night ends here
    and reports nothing.
 2. **Snapshot.** `systemctl --user start paseka-backup.service`, then its new snapshot in
-   `repository` tagged `canary` and `canary-<YYYYMMDD>`; `canary` must be among `keep_tags` of
+   `repository` tagged `canary` and `canary-<YYYYMMDDTHHMMSS>`, the run's own tag (restic gives a
+   snapshot a new id when its tags change, so the run finds it again by that tag); `canary` must be among `keep_tags` of
    `[retention]` in `backup.toml`, so that no retention forgets it.
 3. **Update.** The install command of the README for this account with `--channel nightly --tag
    <release>`: the script of `bootstrap_url` piped into `sudo -n sh -s -- --user <account>`

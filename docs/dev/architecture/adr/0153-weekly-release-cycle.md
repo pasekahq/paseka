@@ -284,7 +284,8 @@ TOML and JSON and signs the inbox event as the backup does (ADR-0176). Its days:
 default, when it takes the open candidate; the Thursday run at 04:00 comes before the cut and takes
 the nightly. A candidate made by a backport outside those days is not taken, since it lacks the
 commits of `main` the nightly before it has. The snapshot is tagged `canary` (restic's
-`--keep-tag` matches whole tags, so `canary-*` cannot be kept by a pattern) and `canary-<date>`;
+`--keep-tag` matches whole tags, so `canary-*` cannot be kept by a pattern) and the run's own
+`canary-<local time>`, by which the run finds it again (a change of tags gives a snapshot a new id);
 a green update gives the older `canary` snapshots back to the retention. The morning report is a
 `task_result` event signed with the inbox's `producer.key`, published only after a night that
 updated, restored or failed; no new event kind is needed.

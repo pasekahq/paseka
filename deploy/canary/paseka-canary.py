@@ -12,7 +12,7 @@ installed or enabled by ``deploy/bootstrap.sh``. The procedure is docs/runbooks/
 
 ``run`` (timer ``paseka-canary.timer``, about 04:00): chooses tonight's release, and when it is
 newer than the installed one takes a restic snapshot of the install (``paseka-backup.service``,
-then the snapshot tagged ``canary`` and ``canary-<date>``), updates with ``deploy/bootstrap.sh
+then the snapshot tagged ``canary`` and ``canary-<local time>``), updates with ``deploy/bootstrap.sh
 --channel nightly --tag <release>`` and runs ``paseka doctor``. A green doctor keeps the update
 and gives the older ``canary`` snapshots back to the retention. A failed update or a red doctor
 restores the snapshot as docs/runbooks/backup-restore.md steps 4 to 7 do (stop the units, restore
@@ -339,9 +339,10 @@ def restic_time(text: str) -> float:
     return datetime.datetime.fromisoformat(f"{m[1]}{zone}").timestamp() + float(f"0.{m[2] or 0}")
 
 
-def take_snapshot(backup: dict, repository: str, started: float, date: str) -> dict:
-    """A backup run now, its snapshot of ``repository`` tagged ``canary`` and ``canary-DATE``:
-    restic's listing of it (``id``, ``short_id``, ``time``, ``paths``)."""
+def take_snapshot(backup: dict, repository: str, started: float, run_tag: str) -> dict:
+    """A backup run now, its snapshot of ``repository`` tagged ``canary`` and ``RUN_TAG``
+    (``canary-<local time>``): restic's listing of it (``id``, ``short_id``, ``time``,
+    ``paths``). A change of tags gives a snapshot a new id, so it is listed again by its run tag."""
     log("snapshot: systemctl --user start paseka-backup.service")
     systemctl("start", "paseka-backup.service", timeout=7200, check=False)
     result = systemctl("show", "-p", "Result", "--value", "paseka-backup.service").stdout.strip()
@@ -356,16 +357,20 @@ def take_snapshot(backup: dict, repository: str, started: float, date: str) -> d
     if restic_time(snap["time"]) < started - 60:
         raise CanaryError(f"the newest snapshot {snap['short_id']} of {repository} is from {snap['time']}, "
                           "before this run: the backup run made none")
-    restic(backup, repository, "tag", "--add", f"{TAG_KEEP},{TAG_KEEP}-{date}", snap["id"])
-    log(f"snapshot: {snap['short_id']} of {repository}, tagged {TAG_KEEP} and {TAG_KEEP}-{date}")
-    return snap
+    restic(backup, repository, "tag", "--add", f"{TAG_KEEP},{run_tag}", snap["id"])
+    tagged = json.loads(restic(backup, repository, "snapshots", "--json", "--tag", run_tag) or "[]")
+    if len(tagged) != 1:
+        raise CanaryError(f"{len(tagged)} snapshots of {repository} carry the tag {run_tag} after tagging, not 1")
+    log(f"snapshot: {tagged[0]['short_id']} of {repository} (was {snap['short_id']}), tagged {TAG_KEEP} "
+        f"and {run_tag}")
+    return tagged[0]
 
 
-def release_older(backup: dict, repository: str, keep: str) -> None:
-    """Gives every other snapshot tagged ``canary`` back to the retention."""
+def release_older(backup: dict, repository: str, run_tag: str) -> None:
+    """Gives every snapshot tagged ``canary`` but this run's back to the retention."""
     listed = json.loads(restic(backup, repository, "snapshots", "--json", "--tag", TAG_KEEP) or "[]")
     for snap in listed:
-        if snap["id"] != keep:
+        if run_tag not in (snap.get("tags") or []):
             restic(backup, repository, "tag", "--remove", TAG_KEEP, snap["id"])
             log(f"snapshot {snap['short_id']}: tag {TAG_KEEP} removed")
 
@@ -448,7 +453,6 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
         return 0
     started = time.time()
     now = datetime.datetime.now()
-    date = now.strftime("%Y%m%d")
     mode = mode or mode_of(now, config["candidate_days"])
     report: dict = {"source": "canary", "host": socket.gethostname(), "started": now.isoformat(timespec="seconds"),
                     "mode": mode, "outcome": "failed", "previous": None, "release": None, "snapshot": None,
@@ -480,7 +484,8 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
                               "could forget the canary's snapshot")
         if dry_run:
             return finish("dry-run", f"would update {previous} -> {target} after a snapshot of {repository}", 0)
-        snap = take_snapshot(backup, repository, started, date)
+        run_tag = f"{TAG_KEEP}-{now.strftime('%Y%m%dT%H%M%S')}"
+        snap = take_snapshot(backup, repository, started, run_tag)
         snapshot = snap["id"]
         report["snapshot"] = snapshot
     except CanaryError as e:
@@ -495,7 +500,7 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
             report["doctor"] = lines
             if ok:
                 try:
-                    release_older(backup, repository, snapshot)
+                    release_older(backup, repository, run_tag)
                 except CanaryError as e:
                     report["steps"].append(f"the older canary snapshots keep their tag: {e}")
                 return finish("updated", f"updated {previous} -> {target}; paseka doctor passed", 0)
