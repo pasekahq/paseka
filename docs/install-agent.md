@@ -92,7 +92,7 @@ quote one):
 |---|---|---|---|
 | [Hetzner Cloud](https://www.hetzner.com/cloud) | about €4–8 | about €7–15 | cheapest; regions in Europe and the US; API and the `hcloud` CLI; take an x86 type (CX, CPX), not ARM (CAX) |
 | [DigitalOcean](https://www.digitalocean.com) | about $24 | about $48 | many regions; API and the `doctl` CLI |
-| [BitLaunch](https://bitlaunch.io) | about $20–30 | about $40–60 | pays in cryptocurrency; API; paseka's first install from scratch ran there |
+| [Time4VPS](https://www.time4vps.com/linux-vps/) | about €9 | about €14 | monthly billing, cheaper with a long prepay and a first-period discount; KVM, x86; data centre in Vilnius (EU); API |
 
 You may rent the server yourself through the provider's API with the person's token: x86_64,
 Ubuntu 24.04, the size they agreed to, a region near them, and your ssh public key (a classic
