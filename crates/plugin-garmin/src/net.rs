@@ -490,7 +490,7 @@ mod tests {
                 } else {
                     ""
                 };
-                let response = if self.answered % 2 == 0 {
+                let response = if self.answered.is_multiple_of(2) {
                     format!(
                         "HTTP/1.1 200 OK\r\n{close}Content-Length: {}\r\n\r\n{path}",
                         path.len()
