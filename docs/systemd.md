@@ -112,6 +112,20 @@ allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`; `paseka-hive-
 starts it every 5 minutes: [docs/dev/runbooks/mvp-pilot-cutover.md](dev/runbooks/mvp-pilot-cutover.md)
 part 7. With the hive of the release, `HIVE_CLI` is `<home>/.local/bin/paseka-hive`.
 
+`paseka-github-watch.service` runs `paseka-hive github-watch` once: it reads the public event stream
+of one GitHub organization with that organization's GitHub App (a JWT signed with the App's key,
+exchanged for an installation token; no personal token) and publishes each new issue, pull request,
+comment, claim ("I'll take this") or review of an outside person, neither a member nor a bot, once
+to the owner inbox as a `series_news` event `github:<event id>`, through the hive's delivery
+adapter. It calls no model. Its first run only marks the events already in the stream as seen; its
+state (ETag, seen ids, member list) is `<state>/paseka/github-watch/state.json`. The values come
+from `$XDG_CONFIG_HOME/paseka/github-watch.env`: `GITHUB_WATCH_CLI`
+(`<home>/.local/bin/paseka-hive github-watch`), `HIVE_CONFIG`, `GITHUB_WATCH_ORG`, `GITHUB_APP_ID`,
+`GITHUB_APP_KEY_FILE` and `GITHUB_APP_INSTALLATION` (left empty, it is looked up on the
+organization). It allows `AF_UNIX`, `AF_INET` and `AF_INET6` and has no `[Install]`;
+`paseka-github-watch.timer` starts it every 2 minutes. An installation token reads only the public
+members of the organization; the journal line of each run names what it read and handed over.
+
 `paseka-hive.service` is the hive's dispatcher, `paseka-hive daemon --interval 10` of the release
 `deploy/install.sh` made current (ADR-0158). It runs in `paseka.slice` with `Nice=5`, the idle IO
 class and `KillMode=process`: each head runs in a transient unit of its own in `hive-heads.slice` or

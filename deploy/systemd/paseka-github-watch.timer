@@ -1,0 +1,12 @@
+# paseka GitHub watch's timer (user unit): starts paseka-github-watch.service every 2 minutes while
+# the user manager runs.
+[Unit]
+Description=paseka GitHub watch, every 2 minutes
+
+[Timer]
+OnCalendar=*:0/2
+RandomizedDelaySec=15s
+Unit=paseka-github-watch.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,45 @@
+# paseka GitHub watch (user unit): `paseka-hive github-watch` runs once and exits. It reads the public
+# event stream of one GitHub organization with the organization's GitHub App and hands each new
+# issue, pull request, comment, claim or review of an outside person (not a member, not a bot) once
+# to the owner inbox as a `series_news` event over C1, through the hive's delivery adapter; it
+# calls no model. The deployment values are in %E/paseka/github-watch.env: GITHUB_WATCH_CLI (the
+# command, `paseka-hive github-watch` of the installed release), HIVE_CONFIG (the hive's config,
+# whose delivery keys it reads), GITHUB_WATCH_ORG, GITHUB_APP_ID, GITHUB_APP_KEY_FILE (the App's
+# private key) and GITHUB_APP_INSTALLATION (empty: looked up on the organization). It writes only
+# its state file. paseka-github-watch.timer starts it; it has no [Install].
+[Unit]
+Description=paseka GitHub watch of outside activity
+# Not pulled in: a run with the inbox down fails and the next run retries the event.
+After=paseka-inbox.service
+
+[Service]
+Slice=paseka.slice
+Type=oneshot
+EnvironmentFile=%E/paseka/github-watch.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+# $GITHUB_WATCH_CLI unbraced: systemd splits it into the command and its words.
+ExecStart=/usr/bin/env $GITHUB_WATCH_CLI --org ${GITHUB_WATCH_ORG} --app-id ${GITHUB_APP_ID} --app-key ${GITHUB_APP_KEY_FILE} --installation ${GITHUB_APP_INSTALLATION} --state %S/paseka/github-watch/state.json
+# A few GitHub requests of at most 20 s each and one C1 call per event.
+TimeoutStartSec=3min
+StateDirectory=paseka/github-watch
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%S/paseka/github-watch
+PrivateTmp=yes
+# The owner inbox's C1 socket and the GitHub API.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+UMask=0077
+# One interpreter and at most one child: openssl signing the App's JWT.
+MemoryMax=96M
+TasksMax=8

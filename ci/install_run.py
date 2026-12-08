@@ -101,7 +101,8 @@ UNITS = (
     "paseka-backup-replica-check.timer", "paseka-alert@.service",
     "paseka-api.service",
     "paseka-hive.service", "paseka-hive-steward.service", "paseka-hive-steward.timer", "paseka-hive-rotation.service",
-    "paseka-hive-rotation.timer", "paseka.slice", "hive.slice",
+    "paseka-hive-rotation.timer", "paseka-github-watch.service", "paseka-github-watch.timer", "paseka.slice",
+    "hive.slice",
 )
 TIMERS = ("paseka-uncertain.timer", "paseka-hive-watchdog.timer", "paseka-backup.timer")
 HIVE_WEIGHT = "30"
