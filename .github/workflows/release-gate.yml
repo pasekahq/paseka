@@ -101,7 +101,7 @@ jobs:
           toolchain: stable
           targets: x86_64-unknown-linux-musl
       # No build cache: a run of a release branch builds from a clean target directory.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3
+      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3; }
       - name: Release build with the faster profile
         run: ci/release.sh "$RUNNER_TEMP/release"
       - name: Upgrade of an install of the previous release in place
@@ -126,7 +126,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3
+      - run: sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3; }
       - name: Clean install of the release by the README's command
         timeout-minutes: 20
         env:

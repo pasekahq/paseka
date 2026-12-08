@@ -120,7 +120,7 @@ jobs:
           "$RUNNER_TEMP/hive-py-venv/bin/pip" install --require-hashes --no-deps -r hive-py/requirements.lock
           echo "$RUNNER_TEMP/hive-py-venv/bin" >> "$GITHUB_PATH"
       # crates/engine/tests/cli.rs checks under strace that `report export` opens no socket.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends strace
+      - run: sudo apt-get install -y --no-install-recommends strace || { sudo apt-get update && sudo apt-get install -y --no-install-recommends strace; }
       # Includes the contract consumer tests (crates/contracts/tests/fixtures.rs) and the
       # xtask unit tests (boundary violations, schema compatibility, ADR parsing). nextest runs
       # each test in a process of its own and the tests of every binary side by side; profile
@@ -374,7 +374,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # musl-gcc compiles the bundled SQLite of paseka-core and paseka-engine for the musl target
       # (ADR-0007, ADR-0014); strace counts the syscalls of `paseka --version` and `paseka status`.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends strace musl-tools
+      - run: sudo apt-get install -y --no-install-recommends strace musl-tools || { sudo apt-get update && sudo apt-get install -y --no-install-recommends strace musl-tools; }
       # Separate builds: one build of both packages unifies their dependency features and
       # changes the paseka-core binaries under measurement. paseka-core builds paseka, paseka-inbox,
       # the connector runner paseka-connectors (ADR-0056 section 8) and the plugins' host paseka-plugins.
@@ -424,7 +424,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # musl-gcc compiles the bundled SQLite of the daemons for the musl target (ADR-0007, ADR-0014).
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: sudo apt-get install -y --no-install-recommends musl-tools || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools; }
       # Separate builds, as in budgets-1: one build of several packages unifies their features.
       # The shipped helper, and the helper with the loopback test switch the RSS driver runs.
       - run: cargo build --release --locked -p paseka-engine --features web --bin paseka-web --target x86_64-unknown-linux-musl
@@ -542,7 +542,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: sudo apt-get install -y --no-install-recommends musl-tools || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools; }
       - name: Fetch ONNX Runtime (pinned, checksum-verified)
         run: |
           curl -sSfL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
@@ -592,7 +592,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: sudo apt-get install -y --no-install-recommends musl-tools || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools; }
       - run: cargo build --release --locked -p paseka-garden --bin paseka-garden --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-garden-embed --features native --target x86_64-unknown-linux-musl
       - name: Tiny checkpoint converted by the helper
@@ -630,7 +630,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
           key: ${{ hashFiles('ci/release.sh') }}
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: sudo apt-get install -y --no-install-recommends musl-tools || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools; }
       # The uncached rebuild beside the cached build takes the step from about 170 s to 300 s (each
       # build in the two lanes of ci/release.sh), so a pull request skips it; main and a manual run
       # still prove the release reproducible.
@@ -817,7 +817,7 @@ jobs:
           shared-key: systemd-units-fast-${{ hashFiles('ci/release.sh') }}
       # dbus-user-session gives the user manager the bus that `systemd-run --wait` needs; restic
       # is what paseka-backup.service runs (ADR-0118 section 14).
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic
+      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic; }
       - name: Release build with the faster profile
         if: matrix.shard != 'connectors'
         run: ci/release.sh "$RUNNER_TEMP/release"
@@ -1117,7 +1117,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: sudo apt-get install -y --no-install-recommends musl-tools || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools; }
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       - name: Delivery kill test, reduced
@@ -1166,7 +1166,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - run: sudo apt-get install -y --no-install-recommends musl-tools || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools; }
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       - name: Delivery kill test, full
@@ -1215,7 +1215,7 @@ jobs:
           key: upgrade-baseline-v0.1.0-alpha.9-${{ hashFiles('ecosystem.lock') }}
           restore-keys: upgrade-baseline-v0.1.0-alpha.9-
       # Profile full as root installs restic and sqlite3 for the backup unless they are there.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3
+      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3; }
       - name: Release build with the faster profile
         run: ci/release.sh "$RUNNER_TEMP/release"
       - name: Upgrade of a v0.1.0-alpha.9 install in place
