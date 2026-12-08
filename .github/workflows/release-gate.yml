@@ -5,8 +5,8 @@ name: Release gate
 #   piped into sudo sh, profile full with the hive, qb signed in), upgraded in place by this
 #   checkout's bootstrap.sh on this checkout's build; its data kept, every unit active and
 #   `paseka doctor` passing after it (ci/upgrade_run.py --from). The previous release is the one
-#   `deploy/bootstrap.sh --print-tag` names: the newest stable release, or while there is none
-#   the newest release.
+#   `deploy/bootstrap.sh` takes by default: the newest stable release, or while there is none the
+#   newest release.
 # - `install`: the clean install of that release by the README's command, this checkout's
 #   bootstrap.sh piped into sudo sh without --tag, and `paseka doctor` passing after it
 #   (ci/upgrade_run.py --install-only). Workflow release.yml runs the same on each published
@@ -48,15 +48,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The newest stable release as deploy/bootstrap.sh takes it (workflow channels.yml checks
+      # that the script agrees), asked with the token: unauthenticated calls from a shared runner
+      # address hit GitHub's rate limit.
       - name: The release to upgrade from
         id: tag
         env:
           FROM: ${{ inputs.from }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
           if [ -n "$FROM" ]; then
             tag=$FROM
-          else
-            tag=$(HOME=$(mktemp -d) sh deploy/bootstrap.sh --print-tag)
+          elif ! tag=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/latest.err"); then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/latest.err" || { cat "$RUNNER_TEMP/latest.err"; exit 1; }
+            tag=$(gh api "repos/$REPO/releases?per_page=1" --jq '.[0].tag_name')
           fi
           case "$tag" in
             v[0-9]*) ;;
