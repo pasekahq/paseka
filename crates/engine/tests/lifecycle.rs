@@ -26,8 +26,10 @@ fn blocked_text(unit: &str) -> String {
     format!(
         "Blocked: command or referenced script cannot restart or stop the {unit} service from \
          inside the service process. The service would kill this command before it could \
-         complete (SIGTERM propagates to child processes). Run `systemctl restart {unit}` from a \
-         separate shell outside the running service."
+         complete (SIGTERM propagates to child processes). To restart it, schedule a deferred \
+         restart outside the service and end the turn: `systemd-run --user --on-active=30 \
+         systemctl --user restart {unit}` (a delay of at least 10s). Stopping it without a \
+         restart is not allowed."
     )
 }
 
@@ -40,7 +42,14 @@ impl Host {
     fn new() -> Self {
         let dir = Scratch::new();
         fs::create_dir(dir.path("bin")).unwrap();
-        for tool in ["systemctl", "kill", "pkill", "pgrep", "pidof"] {
+        for tool in [
+            "systemctl",
+            "systemd-run",
+            "kill",
+            "pkill",
+            "pgrep",
+            "pidof",
+        ] {
             let path = dir.path("bin").join(tool);
             fs::write(
                 &path,
@@ -248,6 +257,64 @@ fn the_same_commands_naming_another_unit_pass_and_run() {
     ];
     for (command, want) in cases {
         assert_eq!(host.assert_runs(command, None), want, "{command}");
+    }
+}
+
+#[test]
+fn a_deferred_restart_of_the_own_unit_through_systemd_run_passes_and_runs() {
+    let host = Host::new();
+    for command in [
+        "systemd-run --user --on-active=30 systemctl --user restart paseka-engine-secretary",
+        "systemd-run --user --on-active=10s --unit=paseka-restart --collect -- systemctl --user \
+         --no-block restart paseka-engine-secretary.service",
+        "systemd-run --user --on-active 2min /usr/bin/systemctl --user try-restart \
+         paseka-engine-secretary",
+        "systemd-run --user --on-active='1min 30s' -u restart-later systemctl --user \
+         reload-or-restart paseka-engine-secretary",
+        "systemd-run --user --on-active=45 systemctl --user restart paseka-engine-secretary && \
+         echo scheduled",
+    ] {
+        let ran = host.assert_runs(command, None);
+        assert_eq!(ran.len(), 1, "{command}: {ran:?}");
+        assert!(ran[0].starts_with("systemd-run "), "{command}: {ran:?}");
+    }
+}
+
+#[test]
+fn a_restart_that_is_not_deferred_or_a_deferred_stop_is_blocked() {
+    let host = Host::new();
+    for command in [
+        // No delay, or one too short for the turn to end.
+        "systemd-run --user systemctl --user restart paseka-engine-secretary",
+        "systemd-run --user --on-active=0 systemctl --user restart paseka-engine-secretary",
+        "systemd-run --user --on-active=5s systemctl --user restart paseka-engine-secretary",
+        "systemd-run --user --on-active=500ms systemctl --user restart paseka-engine-secretary",
+        "systemd-run --user --on-active=$DELAY systemctl --user restart paseka-engine-secretary",
+        "systemd-run --user --on-active=30 --on-active=1 systemctl --user restart \
+         paseka-engine-secretary",
+        "systemd-run --user --on-active=30 --on-boot=1 systemctl --user restart \
+         paseka-engine-secretary",
+        "systemd-run --user --on-active=30 --timer-property=OnActiveSec=1 systemctl --user \
+         restart paseka-engine-secretary",
+        // In the engine's own cgroup.
+        "systemd-run --user --scope systemctl --user restart paseka-engine-secretary",
+        // A stop, a kill or another command, deferred or not.
+        "systemd-run --user --on-active=30 systemctl --user stop paseka-engine-secretary",
+        "systemd-run --user --on-active=30 systemctl --user kill paseka-engine-secretary",
+        "systemd-run --user --on-active=30 systemctl -p restart stop paseka-engine-secretary",
+        "systemd-run --user --on-active=30 sh -c 'systemctl --user stop paseka-engine-secretary'",
+        "systemd-run --user --on-active=30 pkill paseka-engine",
+        // A substitution runs at once, in the engine's process.
+        "systemd-run --user --on-active=30 systemctl --user restart \
+         \"$(systemctl --user stop paseka-engine-secretary)\"",
+        "systemd-run --user --on-active=30 systemctl --user restart \
+         `systemctl --user stop paseka-engine-secretary`",
+        // A deferred restart next to an immediate one.
+        "systemd-run --user --on-active=30 systemctl --user restart paseka-engine-secretary; \
+         systemctl --user stop paseka-engine-secretary",
+        "sudo systemd-run --on-active=30 systemctl restart paseka-engine-secretary",
+    ] {
+        host.assert_blocked(command, None);
     }
 }
 
