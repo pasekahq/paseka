@@ -22,7 +22,7 @@ pub use send::{
     Notifications, OutgoingText, ParseMode, ReplyToMode, SendOptions, SendPlan,
     is_markup_rejection, is_reply_target_missing, plan_reply,
 };
-pub use silence::is_intentional_silence;
+pub use silence::{is_intentional_silence, is_silence_line};
 pub use split::{MAX_MESSAGE_LEN, split_markdown_v2, split_message, utf16_len};
 pub use typing::{
     TYPING_COOLDOWN, TYPING_INTERVAL, TYPING_SEND_TIMEOUT, TypingFailure, TypingRefresh,

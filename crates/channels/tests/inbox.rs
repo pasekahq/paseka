@@ -235,6 +235,28 @@ fn silence_markers_send_nothing_and_no_reply_done_alone_is_silent_done() {
 }
 
 #[test]
+fn a_marker_on_its_own_last_line_after_prose_sends_nothing() {
+    let h = Harness::new(&[OWNER], CALL_TIMEOUT);
+    h.bot.script(
+        "sendMessage",
+        fake_bot_api::ok(json!({ "message_id": 500 })),
+    );
+    let turns = [
+        answered(0, "some note\n\nNO_REPLY_DONE", "completed"),
+        answered(1, "some note\n\nNO_REPLY", "completed"),
+        answered(2, "Say NO_REPLY inside a sentence, then stop.", "completed"),
+    ];
+    let engine = engine_with(&h, &turns);
+    engine.wait_holds(turns.len() + 1);
+    let requests = h.finish();
+    assert_eq!(
+        reports(&engine),
+        expected(&["silent_done", "silent", "sent"])
+    );
+    assert_eq!(methods(&requests), ["sendMessage"]);
+}
+
+#[test]
 fn a_turn_that_did_not_consume_its_event_sends_nothing_and_reports_no_answer() {
     let h = Harness::new(&[OWNER], CALL_TIMEOUT);
     let ended = |n: usize, outcome: &str, line: Option<&str>| {

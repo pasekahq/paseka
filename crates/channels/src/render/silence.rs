@@ -27,6 +27,13 @@ pub fn is_intentional_silence(answer: &str) -> bool {
         .any(|candidate| SILENT_MARKERS.contains(&canonical(candidate).as_str()))
 }
 
+/// True when `line`, stripped of surrounding whitespace, is exactly a silence marker in its own
+/// case. For the last line of an answer after prose: no case folding and no edge punctuation,
+/// so a sentence that ends in the word "silent" is still sent.
+pub fn is_silence_line(line: &str) -> bool {
+    SILENT_MARKERS.contains(&strip(line))
+}
+
 /// Upper case with whitespace runs collapsed to one space and the ends trimmed.
 fn canonical(text: &str) -> String {
     text.to_uppercase()

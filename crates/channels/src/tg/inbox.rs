@@ -15,8 +15,8 @@ use paseka_contracts::generated::c6::{
 use super::follow::{EMPTY_SENTINEL, Read, read_turn};
 use super::outbound::{Closed, Outbox};
 use crate::c6::{self, Event, session_key};
-use crate::render::is_intentional_silence;
 use crate::render::pytext::strip;
+use crate::render::{is_intentional_silence, is_silence_line};
 use crate::uds::Cancel;
 
 /// Wait before a failed connect or a lost hold is tried again: the reference pump's period.
@@ -210,6 +210,13 @@ impl Holder {
         };
         let delivery = match judge(outcome, answer.as_deref()) {
             Verdict::Report(delivery) => delivery,
+            Verdict::Hide { delivery, prose } => {
+                eprintln!(
+                    "paseka-tg: inbox turn {turn} of chat {chat_id} ended with a silence marker; \
+                     internal text not sent: {prose}"
+                );
+                delivery
+            }
             Verdict::Send(text) => match self.outbox.answer(chat_id, text) {
                 Ok(true) => Delivery::Sent,
                 Ok(false) => Delivery::SendFailed,
@@ -239,6 +246,9 @@ fn next_wait(wait: Duration) -> Duration {
 enum Verdict<'a> {
     /// Send nothing and report this.
     Report(Delivery),
+    /// Send nothing, report `delivery`, and log `prose`: the internal text before a silence
+    /// marker on the answer's last line.
+    Hide { delivery: Delivery, prose: &'a str },
     /// Send this answer once.
     Send(&'a str),
 }
@@ -252,6 +262,18 @@ fn judge(outcome: TurnOutcome, answer: Option<&str>) -> Verdict<'_> {
         Verdict::Report(Delivery::SilentDone)
     } else if is_intentional_silence(answer) {
         Verdict::Report(Delivery::Silent)
+    } else if let Some((prose, last)) = strip(answer).rsplit_once('\n')
+        && is_silence_line(last)
+    {
+        let delivery = if strip(last) == DONE_MARKER {
+            Delivery::SilentDone
+        } else {
+            Delivery::Silent
+        };
+        Verdict::Hide {
+            delivery,
+            prose: strip(prose),
+        }
     } else {
         Verdict::Send(answer)
     }
