@@ -1,0 +1,160 @@
+# hive.toml of an owner install (ADR-0158), written once by deploy/bootstrap.sh of profile full
+# from deploy/hive.toml.in while there was none; a rerun never rewrites it. Every key is in
+# config.example.toml of the hive's release (~/.local/share/paseka/hive/current). The heads run
+# Claude Code through @BIN@/claude-hive, which reaches models through the qb gateway's front on
+# loopback; the judge and the steward send their turns to the gateway's socket. The texts under
+# [texts] are the release's samples in hive-texts/ beside this file; edit them there.
+
+db = "@HIVE_STATE@/hive.db"
+workspaces = "@HIVE_STATE@/cards"
+delivery = "paseka"
+inbox_socket = "@INBOX_SOCKET@"
+inbox_producer_key_file = "@PRODUCER_KEY@"
+results_dir = "@HIVE_STATE@/out"
+owner_actor = "owner"
+owner_tz = "@TZ@"
+card_show_command = "@BIN@/paseka-hive show"
+script_env_file = "@CONF@/hive-scripts.env"
+steward_dir = "@HIVE_STATE@/steward"
+rotation_log = "@HIVE_STATE@/reports/worktree-rotation.jsonl"
+gateway_socket = "@RUNTIME_DIR@/qb-gateway/gateway.sock"
+concurrency = 3
+script_concurrency = 2
+script_defer_s = 900
+script_defer_max = 6
+review_same_vendor_fallback = true
+max_rounds = 1000000
+heartbeat_stale_s = 120
+spawn_grace_s = 90
+gate_timeout_s = 300
+held_long_s = 259200
+pick_window = 12
+launcher = "systemd"
+
+[head_env]
+HIVE_CONFIG = "@CONF@/hive.toml"
+
+[gate_env]
+HOME = "@HOME@"
+PATH = "@BIN@:/usr/local/bin:/usr/bin:/bin"
+HIVE_CONFIG = "@CONF@/hive.toml"
+
+[script_env]
+HOME = "@HOME@"
+PATH = "@BIN@:/usr/local/bin:/usr/bin:/bin"
+HIVE_CONFIG = "@CONF@/hive.toml"
+
+[texts]
+workspace_context = "hive-texts/workspace-context.md"
+report_request = "hive-texts/report-request.txt"
+series_news_note = "hive-texts/series-news-note.txt"
+result_note = "hive-texts/result-note.txt"
+missed_note = "hive-texts/missed-note.txt"
+steward_prompt = "hive-texts/steward-prompt.txt"
+steward_alert = "hive-texts/steward-alert.txt"
+
+# The routes are the gateway's aliases of deploy/qb/gateway.toml.in.
+[judge]
+max_tokens = 2048
+timeout_s = 300
+retry_s = 300
+routes = { 1 = "judge-light", 2 = "judge-light", 3 = "judge-standard", 4 = "judge-deep", 5 = "judge-deep" }
+
+[steward]
+route = "steward"
+max_tokens = 4096
+timeout_s = 900
+
+[reminders]
+tg_binary = "@BIN@/paseka-tg"
+tg_config = "@TOML@"
+unclaimed_s = 180
+claim_silence_s = 300
+retry_s = 60
+max_attempts = 20
+notify_timeout_s = 120
+
+[watchdog]
+stall_s = 900
+qb_usage_pct = 90
+qb_providers = ["claude"]
+superseded_runs = 3
+escalation_age_s = 1800
+journal_command = ["journalctl", "--user"]
+nudge_repeats = 3
+command_timeout_s = 30
+lock_wait_s = 150
+finished_wait_s = 600
+gh_command = ["gh"]
+
+[retry_backoff]
+base_s = 300
+max_s = 3600
+
+[timeouts]
+1 = 1200
+2 = 1800
+3 = 3600
+4 = 7200
+5 = 10800
+
+# The models are the client names the gateway's front maps to its routes claude-large and
+# claude-small.
+[ladder.5]
+claude = { model = "claude-opus-5-5", effort = "high" }
+[ladder.4]
+claude = { model = "claude-opus-5-5", effort = "high" }
+[ladder.3]
+claude = { model = "claude-opus-5-5", effort = "medium" }
+[ladder.2]
+claude = { model = "claude-sonnet-5-5", effort = "high" }
+[ladder.1]
+claude = { model = "claude-sonnet-5-5", effort = "medium" }
+
+[vendors.claude]
+disabled = false
+weight = 1.0
+binary = ["@BIN@/claude-hive"]
+home = "@HOME@"
+tag_launcher = false
+
+[vendors.codex]
+disabled = true
+weight = 1.0
+binary = ["codex"]
+home = "@HOME@"
+tag_launcher = false
+
+[executors.engine]
+command = ["@BIN@/paseka-engine", "turn", "--config", "@TOML@"]
+poll_s = 15
+call_timeout_s = 30
+timeout_s = 86400
+cooldown_s = 300
+
+[budget]
+low_weekly_left_pct = 0
+low_max_step = 2
+limits_ttl_s = 900
+
+[head_wait_nudge]
+interval_s = 1200
+
+[resources]
+enabled = true
+max_local_runs = 4
+priority_sources = []
+reserve_mb = 1024
+per_run_mb = 512
+disk = "@HOME@"
+psi_cgroups = []
+protected_io_some_pct = 10
+io_some_pct = 70
+io_full_pct = 50
+iowait_pct = 45
+cooldown_s = 60
+min_free_mb = 1536
+
+[admission]
+urgent_sources = []
+urgent_floor_mb = 768

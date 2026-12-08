@@ -17,8 +17,12 @@ naming exactly the unit files it installed new, in lines the record reader of v0
 accepts, ``bootstrap.sha256`` with the sha256 of ``paseka.toml``, the units of profile full
 enabled but those whose
 needs a fresh install lacks, all named in one line with what each lacks (``paseka-backup.timer``
-naming ``restic`` and its ``apt-get install``; connectors, hive tools, hive watchdog and
-replication), the night timer among the enabled ones by the ``[night]`` of the template,
+naming ``restic`` and its ``apt-get install``; connectors and replication), the night timer among
+the enabled ones by the ``[night]`` of the template, the hive set up (ADR-0114, 2026-12-08):
+``hive.toml`` accepted by the hive's migrate with its store, the release's texts, the token of the
+hive's tools and its env file 0600 and in no output, ``hive-watchdog.env``, ``paseka.toml`` naming
+the hive's tools, Claude Code from a stand-in installer on the fake GitHub and ``claude-hive`` of
+the template, with the hive's tools, watchdog and units enabled,
 ``paseka.toml`` with the context window of each route, the model asset
 downloaded, checked against its line, installed 0600 under ``~/.local/share``, recorded and
 ``[garden.embedder]`` enabled on it, the installed ``paseka-garden`` on that ``paseka.toml``
@@ -39,8 +43,9 @@ engine's owner session stops running its turn,
 a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a terminal
 and offering it at the language prompt on a pseudo-terminal, both changing nothing,
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
-minimal and ``--profile full`` enabling them again, ``HIVE_CLI`` written to ``hive-watchdog.env``
-making a rerun enable the watchdog timer alone, an uninstall of a profile full install in another
+minimal and ``--profile full`` enabling them again (the hive's units staying with ``hive.toml``),
+``hive-watchdog.env`` removed making a rerun leave the watchdog timer out and disable it without
+writing the file again, and ``HIVE_CLI`` written to it making a rerun enable the timer alone, an uninstall of a profile full install in another
 HOME without ``install.sh``'s ``install.manifest``, as v0.1.0-alpha.9 left it, a rerun with a fake
 ``restic`` enabling the backup timer, in another
 HOME profile full with replication off downloading no Litestream and leaving out
@@ -229,11 +234,12 @@ REPLICATION_UNITS = (REPLICATE, "paseka-backup-replica-watch.timer",
 SYNTHETIC_SPOOL = "/srv/paseka-check/spool"
 WATCHDOG_TIMER = "paseka-hive-watchdog.timer"
 # The units of profile full left out until the configuration their daemons read exists; the
-# night timer is not among them, the template's [night] being its configuration.
-NEEDS_CONFIG = ("paseka-connectors.service", "paseka-hive-mcp.service", WATCHDOG_TIMER,
-                *REPLICATION_UNITS)
+# night timer is not among them, the template's [night] being its configuration, nor the hive's
+# tools and watchdog, whose configuration a fresh profile full writes with the hive's.
+NEEDS_CONFIG = ("paseka-connectors.service", *REPLICATION_UNITS)
 NIGHT_TIMER = "paseka-night.timer"
-# The units a fresh profile full enables beside the minimal ones on a PATH without restic.
+# The units a fresh profile full enables beside the minimal ones and the hive's on a PATH without
+# restic.
 FULL_READY = tuple(u for u in FULL_EXTRA if u not in (*NEEDS_CONFIG, "paseka-backup.timer"))
 # The start of the one line naming the units a run left out, each with what it lacks.
 LEFT_OUT = "left out until what each lacks is there, then rerun bootstrap.sh: "
@@ -255,6 +261,24 @@ UNIT_FILES = tuple(sorted(p.name for p in UNIT_DIR.iterdir() if p.is_file()))
 PRESENT_SLICE = "hive.slice"
 # The hive's units, enabled in any profile while hive.toml exists (ADR-0158).
 HIVE_UNITS = ("paseka-hive.service", "paseka-hive-steward.timer", "paseka-hive-rotation.timer")
+# The units a fresh profile full enables, in bootstrap.sh's order: it sets the hive up.
+FULL_HIVE = (*MINIMAL, *FULL_READY, *HIVE_UNITS)
+# Claude Code's installer on the fake GitHub, which the account runs get as
+# PASEKA_CLAUDE_INSTALLER: it puts a stand-in claude into ~/.local/bin, as the real one does.
+CLAUDE_INSTALLER = "/claude/install.sh"
+CLAUDE_SCRIPT = b"""#!/bin/bash
+set -e
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\necho "claude stand-in $*"\n' > "$HOME/.local/bin/claude"
+chmod 0755 "$HOME/.local/bin/claude"
+echo "Claude Code stand-in installed"
+"""
+# The heads' Claude Code of profile full and the gateway front's client token it reads, under HOME.
+WRAPPER = ".local/bin/claude-hive"
+FRONT_TOKEN = ".config/qb/credentials/hive-front.token"
+WRAPPER_TEMPLATE = ROOT / "deploy/claude-hive.in"
+# The root test's stand-in Claude Code on root's PATH.
+CLAUDE_STAND_IN = "/usr/local/bin/claude"
 MODES = ("account", "root")
 ACCOUNT = "pasekaboot"
 SYSTEM_DIR = Path("/etc/systemd/system")
@@ -291,10 +315,11 @@ RU_NAME = "Ботик"
 # The commands paseka-backup.timer needs, which no test PATH holds unless a test provides them.
 BACKUP_TOOLS = ("restic", "sqlite3")
 BACKUP_TIMER = "paseka-backup.timer"
-# The units the account test's HOME has enabled once HIVE_CLI and restic are there.
-FULL_ENABLED = (*MINIMAL, *FULL_READY, WATCHDOG_TIMER, BACKUP_TIMER)
-# The services among them, which a change restarts.
-FULL_SERVICES = tuple(u for u in FULL_ENABLED if u.endswith(".service"))
+# The units the account test's HOME has enabled once restic is there, in the order of its record:
+# profile minimal kept the hive's units, profile full added its own units again after them.
+FULL_ENABLED = (*MINIMAL, *HIVE_UNITS, *FULL_READY, BACKUP_TIMER)
+# The services among them, which a change restarts, in bootstrap.sh's order.
+FULL_SERVICES = tuple(u for u in FULL_HIVE if u.endswith(".service"))
 # What no output of a run may hold, by kind.
 SECRETS = {"bot token": TOKEN.split(":")[1]}
 
@@ -368,7 +393,8 @@ class Run:
         systemctl = self.tools / "systemctl"
         systemctl.write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n', encoding="utf-8")
         systemctl.chmod(0o755)
-        self.path = path_without(work / "path", BACKUP_TOOLS, os.environ["PATH"])
+        # No claude either: profile full runs Claude Code's installer when none is there.
+        self.path = path_without(work / "path", (*BACKUP_TOOLS, "claude"), os.environ["PATH"])
         self.provide("sqlite3")
         self.tmp = work / "tmp"
         self.tmp.mkdir()
@@ -393,6 +419,7 @@ class Run:
             "HOME": str(home), "PATH": f"{self.tools}:{self.path}", "LANG": "C.UTF-8",
             "TMPDIR": str(self.tmp), "XDG_RUNTIME_DIR": str(self.runtime),
             "PASEKA_GITHUB": self.base, "PASEKA_GITHUB_API": self.base,
+            "PASEKA_CLAUDE_INSTALLER": self.base + CLAUDE_INSTALLER,
             "SYSTEMCTL_LOG": str(self.log),
         }
         environ.update(env or {})
@@ -639,6 +666,79 @@ class BusyEngine:
         self.listener.close()
 
 
+def expect_hive(home: Path, release: Path, runtime: Path,
+                done: subprocess.CompletedProcess[str]) -> str:
+    """The hive a fresh profile full sets up under ``home``: hive.toml 0600 of deploy/hive.toml.in
+    with this install's paths, accepted by the hive's migrate, which made its store; the release's
+    texts without their SAMPLE line; the token of paseka-hive-mcp 0600 and the env file the engine
+    sends it, neither in the output; the watchdog's and the scripts' env files; paseka.toml naming
+    the hive's tools; Claude Code put by its installer; and claude-hive of the template, 0755."""
+    confdir, statedir = home / ".config/paseka", home / ".local/state/paseka"
+    bindir = home / ".local/bin"
+    hive_toml = confdir / "hive.toml"
+    text = hive_toml.read_text(encoding="utf-8")
+    hive = tomllib.loads(text)
+    want = {"db": f"{statedir}/hive/hive.db", "delivery": "paseka",
+            "inbox_socket": f"{runtime}/paseka/inbox.sock",
+            "inbox_producer_key_file": f"{statedir}/inbox/producer.key",
+            "card_show_command": f"{bindir}/paseka-hive show"}
+    got = {k: hive.get(k) for k in want}
+    if (mode(hive_toml) != 0o600 or got != want or "@" in text
+            or hive["vendors"]["claude"]["binary"] != [str(bindir / "claude-hive")]
+            or hive["executors"]["engine"]["command"][0] != str(bindir / "paseka-engine")):
+        raise Failure(f"hive.toml (mode {mode(hive_toml):o}) holds {got}, not {want}, or a "
+                      "placeholder, or other heads or engine")
+    migrated = [x for x in done.stdout.splitlines() if x.startswith(f"wrote {hive_toml} ")]
+    if len(migrated) != 1 or "migrated " not in migrated[0] or \
+            not (statedir / "hive/hive.db").is_file():
+        raise Failure(f"no line writing {hive_toml} after the hive's migrate, or no store: "
+                      f"{done.stdout[-1500:]}")
+    samples = sorted((release / "hive-py/texts").glob("*.sample"))
+    for sample in samples:
+        written = confdir / "hive-texts" / sample.name.removesuffix(".sample")
+        body = sample.read_text(encoding="utf-8").split("\n", 1)[1]
+        if written.read_text(encoding="utf-8") != body or mode(written) != 0o600:
+            raise Failure(f"{written} is not {sample.name} without its SAMPLE line, mode 0600")
+    key = statedir / "inbox/producer.key"
+    if len(key.read_bytes()) != 32 or mode(key) != 0o600:
+        raise Failure(f"{key} is not 32 bytes of mode 0600 for the hive's events")
+    token_path = confdir / "secrets/hive-mcp.token"
+    token = token_path.read_text(encoding="utf-8")
+    env = confdir / "secrets/hive-mcp.env"
+    if (not re.fullmatch(r"[0-9a-f]{64}", token) or mode(token_path) != 0o600 or mode(env) != 0o600
+            or env.read_text(encoding="utf-8") != f"Authorization=Bearer {token}\n"
+            or token in done.stdout + done.stderr):
+        raise Failure("the token of paseka-hive-mcp is not 64 hex characters 0600 with its env "
+                      "file 0600, or the output holds it")
+    watchdog = (confdir / "hive-watchdog.env").read_text(encoding="utf-8")
+    if watchdog != f"HIVE_CLI={bindir}/paseka-hive\nHIVE_CONFIG={hive_toml}\n" or \
+            (confdir / "hive-scripts.env").read_bytes():
+        raise Failure(f"hive-watchdog.env holds {watchdog!r} or hive-scripts.env is not empty")
+    config = tomllib.loads((confdir / "paseka.toml").read_text(encoding="utf-8"))
+    mcp = config["engine"]["mcp"].get("hive", {})
+    tools = config.get("hive_mcp", {})
+    if (config["engine"]["mcp_servers"] != "plugins, hive"
+            or mcp.get("url") != "http://127.0.0.1:8740/mcp" or mcp.get("env_file") != str(env)
+            or tools.get("listen") != "127.0.0.1:8740" or tools.get("token_file") != str(token_path)
+            or tools.get("hive_command") != f"{bindir}/paseka-hive"
+            or tools.get("hive_config") != str(hive_toml)):
+        raise Failure(f"paseka.toml's mcp_servers {config['engine']['mcp_servers']!r}, "
+                      f"[engine.mcp.hive] {mcp} or [hive_mcp] {tools} do not name the hive's tools")
+    claude = bindir / "claude"
+    if (CLAUDE_INSTALLER not in Fake.seen or not os.access(claude, os.X_OK)
+            or f"installed Claude Code into {claude} for the hive's heads with " not in done.stdout):
+        raise Failure(f"Claude Code's installer did not run or put {claude}: {done.stdout[-800:]}")
+    wrapper = home / WRAPPER
+    want_wrapper = fill(WRAPPER_TEMPLATE.read_text(encoding="utf-8"), (), CLAUDE=str(claude),
+                        FRONT_TOKEN=str(home / FRONT_TOKEN))
+    if wrapper.read_text(encoding="utf-8") != want_wrapper or mode(wrapper) != 0o755:
+        raise Failure(f"{wrapper} is not deploy/claude-hive.in for this install with mode 0755")
+    return (f"the hive set up: hive.toml 0600 accepted by its migrate with its store, "
+            f"{len(samples)} texts, the hive-mcp token and env file 0600 kept out of the output, "
+            "hive-watchdog.env, paseka.toml naming hive among mcp_servers with [engine.mcp.hive] "
+            "and [hive_mcp], Claude Code from its installer and claude-hive 0755 on the front")
+
+
 def mode(path: Path) -> int:
     return path.stat().st_mode & 0o7777
 
@@ -717,6 +817,7 @@ def serve(release: Path, work: Path) -> tuple[http.server.ThreadingHTTPServer, s
         model_path(BAD_MODEL_TAG, ".sha256"): model_line,
         f"{REPO}/archive/refs/tags/{TAG}.tar.gz": source_archive(),
         LITESTREAM_PATH: litestream_tarball(),
+        CLAUDE_INSTALLER: CLAUDE_SCRIPT,
     }
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -760,9 +861,10 @@ def run(release: Path, work: Path) -> bool:
                  (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines()
                  if line.startswith("file ")}
         new_units = {str(unitdir / u) for u in UNIT_FILES if u != PRESENT_SLICE}
-        if files != new_units | {str(home / MODEL)}:
+        if files != new_units | {str(home / MODEL), str(home / WRAPPER)}:
             raise Failure(f"bootstrap.record names the files {sorted(files ^ new_units)} beside "
-                          "or without the units it installed new and the garden's model")
+                          "or without the units it installed new, the garden's model and "
+                          "claude-hive")
         if sandbox_dir.exists():
             raise Failure(f"{sandbox_dir} exists without --sandbox (ADR-0117)")
         for path in (toml, token):
@@ -793,11 +895,12 @@ def run(release: Path, work: Path) -> bool:
                 mode(confdir / "bootstrap.sha256") != 0o600:
             raise Failure(f"bootstrap.sha256 holds {recorded_sums}, not the sha256 of {toml} alone, "
                           f"or its mode is {mode(confdir / 'bootstrap.sha256'):o}")
-        want_calls = ["--user daemon-reload", "--user enable --now " + " ".join((*MINIMAL, *FULL_READY))]
+        want_calls = ["--user daemon-reload", "--user enable --now " + " ".join(FULL_HIVE)]
         if bootstrap.calls() != want_calls:
             raise Failure(f"systemctl calls {bootstrap.calls()}, want {want_calls}")
         backup = skipped(done, "restic")
         lacking = unconfigured(done, NEEDS_CONFIG)
+        hive = expect_hive(home, release, bootstrap.runtime, done)
         info = quiet(done, bindir)
         source = f"{REPO}/archive/refs/tags/{TAG}.tar.gz"
         if f"/repos{REPO}/releases?per_page=1" not in Fake.seen or source not in Fake.seen:
@@ -817,7 +920,7 @@ def run(release: Path, work: Path) -> bool:
                 f"archive: profile full, {len(BINS)} binaries 0755, {len(UNIT_FILES)} units 0644, "
                 f"bootstrap.record naming the {len(new_units)} it installed new in lines {QB_BASELINE} "
                 f"reads, bootstrap.sha256 with the sha256 of paseka.toml, paseka.toml and the "
-                f"token file 0600 with bot Buzz and owner {OWNER}; {config}; {embedder}; {soul}; systemctl: "
+                f"token file 0600 with bot Buzz and owner {OWNER}; {config}; {embedder}; {soul}; {hive}; systemctl: "
                 f"{want_calls}, paseka-plugins.service among them with {plugins}; left out: "
                 f"{BACKUP_TIMER} ({backup}) and {sorted(lacking)}, in one line; {info!r}")
 
@@ -849,13 +952,16 @@ def run(release: Path, work: Path) -> bool:
         """The installed paseka-garden on the fresh install's paseka.toml, as its unit starts
         it, answers C7 health with the dense side ready on the release's model: it searches by
         meaning as well as by words. The inbox, which writes the producer key, does not run here:
-        the check writes one and removes it and the garden's state afterwards."""
+        profile full wrote it for the hive, else the check writes one and removes it; it removes
+        the garden's state afterwards."""
         key = statedir / "inbox/producer.key"
-        fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            os.write(fd, bytes(range(32)))
-        finally:
-            os.close(fd)
+        made = not key.exists()
+        if made:
+            fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(fd, bytes(range(32)))
+            finally:
+                os.close(fd)
         sock = str(bootstrap.runtime / "paseka/garden.sock")
         try:
             daemon, ready = spawn(str(bindir / "paseka-garden"), toml, sock)
@@ -864,7 +970,8 @@ def run(release: Path, work: Path) -> bool:
             finally:
                 stop(daemon)
         finally:
-            key.unlink()
+            if made:
+                key.unlink()
             shutil.rmtree(statedir / "garden", ignore_errors=True)
         if health.get("dense") != "ready":
             raise Failure(f"health answered {health}")
@@ -1115,8 +1222,7 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"{summed} does not hold the sha256 of the paseka.toml written")
         if not {'bot_name = "Ботик"', 'language = "ru"'} <= config_lines():
             raise Failure("paseka.toml does not name the bot Ботик with the language ru")
-        want = ["--user restart " + " ".join(u for u in (*MINIMAL, *FULL_READY)
-                                             if u.endswith(".service"))]
+        want = ["--user restart " + " ".join(FULL_SERVICES)]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         return (f"--tag {TAG}, --lang ru over the stored en, bot Ботик: only paseka.toml rewritten "
@@ -1158,14 +1264,15 @@ def run(release: Path, work: Path) -> bool:
         return [line.removeprefix("enabled ") for line in lines if line.startswith("enabled ")]
 
     def minimal_kept() -> str:
-        """--profile minimal disables the units of profile full, a rerun without --profile keeps
-        the recorded minimal, and --profile full enables them again."""
+        """--profile minimal disables the units of profile full but the hive's, which its
+        hive.toml keeps, a rerun without --profile keeps the recorded minimal, and --profile full
+        enables them again."""
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release), "--profile", "minimal"))
         ok(done)
         down = ["--user disable --now " + " ".join(FULL_READY)]
         record = (confdir / "bootstrap.record").read_text(encoding="utf-8").splitlines()
-        if new_calls(calls) != down or recorded(home) != list(MINIMAL) or \
+        if new_calls(calls) != down or recorded(home) != [*MINIMAL, *HIVE_UNITS] or \
                 "profile minimal" not in record or left_out(done):
             raise Failure(f"--profile minimal: calls {new_calls(calls)}, want {down}; recorded "
                           f"{recorded(home)}; record {record}; {done.stdout[-800:]}")
@@ -1181,7 +1288,7 @@ def run(release: Path, work: Path) -> bool:
         done = bootstrap(home, ("--release-dir", str(release), "--profile", "full"))
         ok(done)
         up = ["--user enable --now " + " ".join(FULL_READY)]
-        if new_calls(calls) != up or recorded(home) != [*MINIMAL, *FULL_READY]:
+        if new_calls(calls) != up or recorded(home) != [*MINIMAL, *HIVE_UNITS, *FULL_READY]:
             raise Failure(f"--profile full: calls {new_calls(calls)}, want {up}; recorded "
                           f"{recorded(home)}")
         line = skipped(done, "restic")
@@ -1190,18 +1297,31 @@ def run(release: Path, work: Path) -> bool:
                 f"changed; --profile full: {up}, without restic {line!r} and {sorted(lacking)}")
 
     def configured() -> str:
-        """HIVE_CLI written to hive-watchdog.env makes the next run enable the watchdog timer
-        alone."""
-        (confdir / "hive-watchdog.env").write_text("HIVE_CLI=/srv/paseka-check/paseka-hive\n",
-                                                   encoding="utf-8")
+        """Without HIVE_CLI in hive-watchdog.env a rerun leaves the watchdog timer out and
+        disables it, the hive.toml there keeping the run from writing the file again; HIVE_CLI
+        written to it makes the next run enable the watchdog timer alone."""
+        watchdog_env = confdir / "hive-watchdog.env"
+        kept_env = watchdog_env.read_text(encoding="utf-8")
+        watchdog_env.unlink()
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release)))
         ok(done)
-        lacking = unconfigured(done, tuple(u for u in NEEDS_CONFIG if u != WATCHDOG_TIMER))
+        unconfigured(done, (*NEEDS_CONFIG, WATCHDOG_TIMER))
+        off = [f"--user disable --now {WATCHDOG_TIMER}"]
+        others = [u for u in (*HIVE_UNITS, *FULL_READY) if u != WATCHDOG_TIMER]
+        if new_calls(calls) != off or recorded(home) != [*MINIMAL, *others] or watchdog_env.exists():
+            raise Failure(f"without hive-watchdog.env: systemctl calls {new_calls(calls)}, want "
+                          f"{off}; recorded {recorded(home)}; written again {watchdog_env.exists()}")
+        watchdog_env.write_text(kept_env, encoding="utf-8")
+        calls = len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release)))
+        ok(done)
+        lacking = unconfigured(done, NEEDS_CONFIG)
         want = [f"--user enable --now {WATCHDOG_TIMER}"]
-        if new_calls(calls) != want or recorded(home) != [*MINIMAL, *FULL_READY, WATCHDOG_TIMER]:
+        if new_calls(calls) != want or recorded(home) != [*MINIMAL, *HIVE_UNITS, *FULL_READY]:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}; recorded {recorded(home)}")
-        return f"with HIVE_CLI in hive-watchdog.env: {want}; still {sorted(lacking)}"
+        return (f"without hive-watchdog.env: {off}, the file not written again; with HIVE_CLI in "
+                f"it: {want}; still {sorted(lacking)}")
 
     def full_uninstall() -> str:
         """Uninstalled without install.sh's manifest, which an install of v0.1.0-alpha.9 lacks."""
@@ -1212,11 +1332,11 @@ def run(release: Path, work: Path) -> bool:
         calls = len(bootstrap.calls())
         done = bootstrap(other, ("--uninstall",))
         ok(done)
-        want = ["--user disable --now " + " ".join((*MINIMAL, *FULL_READY)), "--user daemon-reload"]
+        want = ["--user disable --now " + " ".join(FULL_HIVE), "--user daemon-reload"]
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         left = [str(p) for p in (other / ".config/paseka/bootstrap.record",
-                                 other / ".config/paseka/bootstrap.sha256",
+                                 other / ".config/paseka/bootstrap.sha256", other / WRAPPER,
                                  *(other / ".local/bin" / b for b in BINS)) if p.exists()]
         if left:
             raise Failure(f"the uninstall left {left}")
@@ -1474,7 +1594,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap changed bot name", renamed),
             check("bootstrap rerun offers the stored language", language_kept),
             check("bootstrap --profile minimal kept by a rerun", minimal_kept),
-            check("bootstrap full profile enables a unit once it is configured", configured),
+            check("bootstrap full profile leaves out a unit until it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
             check("bootstrap backup timer once its tools are there", backup_tools),
             check("bootstrap replication", replication),
@@ -1712,6 +1832,14 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     packages = shared / "packages"
     packages.mkdir()
     packages.chmod(0o755)
+    # Claude Code for the hive's heads of profile full: a stand-in on root's PATH, which the
+    # account install runs on, so no run downloads the real one.
+    placed_claude = not Path(CLAUDE_STAND_IN).exists()
+    if placed_claude:
+        stand_in = work / "claude"
+        stand_in.write_text("#!/bin/sh\necho claude stand-in\n", encoding="utf-8")
+        if sudo("install", "-m", "0755", str(stand_in), CLAUDE_STAND_IN).returncode != 0:
+            raise Failure(f"sudo install {CLAUDE_STAND_IN} failed")
     farm = path_without(shared / "path", BACKUP_TOOLS,
                         f"{os.environ['PATH']}:/usr/local/sbin:/usr/sbin:/sbin")
     farm.chmod(0o755)
@@ -1945,11 +2073,43 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if not plugins:
             raise Failure(f"paseka-plugins.service is {host!r}, paseka plugin list: "
                           f"{listing.stdout.strip()} {listing.stderr.strip()}")
+        hive = hive_running(home)
         return (f"apt-get install leaving restic absent: {message!r}, nothing written, "
                 f"{BACKUP_TIMER} not enabled; one putting both on PATH: {line!r}, "
                 f"{BACKUP_TIMER} and {NIGHT_TIMER} enabled for {ACCOUNT} in {home}, "
                 f"paseka-plugins.service active with {plugins}; the model asset handed over "
-                f"and installed with [garden.embedder], {dense}")
+                f"and installed with [garden.embedder], {dense}; {hive}")
+
+    def hive_running(home: Path) -> str:
+        """The hive profile full set up over the minimal install: its dispatcher and its tools
+        for the engine active, the watchdog's timer enabled, Claude Code the stand-in on root's
+        PATH without a download, the front's token 0600 beside the bearer, and paseka doctor's
+        hive line ok."""
+        units = ("paseka-hive.service", "paseka-hive-mcp.service")
+        states: dict[str, str] = {}
+        for _ in range(40):
+            states = {u: as_account("systemctl", "--user", "is-active", u).stdout.strip() for u in units}
+            if set(states.values()) == {"active"}:
+                break
+            time.sleep(0.5)
+        else:
+            raise Failure(f"the hive's units of profile full are {states}; "
+                          f"{journal(' '.join(f'{u} (' for u in units))}")
+        timer = as_account("systemctl", "--user", "is-enabled", WATCHDOG_TIMER).stdout.strip()
+        front = sudo("stat", "-c", "%a %U", f"{home}/{FRONT_TOKEN}").stdout.strip()
+        wrapper = root_read(f"{home}/{WRAPPER}")
+        lines = as_account(f"{home}/.local/bin/paseka", "doctor").stdout.splitlines()
+        hive_line = [x for x in lines if x.startswith("ok hive: ")]
+        # The run's PATH may reach the stand-in through a link of its own.
+        execs = re.findall(r'^exec "(/[^"]+)" "\$@"$', wrapper, re.MULTILINE)
+        claude = sudo("readlink", "-f", execs[0]).stdout.strip() if len(execs) == 1 else ""
+        if (timer != "enabled" or front != f"600 {ACCOUNT}" or not hive_line
+                or claude != CLAUDE_STAND_IN or CLAUDE_INSTALLER in Fake.seen):
+            raise Failure(f"{WATCHDOG_TIMER} {timer}, the front's token {front!r}, claude-hive "
+                          f"{wrapper!r}, the installer fetched {CLAUDE_INSTALLER in Fake.seen}, "
+                          f"doctor {lines}")
+        return (f"the hive set up: {', '.join(units)} active, {WATCHDOG_TIMER} enabled, "
+                f"claude-hive on {CLAUDE_STAND_IN}, the front's token 0600, {hive_line[0]!r}")
 
     def default_profile() -> str:
         """Without --profile root takes profile full for an account without a record of its own,
@@ -2724,6 +2884,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if rrecord.exists():
             sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
         shutil.rmtree(shared, ignore_errors=True)
+        if placed_claude:
+            sudo("rm", "-f", CLAUDE_STAND_IN)
         server.shutdown()
         vendor.shutdown()
         api.shutdown()

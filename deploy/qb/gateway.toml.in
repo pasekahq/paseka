@@ -30,3 +30,51 @@ difficulty = 0
 alias = "small"
 role = "paseka"
 difficulty = 0
+
+# The hive's routes (ADR-0158): its heads' models on claude-large and claude-small through the
+# front below, its judge's and steward's turns on the socket.
+[[routes]]
+alias = "claude-large"
+role = "paseka"
+difficulty = 1
+
+[[routes]]
+alias = "claude-small"
+role = "paseka"
+difficulty = 0
+
+[[routes]]
+alias = "judge-light"
+role = "paseka"
+difficulty = 0
+
+[[routes]]
+alias = "judge-standard"
+role = "paseka"
+difficulty = 1
+
+[[routes]]
+alias = "judge-deep"
+role = "paseka"
+difficulty = 1
+
+[[routes]]
+alias = "steward"
+role = "paseka"
+difficulty = 0
+
+# The Messages front for the hive's heads (Claude Code through ~/.local/bin/claude-hive), on
+# loopback only: it admits the one named client whose token root mode writes into hive-front.token
+# beside the bearer; the gateway keeps only its sha256.
+[fronts]
+listen = "127.0.0.1:18790"
+grace_file = "@CREDENTIALS@/fronts-grace"
+models = { "claude-opus-5-5" = "claude-large", "claude-sonnet-5-5" = "claude-small" }
+
+[[fronts.clients]]
+name = "hive"
+token_file = "@CREDENTIALS@/hive-front.token"
+routes = ["claude-large", "claude-small"]
+
+[fronts.messages]
+vendor = "anthropic"

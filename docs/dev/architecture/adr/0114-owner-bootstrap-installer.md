@@ -2,8 +2,8 @@
 
 Status: accepted
 Date: 2026-11-29
-Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
-Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine).
+Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front).
 
 Builds on ADR-0042 section 10 (the release and `deploy/install.sh`), ADR-0112 (the GitHub
 release assets), ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`) and
@@ -395,3 +395,64 @@ release's own script (amendment of 2026-12-06), a rerun is the upgrade. Root mod
   engine's drain. The engine restarts on that upgrade anyway, for its new binary.
 - Upgrades only go forward; an older release may refuse stores a newer one wrote. Nothing here
   makes an install of an older release read the sums files.
+
+## Amendment 2026-12-08: profile full sets the hive up, its heads on Claude Code through the gateway's loopback front
+
+### Context
+
+The hive shipped in every release (ADR-0158), but profile full left it off until the owner wrote
+`hive.toml`, the hive's texts, the token of `paseka-hive-mcp` and the env file the engine sends it,
+`[engine.mcp.hive]` and `[hive_mcp]` in `paseka.toml`, `hive-watchdog.env`, a gateway route and
+front for the heads and a Claude Code that reaches it. The owner does not log in to the server
+(owner's policy), so profile full must do all of it.
+
+### Decision
+
+1. **Account install, profile full, while there is no `hive.toml`** (and the release ships the hive
+   and `python3` 3.12 or newer is on `PATH`, which `install.sh` needs for it). `paseka.toml` gets
+   `[engine.mcp.hive]` and `[hive_mcp]` (the `#hive` lines of `paseka.toml.in`) and `hive` in
+   `engine.mcp_servers`, which that one run takes from the template like an answer, appended to
+   the current list. After `install.sh` it writes, each only when absent:
+   - the hive's state directories under `~/.local/state/paseka/hive`, where the hive's units may
+     write;
+   - the release's `hive-py/texts/*.sample` without their SAMPLE line in
+     `~/.config/paseka/hive-texts/`;
+   - `secrets/hive-mcp.token` (64 random hex characters, 0600) and `secrets/hive-mcp.env`
+     (`Authorization=Bearer <token>`);
+   - an empty `hive-scripts.env`, and `hive-watchdog.env` with `HIVE_CLI` and `HIVE_CONFIG`;
+   - Claude Code, through its installer (`PASEKA_CLAUDE_INSTALLER`, default
+     `https://claude.ai/install.sh`) when neither `~/.local/bin/claude` nor a `claude` on `PATH`
+     is there. A failure is one line and the install goes on; a later run retries while the
+     recorded wrapper finds no Claude Code;
+   - `~/.local/bin/claude-hive` from `deploy/claude-hive.in`, recorded like the unit files: Claude
+     Code with `ANTHROPIC_BASE_URL=http://127.0.0.1:18790` and the token of the front (below);
+   - last, `hive.toml` from `deploy/hive.toml.in`: put in place only after the hive's own
+     `migrate` has accepted it as a staged file beside it and made its store, so a refused
+     template fails the run with nothing half-configured.
+   The units `paseka-hive-mcp.service` and `paseka-hive-watchdog.timer` then have what they need,
+   and the hive's units join because `hive.toml` exists. A run that finds `hive.toml` writes none
+   of these files, so an upgrade never rewrites the owner's hive or its texts.
+2. **Root mode.** `qb/gateway.toml.in` gains the hive's routes (`claude-large`, `claude-small`,
+   the judge's `judge-light`, `judge-standard`, `judge-deep`, the steward's `steward`) and a
+   `[fronts]` Messages front on `127.0.0.1:18790`, loopback only. It admits one named client
+   `hive` limited to `claude-large` and `claude-small`, whose token qb reads from
+   `token_file = <credentials>/hive-front.token` and keeps only as a sha256. `qb_account_step`
+   writes that token next to the bearer (64 random hex characters, 0600) when absent. The
+   template thus holds no secret and no hash, and the gateway's sandbox already allows its
+   directory. `claude-opus-5-5` and `claude-sonnet-5-5`, the models the hive's ladder names, map
+   to the two routes. The template still names no model below Sonnet.
+3. The hive's settings in `hive.toml.in` are those of the owner's hand-made hive, with synthetic
+   or derived values only. The admission thresholds stay the defaults of `config.example.toml`. A
+   host with heavy IO raises them in its own `hive.toml`.
+
+### Test
+
+- `ci/bootstrap_run.py account`: the fresh profile-full install gets Claude Code from a stand-in
+  installer on the fake GitHub. It checks `hive.toml`, the store `migrate` made, the texts, both
+  tokens' files (the token in no output), `hive-watchdog.env`, the `paseka.toml` tables, the
+  wrapper and the enabled units. Later runs check that the hive's units stay with profile minimal
+  and that a removed `hive-watchdog.env` is not written again.
+- `ci/bootstrap_run.py root`: after profile full over minimal, under the real user manager,
+  `paseka-hive.service` and `paseka-hive-mcp.service` are active, the watchdog timer is enabled,
+  the front's token is 0600 and `paseka doctor` prints `ok hive`. A stand-in `claude` on root's
+  `PATH` keeps the run from downloading Claude Code.

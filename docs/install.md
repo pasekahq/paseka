@@ -268,7 +268,7 @@ takes the profile its record names (root mode its root record, else the account'
 
 | Profile | Units it enables and starts |
 |---|---|
-| `full` (default) | the five of `minimal`, `paseka-memory`, `paseka-garden`, `paseka-uncertain.timer`, `paseka-night.timer` and `paseka-backup.timer`, ten units on a fresh root install; then `paseka-connectors`, `paseka-hive-mcp`, `paseka-hive-watchdog.timer` and the backup replication's `paseka-backup-replicate.service`, `paseka-backup-replica-watch.timer` and `paseka-backup-replica-check.timer`, each once what it needs is there |
+| `full` (default) | the five of `minimal`, `paseka-memory`, `paseka-garden`, `paseka-uncertain.timer`, `paseka-night.timer` and `paseka-backup.timer`, and the hive it sets up ([Hive](#hive)) with `paseka-hive-mcp` and `paseka-hive-watchdog.timer`; then `paseka-connectors` and the backup replication's `paseka-backup-replicate.service`, `paseka-backup-replica-watch.timer` and `paseka-backup-replica-check.timer`, each once what it needs is there |
 | `minimal` | `paseka-engine`, `paseka-inbox`, `paseka-tg`, the plugin host `paseka-plugins` and the dashboard `paseka-api`: no memory archive, garden, night gardener or backup |
 | `system` | root only, meant for `--sandbox` on a host whose user manager cannot create namespaces (above): the engine's system unit instead of its user unit, beside the other units of `minimal` |
 
@@ -299,7 +299,8 @@ units it leaves out go in one line, `left out until what each lacks is there, th
 bootstrap.sh: ...`, each with what it lacks, and a rerun after adding it enables the unit. The
 connector runner needs the `[connectors]` keys and the hive tools the `[hive_mcp]` keys of
 `docs/paseka.example.toml` in `paseka.toml`, the hive watchdog `HIVE_CLI` in
-`~/.config/paseka/hive-watchdog.env` (`docs/systemd.md`), and the replication `enabled = true` in
+`~/.config/paseka/hive-watchdog.env` (`docs/systemd.md`; profile `full` writes both with the hive),
+and the replication `enabled = true` in
 `[replication]` of `backup.toml`, its age key and Litestream
 ([backup and restore](runbooks/backup-restore.md)).
 
@@ -358,11 +359,24 @@ without a suitable `python3` it skips the hive with one line and installs the re
 | `~/.local/share/paseka/hive/releases/<identity>/` | One release's hive: `hive/`, `scripts/`, `texts/`, `config.example.toml`, `bin/paseka-hive` and its own `venv/` |
 | `~/.local/share/paseka/hive/current`, `previous` | Links to the release in use and to the one before it; other releases are removed |
 | `~/.local/bin/paseka-hive` | Link to `current/bin/paseka-hive`: `paseka-hive <hive.py command>`, `paseka-hive steward ...`, `paseka-hive rotation ...`, `paseka-hive --version`; without `HIVE_CONFIG` it reads `~/.config/paseka/hive.toml` |
-| `~/.config/paseka/hive.toml` | The hive's config, which you write; no install writes or changes it. Its `db` key places the store |
+| `~/.config/paseka/hive.toml` | The hive's config. Profile `full` writes it once when there is none (below); no install changes it after that. Its `db` key places the store |
 
 (`~/.local/share` is `$XDG_DATA_HOME` and `~/.config` is `$XDG_CONFIG_HOME` when they are set.)
 
-To turn the hive on, write `~/.config/paseka/hive.toml` from
+Profile `full` turns the hive on by itself while there is no `hive.toml` (ADR-0114, amendment of
+2026-12-08). It writes `hive.toml` from `deploy/hive.toml.in`, with the store and the cards under
+`~/.local/state/paseka/hive`, the release's texts in `~/.config/paseka/hive-texts/`, the token of
+the hive's tools and its env file in `~/.config/paseka/secrets/`, `hive-watchdog.env`, and
+`[engine.mcp.hive]`, `[hive_mcp]` and `hive` among `engine.mcp_servers` in `paseka.toml`. The heads
+run Claude Code through `~/.local/bin/claude-hive`. When no Claude Code is there, the run installs
+it with its installer, and a failure is one line naming the command to run. The heads reach the
+models through the qb gateway's front on `127.0.0.1:18790`, which root mode configures with a
+client token in `~/.config/qb/credentials/hive-front.token`: loopback only, never in
+`paseka.toml`. The hive's own `migrate` checks the config before it goes in place. A rerun finds
+`hive.toml` and writes none of these files again, so edit them in place. Profile `minimal` writes no
+hive config.
+
+To turn the hive on by hand, write `~/.config/paseka/hive.toml` from
 `~/.local/share/paseka/hive/current/config.example.toml`: every deployment key there has a synthetic
 value to replace, and `hive-py/AGENTS.md` ("Config") lists them. Then run the bootstrap command
 again. While `hive.toml` exists it enables and starts the dispatcher `paseka-hive.service` and the

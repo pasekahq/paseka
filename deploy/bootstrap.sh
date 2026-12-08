@@ -64,6 +64,20 @@
 # hive.toml (the hive's config, ADR-0158) is beside paseka.toml, the hive's units
 # paseka-hive.service, paseka-hive-steward.timer and paseka-hive-rotation.timer are among the units
 # it enables and restarts; install.sh has migrated the hive's store before that.
+# Profile full sets the hive up while there is no hive.toml, the release ships the hive and python3
+# 3.12 or newer is on PATH: paseka.toml gets [engine.mcp.hive], [hive_mcp] and hive in
+# engine.mcp_servers; beside it go the token of paseka-hive-mcp and the env file the engine sends
+# it, both in secrets/, an empty hive-scripts.env, hive-watchdog.env naming the hive's CLI and
+# config, and the release's hive texts in hive-texts/, each kept when it exists. When neither
+# ~/.local/bin/claude nor a claude on PATH is there it runs Claude Code's installer (PASEKA_CLAUDE_INSTALLER,
+# default https://claude.ai/install.sh), a failure being one line, also on a later run while the
+# recorded claude-hive finds none; it writes ~/.local/bin/claude-hive, recorded like the unit files,
+# which runs Claude Code for the hive's heads on the qb gateway's loopback front 127.0.0.1:18790
+# with the client token root mode keeps in ~/.config/qb/credentials/hive-front.token; then
+# hive.toml from hive.toml.in, put in place only once the hive's migrate accepts it and has made its
+# store. paseka-hive-mcp.service, paseka-hive-watchdog.timer and the hive's units are then among the
+# units it enables. A hive.toml there is never rewritten, and a run that finds one writes none of
+# these files.
 # Profile full also installs the garden's embedder model (ADR-0171): with a release downloaded by
 # tag, its asset paseka-garden-e5-small.paseka-infer after the asset's .sha256 line, downloaded
 # only when the installed model lacks those bytes, or with --model FILE that file after FILE.sha256
@@ -94,7 +108,8 @@
 # and /etc/qb/qbd.toml from qb/qbd.toml.in, refusing a qbd.toml it did not write; as NAME,
 # ~/.config/qb/gateway.toml from qb/gateway.toml.in (the login's token_url from --qb-token-url,
 # else the current file's, and a base_url line of the current file right after the login's kind
-# line, carried over), the qbd bearer and the credential directory, and qb's user unit
+# line, carried over; with the hive's routes and its heads' front on 127.0.0.1:18790), the qbd
+# bearer, the front's client token hive-front.token and the credential directory, and qb's user unit
 # qb-gateway.service with the drop-in qb/qb-gateway.conf, enabled. A rerun replaces qbd.toml and
 # gateway.toml with this release's, filled with this host's values, when it finds them as it
 # wrote them: with the sha256 /var/lib/paseka/bootstrap.NAME.sha256 holds for each, or without
@@ -178,6 +193,8 @@ qb_baseline=v0.1.0-alpha.9
 # The garden's embedder model of profile full (ADR-0171): a release asset beside the archive with
 # its .sha256 line, installed as the weight file of garden.embedder.model_dir.
 model_asset=paseka-garden-e5-small.paseka-infer
+# Claude Code's installer, which profile full runs when the hive's heads find no claude.
+claude_installer=${PASEKA_CLAUDE_INSTALLER:-https://claude.ai/install.sh}
 
 fail() {
   echo "bootstrap.sh: $1: $(printf '%s' "$2" | tr '\n' ' ')" >&2
@@ -254,6 +271,33 @@ toml_keys() {
       print (cur == "" ? k : cur "." k)
     }
   ' "$toml"
+}
+
+# The basic string value of the key $3 in the table $2 of the TOML file $1, empty without one.
+toml_string() {
+  [ -f "$1" ] || return 0
+  # shellcheck disable=SC2016 # an awk program
+  TABLE=$2 KEY=$3 awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    /^[ \t]*(#|$)/ { next }
+    /^[ \t]*\[/ {
+      t = $0
+      sub(/^[ \t]*\[+/, "", t)
+      sub(/\].*$/, "", t)
+      cur = trim(t)
+      next
+    }
+    cur == ENVIRON["TABLE"] && index($0, "=") {
+      if (trim(substr($0, 1, index($0, "=") - 1)) != ENVIRON["KEY"]) next
+      v = trim(substr($0, index($0, "=") + 1))
+      if (v ~ /^"[^"\\]*"/) {
+        sub(/^"/, "", v)
+        sub(/".*$/, "", v)
+        print v
+      }
+      exit
+    }
+  ' "$1"
 }
 
 # Whether backup.toml sets enabled = true in its [replication] table.
@@ -644,13 +688,14 @@ fill() {
   ' "$template"
 }
 
-# paseka.toml.in with its placeholders filled, the lines of the full profile kept or dropped and
-# those of the embedder kept only once model_step verified the model.
+# paseka.toml.in with its placeholders filled, the lines of the full profile kept or dropped, those
+# of the embedder kept only once model_step verified the model and those of the hive only on the
+# run that sets the hive up (hive_plan).
 render() {
-  fill "$deploy/paseka.toml.in" "$profile${embedder:+ $embedder}" STATE="$statedir" \
+  fill "$deploy/paseka.toml.in" "$profile${embedder:+ $embedder}${hive:+ $hive}" STATE="$statedir" \
     RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" \
     INSTALL_LANG="$lang" TOKEN_FILE="$tokenfile" BIN="$bindir" MODEL_DIR="$modeldir" \
-    DATA="$data_home/paseka"
+    DATA="$data_home/paseka" CONF="$confdir" MCP_SERVERS="$servers"
 }
 
 # The current paseka.toml $2 with the lines of the keys in $asked taken from the filled template
@@ -823,7 +868,7 @@ read_record() {
           */*) fail record "$own has a malformed line: $line" ;;
         esac
         files="$files${line#file }$nl" ;;
-      "file $bindir/litestream" | "file $model") files="$files${line#file }$nl" ;;
+      "file $bindir/litestream" | "file $bindir/claude-hive" | "file $model") files="$files${line#file }$nl" ;;
       *) fail record "$own has a malformed line: $line" ;;
     esac
   done < "$own"
@@ -1177,6 +1222,158 @@ dropin() {
   fi
 }
 
+# Profile full sets the hive up (ADR-0158) while there is no hive.toml, the release ships the hive
+# and python3 3.12 or newer, which install.sh needs for it, is on PATH: sets $hive to hive then,
+# else empty, and $servers to the engine's mcp_servers, the current list with hive added on that
+# run, which takes engine.mcp_servers from the template like an answer.
+hive_plan() {
+  hive="" servers=plugins
+  if [ "$profile" = full ] && [ ! -e "$confdir/hive.toml" ] && [ ! -L "$confdir/hive.toml" ] &&
+    [ -f "$release/hive-py/bin/paseka-hive" ] && command -v python3 > /dev/null 2>&1 &&
+    python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 12))' > /dev/null 2>&1 < /dev/null; then
+    hive=hive
+  fi
+  [ -n "$hive" ] || return 0
+  if [ -f "$toml" ] && grep -q '^[[:space:]]*mcp_servers[[:space:]]*=' "$toml"; then
+    servers=$(toml_string "$toml" engine mcp_servers)
+  fi
+  case ",$(printf '%s' "$servers" | tr -d ' \t')," in
+    *,hive,*) ;;
+    ,,) servers=hive ;;
+    *) servers="$servers, hive" ;;
+  esac
+  asked="$asked engine.mcp_servers"
+}
+
+# Makes the file $1 (mode 0600) with a new random token of 64 hex characters and no newline unless
+# it exists; sets $made to 1 when it made one. The token is never printed.
+token_file() {
+  made=0
+  if [ -s "$1" ]; then
+    chmod 0600 "$1" || fail hive "cannot chmod $1"
+    return 0
+  fi
+  reason=$( { (umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$1.new.$$") &&
+    mv -f "$1.new.$$" "$1"; } 2>&1 ) || { rm -f "$1.new.$$"; fail hive "cannot write $1: $reason"; }
+  made=1
+}
+
+# Sets $claude to the Claude Code the hive's heads run: $bindir/claude, else the claude on PATH;
+# without either it runs Claude Code's installer ($claude_installer, PASEKA_CLAUDE_INSTALLER), which
+# puts it at $bindir/claude, and on a failure says so in one line and goes on: the heads need it, the
+# rest of the install does not.
+claude_step() {
+  claude=$bindir/claude
+  if [ -x "$claude" ]; then return 0; fi
+  if found=$(command -v claude 2> /dev/null); then
+    case "$found" in
+      /*) claude=$found; return 0 ;;
+    esac
+  fi
+  how="install it with curl -fsSL https://claude.ai/install.sh | bash, then the hive's heads run"
+  if ! command -v bash > /dev/null 2>&1; then
+    echo "no Claude Code for the hive's heads: its installer needs bash; $how"
+    return 0
+  fi
+  if ! said=$(curl -fsSL --retry 2 -o "$work/claude-install.sh" "$claude_installer" 2>&1 < /dev/null); then
+    echo "no Claude Code for the hive's heads: cannot fetch $claude_installer: $(printf '%s' "$said" | tail -n 1); $how"
+    return 0
+  fi
+  if ! said=$(cd "$work" && bash "$work/claude-install.sh" 2>&1 < /dev/null) || [ ! -x "$claude" ]; then
+    echo "no Claude Code for the hive's heads: $claude_installer did not install $claude: $(printf '%s' "$said" | tail -n 1); $how"
+    return 0
+  fi
+  echo "installed Claude Code into $claude for the hive's heads with $claude_installer"
+}
+
+# Profile full on the run hive_plan chose: the hive's state directories, the owner inbox's producer
+# key, the hive's texts (the release's samples without their SAMPLE line) in hive-texts/, the tokens of paseka-hive-mcp and the env file
+# the engine sends it, the hive's script env file, the watchdog's hive-watchdog.env, Claude Code and
+# the heads' $bindir/claude-hive (recorded like the unit files), each kept when it exists; then
+# hive.toml from hive.toml.in, put in place only once the hive's migrate accepts it and made its
+# store. A rerun finds hive.toml and writes none of them again, but Claude Code while the recorded
+# claude-hive finds none.
+hive_step() {
+  wrapper=$bindir/claude-hive
+  if [ -z "$hive" ]; then
+    if [ "$profile" = full ] && listed "$wrapper" "$files" && [ ! -x "$bindir/claude" ] &&
+      ! command -v claude > /dev/null 2>&1; then
+      claude_step
+    fi
+    return 0
+  fi
+  if [ ! -L "$bindir/paseka-hive" ]; then
+    echo "left the hive off: install.sh installed no hive"
+    return 0
+  fi
+  hivestate=$statedir/hive
+  secrets=$confdir/secrets
+  reason=$(mkdir -p "$hivestate/cards" "$hivestate/out" "$hivestate/steward" "$hivestate/reports" \
+    "$confdir/hive-texts" "$secrets" 2>&1 && chmod 0700 "$hivestate" "$secrets" 2>&1) || fail hive "$reason"
+  for sample in "$release"/hive-py/texts/*.sample; do
+    [ -f "$sample" ] || continue
+    text=${sample##*/}
+    text=$confdir/hive-texts/${text%.sample}
+    [ ! -e "$text" ] || continue
+    tail -n +2 "$sample" > "$work/text" || fail hive "cannot read $sample"
+    put "$work/text" "$text" 0600
+  done
+  token_file "$secrets/hive-mcp.token"
+  if [ ! -s "$secrets/hive-mcp.env" ] || [ "$made" -eq 1 ]; then
+    { printf 'Authorization=Bearer ' && cat "$secrets/hive-mcp.token" && echo; } > "$work/hive-mcp.env" ||
+      fail hive "cannot write $work/hive-mcp.env"
+    put "$work/hive-mcp.env" "$secrets/hive-mcp.env" 0600
+  fi
+  if [ ! -e "$confdir/hive-scripts.env" ]; then
+    : > "$work/scripts.env"
+    put "$work/scripts.env" "$confdir/hive-scripts.env" 0600
+  fi
+  if [ ! -e "$confdir/hive-watchdog.env" ]; then
+    printf 'HIVE_CLI=%s\nHIVE_CONFIG=%s\n' "$bindir/paseka-hive" "$confdir/hive.toml" > "$work/watchdog.env" ||
+      fail hive "cannot write $work/watchdog.env"
+    put "$work/watchdog.env" "$confdir/hive-watchdog.env" 0600
+  fi
+  claude_step
+  if [ ! -e "$wrapper" ]; then
+    fill "$deploy/claude-hive.in" "" CLAUDE="$claude" FRONT_TOKEN="$config_home/qb/credentials/hive-front.token" \
+      > "$work/claude-hive" || fail hive "cannot fill $deploy/claude-hive.in"
+    put "$work/claude-hive" "$wrapper" 0755
+    if ! listed "$wrapper" "$files"; then files="$files$wrapper$nl"; fi
+    echo "installed $wrapper, Claude Code $claude for the hive's heads on the qb gateway's front 127.0.0.1:18790"
+  fi
+  zone=""
+  if [ -L /etc/localtime ]; then
+    zone=$(readlink /etc/localtime) || zone=""
+    zone=${zone##*zoneinfo/}
+  fi
+  case "$zone" in
+    "" | /* | *..* | *[!A-Za-z0-9/_+-]*) zone=UTC ;;
+  esac
+  socket=$(toml_string "$toml" inbox socket)
+  inbox=$(toml_string "$toml" inbox root)
+  inbox=${inbox:-$statedir/inbox}
+  # The owner inbox's producer key, which the hive signs its events with: made as paseka-inbox
+  # makes it at its first start (32 random bytes, 0600), which then reads this one.
+  if [ ! -e "$inbox/producer.key" ] && [ ! -L "$inbox/producer.key" ]; then
+    reason=$( { (umask 077 && head -c 32 /dev/urandom > "$inbox/.producer.key.$$") &&
+      mv -n "$inbox/.producer.key.$$" "$inbox/producer.key"; } 2>&1 ) ||
+      { rm -f "$inbox/.producer.key.$$"; fail hive "cannot write $inbox/producer.key: $reason"; }
+    rm -f "$inbox/.producer.key.$$"
+  fi
+  fill "$deploy/hive.toml.in" "" HIVE_STATE="$hivestate" INBOX_SOCKET="${socket:-$runtime/paseka/inbox.sock}" \
+    PRODUCER_KEY="$inbox/producer.key" TZ="$zone" BIN="$bindir" CONF="$confdir" \
+    RUNTIME_DIR="$runtime" HOME="$HOME" TOML="$toml" > "$work/hive.toml" || fail hive "cannot fill $deploy/hive.toml.in"
+  staged=$confdir/.hive.toml.$$
+  reason=$( { cp "$work/hive.toml" "$staged" && chmod 0600 "$staged"; } 2>&1 ) || { rm -f "$staged"; fail hive "$reason"; }
+  if ! said=$(HIVE_CONFIG=$staged "$bindir/paseka-hive" migrate 2>&1 < /dev/null); then
+    rm -f "$staged"
+    fail hive "the hive refuses the hive.toml filled from $deploy/hive.toml.in, so none was written: $said"
+  fi
+  reason=$(mv -f "$staged" "$confdir/hive.toml" 2>&1) || { rm -f "$staged"; fail hive "$reason"; }
+  changed=1
+  echo "wrote $confdir/hive.toml for the hive's units, its texts in $confdir/hive-texts and the tokens of paseka-hive-mcp in $secrets; $said"
+}
+
 # The install for the account running this script.
 account_main() {
   case "${HOME:-}" in
@@ -1246,6 +1443,7 @@ account_main() {
   fi
   answers_step
   model_step
+  hive_plan
 
   render > "$work/rendered" || fail config "cannot fill $deploy/paseka.toml.in"
   if [ -s "$toml" ]; then
@@ -1330,6 +1528,7 @@ account_main() {
   while IFS= read -r file; do
     if ! listed "$file" "$files"; then files="$files$file$nl"; fi
   done < "$work/new-files"
+  hive_step
   dropins_changed=0
   if [ "$engine" = system ]; then
     dropin "$deploy/systemd/system/user-engine-off.conf" "$unitdir/paseka-engine.service.d/90-system-unit.conf"
@@ -1471,6 +1670,7 @@ qb_paths() {
   gw=$qbconf/gateway.toml
   gwnew=$gw.new
   bearer=$qbcreds/qbd-bearer
+  front=$qbcreds/hive-front.token
   cred=$qbcreds/$qb_login.json
   aunits=$home/.config/systemd/user
   gwunit=$aunits/qb-gateway.service
@@ -1702,6 +1902,12 @@ qb_account_step() {
     mv "$1.new" "$1" && echo made' sh "$bearer" 2>&1) ||
     fail qb "cannot write $bearer as $user: $made"
   if [ "$made" = made ]; then echo "wrote the qbd bearer $bearer (mode 0600)"; fi
+  # shellcheck disable=SC2016 # expanded by the account's shell
+  made=$(as_account sh -c 'umask 077; [ -s "$1" ] && exec chmod 0600 "$1"
+    : > "$1.new" && chmod 0600 "$1.new" && head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n" > "$1.new" &&
+    mv "$1.new" "$1" && echo made' sh "$front" 2>&1) ||
+    fail qb "cannot write $front as $user: $made"
+  if [ "$made" = made ]; then echo "wrote the token of the gateway's front for the hive's heads $front (mode 0600)"; fi
   said=$(as_account sha256sum "$bearer" 2>&1) || fail qb "sha256sum $bearer as $user: $said"
   bearer_sha=${said%% *}
   case "$bearer_sha" in
@@ -2206,7 +2412,7 @@ qb_account_uninstall() {
     fi
     reason=$(as_account systemctl --user daemon-reload 2>&1) || fail qb "systemctl --user daemon-reload as $user: $reason"
   fi
-  for file in "$bearer" "$cred"; do
+  for file in "$bearer" "$front" "$cred"; do
     if as_account test -e "$file"; then echo "kept the qb credential $file"; fi
   done
 }
