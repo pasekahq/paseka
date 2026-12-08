@@ -149,10 +149,11 @@ sections above, they replace them; the rest stands.
 
 ### The week (replaces the days of section 1 and section 4)
 
-- **Thursday:** the release branch `release/0.M` is cut from `main`: created from `main` for the
-  first release of a minor, and for a later week of the same minor brought to `main` by a merge of
-  `main` into it (no force push: the commits of the tags before stay on the branch). The push runs
-  CI (`ci.yml`), the heavy checks (`assurance.yml`) and the release gate (`release-gate.yml`).
+- **Thursday:** the release branch `release/0.M` is cut from `main` by a pull request of `main`
+  into it, merged with a merge commit (no force push: the commits of the tags before stay on the
+  branch). A new minor's branch first starts at the previous release's tag. The pull request runs
+  CI (`ci.yml`) and the heavy checks (`assurance.yml`); the push of its merge runs the release gate
+  (`release-gate.yml`). A backport is a pull request into the branch too, with the same runs.
 - **Thursday to Saturday:** only polish on the branch. A fix lands in `main` first and reaches the
   branch only as a backport (`git cherry-pick -x` of the merged commit); nothing is fixed only on
   the branch. `main` is not frozen: new work keeps landing there and in the nightlies.
@@ -182,9 +183,10 @@ them by hand as that file says.
 
 ### Heavy checks and evals (replaces section 3)
 
-- Fuzzing, mutation testing and the sanitizers (`assurance.yml`) run in CI only on release
-  branches: on each push to `release/*` (the cut and each backport) and on demand; no longer weekly
-  on `main`.
+- Fuzzing, mutation testing and the sanitizers (`assurance.yml`) run in CI only for release
+  branches: on each pull request into `release/*` (the cut and each backport) and on demand; no
+  longer weekly on `main`. A pull request rather than the push, so a run of the release branch
+  itself never restores a cache (zizmor's cache-poisoning rule).
 - Evals are not run by CI at all, only by hand (`judge-eval.yml` keeps only `workflow_dispatch`;
   the evals of ADR-0125 stay manual). The eval map, the weekly selected subset and the monthly full
   set of section 3 become what the maintainer runs by hand before a release; the monthly minor

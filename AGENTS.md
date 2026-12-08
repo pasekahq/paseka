@@ -60,7 +60,7 @@ run time (job `garden-onnx`, ADR-0047 section 8) and its encoder engine path on 
 converted at run time (job `garden-encoder`, ADR-0087 E6), the workspace on aarch64 (job
 `aarch64`: clippy, `paseka-infer`'s tests with NEON, its MSRV check), the engine on the real
 e5-small model on x86_64, Linux aarch64 and Apple M1 (workflow `encoder.yml`, path-filtered),
-and, on demand and on each push to a release branch `release/*` only, mutation testing, fuzzing,
+and, on demand and on each pull request into a release branch `release/*` only, mutation testing, fuzzing,
 ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`, nightly Rust only
 there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
 2026-12-08). Evals never run in CI on their own: the night's judge on a real Claude model
