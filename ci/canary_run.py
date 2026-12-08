@@ -98,7 +98,8 @@ def run(cache: Path, work: Path, source: str, target: str) -> int:
     base = up.serve(routes)
     listing = json.dumps([{"tag_name": target, "prerelease": True}, {"tag_name": source, "prerelease": True}])
     up.GitHub.routes[f"/repos{up.REPO}/releases?per_page=30"] = listing.encode()
-    up.GitHub.routes[f"/repos{up.REPO}/releases?per_page=1"] = json.dumps(json.loads(listing)[:1]).encode()
+    # releases?per_page=1 and releases/latest stay FROM's, which FROM's own install takes; the canary
+    # names its release with --tag.
     up.GitHub.routes["/canary/bootstrap.sh"] = (ROOT / "deploy/bootstrap.sh").read_bytes()
     vendor = http.server.ThreadingHTTPServer(up.VENDOR, up.Vendor)
     vendor.daemon_threads = True
@@ -108,11 +109,18 @@ def run(cache: Path, work: Path, source: str, target: str) -> int:
     token = up.make_account(work, api.server_port, routes[f"{up.REPO}/releases/download/{source}/{up.ASSET}"])
     checks = up.Checks()
 
+    def installed(tag: str) -> str:
+        if not identity().startswith(f"{tag}-"):
+            raise Failure(f"the install runs {identity()}, not {tag}")
+        return identity()
+
     if not checks.run(f"{source}: install as root, profile full, qb signed in", lambda: up.install(base, token, work)):
         return 1
     units = up.enabled()
     checks.run(f"{source}: every unit active", lambda: up.healthy(units, 120))
     checks.run(f"{source}: paseka doctor", lambda: up.doctor(120))
+    if not checks.run(f"{source}: the install record names it", lambda: installed(source)):
+        return 1
     _, home = up.account()
     state = f"{home}/.local/state/paseka"
 

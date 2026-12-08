@@ -659,7 +659,9 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     # What the canary runs (restic with its rclone config, paseka doctor, the install command)
     # sees the account's own home and name.
-    os.environ.update({"HOME": str(HOME), "USER": ACCOUNT, "LOGNAME": ACCOUNT})
+    # ~/.local/bin first, where paseka and an account's own restic or rclone live.
+    os.environ.update({"HOME": str(HOME), "USER": ACCOUNT, "LOGNAME": ACCOUNT,
+                       "PATH": f"{BIN}:{os.environ.get('PATH') or '/usr/local/bin:/usr/bin:/bin'}"})
     if args.command == "install":
         return command_install()
     if args.command == "report":
