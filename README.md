@@ -27,7 +27,9 @@ from the account the playbook let in.
 curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh -s -- --user <account>
 ```
 
-It installs the newest [release](https://github.com/pasekahq/paseka/releases), which holds the
+It installs the newest stable [release](https://github.com/pasekahq/paseka/releases), the weekly
+Saturday one (`--channel nightly` takes the newest build of `main` instead; until the first stable
+release, both take the newest release), which holds the
 binaries, the task hive with its own Python venv and the systemd user units. It asks for your
 Telegram bot token and id, and starts the services: the bot, the memory archive, the garden of
 facts with its vector search and night gardener, backups, the dashboard, and the plugins, which
@@ -35,10 +37,12 @@ stay off until you say yes when the bot offers one (`--profile minimal` leaves o
 the garden and the backups).
 
 - **Upgrade:** run the same command again and press Enter at each question to keep the answer.
-  It runs the newest release's own `bootstrap.sh`, which upgrades an install of v0.1.0-alpha.9
-  or later in place: it migrates the stores, keeps your config, credentials and data, and
+  It stays on the install's channel and runs the newest release's own `bootstrap.sh`, which
+  upgrades an install of v0.1.0-alpha.9 or later in place: it migrates the stores, keeps your config, credentials and data, and
   restarts what changed. `--tag <tag>` installs a given release instead. Upgrades only go
-  forward: an older release may refuse the stores a newer one wrote, so there is no downgrade. An
+  forward: an older release may refuse the stores a newer one wrote, so there is no downgrade (a
+  nightly install switched to stable waits for the next stable release). `paseka doctor` says when
+  a newer release of your channel is out. An
   install older than v0.1.0-alpha.9 is not upgraded: remove it with `--uninstall` and install
   again.
 - **Config:** `~/.config/paseka/paseka.toml` and the bot token beside it, both written by the

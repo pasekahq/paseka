@@ -1,18 +1,29 @@
 #!/bin/sh
 # Installs paseka for an account in one command (ADR-0114).
 #   curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstrap.sh | sh
-#   deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile full|minimal] [--system-engine | --sandbox]
-#     [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--model FILE] [--github URL]
-#     [--github-api URL]
+#   deploy/bootstrap.sh [--channel stable|nightly] [--tag TAG | --release-dir DIR] [--profile full|minimal]
+#     [--system-engine | --sandbox] [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME]
+#     [--model FILE] [--github URL] [--github-api URL]
+#   deploy/bootstrap.sh [--channel stable|nightly] [--user NAME] --print-tag
 #   deploy/bootstrap.sh --uninstall
 # As root, for the account NAME (curl ... | sudo sh -s -- --user NAME):
 #   deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox [--deny PATH]...
 #     [--owner-full-access]] [--qb-token-url URL] [the account flags above but --system-engine]
 #   deploy/bootstrap.sh --user NAME --uninstall
 #   deploy/bootstrap.sh --user NAME --qb-code-file FILE|-
-# The release is the GitHub release TAG of pasekahq/paseka, by default the newest one the API lists,
-# prereleases included: its archive must match its .sha256 line before it is unpacked into a
-# temporary directory. --release-dir takes an unpacked release directory instead. install.sh
+# The release is the GitHub release TAG of pasekahq/paseka, by default the newest of the channel
+# (ADR-0153, amendment of 2026-12-08): stable, the release GitHub marks latest (`releases/latest`,
+# the Saturday release, never a pre-release), or nightly, the newest one the API lists, pre-releases
+# (the builds of main) included. While the repository has no stable release, stable takes the
+# newest one the API lists as nightly does, saying so on stderr. The channel is --channel, else the
+# one bootstrap.channel beside paseka.toml records (an install of a release before channels has
+# none), else stable; a run that installs writes it there (mode 0600), so a rerun stays on its
+# channel. Outside a checkout, an install without --tag whose account runs a newer release than the
+# channel's newest (the identity of ~/.local/bin/paseka-install.record) fails before any download:
+# there are no downgrades (ADR-0173), so it names --channel nightly and --tag. --print-tag prints
+# the tag an install would take and exits, installing nothing. The release's archive must match
+# its .sha256 line before it is unpacked into a temporary directory. --release-dir takes an
+# unpacked release directory instead. install.sh
 # --verify checks SHA256SUMS before anything is written, then install.sh installs the release.
 # install.sh, the units and paseka.toml.in come from the directory of this script when $0 names a
 # readable file bootstrap.sh beside them (a checkout), else from the source archive of TAG. The
@@ -21,8 +32,9 @@
 # Outside a checkout (read from a pipe, or a downloaded file) it first runs the release's own
 # script: it unpacks the source archive of TAG into a temporary directory, prints `running
 # bootstrap.sh of TAG` and runs that deploy/bootstrap.sh with PASEKA_BOOTSTRAP_RELEASED=1 and its
-# own arguments, --tag TAG first in an install without one and /dev/null as input when read from
-# a pipe, then removes the directory and exits with that script's status: a release always
+# own arguments but --channel, --tag TAG first in an install without one, the channel in
+# PASEKA_BOOTSTRAP_CHANNEL (a release before channels ignores it) and /dev/null as input when read
+# from a pipe, then removes the directory and exits with that script's status: a release always
 # installs with its own script. --release-dir, PASEKA_BOOTSTRAP_RELEASED=1 and --uninstall or
 # --qb-code-file of a readable file *.sh, such as the root record's copy, run this script itself.
 # It asks on /dev/tty for what no flag gives: the language first (its default engine.language of
@@ -153,7 +165,7 @@
 # names while they have its bytes, the directories that leaves empty and the manifest (an install
 # of v0.1.0-alpha.9 has none), the hive's releases under that paseka/hive and its link paseka-hive,
 # and keeps hive.toml, paseka.toml, the token file and the state directory, naming them; it removes
-# bootstrap.sha256 with the record. As root it first disables and removes the system units of the
+# bootstrap.sha256 and bootstrap.channel with the record. As root it first disables and removes the system units of the
 # root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
 # linger off only when it turned it on, and keeps the account, its home and the qb credentials,
@@ -202,9 +214,10 @@ fail() {
 }
 
 usage() {
-  echo "usage: deploy/bootstrap.sh [--tag TAG | --release-dir DIR] [--profile full|minimal] [--system-engine | --sandbox]" >&2
-  echo "         [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME] [--model FILE]" >&2
-  echo "         [--github URL] [--github-api URL]" >&2
+  echo "usage: deploy/bootstrap.sh [--channel stable|nightly] [--tag TAG | --release-dir DIR] [--profile full|minimal]" >&2
+  echo "         [--system-engine | --sandbox] [--lang ru|en] [--token-file FILE] [--owner-id ID] [--bot-name NAME]" >&2
+  echo "         [--model FILE] [--github URL] [--github-api URL]" >&2
+  echo "       deploy/bootstrap.sh [--channel stable|nightly] [--user NAME] --print-tag" >&2
   echo "       deploy/bootstrap.sh --uninstall" >&2
   echo "  as root: deploy/bootstrap.sh --user NAME [--profile full|minimal|system] [--sandbox] [--deny PATH]... [--owner-full-access]" >&2
   echo "         (--deny and --owner-full-access only with --profile system --sandbox)" >&2
@@ -212,6 +225,7 @@ usage() {
   echo "       deploy/bootstrap.sh --user NAME --uninstall" >&2
   echo "       deploy/bootstrap.sh --user NAME --qb-code-file FILE|-" >&2
   echo "  --profile: full on a fresh install, else the recorded one" >&2
+  echo "  --channel: else the recorded one, else stable" >&2
   exit 2
 }
 
@@ -1007,7 +1021,7 @@ uninstall() {
   if [ -d "$hivedir" ] && [ -z "$(ls -A "$hivedir")" ]; then
     rmdir "$hivedir" || fail hive "cannot remove $hivedir"
   fi
-  for path in "$own" "$sums"; do
+  for path in "$own" "$sums" "$channel_file"; do
     if [ -e "$path" ]; then
       rm -f "$path" || fail record "cannot remove $path"
       echo "removed $path"
@@ -1020,18 +1034,108 @@ uninstall() {
   echo "uninstalled: the kept files above hold the configuration, the bot token and the state"
 }
 
-# Sets an empty $tag to the newest release the API lists, prereleases included, and checks that
-# $tag is a release tag, failing the step release.
+# Prints the channel the file $1 records, stable or nightly, else nothing.
+channel_of() {
+  if [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ]; then
+    case "$(sed -n 1p "$1" 2> /dev/null)" in
+      stable) echo stable ;;
+      nightly) echo nightly ;;
+    esac
+  fi
+  return 0
+}
+
+# Sets an empty $channel to the one bootstrap.channel records in the config directory $1, else to
+# stable.
+channel_default() {
+  [ -n "$channel" ] || channel=$(channel_of "$1/bootstrap.channel")
+  [ -n "$channel" ] || channel=stable
+}
+
+# Prints the tag_name of the first release in the GitHub API answer in the file $1, else nothing.
+tag_name() {
+  tr ',{}' '[\n*]' < "$1" |
+    sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1
+}
+
+# Sets an empty $tag to the newest release of $channel (ADR-0153, amendment of 2026-12-08):
+# stable, the release GitHub marks latest, or nightly, the newest one the API lists, pre-releases
+# included, which stable takes too while there is no stable release, saying so on stderr; checks
+# that $tag is a release tag, failing the step release.
 release_tag() {
+  if [ -z "$tag" ] && [ "$channel" != nightly ]; then
+    url=$api/repos/$repo/releases/latest
+    code=$(curl -sSL --retry 2 -o "$work/latest.json" -w '%{http_code}' "$url" 2> "$work/latest.err" < /dev/null) ||
+      fail release "cannot fetch $url: $(cat "$work/latest.err")"
+    case "$code" in
+      200)
+        tag=$(tag_name "$work/latest.json")
+        [ -n "$tag" ] || fail release "$url names no tag_name" ;;
+      404) echo "$repo has no stable release yet: channel stable takes the newest release, as channel nightly does" >&2 ;;
+      *) fail release "cannot fetch $url: HTTP $code" ;;
+    esac
+  fi
   if [ -z "$tag" ]; then
     fetch "$api/repos/$repo/releases?per_page=1" "$work/releases.json" release
-    tag=$(tr ',{}' '[\n*]' < "$work/releases.json" |
-      sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1)
+    tag=$(tag_name "$work/releases.json")
     [ -n "$tag" ] || fail release "$repo has no release yet; pass --release-dir DIR, an unpacked release directory such as the artifact paseka-x86_64-unknown-linux-musl of the latest green main"
   fi
   case "$tag" in
     "" | -* | *[!A-Za-z0-9._-]*) fail release "$tag is not a release tag" ;;
   esac
+}
+
+# Exits 0 when the version of the tag $1 precedes that of the tag $2 by semver precedence, each
+# vMAJOR.MINOR.PATCH with an optional -PRERELEASE (a release before its pre-releases' order:
+# v0.1.0-alpha.12 < v0.1.0 < v0.1.1-nightly.20261212 < v0.1.1); 1 otherwise, also when either is
+# of another shape.
+precedes() {
+  awk -v a="$1" -v b="$2" '
+    function version(t, p,   i, n, c) {
+      sub(/^v/, "", t)
+      p["pre"] = ""
+      i = index(t, "-")
+      if (i) { p["pre"] = substr(t, i + 1); t = substr(t, 1, i - 1) }
+      n = split(t, c, "[.]")
+      if (n != 3) return 0
+      for (i = 1; i <= 3; i++) { if (c[i] !~ /^[0-9]+$/) return 0; p[i] = c[i] + 0 }
+      return 1
+    }
+    function pre(x, y,   xs, ys, nx, ny, i, xn, yn) {
+      if (x == y) return 0
+      if (x == "") return 1
+      if (y == "") return -1
+      nx = split(x, xs, "[.]"); ny = split(y, ys, "[.]")
+      for (i = 1; i <= nx && i <= ny; i++) {
+        if (xs[i] == ys[i]) continue
+        xn = xs[i] ~ /^[0-9]+$/; yn = ys[i] ~ /^[0-9]+$/
+        if (xn && yn) return xs[i] + 0 < ys[i] + 0 ? -1 : 1
+        if (xn) return -1
+        if (yn) return 1
+        return "" xs[i] < "" ys[i] ? -1 : 1
+      }
+      return nx < ny ? -1 : (nx > ny ? 1 : 0)
+    }
+    BEGIN {
+      if (!version(a, pa) || !version(b, pb)) exit 1
+      for (i = 1; i <= 3; i++) if (pa[i] != pb[i]) exit (pa[i] < pb[i] ? 0 : 1)
+      exit (pre(pa["pre"], pb["pre"]) < 0 ? 0 : 1)
+    }'
+}
+
+# Fails the step release when the install record $1 names a release newer than $tag, the newest of
+# $channel: an upgrade only goes forward (ADR-0173, amendment of 2026-12-07). The record's identity
+# is `git describe` of the installed build, its tag with -N-g<commit> after it.
+no_downgrade() {
+  if [ ! -f "$1" ] || [ -L "$1" ] || [ ! -r "$1" ]; then return 0; fi
+  installed=$(sed -n 's/^identity //p' "$1" 2> /dev/null | head -n 1)
+  installed_tag=$(printf '%s\n' "$installed" | sed 's/-[0-9][0-9]*-g[0-9a-f][0-9a-f]*\(-dirty\)\{0,1\}$//')
+  if [ -n "$installed_tag" ] && precedes "$tag" "$installed_tag"; then
+    if [ "$channel" = nightly ]; then
+      fail release "this account runs $installed_tag, newer than $tag, the newest release of channel nightly, and paseka has no downgrades; rerun with --tag $installed_tag to keep this one"
+    fi
+    fail release "this account runs $installed_tag, newer than $tag, the newest release of channel $channel, and paseka has no downgrades; rerun with --channel nightly to stay on the newest releases, or with --tag $installed_tag to keep this one"
+  fi
 }
 
 # Sets $release to the unpacked release: --release-dir, or the archive of $tag (by default the
@@ -1405,6 +1509,8 @@ account_main() {
   tokenfile=$confdir/telegram.token
   own=$confdir/bootstrap.record
   sums=$confdir/bootstrap.sha256
+  channel_file=$confdir/bootstrap.channel
+  channel_default "$confdir"
   bindir=$HOME/.local/bin
   record=$bindir/paseka-install.record
   unitdir=$config_home/systemd/user
@@ -1484,6 +1590,10 @@ account_main() {
   put "$work/token" "$tokenfile" 0600
   token_changed=$wrote
   if [ "$wrote" -eq 1 ]; then changed=1; echo "wrote $tokenfile"; else echo "unchanged $tokenfile"; fi
+  # The channel a rerun without --channel takes (ADR-0153, amendment of 2026-12-08); no unit reads it.
+  printf '%s\n' "$channel" > "$work/channel"
+  put "$work/channel" "$channel_file" 0600
+  if [ "$wrote" -eq 1 ]; then echo "recorded the release channel $channel in $channel_file"; fi
   soulfile=$statedir/engine/brain/SOUL.md
   if [ ! -e "$soulfile" ]; then
     fill "$deploy/SOUL.md.in" "" BOT_NAME="$name" LANGUAGE="$language_name" > "$work/soul" ||
@@ -2621,6 +2731,8 @@ root_main() {
   if [ "$profile" = system ] && [ -n "$home" ] && ! getent group "$user" > /dev/null; then
     fail account "profile system runs the engine with Group=$user, and $user has no group of that name"
   fi
+  # The account's own record of its channel; root reads it as the account's configuration does.
+  channel_default "${home:-/nonexistent}/.config/paseka"
   release_step
   deploy_step
   qb_check_step
@@ -2722,7 +2834,7 @@ root_main() {
   fi
 
   if ! as_account sh "$acct/deploy/bootstrap.sh" --release-dir "$acct/release" --lang "$lang" \
-    --token-file "$acct/token" --owner-id "$owner" --bot-name "$name" "$@" \
+    --token-file "$acct/token" --owner-id "$owner" --bot-name "$name" --channel "$channel" "$@" \
     > "$work/account.out" 2> "$work/account.err"; then
     cat "$work/account.out"
     cat "$work/account.err" >&2
@@ -2754,25 +2866,53 @@ root_main() {
 # --uninstall or --qb-code-file, and $resolve to 0 for --release-dir or a last flag that lacks its
 # value. A light scan: main's flag loop checks the flags.
 released_flags() {
-  tag="" install=1 resolve=1
+  tag="" install=1 resolve=1 channel="" user="" print_tag=0
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --release-dir) resolve=0; return 0 ;;
       --uninstall) install=0 ;;
-      --tag | --github | --github-api | --qb-code-file | --profile | --lang | --token-file | --owner-id | --bot-name | --model | --user | --deny | --qb-token-url)
+      --print-tag) print_tag=1 ;;
+      --tag | --github | --github-api | --qb-code-file | --profile | --lang | --token-file | --owner-id | --bot-name | --model | --user | --deny | --qb-token-url | --channel)
         if [ "$#" -lt 2 ]; then resolve=0; return 0; fi
         case "$1" in
           --tag) tag=$2 ;;
           --github) github=$2 ;;
           --github-api) api=$2 ;;
           --qb-code-file) install=0 ;;
+          --channel) channel=$2 ;;
+          --user) user=$2 ;;
         esac
         shift ;;
     esac
     shift
   done
+  case "$channel" in
+    "" | stable | nightly) ;;
+    *) resolve=0 ;;
+  esac
+}
+
+# The home directory of the account the run installs for: --user NAME's as root, else $HOME.
+account_home() {
+  if [ -n "$user" ] && [ "$(id -u)" -eq 0 ]; then
+    entry=$(getent passwd "$user") || entry=""
+    printf '%s\n' "$(printf '%s\n' "$entry" | cut -d: -f6)"
+  else
+    printf '%s\n' "$HOME"
+  fi
+}
+
+# The configuration directory of the account the run installs for, whose bootstrap.channel
+# records its channel: --user NAME's ~/.config/paseka as root, else this account's.
+channel_dir() {
+  if [ -z "$user" ] || [ "$(id -u)" -ne 0 ]; then
+    case "${XDG_CONFIG_HOME:-}" in
+      /*) printf '%s/paseka\n' "$XDG_CONFIG_HOME"; return 0 ;;
+    esac
+  fi
+  printf '%s/.config/paseka\n' "$(account_home)"
 }
 
 # Runs the bootstrap.sh of the release it installs, so a newer script (main's, read from a pipe)
@@ -2781,9 +2921,11 @@ released_flags() {
 # marks the script it starts, with --release-dir, and when a readable file *.sh runs --uninstall
 # or --qb-code-file, which install no release: the copy bootstrap.NAME.sh of the root record
 # runs both, as NAME under env -i or as root under sudo. Otherwise it takes --tag, else the newest
-# release, unpacks the tag's source archive into a temporary directory, runs its
-# deploy/bootstrap.sh with these arguments, --tag first in an install that names none, its input
-# /dev/null when this script is read from a pipe, and exits with its status.
+# release of the channel (nightly for --uninstall and --qb-code-file, whose newest script knows
+# every older install), refusing one older than the account's install, unpacks the tag's source
+# archive into a temporary directory, runs its deploy/bootstrap.sh with these arguments but
+# --channel, --tag first in an install that names none, the channel in PASEKA_BOOTSTRAP_CHANNEL,
+# its input /dev/null when this script is read from a pipe, and exits with its status.
 released_bootstrap() {
   [ "${PASEKA_BOOTSTRAP_RELEASED:-}" != 1 ] || return 0
   checkout
@@ -2800,15 +2942,36 @@ released_bootstrap() {
   work=$(mktemp -d) || fail work "mktemp -d failed"
   trap 'rm -rf "$work"' EXIT
   trap 'exit 130' HUP INT TERM
+  # --uninstall and --qb-code-file run the newest release's script, which knows every older install.
+  if [ "$install" -eq 0 ] && [ -z "$channel" ]; then channel=nightly; fi
+  channel_default "$(channel_dir)"
   release_tag
+  if [ "$print_tag" -eq 1 ]; then
+    echo "$tag"
+    exit 0
+  fi
+  if [ "$install" -eq 1 ] && [ -z "$given" ]; then
+    no_downgrade "$(account_home)/.local/bin/paseka-install.record"
+  fi
   source_step
+  # A release before channels refuses --channel: the channel goes in PASEKA_BOOTSTRAP_CHANNEL.
+  skip=0
+  for arg do
+    shift
+    if [ "$skip" -eq 1 ]; then skip=0; continue; fi
+    case "$arg" in
+      --channel) skip=1; continue ;;
+    esac
+    set -- "$@" "$arg"
+  done
   if [ "$install" -eq 1 ] && [ -z "$given" ]; then set -- --tag "$tag" "$@"; fi
   echo "running bootstrap.sh of $tag"
   status=0
   if [ "$script_file" -eq 1 ]; then
-    PASEKA_BOOTSTRAP_RELEASED=1 sh "$deploy/bootstrap.sh" "$@" || status=$?
+    PASEKA_BOOTSTRAP_RELEASED=1 PASEKA_BOOTSTRAP_CHANNEL=$channel sh "$deploy/bootstrap.sh" "$@" || status=$?
   else
-    PASEKA_BOOTSTRAP_RELEASED=1 sh "$deploy/bootstrap.sh" "$@" < /dev/null || status=$?
+    PASEKA_BOOTSTRAP_RELEASED=1 PASEKA_BOOTSTRAP_CHANNEL=$channel sh "$deploy/bootstrap.sh" "$@" < /dev/null ||
+      status=$?
   fi
   exit "$status"
 }
@@ -2818,12 +2981,14 @@ released_bootstrap() {
 main() {
   released_bootstrap "$@"
   tag="" release="" profile="" lang="" token_from="" owner="" name="" uninstall_mode=0 base="" model_from=""
-  user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from=""
+  user="" deny="" full_access=0 sandbox=0 system_engine=0 qb_token_url="" code_from="" channel="" print_tag=0
   github=${PASEKA_GITHUB:-https://github.com}
   api=${PASEKA_GITHUB_API:-https://api.github.com}
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --tag) [ "$#" -ge 2 ] || usage; tag=$2; shift 2 ;;
+      --channel) [ "$#" -ge 2 ] || usage; channel=$2; shift 2 ;;
+      --print-tag) print_tag=1; shift ;;
       --release-dir) [ "$#" -ge 2 ] || usage; release=$2; shift 2 ;;
       --profile) [ "$#" -ge 2 ] || usage; profile=$2; shift 2 ;;
       --lang) [ "$#" -ge 2 ] || usage; lang=$2; shift 2 ;;
@@ -2845,15 +3010,32 @@ main() {
     esac
   done
   if [ -n "$tag" ] && [ -n "$release" ]; then usage; fi
-  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from" ]; then usage; fi
+  if [ "$uninstall_mode" -eq 1 ] && [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ]; then usage; fi
   if [ "$uninstall_mode" -eq 1 ] && [ "$full_access$sandbox$system_engine" != 000 ]; then usage; fi
   # --qb-code-file only finishes a sign-in: it takes no other flag but --user.
-  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from" ] ||
+  if [ -n "$code_from" ] && { [ -n "$tag$release$profile$lang$token_from$owner$name$deny$qb_token_url$model_from$channel" ] ||
     [ "$full_access$sandbox$system_engine$uninstall_mode" != 0000 ]; }; then usage; fi
   case "$profile" in
     "" | minimal | full | system) ;;
     *) usage ;;
   esac
+  # The channel of the script that ran this one, a release's own bootstrap.sh run by main's.
+  [ -n "$channel" ] || channel=${PASEKA_BOOTSTRAP_CHANNEL:-}
+  case "$channel" in
+    "" | stable | nightly) ;;
+    *) usage ;;
+  esac
+  if [ "$print_tag" -eq 1 ]; then
+    if [ -n "$release$code_from" ] || [ "$uninstall_mode" -eq 1 ]; then usage; fi
+    need curl curl
+    work=$(mktemp -d) || fail work "mktemp -d failed"
+    trap 'rm -rf "$work"' EXIT
+    trap 'exit 130' HUP INT TERM
+    channel_default "$(channel_dir)"
+    release_tag
+    echo "$tag"
+    exit 0
+  fi
 
   if [ "$(id -u)" -eq 0 ]; then
     [ -n "$user" ] || fail account "as root, name the account that owns the deployment with --user NAME; nothing installs into root's home"

@@ -60,12 +60,19 @@ run time (job `garden-onnx`, ADR-0047 section 8) and its encoder engine path on 
 converted at run time (job `garden-encoder`, ADR-0087 E6), the workspace on aarch64 (job
 `aarch64`: clippy, `paseka-infer`'s tests with NEON, its MSRV check), the engine on the real
 e5-small model on x86_64, Linux aarch64 and Apple M1 (workflow `encoder.yml`, path-filtered),
-and, on demand and weekly, mutation testing, fuzzing, ASan, TSan, Miri and the garden's
-end-to-end scenarios (workflow `assurance.yml`, nightly Rust only there; ADR-0087 E12a,
-`docs/dev/architecture/encoder/assurance.md`),
-and the night's judge on a real Claude model (workflow `judge-eval.yml`, informational).
-A pushed tag `v*` on `main` runs workflow `release.yml`, which publishes the GitHub release
-(ADR-0112) with its build provenance (ADR-0120); nothing else triggers it.
+and, on demand and on each push to a release branch `release/*` only, mutation testing, fuzzing,
+ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`, nightly Rust only
+there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
+2026-12-08). Evals never run in CI on their own: the night's judge on a real Claude model
+(workflow `judge-eval.yml`, informational) runs only by hand.
+A pushed tag `v*` on `main` or a release branch runs workflow `release.yml`, which publishes the
+GitHub release (ADR-0112) with its build provenance (ADR-0120), then installs it clean by the
+README's command (job `installed`); nothing else triggers it. A plain `v0.M.P` is the stable
+release, a tag with `-` a pre-release of channel nightly (ADR-0153). Workflow `release-gate.yml`
+(each push to `release/*`) installs the previous release clean and upgrades it to the branch's
+build, `paseka doctor` passing after both (`ci/upgrade_run.py --from`, `--install-only`); workflow
+`channels.yml` (daily) checks that main's `deploy/bootstrap.sh` installs the release GitHub marks
+latest.
 Job `systemd-units` also measures the IO classes with io delegated (`ci/io_classes_run.py`, ADR-0103).
 Job `upgrade` installs the released v0.1.0-alpha.9 as its owner does and upgrades it in place
 with this checkout (`ci/upgrade_run.py`, ADR-0173); a known compatibility bug is an entry of its

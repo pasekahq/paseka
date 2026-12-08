@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: deploy/bootstrap.sh, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
-Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front).
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release).
 
 Builds on ADR-0042 section 10 (the release and `deploy/install.sh`), ADR-0112 (the GitHub
 release assets), ADR-0069 and ADR-0111 (the engine's system unit and `install.sh --system`) and
@@ -456,3 +456,31 @@ front for the heads and a Claude Code that reaches it. The owner does not log in
   `paseka-hive.service` and `paseka-hive-mcp.service` are active, the watchdog timer is enabled,
   the front's token is 0600 and `paseka doctor` prints `ok hive`. A stand-in `claude` on root's
   `PATH` keeps the run from downloading Claude Code.
+
+## Amendment 2026-12-08 (second): the release channels
+
+ADR-0153's amendment of 2026-12-08 sets two release channels; the script resolves them.
+
+- `--channel stable|nightly`, else the channel `bootstrap.channel` beside `paseka.toml` records,
+  else stable. Stable is the release GitHub marks latest (`releases/latest`); nightly the newest
+  release the API lists, pre-releases included, as every run took before. While the repository has
+  no stable release, a 404 of `releases/latest`, stable takes the newest release too, with one
+  line on stderr. `--uninstall` and `--qb-code-file` from a pipe keep taking the newest release's
+  script, which knows every older install.
+- The account install writes the channel to `bootstrap.channel` (mode 0600); the uninstall removes
+  it with the record. Root passes its channel to the account install with `--channel`, reading the
+  account's record as the account would. Outside a checkout main's script passes the channel in
+  `PASEKA_BOOTSTRAP_CHANNEL` and not as `--channel`, which a release before channels refuses; such a
+  release just records nothing.
+- Outside a checkout, an install without `--tag` whose account's `paseka-install.record` names a
+  release newer than the channel's newest by semver precedence (ADR-0173, no downgrades) fails
+  before any download, naming `--channel nightly` and `--tag` of the installed release. An install a
+  few commits past the same tag (a build of `main`) is not refused.
+- `--print-tag` prints the tag an install would take and exits; workflow `channels.yml` uses it to
+  check daily that main's script installs what GitHub marks latest.
+
+Tests: `ci/bootstrap_run.py`, check "bootstrap outside a checkout runs the release's script": the
+newest release with the stderr line while `releases/latest` answers 404, the stable release once
+it answers, nightly by `--channel nightly` and by a recorded `nightly`, `--print-tag` of both, the
+refusal over an install of a newer release and no refusal over one a few commits past the stable
+tag.

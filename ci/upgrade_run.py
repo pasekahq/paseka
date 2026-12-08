@@ -1,10 +1,18 @@
-"""An install of the released v0.1.0-alpha.9 upgraded in place to this checkout (ADR-0173).
+"""An install of a released paseka upgraded in place to this checkout (ADR-0173, ADR-0153).
 
-``python3 ci/upgrade_run.py BASELINE RELEASE_DIR WORKDIR`` runs as an account with password-less
-sudo under the runner's real systemd. BASELINE caches what the install of ``TAG`` downloads: its
-release archive and the garden's e5-small model asset, each with its ``.sha256`` line, checked
-against the digests GitHub lists for them (``ASSETS``), and qb's binary and source archive at the
-pins of ``TAG``'s and this checkout's ``ecosystem.lock``; what it lacks is downloaded from GitHub.
+``python3 ci/upgrade_run.py [--from TAG] [--install-only] BASELINE RELEASE_DIR WORKDIR`` runs as an
+account with password-less sudo under the runner's real systemd. ``TAG`` is the release installed
+first: by default the compatibility baseline v0.1.0-alpha.9 (job ``upgrade`` of ``ci.yml``), with
+``--from`` another published release, such as the previous release that workflow
+``release-gate.yml`` upgrades from (ADR-0153 section 6, amendment of 2026-12-08). BASELINE caches
+what the install of ``TAG`` downloads: its release archive and the garden's e5-small model asset,
+each with its ``.sha256`` line, checked against the digests GitHub lists for them (``ASSETS`` for
+the baseline, the release's asset digests of GitHub's API for another tag), and qb's binary and
+source archive at the pins of ``TAG``'s and this checkout's ``ecosystem.lock``; what it lacks is
+downloaded from GitHub. With ``--install-only`` (RELEASE_DIR then ``-``) the run is the clean
+install of ``TAG`` by the install command of the README, this checkout's ``deploy/bootstrap.sh``
+piped into ``sudo sh -s`` with no ``--tag``, so it takes ``TAG`` as the newest stable release and
+runs ``TAG``'s own script; it ends after step 1 and its checks.
 Loopback servers stand for GitHub and its API, for the model vendor on port 443 (the OAuth token
 endpoint of ``qb login`` and a Messages API that answers each turn with one synthetic text) and for
 the Telegram Bot API (it hands out the owner's messages and records the bot's). ``/etc/hosts``
@@ -58,11 +66,16 @@ from annotations import annotate
 from inbox_load import Failure
 
 ROOT = Path(__file__).resolve().parent.parent
-TAG = "v0.1.0-alpha.9"
+# The release installed first: the compatibility baseline, or --from.
+BASELINE_TAG = "v0.1.0-alpha.9"
+TAG = BASELINE_TAG
+# --install-only: the clean install of TAG by the README's command, without the upgrade.
+INSTALL_ONLY = False
 REPO = "/pasekahq/paseka"
 ASSET = "paseka-x86_64-unknown-linux-musl.tar.gz"
 MODEL_ASSET = "paseka-garden-e5-small.paseka-infer"
-# The sha256 of each release asset of TAG the install downloads, as GitHub lists them.
+# The sha256 of each release asset of BASELINE_TAG the install downloads, as GitHub lists them;
+# another TAG takes them from GitHub's API (release_digests).
 ASSETS = {
     ASSET: "2e4bc719c6c5c08f170641f82455f4462670657b7ebaa6522c23f583b7124f0a",
     f"{ASSET}.sha256": "81459e54c5429fc685ebf30150897b0c60929808aef509a9d5f1b78bd78e31f7",
@@ -559,11 +572,34 @@ def fetch(url: str, path: Path) -> None:
     raise Failure(f"cannot download {url}: {last}")
 
 
+def release_digests(tag: str) -> dict[str, str]:
+    """The sha256 GitHub's API lists for each asset of the release ``tag`` that ``ASSETS`` names
+    for the baseline; a Failure when one lacks its digest."""
+    url = f"https://api.github.com/repos{REPO}/releases/tags/{tag}"
+    headers = {"User-Agent": "paseka-ci", "Accept": "application/vnd.github+json"}
+    if os.environ.get("GH_TOKEN"):
+        headers["Authorization"] = f"Bearer {os.environ['GH_TOKEN']}"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as answer:
+            listed = json.load(answer)
+    except (OSError, ValueError) as e:
+        raise Failure(f"cannot read the release {tag} from {url}: {e}") from e
+    found = {a.get("name"): a.get("digest") for a in listed.get("assets", []) if isinstance(a, dict)}
+    digests = {}
+    for name in ASSETS:
+        value = found.get(name)
+        if not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+            raise Failure(f"the release {tag} lists no sha256 digest of {name}: {value!r}")
+        digests[name] = value.removeprefix("sha256:")
+    return digests
+
+
 def baseline(cache: Path) -> dict[str, bytes | Path]:
     """The fake GitHub's downloads: the assets of TAG, and qb's binary and source archive at the
     pins of TAG's and this checkout's ``ecosystem.lock``, from ``cache`` or downloaded into it."""
     routes: dict[str, bytes | Path] = {}
-    for name, want in ASSETS.items():
+    wanted = ASSETS if TAG == BASELINE_TAG else release_digests(TAG)
+    for name, want in wanted.items():
         path = cache / TAG / name
         if not path.is_file() or digest(path) != want:
             fetch(f"https://github.com{REPO}/releases/download/{TAG}/{name}", path)
@@ -604,6 +640,7 @@ def serve(routes: dict[str, bytes | Path]) -> str:
     """The fake GitHub on a loopback port; its base URL."""
     GitHub.routes = {
         f"/repos{REPO}/releases?per_page=1": json.dumps([{"tag_name": TAG, "prerelease": True}]).encode(),
+        f"/repos{REPO}/releases/latest": json.dumps({"tag_name": TAG, "prerelease": False}).encode(),
         f"{REPO}/archive/refs/tags/{TAG}.tar.gz": tag_source(),
         **routes,
     }
@@ -833,17 +870,22 @@ def owner_turn(api: BotApi, text: str) -> str:
 
 
 def install(base: str, token: Path, work: Path) -> str:
-    """TAG's bootstrap.sh piped into ``sudo sh -s`` as the owner runs it, then the qb sign-in
-    through the root command it prints with the paste of the URL it prints, the gateway's login
-    pointed at the fake vendor before it."""
+    """TAG's bootstrap.sh piped into ``sudo sh -s`` as the owner runs it (with --install-only
+    this checkout's, the README's, which runs TAG's), then the qb sign-in through the root command
+    it prints with the paste of the URL it prints, the gateway's login pointed at the fake vendor
+    before it."""
     token_url = f"http://{VENDOR[0]}:{VENDOR[1]}/v1/oauth/token"
-    script = git("show", f"{TAG}:deploy/bootstrap.sh")
+    script = (ROOT / "deploy/bootstrap.sh").read_bytes() if INSTALL_ONLY else \
+        git("show", f"{TAG}:deploy/bootstrap.sh")
     done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "full", "--github", base,
                 "--github-api", base, "--qb-token-url", token_url, "--lang", "en", "--token-file",
                 str(token), "--owner-id", str(OWNER), "--bot-name", BOT_NAME,
                 stdin=script, cwd=work, timeout=900)
     show(f"bootstrap.sh of {TAG} as root", done)
     lines = [x for x in done.stdout.splitlines() if x.strip()]
+    if INSTALL_ONLY and f"running bootstrap.sh of {TAG}" not in lines:
+        raise Failure(f"the README's command did not run the bootstrap.sh of {TAG}, the newest stable "
+                      f"release: exit {done.returncode}: {lines[:3]} {done.stderr.strip()[-500:]}")
     if done.returncode != 0 or not lines or \
             not lines[-1].startswith(f"installed for the account {ACCOUNT}, profile full"):
         raise Failure(f"exit {done.returncode}: {lines[-3:]} {done.stderr.strip()[-500:]}")
@@ -1279,6 +1321,11 @@ def run(cache: Path, release: Path, work: Path) -> int:
         checks.run(title, probe)
     before = snapshot()
     timings.append(f"data {time.monotonic() - mark:.0f} s")
+    if INSTALL_ONLY:
+        info(f"durations: {', '.join(timings)}, all {time.monotonic() - started:.0f} s")
+        if checks.passed:
+            annotate("notice", f"clean install of {TAG} passed", "\n".join(checks.passed))
+        return 1 if checks.failed else 0
 
     mark = time.monotonic()
     upgraded = sudo("sh", "deploy/bootstrap.sh", "--user", ACCOUNT, "--release-dir", str(release),
@@ -1309,8 +1356,18 @@ def run(cache: Path, release: Path, work: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print("usage: upgrade_run.py BASELINE RELEASE_DIR WORKDIR", file=sys.stderr)
+    global TAG, INSTALL_ONLY
+    usage = "usage: upgrade_run.py [--from TAG] [--install-only] BASELINE RELEASE_DIR|- WORKDIR"
+    while argv and argv[0].startswith("--"):
+        if argv[0] == "--from" and len(argv) > 1 and re.fullmatch(r"v[0-9][0-9A-Za-z.-]*", argv[1]):
+            TAG, argv = argv[1], argv[2:]
+        elif argv[0] == "--install-only":
+            INSTALL_ONLY, argv = True, argv[1:]
+        else:
+            print(usage, file=sys.stderr)
+            return 2
+    if len(argv) != 3 or (argv[1] == "-") != INSTALL_ONLY:
+        print(usage, file=sys.stderr)
         return 2
     cache, release, work = (Path(a).resolve() for a in argv)
     work.mkdir(parents=True, exist_ok=True)

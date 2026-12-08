@@ -1,0 +1,62 @@
+name: Channels
+
+# ADR-0153, amendment of 2026-12-08: the install command of the README, main's deploy/bootstrap.sh
+# read from a pipe, installs the newest stable release by default and the newest release of any
+# kind with --channel nightly. This checks it against the real GitHub: the tag the script would
+# install (--print-tag) is the one GitHub's API marks latest, or while there is no stable release
+# the newest release, and with --channel nightly the newest release. Daily (a release published or
+# marked latest by hand changes the answer), on each change of the script on main, on pull requests
+# that change it, and on demand. The logic itself is tested offline by job systemd-units of ci.yml
+# (ci/bootstrap_run.py, check "bootstrap outside a checkout runs the release's script").
+on:
+  push:
+    branches: [main]
+    paths:
+      - "deploy/bootstrap.sh"
+      - ".github/workflows/channels.yml"
+  pull_request:
+    paths:
+      - "deploy/bootstrap.sh"
+      - ".github/workflows/channels.yml"
+  schedule:
+    - cron: "17 6 * * *" # daily 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  newest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: bootstrap.sh from a pipe names the newest release of each channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          refuse() { echo "::error title=channels::$1"; exit 1; }
+          newest=$(gh api "repos/$REPO/releases?per_page=1" --jq '.[0].tag_name') ||
+            refuse "cannot list the releases of $REPO"
+          if stable=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/latest.err"); then
+            note="$stable, the release GitHub marks latest"
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/latest.err"; then
+            stable=$newest
+            note="$newest, the newest release: there is no stable release yet"
+          else
+            refuse "cannot read the latest release of $REPO: $(cat "$RUNNER_TEMP/latest.err")"
+          fi
+          # As the owner runs it: read from a pipe, outside a checkout, in a HOME without an install.
+          cd "$(mktemp -d)"
+          said=$(HOME=$PWD sh -s -- --print-tag < "$GITHUB_WORKSPACE/deploy/bootstrap.sh") ||
+            refuse "bootstrap.sh --print-tag failed"
+          [ "$said" = "$stable" ] ||
+            refuse "bootstrap.sh installs $said by default, not $note"
+          said=$(HOME=$PWD sh -s -- --channel nightly --print-tag < "$GITHUB_WORKSPACE/deploy/bootstrap.sh") ||
+            refuse "bootstrap.sh --channel nightly --print-tag failed"
+          [ "$said" = "$newest" ] ||
+            refuse "bootstrap.sh --channel nightly installs $said, not $newest, the newest release"
+          echo "default: $note; --channel nightly: $newest" | tee -a "$GITHUB_STEP_SUMMARY"
