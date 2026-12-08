@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: crates/plugin-garmin, plugins/garmin, crates/core, crates/stash, contract:C12, dep:paseka-contracts, dep:serde_json, dep:rusqlite, dep:rustix, dep:rustls, dep:webpki-roots, dep:paseka-stash, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/dev/architecture/module-map.md
+Amended by: ADR-0177 (sections 2 and 3: a subdomain mask and the own plugin's `*` in `rights.network`; `rights.secrets` an explicit list referring to the package's connector)
 Relates to: ADR-0141 (the activity plugin; section 4, sources are optional plugins, and phase 2),
 ADR-0147 (the activity crate), ADR-0126 (product plugins; section 10, `garmin` worked through),
 ADR-0129 (C12 and the host), ADR-0056 (the connectors' network broker, section 5.3), ADR-0128
@@ -142,3 +143,12 @@ plugins. Nothing passed a plugin a secret. A `[[schedule]]` with only `every` ma
   path). Rejected: the hourly job has no agent turn, so the plugin would have to keep the key.
 - **Reading the reference deployment's synced files** (the hourly script's JSON). Rejected as the
   product path: it is one deployment's script, not something other owners have.
+
+## Amendment of 2026-12-08: the rights (ADR-0177)
+
+- Section 2: an entry of `rights.network` may also be `*.domain:port`; `*:443` is allowed only to
+  an own plugin, with a warning at install, and never in the index (ADR-0177 section 4).
+- Section 3: `rights.secrets` is an explicit list of names, never `*`, each a secret of the
+  package's own `[connector]` or of a built-in registry entry; a secret the stash lacks makes the
+  install say "send /secret NAME" (ADR-0177 sections 3 and 5).
+- Section 4's 15-minute floor of a job is ADR-0177's open question Q2.

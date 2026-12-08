@@ -3,6 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 Affects: contract:C12, contract:C9, crates/core, crates/engine, crates/contracts, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, deploy/paseka.toml.in, ci/release.sh, ci/budgets.sh, docs/dev/architecture/module-map.md
+Amended by: ADR-0177 (section 1's version rule: the stable core C12 1.0 and the one-release window; section 5: an own plugin's program is in its folder)
 Relates to: ADR-0126 (product plugins, proposed: this record implements its phase 1 host side), ADR-0125 section 6.10 (the plugin eval contract), ADR-0056 and ADR-0064 (the connectors' launcher), ADR-0071 (typed tools over MCP), ADR-0108 (one SQLite writer per file), ADR-0119 (the strict TOML subset)
 
 ## Context
@@ -247,3 +248,14 @@ them on itself. An owner-designed addition, not a port.
 - Tests: `crates/core/tests/plugins.rs::toggle_lists_the_tools_at_once_and_off_records_a_declined_offer_until_on`,
   `crates/engine/tests/plugins.rs` (`serve` with a fake host and its MCP server) and the unit
   tests of `prompt/plugins.rs`.
+
+## Amendment of 2026-12-08: the stable core (ADR-0177)
+
+- Section 1's last line ("another minor while `0.x`") is replaced by ADR-0177 section 2: C12
+  becomes 1.0 with a stable core and an experimental part; the host accepts its own major at any
+  minor up to its own and the previous major for one release after a break, which comes only in a
+  Saturday release with a week's notice.
+- Section 5's "the program is found beside the host's own binary" holds for the first-party
+  plugins; an own plugin's program is in its package folder (ADR-0177 section 12).
+- Section 7's `[[uses]]` stays as it is; `paseka plugin tools` lists the tools a plugin may use
+  (ADR-0177 section 7).

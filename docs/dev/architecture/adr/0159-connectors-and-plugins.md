@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-02
 Affects: crates/stash, crates/channels, crates/core, crates/api, crates/engine, crates/contracts, contract:C12, contract:C9
-Amended by: ADR-0172 (a leftover `engine.web_env_file` or `telegram.stt_env_file` gets the unknown-key line, without its own text)
+Amended by: ADR-0172 (a leftover `engine.web_env_file` or `telegram.stt_env_file` gets the unknown-key line, without its own text); ADR-0177 (section 1: a plugin gets credentials per run through its connector; section 6: a package declares its connector in `[connector]`)
 Relates to: ADR-0056 and ADR-0059 (source connectors, C11), ADR-0126 and ADR-0129 (product plugins, C12), ADR-0151 (garmin, a source plugin with the network broker and /secret), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0093 (remote MCP servers with OAuth), ADR-0015 (the web helper, Exa), ADR-0035 (speech to text, Groq), ADR-0057 and ADR-0118 (backups)
 
 ## Context
@@ -270,3 +270,12 @@ Each connector has a check (one cheap call) and, when known, the credential's en
 - Q6. **Answered (owner, msg 15553): one Cloudflare connector with one token; no dedicated tools.** The agent takes the token from the stash and does what a task needs (DNS, a site) with its general tools. Connecting it sets up the R2 backup target automatically. In general a connector with an API key needs no typed tools to be useful: it hands the agent its credential.
 - Q7. **Answered (owner, msg 15571): migrate now.** The first connectors sprint turns Garmin into a connector used by the activity plugin, and moves the Exa and Groq keys into the stash; no mixed old and new scheme.
 - Q8. **Answered (owner, msg 15575): build order.** (1) The base: the connector registry, keys in the stash, the `doctor` and settings check; Exa, Groq and Garmin move onto it (Q7). (2) GitHub and Cloudflare: full connectors (manifest, token guide, live check) without typed tools (Q6); Cloudflare also sets up the R2 backup target. (3) Google with the checkbox wizard (Q2, Q3).
+
+## Amendment of 2026-12-08: connectors in the manifest (ADR-0177)
+
+- Section 1's "it does not hold credentials itself" now reads: a plugin keeps no credential in its
+  store; it receives, for one run, the values of the secrets its `rights.secrets` names, and each
+  of those is a secret of its package's connector (ADR-0177 sections 3 and 5).
+- Section 6: a package declares its connector in a `[connector]` table (secrets, hosts, check,
+  guide), and the host enters it into the registry at install; the compiled table `CONNECTORS`
+  stays only for the built-in connectors (ADR-0177 section 5).
