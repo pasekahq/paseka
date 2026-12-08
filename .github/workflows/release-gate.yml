@@ -1,0 +1,129 @@
+name: Release gate
+
+# ADR-0153 section 6 (amendment of 2026-12-08): the release gate on a fresh runner VM.
+# - `upgrade`: an install of the previous release, made as its owner makes it (its bootstrap.sh
+#   piped into sudo sh, profile full with the hive, qb signed in), upgraded in place by this
+#   checkout's bootstrap.sh on this checkout's build; its data kept, every unit active and
+#   `paseka doctor` passing after it (ci/upgrade_run.py --from). The previous release is the one
+#   `deploy/bootstrap.sh` takes by default: the newest stable release, or while there is none the
+#   newest release.
+# - `install`: the clean install of that release by the README's command, this checkout's
+#   bootstrap.sh piped into sudo sh without --tag, and `paseka doctor` passing after it
+#   (ci/upgrade_run.py --install-only). Workflow release.yml runs the same on each published
+#   release, after its publication.
+# On every push to a release branch `release/0.M` (the Thursday cut and each backport, both merged
+# pull requests), on demand, and on pull requests that change the gate itself. GitHub, the Bot API and the model vendor are
+# fakes on loopback serving the real release assets, whose digests GitHub's API lists: no request
+# reaches a paid API. CI of ci.yml runs on the pull requests into the release branch, with the
+# clean install of their build (job systemd-units, shard root) and the upgrade from the
+# compatibility baseline v0.1.0-alpha.9 (job upgrade).
+on:
+  push:
+    branches: ["release/**"]
+  pull_request:
+    paths:
+      - ".github/workflows/release-gate.yml"
+      - "ci/upgrade_run.py"
+  workflow_dispatch:
+    inputs:
+      from:
+        description: The release to install and upgrade from (empty for the newest stable one)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  previous:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The newest stable release as deploy/bootstrap.sh takes it (workflow channels.yml checks
+      # that the script agrees), asked with the token: unauthenticated calls from a shared runner
+      # address hit GitHub's rate limit.
+      - name: The release to upgrade from
+        id: tag
+        env:
+          FROM: ${{ inputs.from }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -n "$FROM" ]; then
+            tag=$FROM
+          elif ! tag=$(gh api "repos/$REPO/releases/latest" --jq .tag_name 2> "$RUNNER_TEMP/latest.err"); then
+            grep -q 'HTTP 404' "$RUNNER_TEMP/latest.err" || { cat "$RUNNER_TEMP/latest.err"; exit 1; }
+            tag=$(gh api "repos/$REPO/releases?per_page=1" --jq '.[0].tag_name')
+          fi
+          case "$tag" in
+            v[0-9]*) ;;
+            *) echo "::error title=release gate::no release tag to upgrade from: $tag"; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "the gate installs $tag" >> "$GITHUB_STEP_SUMMARY"
+
+  upgrade:
+    needs: previous
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      # ci/release.sh needs the whole history and tags for the build identity (ADR-0109); the
+      # scenario takes the previous release's bootstrap.sh and source archive from its tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          targets: x86_64-unknown-linux-musl
+      # No build cache: a run of a release branch builds from a clean target directory.
+      - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3
+      - name: Release build with the faster profile
+        run: ci/release.sh "$RUNNER_TEMP/release"
+      - name: Upgrade of an install of the previous release in place
+        timeout-minutes: 20
+        env:
+          FROM: ${{ needs.previous.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 ci/upgrade_run.py --from "$FROM" "$RUNNER_TEMP/upgrade-baseline"
+          "$RUNNER_TEMP/release" "$(mktemp -d)"
+      - name: Journal of the upgraded account
+        if: failure()
+        run: sudo journalctl --no-pager -o short-precise _UID="$(id -u pasekaup)" | tail -n 400 || true
+
+  install:
+    needs: previous
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      # The scenario takes the release's source archive from its tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3
+      - name: Clean install of the release by the README's command
+        timeout-minutes: 20
+        env:
+          TAG: ${{ needs.previous.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 ci/upgrade_run.py --from "$TAG" --install-only "$RUNNER_TEMP/install-cache" -
+          "$(mktemp -d)"
+      - name: Journal of the installed account
+        if: failure()
+        run: sudo journalctl --no-pager -o short-precise _UID="$(id -u pasekaup)" | tail -n 400 || true

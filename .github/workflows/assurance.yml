@@ -1,7 +1,10 @@
 name: Assurance
 
 # ADR-0087 E12a: the heavy checks of the encoder engine and the garden's embedder path, on demand and
-# weekly; never on pull requests and never a required check. Mutation testing (cargo-mutants,
+# on each pull request into a release branch release/* (the Thursday cut and each backport;
+# ADR-0153, amendment of 2026-12-08: fuzzing, mutants and sanitizers run in CI only there); never
+# on main or a pull request into it, and never a required check. A pull request, not the push
+# to the branch, so the caches below are never restored by a run of a release branch. Mutation testing (cargo-mutants,
 # sharded) of all of `paseka-infer` and of the garden lines the encoder work changed; coverage-
 # guided fuzzing of the parsers that read untrusted bytes (fuzz/, cargo-fuzz); AddressSanitizer,
 # ThreadSanitizer and Miri; the garden's end-to-end scenarios on the static musl binaries (kills,
@@ -33,11 +36,17 @@ on:
         description: bge-m3 (2.3 GB download, torch, about 1.5 h)
         type: boolean
         default: false
-  schedule:
-    - cron: "23 2 * * 6" # Saturdays 02:23 UTC
+  pull_request:
+    branches: ["release/**"]
 
 permissions:
   contents: read
+
+# A newer push to the same pull request cancels the run for its older head; a run by hand gets a
+# group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -98,8 +107,8 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # Runner budget: the account runs 20 jobs at once, shared with CI. The scheduled run lands
-      # in the working day (GitHub fires the 02:23 cron hours late), and with 27 jobs at once it
+      # Runner budget: the account runs 20 jobs at once, shared with CI. The weekly scheduled run
+      # of before 2026-12-08 landed in the working day (GitHub fired its cron hours late), and with 27 jobs at once it
       # queued a pull request's CI for over 10 minutes on 2026-12-05. The max-parallel of all
       # matrices here sum to 10 (mutants-infer 2, mutants-garden 1, mutants-neon 1, fuzz 3,
       # sanitizer 1, miri 1, e2e 1), so CI always keeps 10 runners. Every job still runs. A run
@@ -574,7 +583,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      # Runner budget, see mutants-infer: one scenario at a time on the schedule and in a full run
+      # Runner budget, see mutants-infer: one scenario at a time on a release pull request and in a full run
       # by hand, so the e2e takes the sum of its scenarios; in a run by hand without mutants and
       # sanitizers 10 at once (7 beside fuzz), so it takes about its longest scenario.
       max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers) && (inputs.fuzz_minutes > 0 && 7 || 10) || 1 }}

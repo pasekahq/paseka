@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-01
 Affects: none
-Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step)
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so the release gate has no rollback step); the amendment of 2026-12-08 below (the channels stable and nightly, the cut on Thursday, backports only, the canary, the release gate implemented, heavy checks only on release branches, evals by hand only)
 Amends: ADR-0112 (section 3, the tag's commit is an ancestor of `main`; section 6, a tag with `-` is a pre-release), ADR-0125 (section 3, when the `live` run runs)
 Relates to: ADR-0154 (plugin distribution), ADR-0003 and `ecosystem.lock` (qb pinned as a class-1 product), ADR-0128 (`pasekahq/paseka-stash`), ADR-0129 (the C12 contract and its version range), ADR-0120 (signed releases), ADR-0068 section 5 (a compatibility promise kept by additive changes), ADR-0074 and `deploy/rollback.sh` (the rollback)
 
@@ -117,3 +117,99 @@ The target date is about 2027-01-01, but the condition is the tests with real us
   protected environment. They are built in the sprint from 2026-12-03; this ADR changes no
   workflow or code.
 - There are no open questions left in this ADR.
+
+## Amendment 2026-12-08: channels, the Thursday cut, backports, the canary, the gate in CI
+
+The owner's decisions in chat on 2026-12-08 (msg 18023 to 18029). Where they differ from the
+sections above, they replace them; the rest stands.
+
+### Channels: stable and nightly
+
+- **stable**, the default of the install command, is the weekly Saturday release: a plain tag
+  `v0.M.P`, published as a release (not a pre-release), which GitHub marks *latest*.
+- **nightly** (`--channel nightly`) is the build of `main`: the newest release of any kind,
+  pre-releases included. Its tags are pre-releases on `main`, `v0.M.(P+1)-nightly.YYYYMMDD`: by
+  semver they sort after the current release and before the release they lead to, so an install
+  that moves from nightly back to stable waits for the next stable release instead of going down.
+  Section 2's "no letter suffix" stays for releases and hotfixes; a nightly is never one.
+- There is **no channel `alpha`**. Alpha is the product's status (section 9), shown in the README,
+  not a channel and, for new tags, not part of the number.
+- `deploy/bootstrap.sh` resolves the channel (`--channel`, else the one `bootstrap.channel`
+  beside `paseka.toml` records, else stable), writes it to `bootstrap.channel`, and outside a
+  checkout refuses to install a channel's newest release when the account already runs a newer one
+  (ADR-0173, no downgrades). `--print-tag` prints the tag an install would take. `paseka doctor`
+  says when a newer release of the installed channel is out (its `update` line, never a failure).
+- **Until the first stable release.** Every release so far is a pre-release `v0.1.0-alpha.N`, so
+  GitHub marks none latest. Until there is one, channel stable takes the newest release as nightly
+  does and says so on stderr. The first stable release is the first Saturday release under this
+  cycle: the tag `v0.1.0` on `release/0.1`, which `release.yml` publishes without `--prerelease`.
+  GitHub marks it latest, and from then on the README's command installs it (`v0.1.0` sorts after
+  every `v0.1.0-alpha.N`, so every alpha install upgrades to it). Workflow `channels.yml` checks
+  daily that main's script installs what GitHub marks latest.
+
+### The week (replaces the days of section 1 and section 4)
+
+- **Thursday:** the release branch `release/0.M` is cut from `main` by a pull request of `main`
+  into it, merged with a merge commit (no force push: the commits of the tags before stay on the
+  branch). A new minor's branch first starts at the previous release's tag. The pull request runs
+  CI (`ci.yml`) and the heavy checks (`assurance.yml`); the push of its merge runs the release gate
+  (`release-gate.yml`). A backport is a pull request into the branch too, with the same runs.
+- **Thursday to Saturday:** only polish on the branch. A fix lands in `main` first and reaches the
+  branch only as a backport (`git cherry-pick -x` of the merged commit); nothing is fixed only on
+  the branch. `main` is not frozen: new work keeps landing there and in the nightlies.
+- **Saturday:** the release candidate becomes the release: its commit on the branch is tagged
+  `v0.M.P` and `release.yml` publishes it, if the gate is green. A candidate is the head of the
+  branch, published for the canary as a pre-release `v0.M.P-rc.N` on the branch when a fix lands.
+- ADR-0112 section 3 (the tag's commit is on `main`) becomes: the tag's commit is on `main` or on a
+  release branch `release/*`; `release.yml` checks it.
+
+### The canary
+
+The canary is the owner's own live secretary (section 4's 5wce), not a test host:
+
+- **Saturday to Thursday:** every night at about 04:00 local time it takes a restic snapshot of
+  the install (`paseka-backup`, docs/runbooks/backup-restore.md), updates to the newest nightly
+  (`deploy/bootstrap.sh --channel nightly`), then runs `paseka doctor`. A red doctor restores the
+  install from that snapshot (the same runbook) and the morning report says what failed; a green
+  one keeps the update and says which release it runs.
+- **Thursday to Saturday:** it runs the release candidate of the branch (`--tag v0.M.P-rc.N`) and
+  updates only when a fix lands in the candidate, with the same snapshot, doctor and restore.
+- **Saturday:** the candidate becomes the release, and the canary is on it; from the next night it
+  follows nightly again.
+
+The procedure is in `RELEASING.md` of `pasekahq/.github`. The nightly build, the Thursday cut, a
+backport bot and the canary's script are not automated yet; until they are, the maintainer runs
+them by hand as that file says.
+
+### Heavy checks and evals (replaces section 3)
+
+- Fuzzing, mutation testing and the sanitizers (`assurance.yml`) run in CI only for release
+  branches: on each pull request into `release/*` (the cut and each backport) and on demand; no
+  longer weekly on `main`. A pull request rather than the push, so a run of the release branch
+  itself never restores a cache (zizmor's cache-poisoning rule).
+- Evals are not run by CI at all, only by hand (`judge-eval.yml` keeps only `workflow_dispatch`;
+  the evals of ADR-0125 stay manual). The eval map, the weekly selected subset and the monthly full
+  set of section 3 become what the maintainer runs by hand before a release; the monthly minor
+  still follows the full set. Section 8's secrets serve these manual runs only.
+
+### The release gate (section 6, as ADR-0173 left it)
+
+On a fresh GitHub-hosted runner VM per job, with GitHub, the Bot API and the model vendor faked on
+loopback around the real release assets (their digests as GitHub lists them):
+
+1. the clean install of the previous release (the newest stable, or while there is none the newest
+   release) by the README's command, with `paseka doctor` passing (`release-gate.yml`, job
+   `install`), and of each published release right after it is published (`release.yml`, job
+   `installed`);
+2. the upgrade of an install of that previous release in place to the branch's build, its data
+   kept and `paseka doctor` passing (`release-gate.yml`, job `upgrade`), beside the upgrade from the
+   compatibility baseline v0.1.0-alpha.9 of every pull request (`ci.yml`, job `upgrade`).
+
+`ci/upgrade_run.py` runs both (`--from TAG`, `--install-only`). A disposable VM outside GitHub
+(section 6's BitLaunch) is not needed for these steps.
+
+### Release notes (section 7)
+
+The release description opens with the changelog of the commits since the previous tag
+(git-cliff) and lists the products `ecosystem.lock` pins at the tag with their versions (qb today;
+the gate and ummanu once they are pinned), then the checksums in a collapsed block.
