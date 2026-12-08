@@ -746,7 +746,7 @@ class Suite:
         state = self.box.run("systemctl is-active caddy.service; systemctl is-enabled caddy.service", check=False).stdout.split()
         if state[:2] != ["inactive", "disabled"] or reachable(self.box.ip, 443, 3):
             raise Failure(f"dashboard-off: caddy {state}, or 443 still answers")
-        self.box.run("pkill -f '/usr/local/bin/paseka-api serve' || true")
+        self.box.run("pkill -x paseka-api || true")
         self.ok("dashboard-off", "a run without the option stopped and disabled Caddy; 443 is closed")
 
     def upgrade(self) -> None:
