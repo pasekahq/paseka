@@ -1,7 +1,10 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The lifecycle guard of `terminal`: a command that would restart, stop or kill the systemd unit
 //! running the engine, directly or through a script or shell payload it runs, is refused before it
-//! runs, since the unit's end kills the command's own caller. Every other unit passes.
+//! runs, since the unit's end kills the command's own caller. Every other unit passes. A deferred
+//! restart passes too: `systemd-run --on-active=<delay> systemctl restart <unit>` runs the restart
+//! from a transient timer unit outside the engine's cgroup after the delay, so the turn that asked
+//! for it ends first. A stop without a start stays refused.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -43,6 +46,55 @@ const DATA_SINK_EXECUTABLES: [&str; 9] = [
 ];
 /// Argument shapes that smuggle execution back into a data sink; any of them keeps the segment.
 const UNSAFE_DATA_ARG_MARKERS: [&str; 5] = ["`", "$(", "<(", ">(", "\\!"];
+
+/// The shortest delay of a deferred restart, in seconds: time for the turn to end.
+const MIN_RESTART_DELAY_S: u64 = 10;
+/// The delay the blocked text suggests, in seconds.
+const SUGGESTED_RESTART_DELAY_S: u64 = 30;
+/// `systemd-run` options that take the next argument as their value when written without `=`.
+const SYSTEMD_RUN_VALUE_OPTIONS: [&str; 24] = [
+    "-u",
+    "--unit",
+    "-p",
+    "--property",
+    "--description",
+    "--slice",
+    "-E",
+    "--setenv",
+    "--uid",
+    "--gid",
+    "--nice",
+    "--working-directory",
+    "--service-type",
+    "-M",
+    "--machine",
+    "-H",
+    "--host",
+    "-C",
+    "--capsule",
+    "--on-active",
+    "--on-boot",
+    "--on-startup",
+    "--on-unit-active",
+    "--on-unit-inactive",
+];
+/// The `systemctl` verbs a deferred restart may run: each starts the unit again.
+const RESTART_VERBS: [&str; 4] = [
+    "restart",
+    "try-restart",
+    "reload-or-restart",
+    "try-reload-or-restart",
+];
+/// The `systemctl` options a deferred restart may carry; any other keeps the segment.
+const RESTART_SYSTEMCTL_FLAGS: [&str; 7] = [
+    "--user",
+    "--system",
+    "--no-block",
+    "-q",
+    "--quiet",
+    "--no-ask-password",
+    "--no-pager",
+];
 
 /// Executable images, which are never shell scripts.
 const BINARY_MAGIC_PREFIXES: [&[u8]; 7] = [
@@ -249,8 +301,11 @@ impl Guard {
                 format!(
                     "Blocked: command or referenced script cannot restart or stop the {unit} \
                      service from inside the service process. The service would kill this command \
-                     before it could complete (SIGTERM propagates to child processes). Run \
-                     `systemctl restart {unit}` from a separate shell outside the running service."
+                     before it could complete (SIGTERM propagates to child processes). To restart \
+                     it, schedule a deferred restart outside the service and end the turn: \
+                     `systemd-run --user --on-active={SUGGESTED_RESTART_DELAY_S} systemctl --user \
+                     restart {unit}` (a delay of at least {MIN_RESTART_DELAY_S}s). Stopping it \
+                     without a restart is not allowed."
                 )
             })
     }
@@ -538,12 +593,11 @@ fn lifecycle_command(segment: &[String]) -> Option<(Lifecycle, &[String], bool)>
     })
 }
 
-/// Index of the first argument of a data-sink command whose arguments are all inert.
+/// Index of the first argument of a data-sink command or a deferred restart whose arguments are
+/// all inert.
 fn data_sink_arguments(segment: &[String]) -> Option<usize> {
     let index = command_token_index(segment)?;
-    if !DATA_SINK_EXECUTABLES.contains(&file_name(Path::new(&segment[index])).as_str()) {
-        return None;
-    }
+    let executable = file_name(Path::new(&segment[index]));
     let arguments = &segment[index + 1..];
     let unsafe_argument = arguments.iter().any(|argument| {
         argument.starts_with('.')
@@ -551,7 +605,97 @@ fn data_sink_arguments(segment: &[String]) -> Option<usize> {
                 .iter()
                 .any(|marker| argument.contains(marker))
     });
-    (!unsafe_argument).then_some(index + 1)
+    let inert = DATA_SINK_EXECUTABLES.contains(&executable.as_str())
+        || (executable == "systemd-run" && deferred_restart(arguments));
+    (inert && !unsafe_argument).then_some(index + 1)
+}
+
+/// Whether the arguments of `systemd-run` schedule only a restart through a transient timer: every
+/// `--on-active` at least [`MIN_RESTART_DELAY_S`] and at least one, no other timer trigger, no
+/// `--scope`, and the command a `systemctl` restart of named units with only harmless flags.
+fn deferred_restart(arguments: &[String]) -> bool {
+    let mut delayed = false;
+    let mut at = 0;
+    while let Some(argument) = arguments.get(at) {
+        at += 1;
+        if argument == "--" {
+            break;
+        }
+        if !argument.starts_with('-') || argument == "-" {
+            at -= 1;
+            break;
+        }
+        let (name, mut value) = match argument.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+            _ => (argument.as_str(), None),
+        };
+        if value.is_none() && SYSTEMD_RUN_VALUE_OPTIONS.contains(&name) {
+            value = arguments.get(at).map(String::as_str);
+            at += 1;
+        }
+        match name {
+            "--on-active" => {
+                if !value
+                    .and_then(timespan_seconds)
+                    .is_some_and(|s| s >= MIN_RESTART_DELAY_S)
+                {
+                    return false;
+                }
+                delayed = true;
+            }
+            "--scope" | "--timer-property" => return false,
+            _ if name.starts_with("--on-") => return false,
+            _ => {}
+        }
+    }
+    delayed && restarts_only(arguments.get(at..).unwrap_or_default())
+}
+
+/// Whether `command` is `systemctl` with only [`RESTART_SYSTEMCTL_FLAGS`], a verb of
+/// [`RESTART_VERBS`] and at least one unit.
+fn restarts_only(command: &[String]) -> bool {
+    let Some((executable, arguments)) = command.split_first() else {
+        return false;
+    };
+    if file_name(Path::new(executable)) != "systemctl" {
+        return false;
+    }
+    let (flags, operands): (Vec<&String>, Vec<&String>) =
+        arguments.iter().partition(|a| a.starts_with('-'));
+    flags
+        .iter()
+        .all(|flag| RESTART_SYSTEMCTL_FLAGS.contains(&flag.as_str()))
+        && operands.len() >= 2
+        && RESTART_VERBS.contains(&operands[0].to_ascii_lowercase().as_str())
+}
+
+/// The whole seconds of a systemd time span made of integers in seconds, minutes or hours, such
+/// as `30`, `45s`, `2min` or `1min 30s`; `None` for any other shape.
+fn timespan_seconds(text: &str) -> Option<u64> {
+    let mut rest = text.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut total: u64 = 0;
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let number: u64 = rest[..digits].parse().ok()?;
+        rest = rest[digits..].trim_start();
+        let letters = rest
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(rest.len());
+        let factor = match &rest[..letters] {
+            "" | "s" | "sec" | "second" | "seconds" => 1,
+            "m" | "min" | "minute" | "minutes" => 60,
+            "h" | "hr" | "hour" | "hours" => 3600,
+            _ => return None,
+        };
+        total = total.checked_add(number.checked_mul(factor)?)?;
+        rest = rest[letters..].trim_start();
+    }
+    Some(total)
 }
 
 /// `text` with each shell line continuation, a backslash, an optional CR, a newline and the
