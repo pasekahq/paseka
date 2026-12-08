@@ -10,7 +10,10 @@
 //! file (ADR-0121); the hive check compares the build identity of the hive release
 //! `deploy/install.sh` made current with these binaries' own (ADR-0158); each connector of the
 //! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159), and one
-//! that is not connected also what it adds and how the owner connects it.
+//! that is not connected also what it adds and how the owner connects it. The update check asks
+//! the release API with `curl` for the newest release of the channel `deploy/bootstrap.sh`
+//! recorded beside the config (ADR-0153, amended 2026-12-08) and says when it is newer than these
+//! binaries; it is always `ok`, so neither an update nor an offline host fails doctor.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -81,8 +84,8 @@ impl Line {
 }
 
 /// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
-/// systemd, units, sockets, qb, hive and bot, then one per connector of the registry, in that
-/// order.
+/// systemd, units, sockets, qb, hive, bot and update, then one per connector of the registry, in
+/// that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
@@ -123,6 +126,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
         },
         hive_check(),
         bot(tg_config),
+        update_check(tg_config),
     ];
     lines.extend(
         CONNECTORS
@@ -1039,6 +1043,315 @@ fn bot(config: Option<&Path>) -> Line {
             "check the token in telegram.token_file and telegram.base_url",
         ),
     }
+}
+
+/// The repository whose GitHub releases are paseka's (ADR-0112).
+const RELEASE_REPO: &str = "pasekahq/paseka";
+/// The release API's base without `PASEKA_GITHUB_API`, as `deploy/bootstrap.sh` takes it.
+const GITHUB_API: &str = "https://api.github.com";
+/// The file beside `paseka.toml` in which `deploy/bootstrap.sh` records the install's channel.
+const CHANNEL_FILE: &str = "bootstrap.channel";
+/// Bound of curl's own transfer, below [`COMMAND_TIMEOUT`] so its reason comes first.
+const RELEASE_FETCH_SECONDS: &str = "8";
+
+/// The release channel an install follows (ADR-0153, amended 2026-12-08).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// The Saturday release: the release GitHub marks latest.
+    Stable,
+    /// The build of `main`: the newest release GitHub lists, pre-releases included.
+    Nightly,
+}
+
+impl Channel {
+    /// The channel of the first line of a `bootstrap.channel` record: `nightly`, else stable
+    /// (no record, an unreadable one or another word).
+    #[must_use]
+    pub fn of_record(text: Option<&str>) -> Self {
+        match text.and_then(|t| t.lines().next()).map(str::trim) {
+            Some("nightly") => Self::Nightly,
+            _ => Self::Stable,
+        }
+    }
+
+    /// Its name as the record and `--channel` spell it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Nightly => "nightly",
+        }
+    }
+}
+
+/// The newest release of a channel as the release API answered it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newest {
+    /// Its tag.
+    pub tag: String,
+    /// The stable channel has no release yet, so this is the newest release of any channel.
+    pub fallback: bool,
+}
+
+/// One identifier of a semver pre-release.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Ident {
+    // Declared first: a numeric identifier sorts before an alphanumeric one.
+    Num(u64),
+    Alpha(String),
+}
+
+/// A release tag `v<major>.<minor>.<patch>[-<pre-release>][+<build>]` in semver 2.0 order.
+#[derive(Debug, PartialEq, Eq)]
+struct Semver {
+    core: (u64, u64, u64),
+    pre: Vec<Ident>,
+}
+
+impl Semver {
+    fn parse(tag: &str) -> Option<Self> {
+        let text = tag.strip_prefix('v').unwrap_or(tag);
+        let text = text.split_once('+').map_or(text, |(text, _)| text);
+        let (core, pre) = match text.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (text, None),
+        };
+        let mut parts = core.split('.');
+        let mut number = || {
+            parts
+                .next()
+                .filter(|p| all_digits(p))
+                .and_then(|p| p.parse::<u64>().ok())
+        };
+        let core = (number()?, number()?, number()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        let pre = match pre {
+            None => Vec::new(),
+            Some(pre) => pre
+                .split('.')
+                .map(|id| {
+                    if all_digits(id) {
+                        id.parse().ok().map(Ident::Num)
+                    } else if !id.is_empty()
+                        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    {
+                        Some(Ident::Alpha(id.to_owned()))
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Option<Vec<_>>>()?,
+        };
+        Some(Self { core, pre })
+    }
+}
+
+impl PartialOrd for Semver {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Semver {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        self.core
+            .cmp(&other.core)
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                // A release sorts after any pre-release of its version.
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                // Identifier by identifier; with an equal prefix the longer one sorts after.
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+/// Whether the release tag `a` is newer than the release tag `b` in semver 2.0 order; `None`
+/// when either is not a tag `v<major>.<minor>.<patch>[-<pre-release>]`.
+#[must_use]
+pub fn semver_newer(a: &str, b: &str) -> Option<bool> {
+    Some(Semver::parse(a)? > Semver::parse(b)?)
+}
+
+/// The release tag of a build identity `<tag>-<commits>-g<sha>[-dirty]` (`git describe --tags
+/// --long --dirty`, ADR-0109); `None` for another identity, such as `unreleased` or
+/// `untagged-<commits>-g<sha>`, or a tag that is not semver. A build ahead of its tag is not
+/// older than that tag, so the tag alone decides whether a release is newer.
+#[must_use]
+pub fn installed_tag(identity: &str) -> Option<&str> {
+    let rest = identity.strip_suffix("-dirty").unwrap_or(identity);
+    let (rest, sha) = rest.rsplit_once('-')?;
+    let sha = sha.strip_prefix('g')?;
+    if sha.is_empty() || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (tag, commits) = rest.rsplit_once('-')?;
+    (all_digits(commits) && Semver::parse(tag).is_some()).then_some(tag)
+}
+
+/// The update check (ADR-0153, amended 2026-12-08) of the build `identity` on `channel`, with
+/// `newest` asked for the newest release of that channel only when the line needs it. It never
+/// fails: an available release, an unreachable API or a build that is not a release is an `ok`
+/// line that says so, so neither an update nor an offline host turns doctor red.
+#[must_use]
+pub fn update(
+    identity: &str,
+    channel: Channel,
+    newest: impl FnOnce(Channel) -> Result<Newest, String>,
+) -> Line {
+    let newest = match newest(channel) {
+        Ok(newest) => newest,
+        Err(reason) => return Line::ok("update", &format!("not checked: {reason}")),
+    };
+    let on = if newest.fallback {
+        format!(
+            "channel {} (no stable release yet, so the newest release of any channel)",
+            channel.name()
+        )
+    } else {
+        format!("channel {}", channel.name())
+    };
+    let tag = &newest.tag;
+    let Some(installed) = installed_tag(identity) else {
+        return Line::ok(
+            "update",
+            &format!("this build {identity} is not a release; the newest release on {on} is {tag}"),
+        );
+    };
+    // A build of the tag's own commit shows as the tag, one ahead of it or dirty by its identity.
+    let shown = if installed_is_exact(identity, installed) {
+        installed
+    } else {
+        identity
+    };
+    match semver_newer(tag, installed) {
+        None => Line::ok(
+            "update",
+            &format!("not checked: the newest release {tag} on {on} is not a semver tag"),
+        ),
+        Some(true) => Line::ok(
+            "update",
+            &format!(
+                "{tag} is out on {on}, newer than the installed {shown}; rerun the install \
+                 command to upgrade (docs/install.md, Upgrade)"
+            ),
+        ),
+        Some(false) if semver_newer(installed, tag) == Some(true) => Line::ok(
+            "update",
+            &format!("{shown} on {on}, newer than its newest release {tag}"),
+        ),
+        Some(false) => Line::ok("update", &format!("{shown} on {on}, the newest release")),
+    }
+}
+
+/// The identity is its tag's own commit of a clean checkout: `<tag>-0-g<sha>`.
+fn installed_is_exact(identity: &str, tag: &str) -> bool {
+    identity
+        .strip_prefix(tag)
+        .is_some_and(|rest| rest.starts_with("-0-g") && !rest.ends_with("-dirty"))
+}
+
+/// The `tag_name` of a release object of the release API.
+fn tag_name(release: &serde_json::Value) -> Option<String> {
+    release
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|tag| !tag.is_empty())
+        .map(str::to_owned)
+}
+
+/// The newest release of `channel` from the release API at `api`, asked with `curl`: stable is
+/// `releases/latest`, the release GitHub marks latest; while there is none (HTTP 404) the newest
+/// release of any channel, marked a fallback, as `deploy/bootstrap.sh` takes it; nightly is the
+/// first of `releases?per_page=1`, pre-releases included.
+///
+/// # Errors
+/// curl cannot run or fails, the API answers another status, or its answer names no tag.
+pub fn newest_release(api: &str, channel: Channel) -> Result<Newest, String> {
+    let base = format!(
+        "{}/repos/{RELEASE_REPO}/releases",
+        api.trim_end_matches('/')
+    );
+    if channel == Channel::Stable {
+        let url = format!("{base}/latest");
+        match release_api(&url)? {
+            (200, body) => {
+                return serde_json::from_str(&body)
+                    .ok()
+                    .as_ref()
+                    .and_then(tag_name)
+                    .map(|tag| Newest {
+                        tag,
+                        fallback: false,
+                    })
+                    .ok_or_else(|| format!("{url} names no tag_name"));
+            }
+            (404, _) => {}
+            (code, _) => return Err(format!("{url}: HTTP {code}")),
+        }
+    }
+    let url = format!("{base}?per_page=1");
+    match release_api(&url)? {
+        (200, body) => match serde_json::from_str::<serde_json::Value>(&body) {
+            Ok(serde_json::Value::Array(list)) if list.is_empty() => {
+                Err(format!("{RELEASE_REPO} has no release yet"))
+            }
+            Ok(serde_json::Value::Array(list)) => list
+                .first()
+                .and_then(tag_name)
+                .map(|tag| Newest {
+                    tag,
+                    fallback: channel == Channel::Stable,
+                })
+                .ok_or_else(|| format!("{url} names no tag_name")),
+            _ => Err(format!("{url} answers no list of releases")),
+        },
+        (code, _) => Err(format!("{url}: HTTP {code}")),
+    }
+}
+
+/// The HTTP status and body of a GET of `url` by `curl`.
+fn release_api(url: &str) -> Result<(u16, String), String> {
+    let args = [
+        "-sSL",
+        "--max-time",
+        RELEASE_FETCH_SECONDS,
+        "-H",
+        "Accept: application/vnd.github+json",
+        "-w",
+        "\n%{http_code}",
+        url,
+    ];
+    let out = command(Path::new("curl"), &args, None, None, COMMAND_TIMEOUT).and_then(success)?;
+    let (body, code) = out
+        .rsplit_once('\n')
+        .ok_or_else(|| format!("curl {url}: no HTTP status"))?;
+    let code = code
+        .trim()
+        .parse()
+        .map_err(|_| format!("curl {url}: no HTTP status in {code:?}"))?;
+    Ok((code, body.to_owned()))
+}
+
+/// The update check of this install: the channel `bootstrap.channel` beside the config records,
+/// asked of the release API at `PASEKA_GITHUB_API`, else GitHub's.
+fn update_check(config: Option<&Path>) -> Line {
+    let record = config
+        .and_then(Path::parent)
+        .and_then(|dir| fs::read_to_string(dir.join(CHANNEL_FILE)).ok());
+    let api = std::env::var("PASEKA_GITHUB_API")
+        .ok()
+        .filter(|api| !api.is_empty())
+        .unwrap_or_else(|| GITHUB_API.to_owned());
+    update(
+        paseka_contracts::BUILD_VERSION,
+        Channel::of_record(record.as_deref()),
+        |channel| newest_release(&api, channel),
+    )
 }
 
 /// What `paseka-tg connector NAME` found, by its exit status, with its line.
