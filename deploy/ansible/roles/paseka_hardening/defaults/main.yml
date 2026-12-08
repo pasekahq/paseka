@@ -67,6 +67,21 @@ paseka_hardening_firewall: true
 paseka_hardening_tcp_ports: []
 paseka_hardening_udp_ports: []
 
+# The dashboard's public HTTPS address: Caddy (the distribution's package) in front of paseka-api
+# on 127.0.0.1:8760, with a certificate it gets and renews itself, and ports 80 and 443 open for
+# it. Off stops a Caddy the role set up and closes the ports. The owner signs in with a one-time
+# link from /dashboard; without a session only the sign-in page answers.
+paseka_hardening_dashboard_public: false
+# The address: the owner's own name pointed at the host, or empty for <the host's IPv4 with
+# dashes>.sslip.io, a name that resolves to that IPv4 with no account anywhere.
+paseka_hardening_dashboard_domain: ""
+# Where paseka-api listens (its api.listen), on 127.0.0.1.
+paseka_hardening_dashboard_upstream: "127.0.0.1:8760"
+# acme: a public certificate (Let's Encrypt, else ZeroSSL); internal: Caddy's own CA, for tests.
+paseka_hardening_dashboard_tls: acme
+# An optional address for the certificate authority's expiry notices.
+paseka_hardening_dashboard_acme_email: ""
+
 # fail2ban's sshd jail.
 paseka_hardening_fail2ban: true
 paseka_hardening_fail2ban_maxretry: 5

@@ -103,3 +103,30 @@ release of 2026-12-05.
   older clients, PuTTY and most mobile apps cannot connect until they support it.
 - Local forwarding (`ssh -L`, `ssh -W`) stays allowed; the role's own probe uses it. Remote,
   agent and X11 forwarding are off.
+
+## Amendment 2026-12-08: the dashboard's public address
+
+The install's owners are not technical: an ssh tunnel to the dashboard's loopback address is
+not something they can keep open. The role gets an option, off by default,
+`paseka_hardening_dashboard_public`, that gives `paseka-api` a public HTTPS address. It does
+this with Caddy, the distribution's package, rather than a reverse proxy of our own or a role
+from Galaxy, so it adds no pin or lock and gets the distribution's updates. The address is the
+owner's own name or, with no account anywhere, `<the host's IPv4 with dashes>.sslip.io`. Caddy
+gets and renews the certificate (ACME) and passes the Host header unchanged, so `paseka-api`'s
+check of its `api.url` stays the guard of the address. The firewall opens TCP 80 and 443 only
+while the option is on. A run without it stops and disables a Caddy that serves the role's
+Caddyfile. No task reloads systemd: Caddy's unit comes with its package, and the role enables it
+with `--no-reload`. The install guide for agents makes the option its default and keeps the
+tunnel as a note for technical owners who want no public address. Tailscale Funnel stays the
+alternative for a host already on Tailscale.
+
+What is public is the sign-in page. The API refuses every request without a session. A session
+comes only from a one-time login token (32 random bytes, ten minutes, given only in the owner's
+private chat or by `paseka-api login`). Its cookie is HttpOnly, Secure and SameSite=Strict
+(ADR-0130).
+
+CI (`ci/ansible_run.py`, scenario `dashboard`) runs the option on every image for
+`<box address>.sslip.io` with Caddy's internal CA, since ACME cannot reach a CI container. In
+front of it is the `paseka-api` built from the checkout. From the runner, a link of
+`paseka-api login` must load over verified TLS, give the session cookie with those attributes,
+and work only once. A rerun must change nothing, and a run without the option must close 443.

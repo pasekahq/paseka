@@ -5,7 +5,8 @@ distribution image in a systemd container, driven over real ssh like an owner's 
 `client DIR` builds the pinned OpenSSH release (the role's defaults) into DIR: the controller's
 ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's computer.
 
-`run --image IMAGE --openssh DIR --ansible BIN [--backport yes|no]`, in order, each a check:
+`run --image IMAGE --openssh DIR --ansible BIN --api BIN [--backport yes|no]`, in order, each a
+check:
   refused   the role stops before any change (changed=0) with its own line for a controller ssh
             older than 10.6, a classic probe key, root as the admin account and an account
             without sudo;
@@ -27,6 +28,15 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
             enabled and active; fail2ban's sshd jail runs; unattended-upgrades is on and its dry
             run passes;
   idempotent a second run over the post-quantum key changes nothing;
+  dashboard the public dashboard on synthetic data: a run with paseka_hardening_dashboard_public
+            for <box address with dashes>.sslip.io (Caddy's own CA instead of ACME, which cannot
+            reach the box) opens 80 and 443 and runs Caddy; paseka-api (the build of this
+            checkout, --api) on 127.0.0.1:8760 with api.url that address prints a https sign-in
+            link; from the runner, by sslip.io's DNS, HTTP redirects to HTTPS, the page loads over
+            verified TLS, the API refuses without a session, the link's token gives a session
+            cookie (HttpOnly, Secure, SameSite=Strict, 30 days) that the API accepts, and the
+            token works only once; a rerun changes nothing; a run without the option stops Caddy
+            and closes 443;
   upgrade   a reinstall of openssh-server, which runs its maintainer scripts as an upgrade from
             the installed version does (deb-systemd-helper's unmask and enable of ssh.socket, a
             daemon-reload, a restart), leaves ssh.socket masked, inactive and with the same links,
@@ -75,6 +85,8 @@ DEFAULTS = ROOT / "deploy/ansible/roles/paseka_hardening/defaults/main.yml"
 ADMIN = "admin"
 PROBE_PORT = 22022
 OPEN_PORT = 8443
+API_PORT = 8760
+CADDY_ROOT = "/var/lib/caddy/.local/share/caddy/pki/authorities/local/root.crt"
 CLOSED_PORT = 8081
 CRASH_DROPIN = "/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf"
 BUILD_LIST = "/usr/local/src/paseka-openssh/build-packages"
@@ -264,6 +276,7 @@ class Suite:
         self.ssh = str(self.client / "ssh")
         self.ansible = Path(args.ansible).resolve() / "ansible-playbook"
         self.expect_backport = args.backport == "yes"
+        self.api = Path(args.api).resolve()
         self.tmp = Path(tempfile.mkdtemp(prefix="hardening-"))
         self.passed: list[str] = []
         self.version = pins()[0]
@@ -626,6 +639,116 @@ class Suite:
             raise Failure(f"{name}: exit {rc}, recap {recap}:\n{out[-6000:]}\n{changed}")
         self.ok(name, f"second run over the post-quantum key: {recap}")
 
+    def dashboard(self) -> None:
+        domain = f"{self.box.ip.replace('.', '-')}.sslip.io"
+        url = f"https://{domain}"
+        extra = {"paseka_hardening_dashboard_public": True, "paseka_hardening_dashboard_domain": domain,
+                 "paseka_hardening_dashboard_tls": "internal"}
+        rc, out = self.playbook("dashboard", "pq", extra)
+        if rc != 0 or f"public address is {url}" not in " ".join(out.split()):
+            raise Failure(f"dashboard: exit {rc}, or the run did not name {url}:\n{out[-8000:]}")
+        self.box.run("systemctl is-active caddy.service && systemctl is-enabled caddy.service")
+        self.ok("dashboard-run", f"Caddy active and enabled for {domain}, the run names {url}")
+
+        # paseka-api as the admin account, as the install runs it, on synthetic config and state.
+        sh(["docker", "cp", str(self.api), f"{self.box.name}:/usr/local/bin/paseka-api"])
+        work = f"/home/{ADMIN}/paseka-ci"
+        self.box.put(f"{work}/paseka.toml", f'[api]\nlisten = "127.0.0.1:{API_PORT}"\nurl = "{url}"\n', owner=ADMIN)
+        api = (f"runuser -u {ADMIN} -- env HOME=/home/{ADMIN} PASEKA_API_STATE={work}/state "
+               f"/usr/local/bin/paseka-api")
+        self.box.run(f"chmod 0755 /usr/local/bin/paseka-api && cd / && "
+                     f"(nohup {api} serve --config {work}/paseka.toml >/tmp/paseka-api.log 2>&1 &)")
+        self.box.run(f"for i in $(seq 100); do ss -Htln | grep -q '127.0.0.1:{API_PORT} ' && exit 0; sleep 0.2; done; "
+                     "cat /tmp/paseka-api.log; exit 1")
+        if reachable(self.box.ip, API_PORT, 3):
+            raise Failure(f"dashboard: paseka-api's port {API_PORT} answers from outside the box")
+
+        def link() -> str:
+            printed = self.box.run(f"{api} login --config {work}/paseka.toml").stdout.strip()
+            m = re.fullmatch(re.escape(url) + r"/#/login/([0-9a-f]{64})", printed)
+            if not m:
+                raise Failure(f"dashboard: paseka-api login printed {printed!r}, not a link to {url}")
+            return m.group(1)
+
+        token = link()
+        self.ok("dashboard-link", f"paseka-api login prints {url}/#/login/<64 hex digits>")
+
+        # Caddy's own CA, made when it starts; the runner trusts only it for this check.
+        deadline = time.time() + 60
+        while self.box.run(f"test -s {CADDY_ROOT}", check=False).returncode != 0:
+            if time.time() > deadline:
+                raise Failure(f"dashboard: no {CADDY_ROOT}: {self.box.run('journalctl -u caddy -n 40 --no-pager').stdout}")
+            time.sleep(1)
+        ca = self.tmp / "caddy-root.crt"
+        ca.write_text(self.box.run(f"cat {CADDY_ROOT}").stdout)
+        try:
+            resolved = {a[4][0] for a in socket.getaddrinfo(domain, 443, socket.AF_INET)}
+        except OSError:
+            resolved = set()
+        if self.box.ip in resolved:
+            resolve: list[str] = []
+            how = f"sslip.io resolves {domain} to {self.box.ip}"
+        else:
+            resolve = ["--resolve", f"{domain}:443:{self.box.ip}", "--resolve", f"{domain}:80:{self.box.ip}"]
+            how = f"sslip.io did not resolve {domain} here ({sorted(resolved)}); curl --resolve used instead"
+            annotate("warning", "dashboard", how)
+
+        def curl(*args: str) -> tuple[int, str, str]:
+            """Status, headers and body of one request from the runner."""
+            heads = self.tmp / "heads"
+            p = sh(["curl", "-sS", "--max-time", "20", "--cacert", str(ca), *resolve, "-D", str(heads),
+                    "-o", "-", "-w", "\n%{http_code}", *args], check=False, timeout=60)
+            if p.returncode != 0:
+                return 0, "", p.stderr
+            body, _, code = p.stdout.rpartition("\n")
+            return int(code), heads.read_text(), body
+
+        deadline = time.time() + 90
+        while (got := curl(f"{url}/"))[0] != 200:
+            if time.time() > deadline:
+                raise Failure(f"dashboard: {url}/ answered {got[0]}: {got[2][-1500:]}\n"
+                              + self.box.run("journalctl -u caddy -n 60 --no-pager").stdout)
+            time.sleep(2)
+        if "<html" not in got[2].lower():
+            raise Failure(f"dashboard: {url}/ is not the dashboard's page: {got[2][:300]!r}")
+        self.ok("dashboard-tls", f"{url}/ loads over TLS verified against Caddy's CA; {how}")
+        code, heads, _ = curl(f"http://{domain}/")
+        if code not in (301, 302, 307, 308) or f"location: {url}/" not in heads.lower():
+            raise Failure(f"dashboard: http://{domain}/ answered {code}, not a redirect to {url}/:\n{heads}")
+        self.ok("dashboard-redirect", f"http://{domain}/ answers {code} to {url}/")
+
+        code, _, body = curl(f"{url}/api/session")
+        if code != 401:
+            raise Failure(f"dashboard: /api/session without a session answered {code}: {body[:300]}")
+        login = ("-X", "POST", "-H", "Content-Type: application/json", "-H", f"Origin: {url}",
+                 "--data", json.dumps({"token": token}), f"{url}/api/login")
+        code, heads, body = curl(*login)
+        cookie = re.search(r"^set-cookie:\s*(paseka_session=[0-9a-f]+);(.*)$", heads, re.I | re.M)
+        if code != 204 or not cookie:
+            raise Failure(f"dashboard: the login answered {code}: {heads}{body[:300]}")
+        attrs = {a.strip().lower() for a in cookie.group(2).split(";")}
+        want = {"path=/", "httponly", "samesite=strict", "secure", "max-age=2592000"}
+        if not want <= attrs:
+            raise Failure(f"dashboard: the session cookie lacks {sorted(want - attrs)}: {cookie.group(0)}")
+        code, _, body = curl("-H", f"Cookie: {cookie.group(1)}", f"{url}/api/session")
+        if code != 200:
+            raise Failure(f"dashboard: /api/session with the session answered {code}: {body[:300]}")
+        code, _, body = curl(*login)
+        if code != 401 or "login_refused" not in body:
+            raise Failure(f"dashboard: the spent token answered {code}: {body[:300]}")
+        self.ok("dashboard-session", "the link's token gives a session cookie (HttpOnly, Secure, SameSite=Strict, "
+                                     "30 days) that /api/session accepts; without it 401; the token works once")
+
+        self.idempotent("idempotent-dashboard", extra)
+        rc, out = self.playbook("dashboard-off", "pq", {})
+        if rc != 0:
+            raise Failure(f"dashboard-off: exit {rc}:\n{out[-8000:]}")
+        state = self.box.run("systemctl is-active caddy.service; systemctl is-enabled caddy.service", check=False).stdout.split()
+        if state[:2] != ["inactive", "disabled"] or reachable(self.box.ip, 443, 3):
+            raise Failure(f"dashboard-off: caddy {state}, or 443 still answers")
+        self.box.run("pkill -f '/usr/local/bin/paseka-api serve' || true")
+        self.ok("dashboard-off", "a run without the option stopped and disabled Caddy; 443 is closed")
+
     def upgrade(self) -> None:
         # The role's own reading of ssh.socket (sshd.yml): absent when the distribution has none.
         state = ("if systemctl cat ssh.socket >/dev/null 2>&1; then systemctl is-enabled ssh.socket || true; "
@@ -765,6 +888,7 @@ class Suite:
             self.toolchain()
             self.pq()
             self.idempotent("idempotent", {})
+            self.dashboard()
             self.upgrade()
             self.stray()
             self.manual()
@@ -787,6 +911,7 @@ def main() -> int:
     r.add_argument("--openssh", required=True)
     r.add_argument("--ansible", required=True)
     r.add_argument("--backport", choices=["yes", "no"], default="yes")
+    r.add_argument("--api", required=True, help="a paseka-api binary for the box's architecture")
     args = ap.parse_args()
     try:
         if args.cmd == "client":
