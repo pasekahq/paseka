@@ -4,7 +4,7 @@ Status: accepted
 Date: 2026-12-05
 Affects: contract:C12, crates/core, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/plugin-nutrition, plugins/nutrition, crates/api
 Amends: ADR-0160 (section 1, the manifest keys of a connector; section 2, the table of standard data types; section 3, delivery, for the stored types; section 5, for weight; the Consequences' "no new store"; the Alternatives "a typed store in the core" and "merging two sources in the host"), ADR-0165 (section 1, the type's name and kind; section 2, where weigh-ins are kept and merged; section 4, what makes Garmin read weigh-ins)
-Amended by: ADR-0175 (sections 5, 8, 10 and 12: the import and the hold are removed, C12 0.5.0)
+Amended by: ADR-0175 (sections 5, 8, 10 and 12: the import and the hold are removed, C12 0.5.0); ADR-0177 (section 2: the core types grow only by addition, `DataTypeName` opened; section 9: the limits of a user type, `paseka plugin types` and the similarity check)
 Relates to: ADR-0129 (C12 and the host), ADR-0154 (plugin distribution), ADR-0126 (product plugins), ADR-0118 (the backup's scan of SQLite files), ADR-0072 (library crates), ADR-0151 (garmin)
 
 ## Context
@@ -481,3 +481,15 @@ card that finds its version taken uses the next free one and records it in this 
   of section 9 is enough for measures and is checked with the host's code.
 - Refusing a user type that looks like a core type: the owner asked for a hint; a user may
   mean a different thing by a similar name.
+
+## Amendment of 2026-12-08: the data mechanism in the stable core (ADR-0177)
+
+- The data mechanism (`[[reads]]`, `[[writes]]`, `[[introduces]]`, `data_query`, `data_correct`,
+  user types) is part of C12's stable core; the list of core types grows only by addition, and
+  `DataTypeName` is opened to the grammar so that a new core type is a minor version (ADR-0177
+  section 1).
+- Section 9: a user type's fields are a number, a text of at most 200 characters or a bool; its
+  time an instant, an interval of at most 24 hours or a day; never merged. `paseka plugin types`
+  lists the types, and the check and the install compare a new type with the others by time form
+  and normalized fields, units and synonyms: a warning and a yellow line at consent, never a
+  refusal; a duplicate later moves into the core type (ADR-0177 sections 9 and 11).

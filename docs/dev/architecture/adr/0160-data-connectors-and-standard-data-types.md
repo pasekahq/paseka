@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-12-03
 Affects: contract:C12, crates/core, crates/plugin-activity, plugins/activity, crates/plugin-garmin, plugins/garmin, crates/api
+Amended by: ADR-0177 (section 1: the face rule of who writes; section 8: `[connector]` replaces `[check]`)
 Amends: ADR-0141 (section 4, "sources are optional plugins"), ADR-0151 (garmin, a source plugin), ADR-0152 (section 3, the run types listed per source; section 5, the question per source and type), ADR-0159 (section 2, the `source` capability; section 6, the registry; Q7, the form of Garmin's migration)
 Relates to: ADR-0126 (product plugins), ADR-0129 (C12 and the host), ADR-0147 (the activity crate), ADR-0154 (plugin distribution), ADR-0128 (the stash, /secret), ADR-0056 (the broker)
 
@@ -227,3 +228,11 @@ third-party connector, not now.
   Rejected: the consumer decides, with the rule of section 5 for activity.
 - **Asking the owner on each duplicate workout**: rejected by the owner ("take the primary
   source's data").
+
+## Amendment of 2026-12-08: the face rule and `[connector]` (ADR-0177)
+
+- Section 1: a connector writes in runs of face `host` and reads nothing; a product plugin writes a
+  core type only in runs of face `agent` or `client` with `<plugin>:hand:<id>`, and the host
+  refuses a new record from its `host` run (ADR-0177 section 8). Two packages are preferred to one
+  with both roles.
+- Section 8: the third-party connector declares `[connector]` (ADR-0177 section 5), not `[check]`.

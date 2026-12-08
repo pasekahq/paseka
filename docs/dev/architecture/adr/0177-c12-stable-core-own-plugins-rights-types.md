@@ -1,0 +1,242 @@
+# ADR-0177: C12 1.0: a stable core of the plugin contract, own plugins, rights, connectors in the manifest and own data types
+
+Status: accepted
+Date: 2026-12-08
+Affects: none
+Amends: ADR-0129 (section 1, the version rule; section 5, where the program is found), ADR-0151 (sections 2 and 3, the network and secret rights), ADR-0154 (section 3, the rights shown at install; section 4, the personal plugin), ADR-0159 (section 1, "a plugin does not hold credentials"; section 6, the registry is only a compiled table), ADR-0160 (section 1, who writes from which run; section 8, the third-party connector's `[check]`), ADR-0167 (section 2, how the list of core types grows; section 9, the limits and the hint of a user type)
+Relates to: ADR-0153 (the weekly release), ADR-0175 (C12 0.5.0), ADR-0126 (product plugins), ADR-0128 (the stash, /secret), ADR-0056 and ADR-0059 (the broker, C11, the archive's sources), ADR-0119 (the TOML subset), ADR-0125 (the plugins' eval scenario ids)
+
+## Context
+
+The owner's decisions in chat on 2026-12-08 (msg 18052 to 18073), after the first plugin built
+outside this repository (`vladmesh/paseka-side-hustle`, its friction log `docs/plugin-dx-notes.md`,
+13 gaps filed in the product tracker) and the GitHub watcher of the hive
+(`hive-py/hive/github_watch.py`, a two-minute poll that hands events to the owner inbox).
+
+What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
+
+- The host refuses a manifest whose `contract` has another minor while the major is 0
+  (`compatible`). C12 went from 0.1.0 to 0.5.0 in a week with five breaking minors, so every
+  outside plugin broke at each one, and the first-party plugins moved in the same pull request.
+- A package arrives only with a release (ADR-0129 section 10, ADR-0154 section 1), and its program
+  is found beside the host's binary (ADR-0129 section 5). ADR-0154 section 4 left the personal
+  plugin undecided.
+- `rights.secrets` lists stash names (the schema's pattern `^[A-Za-z0-9_.-]{1,64}$`, so no `*`) and
+  `rights.network` lists exact `host:port` entries (`^[A-Za-z0-9.-]+:[0-9]{1,5}$`); the broker's
+  `Policy` matches them exactly. Nothing is shown to the owner at enable.
+- The connector registry is the compiled table `paseka_stash::connectors` (ADR-0159 section 6);
+  ADR-0160 section 8 planned a `[check]` table for a third-party connector, not built. ADR-0159
+  section 1 says a plugin "does not hold credentials", while garmin, the first source, reads
+  `GARMIN_API_KEY` through `rights.secrets`.
+- A user type `x.<author>.<type>` exists (ADR-0167 section 9) with a name hint at install; nothing
+  lists the types an author could reuse.
+- `PluginName` allows `-`, `ToolName` does not, so a plugin named with a hyphen has no
+  `<name>_waiting` (gap 4); a name with `_` breaks ADR-0125's scenario ids (gap 13).
+
+## Decision
+
+### 1. C12 splits into a stable core 1.0 and an experimental part
+
+- **The core** is what an ordinary plugin needs and what is promised to stay:
+  - the wire: one JSON line in (`Request` with `Context`), `Call` and `CallResult` lines, one line
+    out (`Response`, `Refusal`, `EventOut`); the ops `call`, `migrate` and `seed`;
+  - `Manifest` with `[[tool]]` and `[rights]`;
+  - "Waiting for you": the `<name>_waiting` tool and `WaitingEntry`;
+  - `[[schedule]]` (cron, `at_setting`, jobs);
+  - `[[setting]]` and `Request.settings`;
+  - the views: `View`, `Component`, `ComponentType`, `Stat`;
+  - the data mechanism: `[[reads]]`, `[[writes]]`, `[[introduces]]`, the host tools `data_query`
+    and `data_correct`, the change event `data.<type>`, the core types and the user types
+    `x.<author>.<type>`.
+- **The list of core types grows only by addition.** A new core type is a minor version. To make
+  that true, 1.0 opens `DataTypeName` to the grammar of a dotless name (`[a-z][a-z0-9_]{0,31}`) plus
+  `x.<author>.<type>`, with the known list in its description: a program never refuses a type name
+  it did not declare, and the host still accepts as core only the names of its compiled list. (At
+  0.x adding `sleep` was breaking, C12 0.4.0, because the pattern was the closed list.)
+- **The experimental part** is everything else in C12: `[evening]`, `[goals]`, `[[prompt]]`,
+  `[[input]]`, `[[event]]` and `[[on]]` between plugins, `[budget]`, the OAuth and connector
+  client operations, and whatever is added next until it is promoted. The schema marks each of its
+  `$defs` and manifest keys with `"x-stability": "experimental"`. It may change in any weekly
+  release. `paseka plugin check` and the install screen say "uses experimental X, may break with a
+  release" for a package that uses it; the host refuses such a package only when its use no longer
+  parses, naming the key.
+- The client socket (`ClientRequest`, `ClientResponse` and their results) is between the host and
+  `paseka-api`, not the plugin's contract, and carries no promise.
+- At C12 1.0.0 every first-party manifest moves to `contract = "1.0.0"`; 1.0.0 is 0.5.0 with the
+  marks and the opened `DataTypeName`, so nothing else of a plugin changes.
+
+### 2. How the core changes
+
+- Additive (a new optional field, a new core type, a new component): a minor version, in any
+  release.
+- Breaking (a removed or renamed key, a new required field, a changed meaning): only in the
+  Saturday release (ADR-0153), announced a week before in `contracts/CHANGELOG.md` with what an
+  outside plugin must change, and the host accepts the previous major for one more release.
+- The host's rule (replaces ADR-0129 section 1's "another minor while `0.x`"): it accepts a
+  manifest of its own major at any minor up to its own, and of the previous major during the one
+  release after a break; a later minor than its own, or any other major, is refused with one line
+  naming both versions. The 0.5.0 manifests are that previous version for the release that brings
+  1.0.0.
+
+### 3. Secrets: an explicit list of names, for every plugin
+
+- `rights.secrets` names each secret; there is no `*` or pattern, for a first-party, an index or
+  an own plugin alike (the schema already refuses `*`; 1.0 states it as a rule, not an accident of
+  the pattern).
+- A name in `rights.secrets` is a secret of the package's own `[connector]` (section 5) or of a
+  built-in registry entry; any other name is refused at check and install.
+- A listed secret the stash does not hold does not stop the install: the consent screen and
+  `paseka plugin install` say "send /secret NAME" with the connector's guide.
+
+### 4. Network: `host:port`, a subdomain mask, and `*` only for an own plugin
+
+- An entry is `host:port`, or `*.domain:port`, which matches every subdomain of `domain` (not
+  `domain` itself) at that port; `domain` has at least two labels.
+- `*:443`, any host at that port, is allowed only to an own plugin (section 12), with a large
+  warning at install that the plugin can send the owner's data anywhere. The index (ADR-0154)
+  refuses it.
+- The broker keeps the rest of ADR-0151 section 2: public addresses only, at most 32 connections,
+  Landlock denies the program's own connects.
+
+### 5. A connector is declared in its manifest
+
+- A package declares its connector in the top-level table `[connector]`: `secrets` (the stash
+  names), `hosts` (`host:port`), the check of ADR-0159 section 6 (a header check: `check_what_en`,
+  `check_what_ru`, `check_method`, `check_path`, `check_header`, `check_prefix`, `check_body`,
+  `check_accept`) and the guide (`guide_en`, `guide_ru`, one step per item, and `guide_links`).
+  The subset has no nested tables (ADR-0119), so the keys are flat. An OAuth check stays in the
+  compiled table until a package needs one.
+- The host enters the package's connector into the registry at install and removes it with the
+  package; the doctor and the `connectors` operation read the compiled table and the installed
+  connectors alike. The compiled table of `paseka-stash` stays only for the built-in connectors.
+  This replaces ADR-0160 section 8's `[check]`.
+- `rights.secrets` refers to the package's connector (section 3). This removes ADR-0159's
+  contradiction: the credential belongs to a connector and lives in the stash; a plugin gets the
+  values of the secrets its rights name in `Request.secrets` for one run and never stores them.
+
+### 6. An own plugin may write raw items into its source's archive
+
+- `rights.archive_write = true` lets an own plugin put raw items into the archive (C10) under the
+  source `<plugin name>`, through the host: a host `Call` tool `archive_put` with C11 `Item`s
+  (external id, cursor, bytes), which the host puts as the C11 runner does. No separate C11
+  runner, manifest or schedule is needed.
+- Long and raw material goes there, not into a data type (section 9).
+
+### 7. `[[uses]]` stays, and `paseka plugin tools` lists what may be used
+
+- `[[uses]]` keeps ADR-0129 section 7: only `read` tools of another plugin, depth one, and always
+  optional (a used plugin that is off answers `unavailable`).
+- `paseka plugin tools` lists the installed plugins' tools with their kind, face and input schema,
+  in place of a catalog.
+
+### 8. The boundary between a plugin and a connector is the face
+
+- A **plugin** writes to a core type only in runs of face `agent` or `client`, with a
+  `source_ref` `<plugin>:hand:<id>`: the owner's own entry. A new record a product plugin sends from
+  a run of face `host` is refused by the host with an audit line. A `host` run's replay (ADR-0167
+  section 8) may resend `hand` paths the layer already holds; it may add none.
+- A **connector** (class `connector`) writes in runs of face `host` (its job, its replay), reads
+  nothing and has no views; this is ADR-0160 section 1 made a rule of the host.
+- Two packages, a plugin and a connector, are preferred to one package with both roles.
+
+### 9. An own type, and a connector to it
+
+- A package may introduce its own type and a connector may write it (ADR-0167 section 9).
+- Limits of a user type: fields are a number, a text of at most 200 characters, or a bool; time is
+  an instant, an interval of at most 24 hours, or a day; records of two sources are never merged.
+  Long and raw content goes to the archive (section 6). A type others need becomes a core type
+  through C12 (section 11).
+
+### 10. Rights in the dashboard
+
+- **Consent at install.** Before the first enable the dashboard shows the package's rights:
+  secrets with their connector and whether the stash holds them, network entries (the `*`
+  warning), archive write, the types read, written and introduced, `[[uses]]`. Required rights are
+  on; optional ones are on and may be unticked. Nothing runs before the owner confirms.
+- **The tab "Rights"** of each plugin shows what is granted and revokes an optional right without
+  a reinstall; the host stops passing it at the next run.
+- **An update that adds a right** is not turned on until the owner confirms it; until then the
+  installed version keeps running.
+- **Fields and types are never added from a dialog.** A change of a type is a change of the code:
+  the owner's bot edits the plugin's folder, `paseka plugin check` passes, and the install takes
+  it.
+
+### 11. Against duplicate types
+
+- `paseka plugin types` lists the core types and the installed user types with their time form
+  and fields.
+- `paseka plugin check` and the install compare a new user type with every core type and
+  installed user type: the same time form, and an overlap of fields by their normalized names
+  (lower case, `_` removed, a final `s` removed), their units, and a dictionary of synonyms kept per
+  core type (ADR-0167 section 9's list, extended to field names). A match is a warning, never a
+  refusal: one line in the check and a yellow line on the consent screen naming the similar type.
+- A duplicate found later is moved into the core type by the record move of the data layer.
+
+### 12. The own plugin
+
+- `paseka plugin install <folder>` installs a package from a local folder: it runs the checks of
+  `paseka plugin check`, copies the package into `plugins.dir`, records its sha256, and opens the
+  consent of section 10.
+- The program lives in the plugin's folder (`bin/<program>` in the package), not beside the host's
+  binary; this replaces ADR-0129 section 5's rule for an own plugin, and an upgrade of paseka does
+  not touch it.
+- The registry marks the package `own`; it runs in the same sandbox as every plugin; it updates
+  outside the releases, when the owner installs the folder again.
+- An own plugin useful to others goes to the index under ADR-0154.
+
+### 13. The criterion that the core is ready
+
+The core is ready when two real plugins stand on it without a hack (no file outside the package,
+no hand edit of the install, no experimental key needed for their main work):
+
+- the GitHub watcher (now `hive-py/hive/github_watch.py`, a copy in the private
+  `pasekahq/maintainer-tools`): a job with `rights.network = ["api.github.com:443"]`, the App's id
+  and key as `rights.secrets` of its own `[connector]`, its state in its store, and the events it
+  finds reaching the owner;
+- the side hustle plugin (`vladmesh/paseka-side-hustle`): installed with `paseka plugin install`,
+  "Waiting for you", its views, its settings.
+
+What each still lacks (the poll interval, the wake-up, links in views) is in the open questions
+below; until they are answered the criterion is not met.
+
+## Open questions
+
+- **Q1. How a plugin wakes the agent.** Proposed: an event `notify` from the plugin, which the host
+  puts into the owner inbox as data (C1), never as an instruction, with a frequency limit per
+  plugin (for example at most 6 an hour, the excess folded into one line). The GitHub watcher and
+  the side hustle's answered "Waiting for you" need it (gap 7). Variants: (a) `notify` to the inbox as
+  proposed; (b) a host event `core.waiting_answered {plugin, id}` the engine subscribes to; (c) no
+  wake-up, the agent reads on its own schedule.
+- **Q2. The shortest interval of a job.** 15 minutes now (ADR-0151 section 4); the watcher needs
+  about 2. Variants: (a) keep 15 minutes for all; (b) 2 minutes for an own plugin only, 15 for the
+  rest; (c) a lower floor for all with a run budget per hour.
+- **Q3. Plugin names.** Proposed: only `[a-z][a-z0-9_]{0,31}`. A `-` breaks `<name>_waiting`
+  (gap 4); `_` breaks the scenario id `plugin.<name>.<scenario>` of ADR-0125 (gap 13). Variants:
+  (a) forbid `-` and allow `_` in scenario ids; (b) allow `-` and map it to `_` in tool names;
+  (c) map `_` to `-` in scenario ids.
+- **Q4. Links and copy in view components.** Gap 6: an optional `url` (opened in a new tab) and
+  `copy` (a copy button) on list, ledger and waiting items. Variants: (a) add both to the core
+  1.0 as additive fields; (b) add them to the experimental part first; (c) only `url`.
+
+## Consequences
+
+- An outside plugin that uses only the core breaks at most once a release, after a week's notice,
+  and keeps working through that release.
+- The host gains: the version rule, the subdomain match in the broker, the `[connector]` registry
+  entries, the face rule for writes, `archive_put`, the `own` mark, the consent and the rights
+  revocation, and the commands `install`, `check`, `tools` and `types`.
+- ADR-0159's "a plugin does not hold credentials" now reads: it holds none in its store; it gets
+  them per run through its connector's rights.
+- Nothing of the owner's changes: the first-party manifests move to 1.0.0 with no other change.
+
+## Alternatives considered
+
+- **A compatibility window of N weeks for every 0.x minor** (gap 5, first ask): keeps the whole
+  contract moving; rejected for a stable core with a one-release window.
+- **A star in `rights.secrets`**: a plugin would read every key the owner has; rejected.
+- **A separate C11 runner for an own plugin's archive**: a second manifest and schedule for the
+  same package; rejected for `archive_put` through the host.
+- **Adding fields or types from a dashboard dialog**: a type's schema would drift from the code
+  that writes it; rejected.
+- **One package with a plugin role and a connector role**: allowed by the grammar but discouraged;
+  the face rule keeps the roles apart.
