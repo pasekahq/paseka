@@ -10,7 +10,7 @@ Relates to: ADR-0153 (the weekly release), ADR-0175 (C12 0.5.0), ADR-0126 (produ
 
 The owner's decisions in chat on 2026-12-08 (msg 18052 to 18073), after the first plugin built
 outside this repository (`vladmesh/paseka-side-hustle`, its friction log `docs/plugin-dx-notes.md`,
-13 gaps filed in the product `ulei`) and the GitHub watcher of the hive
+13 gaps filed in the product tracker) and the GitHub watcher of the hive
 (`hive-py/hive/github_watch.py`, a two-minute poll that hands events to the owner inbox).
 
 What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
