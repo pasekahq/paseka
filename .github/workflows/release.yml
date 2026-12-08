@@ -86,7 +86,8 @@ jobs:
           if-no-files-found: error
 
   # The changelog that opens the release description: the commits since the previous tag, grouped by
-  # their conventional-commit type with git-cliff (config .github/cliff.toml), read access only.
+  # their conventional-commit type with git-cliff (config .github/cliff.toml), and the section of
+  # the products ecosystem.lock pins (ci/release_pins.py), read access only.
   notes:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -110,10 +111,14 @@ jobs:
           args: --strip all ${{ steps.range.outputs.range }}
         env:
           OUTPUT: ${{ runner.temp }}/changelog/changelog.md
+      - name: The products ecosystem.lock pins
+        run: python3 -I ci/release_pins.py ecosystem.lock > "$RUNNER_TEMP/changelog/pins.md"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: paseka-release-changelog
-          path: ${{ runner.temp }}/changelog/changelog.md
+          path: |
+            ${{ runner.temp }}/changelog/changelog.md
+            ${{ runner.temp }}/changelog/pins.md
           if-no-files-found: error
 
   # The one job with write access: publishes the checked assets with gh.
@@ -154,13 +159,23 @@ jobs:
             echo
             cat ../changelog/changelog.md
             echo
+            cat ../changelog/pins.md
+            echo
             echo "\`$model\` is the garden's embedder model, intfloat/multilingual-e5-small"
             echo "(MIT, Copyright (c) Microsoft Corporation) converted by paseka-garden-embed;"
             echo "deploy/bootstrap.sh installs it with profile full. Its notice:"
-            echo "THIRD_PARTY_NOTICES.md#e5-small at this tag. $(cat "$model.sha256")"
+            echo "THIRD_PARTY_NOTICES.md#e5-small at this tag."
             echo
             echo "<details>"
-            echo "<summary>SHA256SUMS of the unpacked $archive</summary>"
+            echo "<summary>SHA256SUMS</summary>"
+            echo
+            echo "The release assets:"
+            echo
+            echo '```'
+            cat "$archive.sha256" "$model.sha256"
+            echo '```'
+            echo
+            echo "The unpacked $archive:"
             echo
             echo '```'
             tar -xzOf "$archive" SHA256SUMS
