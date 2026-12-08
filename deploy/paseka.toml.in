@@ -1,8 +1,9 @@
 # paseka.toml of an owner install, written by deploy/bootstrap.sh from deploy/paseka.toml.in.
 # Every key is in docs/paseka.example.toml. A rerun keeps every section, key and value of this file,
 # rewrites only engine.bot_name, engine.language, engine.owner_session, telegram.owner_ids and
-# telegram.token_file from its answers, adds the template's keys this file lacks, and keeps the
-# previous file beside it as paseka.toml.bak.<UTC time> when that changes a byte.
+# telegram.token_file from its answers (and engine.mcp_servers, adding hive, on the run of profile
+# full that sets the hive up), adds the template's keys this file lacks, and keeps the previous
+# file beside it as paseka.toml.bak.<UTC time> when that changes a byte.
 
 [inbox]
 root = "@STATE@/inbox"
@@ -25,12 +26,21 @@ skills_dir = "@STATE@/engine/brain/skills"
 terminal_output = "@STATE@/engine/terminal"
 events_file = "@STATE@/engine/events.ndjson"
 # The product plugins' tools (ADR-0129): the host paseka-plugins writes the bearer file at its
-# first start; `paseka plugin enable nutrition` turns a plugin on.
-mcp_servers = "plugins"
+# first start; `paseka plugin enable nutrition` turns a plugin on. Profile full adds the hive's
+# tools, hive, when it sets the hive up.
+mcp_servers = "@MCP_SERVERS@"
 
 [engine.mcp.plugins]
 url = "http://127.0.0.1:8741/mcp"
 env_file = "@STATE@/plugins/mcp.env"
+#hive
+#hive # The hive's tools (ADR-0071) of paseka-hive-mcp on loopback; deploy/bootstrap.sh of profile full
+#hive # writes this table, [hive_mcp], the token file and the env file with the hive's config.
+#hive [engine.mcp.hive]
+#hive url = "http://127.0.0.1:8740/mcp"
+#hive env_file = "@CONF@/secrets/hive-mcp.env"
+#hive timeout = 150
+#hive connect_timeout = 10
 
 [engine.compression]
 route = "compact"
@@ -97,3 +107,13 @@ attachments_dir = "@STATE@/telegram/attachments"
 #full price_cache_read = "0.1"
 #full price_cache_write = "1.25"
 #full sources = "dialogue"
+#hive
+#hive # paseka-hive-mcp: the hive's typed tools for the engine (ADR-0071), on the hive of the release.
+#hive [hive_mcp]
+#hive listen = "127.0.0.1:8740"
+#hive token_file = "@CONF@/secrets/hive-mcp.token"
+#hive hive_command = "@BIN@/paseka-hive"
+#hive hive_config = "@CONF@/hive.toml"
+#hive actor = "secretary"
+#hive timeout = 120
+#hive hold = false
