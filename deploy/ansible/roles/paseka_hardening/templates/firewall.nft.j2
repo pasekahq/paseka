@@ -23,6 +23,10 @@ table inet paseka_filter {
 		udp sport 547 udp dport 546 accept
 		tcp dport { {{ _ph_fw_ssh_ports | map('int') | join(', ') }} } accept
 		tcp dport @probe_ports accept
+{% if paseka_hardening_dashboard_public | bool %}
+		# The dashboard's public address (Caddy): the certificate's HTTP check and the redirect, then HTTPS.
+		tcp dport { 80, 443 } accept
+{% endif %}
 {% if paseka_hardening_tcp_ports | length > 0 %}
 		tcp dport { {{ paseka_hardening_tcp_ports | map('int') | join(', ') }} } accept
 {% endif %}

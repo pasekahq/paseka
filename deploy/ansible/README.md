@@ -9,6 +9,8 @@
 - **A firewall** (nftables): inbound dropped except ssh and the ports you list.
 - **fail2ban** on sshd.
 - **Automatic security updates** (unattended-upgrades).
+- **Optionally, the dashboard's public HTTPS address**: Caddy in front of paseka's dashboard,
+  ports 80 and 443 open for it only.
 
 Supported: Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 13, and Debian testing, on x86_64 and
 arm64. CI runs the playbook on each of them (workflow `hardening.yml`).
@@ -151,6 +153,40 @@ and later each `openssh-server` upgrade. The crash setting is their backstop. CI
 `systemctl` call on each supported image and fails when the role reloads systemd while
 `ssh.service` has a main process.
 
+## The dashboard's public address
+
+paseka's dashboard (`paseka-api`, [docs/dashboard.md](../../docs/dashboard.md)) listens on
+`127.0.0.1:8760` only. With `paseka_hardening_dashboard_public=true` the run gives it a public
+HTTPS address:
+
+- Caddy from the distribution's packages (`caddy`, kept up to date by the automatic updates),
+  with `/etc/caddy/Caddyfile` written by the role: a reverse proxy for the address to
+  `paseka_hardening_dashboard_upstream`, HTTP redirected to HTTPS, the certificate got and renewed
+  by Caddy itself (Let's Encrypt, else ZeroSSL; `paseka_hardening_dashboard_acme_email` gets
+  their expiry notices).
+- The address is `paseka_hardening_dashboard_domain`, a name the owner points at the host, or,
+  empty, `<the host's default IPv4 with dashes>.sslip.io`: sslip.io answers such a name with the
+  IPv4 in it, with no account. The run stops before any change when that IPv4 is a private one
+  (a host behind NAT); give a name then.
+- The firewall opens TCP 80 (the certificate's HTTP check and the redirect) and 443.
+
+The run ends with `The dashboard's public address is https://<address>`. Set `api.url` to it in
+paseka.toml and restart `paseka-api.service`
+([docs/install-agent.md](../../docs/install-agent.md#41-a-public-address-the-default)); until
+then paseka-api refuses requests for that address. Without a session it shows only the sign-in
+page; a session comes only from a one-time link of `/dashboard` or `paseka-api login`.
+
+```sh
+ansible-playbook -i inventory.ini hardening.yml -e paseka_hardening_dashboard_public=true
+# with a name of your own pointed at the host:
+ansible-playbook -i inventory.ini hardening.yml -e paseka_hardening_dashboard_public=true \
+  -e paseka_hardening_dashboard_domain=dashboard.example.org
+```
+
+A later run without the option stops and disables a Caddy that serves the role's Caddyfile and
+closes 80 and 443; the package and the file stay. `paseka_hardening_dashboard_tls=internal` makes
+Caddy use its own CA instead of a public one: for tests (CI) only, browsers do not trust it.
+
 ## Variables
 
 All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely to set:
@@ -175,6 +211,11 @@ All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely t
 | `paseka_hardening_reboot_if_required` | `true` | reboot once when they need it, only before sshd first switches |
 | `paseka_hardening_apt_wait` | `1800` | seconds to wait for an apt job that already runs |
 | `paseka_hardening_firewall`, `_fail2ban`, `_auto_updates` | `true` | turn a part off |
+| `paseka_hardening_dashboard_public` | `false` | the dashboard's public HTTPS address through Caddy, 80 and 443 open |
+| `paseka_hardening_dashboard_domain` | `""` | its name; empty is `<IPv4 with dashes>.sslip.io` |
+| `paseka_hardening_dashboard_upstream` | `127.0.0.1:8760` | paseka-api's `api.listen` |
+| `paseka_hardening_dashboard_tls` | `acme` | `internal`: Caddy's own CA, for tests |
+| `paseka_hardening_dashboard_acme_email` | `""` | an address for the certificate's expiry notices |
 
 ## What it changes on the server
 
@@ -188,6 +229,8 @@ All are in `roles/paseka_hardening/defaults/main.yml`. The ones you are likely t
   `/usr/local/src/paseka-openssh`.
 - `/etc/systemd/system.conf.d/50-paseka-crash-reboot.conf`.
 - `/etc/paseka/firewall.nft` and `paseka-firewall.service` (`nft list table inet paseka_filter`).
+- With the dashboard's public address: the `caddy` package and `/etc/caddy/Caddyfile`
+  (`caddy.service`, `journalctl -u caddy`).
 - `/etc/fail2ban/jail.d/paseka-sshd.local`, `/etc/fail2ban/filter.d/sshd.local`
   (`fail2ban-client status sshd`).
 - `/etc/apt/apt.conf.d/20auto-upgrades`, `/etc/apt/apt.conf.d/52paseka-unattended-upgrades`.

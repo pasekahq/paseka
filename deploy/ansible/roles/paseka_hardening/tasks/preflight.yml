@@ -30,6 +30,32 @@
       and every key of paseka_hardening_admin_pubkeys is an ssh-mldsa44-ed25519 key.
     quiet: true
 
+- name: Resolve the dashboard's address
+  when: paseka_hardening_dashboard_public | bool
+  ansible.builtin.set_fact:
+    _ph_dashboard_ipv4: "{{ ansible_facts['default_ipv4']['address'] | default('') }}"
+    _ph_dashboard_domain: >-
+      {{ (paseka_hardening_dashboard_domain | default('', true)
+          or ((ansible_facts['default_ipv4']['address'] | default('')) | replace('.', '-')) ~ '.sslip.io')
+         | trim | lower }}
+
+- name: The dashboard's address is valid
+  when: paseka_hardening_dashboard_public | bool
+  ansible.builtin.assert:
+    that:
+      - _ph_dashboard_domain is match('^([a-z0-9]([a-z0-9-]*[a-z0-9])?[.])+[a-z]{2,}$')
+      - paseka_hardening_dashboard_tls in ['acme', 'internal']
+      - paseka_hardening_dashboard_upstream is match('^127[.]0[.]0[.]1:[0-9]+$')
+      - paseka_hardening_dashboard_domain | default('', true) | length > 0
+        or not (_ph_dashboard_ipv4 is match('^(10[.]|127[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.]|100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.])'))
+    fail_msg: >-
+      The dashboard's address {{ _ph_dashboard_domain }} cannot work.
+      paseka_hardening_dashboard_domain must be a name pointed at this host; empty, the host's
+      default IPv4 ({{ _ph_dashboard_ipv4 or 'none' }}) must be a public one, for
+      <IPv4 with dashes>.sslip.io. paseka_hardening_dashboard_tls is acme or internal, and
+      paseka_hardening_dashboard_upstream is paseka-api's address on 127.0.0.1.
+    quiet: true
+
 - name: Read the connection's account and ssh endpoint
   ansible.builtin.shell: |
     id -un

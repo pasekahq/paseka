@@ -133,9 +133,11 @@ only, no root or password logins, a firewall, fail2ban and automatic security up
 2. In a checkout of this repository, in `deploy/ansible`, install ansible-core from the lock
    into a venv, copy `inventory.example.ini` to `inventory.ini` and fill in the address, with
    `ansible_user=admin`.
-3. Run `ansible-playbook -i inventory.ini hardening.yml`. The first run connects as `admin` with
-   your classic key and authorizes the post-quantum one. It installs the pending upgrades and
-   reboots the server once on the way; that is expected.
+3. Run `ansible-playbook -i inventory.ini hardening.yml -e paseka_hardening_dashboard_public=true`.
+   The first run connects as `admin` with your classic key and authorizes the post-quantum one. It
+   installs the pending upgrades and reboots the server once on the way; that is expected. The
+   option gives the dashboard its public address (section 4.1); the run ends by naming it, so
+   note `The dashboard's public address is https://<address>`.
 
 From then on you log in only as `admin` with `~/.ssh/id_mldsa44_ed25519` (later runs of the
 playbook add `-e ansible_ssh_private_key_file=~/.ssh/id_mldsa44_ed25519`). Do not skip this step
@@ -206,25 +208,80 @@ the dashboard (section 4) and the keys (section 5).
 
 ## 4. The dashboard
 
-The dashboard ([dashboard](dashboard.md)) listens only on the server's loopback,
-`127.0.0.1:8760`, so a browser reaches it through an ssh tunnel. On the person's computer (yours,
-if you run there), keep this running:
+The dashboard ([dashboard](dashboard.md)) is the assistant's web page: its settings, the plugins'
+tabs and the board of its agents. paseka serves it only inside the server (`127.0.0.1:8760`), so
+give it a public HTTPS address. The person then needs nothing but their browser: they send
+`/dashboard` to the bot and tap the link it answers with.
+
+### 4.1 A public address (the default)
+
+The hardening playbook sets it up with `paseka_hardening_dashboard_public=true` (step 3.2, or a
+rerun now, which is safe): Caddy, an open-source web server, in front of the dashboard, with a
+certificate it gets and renews by itself. The address is `<the server's IPv4 with
+dashes>.sslip.io`: sslip.io is a public DNS service that answers such a name with the address in
+it, with no account and no setup. If the person has a domain of their own and points a name of it
+(an `A` record) at the server, add `-e paseka_hardening_dashboard_domain=<that name>`. The run
+opens ports 80 and 443 in the firewall for Caddy only, and ends with
+`The dashboard's public address is https://<address>`. A provider's own firewall in its panel, if
+the server has one, must let 80 and 443 in too.
+
+After the install (step 3.3), set that address as `api.url` and restart the dashboard:
 
 ```sh
-ssh -N -L 8760:127.0.0.1:8760 admin@<host>
+ssh admin@<host> 'sudo -iu paseka sh -s https://<address>' <<'EOF'
+set -e
+umask 077
+toml=~/.config/paseka/paseka.toml
+awk -v url="$1" '
+  /^\[/ { if (api && !done) { print "url = \"" url "\""; done = 1 } api = ($0 == "[api]") }
+  api && /^url[ \t]*=/ { if (!done) { print "url = \"" url "\""; done = 1 } next }
+  { print }
+  END { if (!done) { if (!api) print "\n[api]"; print "url = \"" url "\"" } }
+' "$toml" > "$toml.new"
+mv "$toml.new" "$toml"
+XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart paseka-api.service
+EOF
+curl -sS -o /dev/null -w '%{http_code}\n' https://<address>/
 ```
 
-Then make a sign-in link and give it to the person:
+`curl` prints `200` once Caddy has its certificate, within a minute or two. Do not make and open a
+sign-in link yourself: it works once, and the person's own `/dashboard` makes theirs. Reruns of
+the install keep `api.url`.
 
-```sh
-ssh admin@<host> "sudo su - paseka -c '~/.local/bin/paseka-api login'"
-```
+Then tell the person, in these words or close to them: "Your assistant also has a web page with
+its settings. To open it, send /dashboard to your bot and tap the link it answers. The link works
+once and only for ten minutes; after that this browser stays signed in for a month. When the page
+asks you to sign in again, send /dashboard again. Do not forward the link: whoever opens it first
+gets in."
 
-It prints `http://127.0.0.1:8760/#/login/<token>`, which works once, within ten minutes, in a
-browser on the computer with the tunnel; the session then lasts 30 days. The person can also send
-`/dashboard` to the bot for such a link. The tunnel needs
-OpenSSH 10.6 and a post-quantum key the server accepts on that computer. When you do not run on
-the person's computer, authorize their key with the playbook's `paseka_hardening_admin_pubkeys`.
+What keeps it safe, for you and for the person if they ask:
+
+- Without a session the address shows only the sign-in page; every request of the dashboard's API
+  without one is refused, and the dashboard answers only for its own address.
+- A sign-in link holds a token of 32 random bytes. It works once, for ten minutes, and the bot
+  gives it only in the owner's private chat. The token is after the `#` of the link, a part
+  browsers never send to a server, so no log holds it.
+- The session cookie is HttpOnly (the page's scripts cannot read it), Secure (sent over HTTPS
+  only) and SameSite=Strict (other sites cannot use it), and lasts 30 days.
+- The traffic is encrypted with a certificate Caddy renews itself; ports 80 and 443 are open only
+  while the option is on.
+
+If they ask whether the page is on the internet: "Yes, but without the one-time link from your
+bot it shows only a sign-in screen. The link is long and random, works once for ten minutes, and
+only your bot, in your private chat, gives it out."
+
+### 4.2 The person already uses Tailscale
+
+Tailscale Funnel can give the address instead of Caddy: run the playbook without the option and
+follow [dashboard](dashboard.md#tailscale-funnel), then set `api.url` as in 4.1.
+
+### 4.3 A technical owner who wants no public address
+
+Only for a person who asks for it: run the playbook without the option, leave `api.url` unset, and
+have them keep `ssh -N -L 8760:127.0.0.1:8760 admin@<host>` running on their computer. The link
+from `/dashboard` (`http://127.0.0.1:8760/#/login/<token>`) then opens in that computer's
+browser. Their ssh needs OpenSSH 10.6 and a post-quantum key the server accepts; authorize it with
+the playbook's `paseka_hardening_admin_pubkeys`.
 
 Most things work from Telegram alone. The dashboard is needed to confirm a change the assistant
 proposes to its own core prompts (`core_prompt_propose` keeps it pending until the owner confirms
@@ -286,7 +343,7 @@ needs 8 GB or more. To turn it on, see [install](install.md#hive).
 | `getUpdates` answers `409 Conflict`, or shows no message | paseka's channel already reads the updates: ask the person to use @userinfobot. No message: they have not written to the bot yet. |
 | During a rerun or an upgrade the bot answers a message with its failure text | The install restarts the engine, which first lets a running turn end (up to two minutes) and takes no new message meanwhile. Send the message again once it is back; run upgrades while the bot is idle. |
 | The `/secret` form does not open or does nothing | It is Telegram Web, or the link is older than 15 minutes or used. Send `/secret` again and open it on a phone or in Telegram Desktop. |
-| The dashboard link does not load | No tunnel on the computer whose browser opens it, or the link is older than ten minutes or used: send `/dashboard` or run `paseka-api login` again. |
+| The dashboard link does not load | A link that starts with `http://127.0.0.1` means `api.url` is not set: section 4.1. No answer at `https://<address>/`: the playbook ran without `paseka_hardening_dashboard_public=true`, or the provider's firewall blocks 80 or 443. A certificate error: Caddy has not got the certificate yet (`ssh admin@<host> 'sudo journalctl -u caddy -n 50'` says why). The page says the link is used or old: send `/dashboard` again. |
 
 To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka` with
 only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the

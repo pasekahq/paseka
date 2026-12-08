@@ -1,0 +1,69 @@
+---
+# The dashboard's public HTTPS address (paseka_hardening_dashboard_public): Caddy, the
+# distribution's package, in front of paseka-api on loopback. Caddy gets and renews the
+# certificate for the address itself and redirects HTTP to HTTPS; the firewall opens 80 and 443
+# only while this is on (firewall.nft.j2). paseka-api answers only for its api.url and, without a
+# session from a one-time sign-in link, only with the sign-in page.
+#
+# Nothing here reloads systemd (switch.yml): Caddy's own unit comes with its package, whose
+# maintainer scripts reload it; the role enables it without a reload (enable.yml).
+- name: Public dashboard
+  when: paseka_hardening_dashboard_public | bool
+  block:
+    - name: Install Caddy
+      ansible.builtin.apt:
+        name: caddy
+        state: present
+
+    - name: Write the Caddyfile
+      ansible.builtin.template:
+        src: Caddyfile.j2
+        dest: /etc/caddy/Caddyfile
+        owner: root
+        group: root
+        mode: "0644"
+        validate: caddy validate --adapter caddyfile --config %s
+      register: _ph_caddyfile
+
+    - name: Start Caddy at boot
+      ansible.builtin.import_tasks: enable.yml
+      vars:
+        _ph_enable_units: [caddy.service]
+
+    - name: Read the state of Caddy
+      ansible.builtin.command: systemctl is-active caddy.service
+      changed_when: false
+      failed_when: false
+      register: _ph_caddy_state
+
+    - name: Start Caddy now
+      ansible.builtin.command: systemctl start caddy.service
+      changed_when: true
+      when: _ph_caddy_state.stdout != 'active'
+
+    - name: Load a changed Caddyfile
+      ansible.builtin.command: systemctl reload caddy.service
+      changed_when: true
+      when: _ph_caddy_state.stdout == 'active' and _ph_caddyfile is changed
+
+    - name: The dashboard's address
+      ansible.builtin.debug:
+        msg: >-
+          The dashboard's public address is https://{{ _ph_dashboard_domain }}. Set
+          api.url = "https://{{ _ph_dashboard_domain }}" in paseka.toml and restart
+          paseka-api.service (docs/install-agent.md, section 4).
+
+# Off: a Caddy that serves the role's Caddyfile stops and stays off at boot; the firewall closes
+# 80 and 443. The package and the file stay.
+- name: Stop a dashboard proxy the role set up
+  when: not (paseka_hardening_dashboard_public | bool)
+  ansible.builtin.shell: |
+    set -e
+    grep -qs 'role paseka_hardening' /etc/caddy/Caddyfile || exit 0
+    if [ "$(systemctl is-enabled caddy.service 2>/dev/null || true)" = enabled ] \
+       || systemctl -q is-active caddy.service; then
+      systemctl disable --no-reload --now caddy.service
+      echo stopped
+    fi
+  register: _ph_caddy_off
+  changed_when: "'stopped' in _ph_caddy_off.stdout"

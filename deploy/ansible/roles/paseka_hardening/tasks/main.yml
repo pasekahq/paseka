@@ -51,6 +51,9 @@
         _ph_fw_ssh_ports: "{{ [paseka_hardening_ssh_port | int] }}"
       when: paseka_hardening_firewall | bool
 
+    - name: The dashboard's public address
+      ansible.builtin.import_tasks: dashboard.yml
+
   always:
     # apt.yml stopped them for the run; also after a failed run. Runtime state only, so a rerun
     # reports no change.

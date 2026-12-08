@@ -14,14 +14,38 @@ login` beside it; the model takes no part. The session cookie lasts 30 days.
 
 ## Reaching it from another device
 
-The link uses `api.url`, the loopback address by default. From another machine, open an SSH
-tunnel first (`ssh -L 8760:127.0.0.1:8760 <server>`) and open the link there; the bot's reply
-says so when its link is a loopback one. A public address is the owner's choice: a reverse proxy
-with TLS in front and `api.url` set to its address, which the link then uses. Restart
-`paseka-api.service` after changing `api.url`: it accepts requests only for that address.
+The link uses `api.url`, the loopback address by default. To open the dashboard from a phone or
+another computer, give it a public HTTPS address and set `api.url` to it; the link from
+`/dashboard` then uses that address. Restart `paseka-api.service` after changing `api.url`: it
+accepts requests only for that address. Without a session the public address shows only the
+sign-in page and the API refuses every request. A link works once, within ten minutes, and the
+bot gives it only in the owner's private chat; its token (32 random bytes) is after the `#`,
+which the browser never sends to a server. The session cookie is HttpOnly, Secure and
+SameSite=Strict.
 
-With Tailscale, Funnel is such a proxy. It gives the machine a TLS address on the internet
-(ports 443, 8443 or 10000) without opening a port on the host:
+### Caddy (the install's default)
+
+The hardening playbook's `paseka_hardening_dashboard_public=true`
+([deploy/ansible/README.md](../deploy/ansible/README.md#the-dashboards-public-address)) puts
+Caddy, from the distribution's packages, in front of `127.0.0.1:8760`. The address is
+`<the host's IPv4 with dashes>.sslip.io`, a name that resolves to that IPv4 with no account
+anywhere, or the owner's own name in `paseka_hardening_dashboard_domain`. Caddy gets and renews
+its certificate itself and redirects HTTP to HTTPS; the firewall opens 80 and 443 only for it.
+The run names the address; set it:
+
+```toml
+# paseka.toml
+[api]
+url = "https://203-0-113-7.sslip.io"
+```
+
+[Install for agents](install-agent.md#41-a-public-address-the-default) has the command that sets
+it on an installed server.
+
+### Tailscale Funnel
+
+With Tailscale already on the host, Funnel is such a proxy instead of Caddy. It gives the machine
+a TLS address on the internet (ports 443, 8443 or 10000) without opening a port on the host:
 
 ```sh
 sudo tailscale funnel --bg --https=8443 http://127.0.0.1:8760
@@ -33,9 +57,14 @@ sudo tailscale funnel --bg --https=8443 http://127.0.0.1:8760
 url = "https://<machine>.<tailnet>.ts.net:8443"
 ```
 
-`tailscale funnel status` shows the address. Funnel publishes the sign-in page to the internet;
-only a session made from a login link gets past it. `tailscale serve` instead of `funnel` keeps
-the dashboard inside the tailnet, for the owner's own devices.
+`tailscale funnel status` shows the address. `tailscale serve` instead of `funnel` keeps the
+dashboard inside the tailnet, for the owner's own devices.
+
+### No public address: an SSH tunnel
+
+An owner comfortable with ssh who wants no public address leaves `api.url` unset and opens a tunnel
+from their computer first, `ssh -N -L 8760:127.0.0.1:8760 <server>`; the loopback link then works
+in that computer's browser. The bot's reply says so when its link is a loopback one.
 
 ## Home and the tabs
 

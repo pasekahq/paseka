@@ -1,0 +1,22 @@
+# Managed by Ansible.
+# paseka deploy/ansible, role paseka_hardening (ADR-0162): the dashboard's public address.
+# Change the role's paseka_hardening_dashboard_* variables, not this file.
+{% if paseka_hardening_dashboard_acme_email or paseka_hardening_dashboard_tls == 'internal' %}
+{
+{% if paseka_hardening_dashboard_acme_email %}
+	email {{ paseka_hardening_dashboard_acme_email }}
+{% endif %}
+{% if paseka_hardening_dashboard_tls == 'internal' %}
+	skip_install_trust
+{% endif %}
+}
+
+{% endif %}
+{{ _ph_dashboard_domain }} {
+{% if paseka_hardening_dashboard_tls == 'internal' %}
+	tls internal
+{% endif %}
+	# The Host header passes unchanged: paseka-api answers only for its api.url.
+	reverse_proxy {{ paseka_hardening_dashboard_upstream }}
+	header Strict-Transport-Security "max-age=31536000"
+}

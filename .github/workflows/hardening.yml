@@ -5,9 +5,10 @@ name: Hardening
 # driven over real ssh by ci/ansible_run.py: refusals before any change, the lockout guard,
 # the first run with the OpenSSH backport and its build packages removed again, the reboot on a
 # crash of systemd, post-quantum algorithms only (classic ones refused), firewall, fail2ban,
-# automatic updates, idempotence, ssh.socket still masked after an openssh-server upgrade, the
-# manual probe, and after every run no reload of systemd by the role while ssh.service has a main
-# process (every systemctl call traced). Debian testing (OpenSSH 10.6 in the distribution, no
+# automatic updates, idempotence, the public dashboard (Caddy for <address>.sslip.io in front of
+# this checkout's paseka-api: a https sign-in link that gives a session), ssh.socket still masked
+# after an openssh-server upgrade, the manual probe, and after every run no reload of systemd by
+# the role while ssh.service has a main process (every systemctl call traced). Debian testing (OpenSSH 10.6 in the distribution, no
 # backport) runs informationally. Path-filtered, so not a required check; weekly, because the
 # images and their packages move.
 
@@ -71,6 +72,12 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends build-essential libssl-dev zlib1g-dev
           python3 ci/ansible_run.py client "$HOME/openssh-client"
+      # The dashboard scenario's paseka-api, for the runner's architecture (a debug build is enough).
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: Build paseka-api
+        run: cargo build --locked -p paseka-api
       - name: Install ansible-core from the lock
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/ansible"
@@ -81,4 +88,4 @@ jobs:
           printf '[all]\nx ansible_host=127.0.0.1\n' > "$RUNNER_TEMP/syntax.ini"
           "$RUNNER_TEMP/ansible/bin/ansible-playbook" -i "$RUNNER_TEMP/syntax.ini" --syntax-check deploy/ansible/hardening.yml
       - name: Playbook on ${{ matrix.image }}
-        run: python3 ci/ansible_run.py run --image "$IMAGE" --openssh "$HOME/openssh-client" --ansible "$RUNNER_TEMP/ansible/bin" --backport "$BACKPORT"
+        run: python3 ci/ansible_run.py run --image "$IMAGE" --openssh "$HOME/openssh-client" --ansible "$RUNNER_TEMP/ansible/bin" --backport "$BACKPORT" --api target/debug/paseka-api
