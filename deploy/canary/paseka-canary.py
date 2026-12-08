@@ -339,8 +339,9 @@ def restic_time(text: str) -> float:
     return datetime.datetime.fromisoformat(f"{m[1]}{zone}").timestamp() + float(f"0.{m[2] or 0}")
 
 
-def take_snapshot(backup: dict, repository: str, started: float, date: str) -> str:
-    """A backup run now, its snapshot of ``repository`` tagged ``canary`` and ``canary-DATE``."""
+def take_snapshot(backup: dict, repository: str, started: float, date: str) -> dict:
+    """A backup run now, its snapshot of ``repository`` tagged ``canary`` and ``canary-DATE``:
+    restic's listing of it (``id``, ``short_id``, ``time``, ``paths``)."""
     log("snapshot: systemctl --user start paseka-backup.service")
     systemctl("start", "paseka-backup.service", timeout=7200, check=False)
     result = systemctl("show", "-p", "Result", "--value", "paseka-backup.service").stdout.strip()
@@ -357,7 +358,7 @@ def take_snapshot(backup: dict, repository: str, started: float, date: str) -> s
                           "before this run: the backup run made none")
     restic(backup, repository, "tag", "--add", f"{TAG_KEEP},{TAG_KEEP}-{date}", snap["id"])
     log(f"snapshot: {snap['short_id']} of {repository}, tagged {TAG_KEEP} and {TAG_KEEP}-{date}")
-    return snap["id"]
+    return snap
 
 
 def release_older(backup: dict, repository: str, keep: str) -> None:
@@ -378,10 +379,11 @@ def active_units() -> list[str]:
     return sorted(names, key=lambda n: (not n.endswith(".timer"), n))
 
 
-def restore(backup: dict, repository: str, snapshot: str, units: list[str]) -> list[str]:
+def restore(backup: dict, repository: str, snap: dict, units: list[str]) -> list[str]:
     """Steps 4 to 6 of docs/runbooks/backup-restore.md: the units stopped, the snapshot restored
     into a fresh directory, its paths moved into place, the replaced ones kept as
     ``<path>.before-restore-<stamp>``. Returns what it did, one line each."""
+    snapshot = snap["id"]
     done: list[str] = []
     if units:
         systemctl("stop", *units, timeout=900)
@@ -393,11 +395,10 @@ def restore(backup: dict, repository: str, snapshot: str, units: list[str]) -> l
         log(f"  {line}")
     if restored.returncode != 0:
         raise CanaryError(f"paseka-backup restore {repository} {snapshot}: exit {restored.returncode}")
-    listed = json.loads(restic(backup, repository, "snapshots", "--json", snapshot) or "[]")
-    if not listed:
-        raise CanaryError(f"snapshot {snapshot} not found in {repository}")
     spool = str(backup["spool"])
-    paths = [p for p in listed[0].get("paths", []) if not (p == spool or p.startswith(spool + "/"))]
+    paths = [p for p in snap.get("paths", []) if not (p == spool or p.startswith(spool + "/"))]
+    if not paths:
+        raise CanaryError(f"snapshot {snapshot[:8]} names no path outside the spool; nothing was moved")
     for match in re.finditer(r"^(?:moved|rebuilt) \S+ -> (\S+): integrity_check ok$",
                              restored.stdout, re.MULTILINE):
         source = match[1].removeprefix(str(target))
@@ -479,7 +480,8 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
                               "could forget the canary's snapshot")
         if dry_run:
             return finish("dry-run", f"would update {previous} -> {target} after a snapshot of {repository}", 0)
-        snapshot = take_snapshot(backup, repository, started, date)
+        snap = take_snapshot(backup, repository, started, date)
+        snapshot = snap["id"]
         report["snapshot"] = snapshot
     except CanaryError as e:
         return finish("failed", f"no update: {e}", 1)
@@ -502,7 +504,7 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
         units: list[str] = []
         try:
             units = active_units()
-            report["steps"] += restore(backup, repository, snapshot, units)
+            report["steps"] += restore(backup, repository, snap, units)
             again = bootstrap(config, previous, work)
             report["steps"].append(f"bootstrap --tag {previous}: exit {again.returncode}")
             start_units(units)
