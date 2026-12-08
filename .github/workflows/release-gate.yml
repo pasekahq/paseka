@@ -17,6 +17,12 @@ name: Release gate
 # reaches a paid API. CI of ci.yml runs on the pull requests into the release branch, with the
 # clean install of their build (job systemd-units, shard root) and the upgrade from the
 # compatibility baseline v0.1.0-alpha.9 (job upgrade).
+# - `candidate` (a push only, after both jobs passed): tags the branch's head as its next release
+#   candidate v0.M.P-rc.N (ci/release_cycle.py candidate) unless a tag v* names it already, and
+#   starts release.yml at the tag by workflow_dispatch (a tag made with the workflow token starts
+#   no workflow by its push), which publishes it as a pre-release for the canary (ADR-0153,
+#   amendment of 2026-12-08, automation). A newer push cancels this run, so only the newest head
+#   of the branch becomes a candidate.
 on:
   push:
     branches: ["release/**"]
@@ -127,3 +133,42 @@ jobs:
       - name: Journal of the installed account
         if: failure()
         run: sudo journalctl --no-pager -o short-precise _UID="$(id -u pasekaup)" | tail -n 400 || true
+
+  candidate:
+    needs: [upgrade, install]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag
+      actions: write # start release.yml at the tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Tag the release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          named=$(git tag -l 'v*' --points-at "$HEAD_SHA")
+          if [ -n "$named" ]; then
+            say "no candidate: $HEAD_SHA is $named already"
+            exit 0
+          fi
+          now=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          if [ "$now" != "$HEAD_SHA" ]; then
+            say "no candidate: $BRANCH moved on to $now; its own run tags it"
+            exit 0
+          fi
+          tag=$(git tag -l 'v*' | python3 -I ci/release_cycle.py candidate --branch "$BRANCH")
+          object=$(gh api "repos/$REPO/git/tags" -f tag="$tag" -f message="$tag" -f object="$HEAD_SHA" \
+            -f type=commit --jq .sha)
+          gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" > /dev/null
+          gh workflow run release.yml --repo "$REPO" --ref "$tag"
+          say "tagged $HEAD_SHA of $BRANCH as $tag and started release.yml at it"

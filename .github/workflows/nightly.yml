@@ -1,0 +1,82 @@
+name: Nightly
+
+# ADR-0153, amendment of 2026-12-08 (automation): every night the newest commit of main whose CI
+# (ci.yml on its push) passed becomes the nightly pre-release v0.M.P-nightly.YYYYMMDD, unless a
+# tag v* already names it or a later commit: main did not change. 0.M.P is the release main leads
+# to (ci/release_cycle.py nightly). The date is the one in Europe/Nicosia when the run starts. The
+# tag is annotated and made through the API; a tag pushed with the workflow token starts no
+# workflow, so this run then starts release.yml at the tag by workflow_dispatch, which publishes
+# it as a pre-release. A manual run with dry_run only says what it would tag.
+on:
+  schedule:
+    # 23:17 UTC, 01:17 in Nicosia in winter: published before the canary's update at about 04:00.
+    - cron: "17 23 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only say which commit and tag the nightly would be
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag
+      actions: write # start release.yml at the tag
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - name: Tag the newest green commit of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          # The newest of main's last 30 commits whose latest CI run of its push to main succeeded.
+          green=""
+          for sha in $(git rev-list --first-parent -n 30 HEAD); do
+            conclusion=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=main&per_page=1" \
+              --jq '.workflow_runs[0] | "\(.status)/\(.conclusion)"')
+            if [ "$conclusion" = completed/success ]; then green=$sha; break; fi
+            echo "skipped $sha: CI $conclusion"
+          done
+          if [ -z "$green" ]; then
+            echo "::error title=nightly::none of main's last 30 commits has a green CI run of its push"
+            exit 1
+          fi
+          # Main did not change since a tag: one names this commit or a later one of main.
+          for t in $(git tag -l 'v*' --merged HEAD --sort=-creatordate | head -n 20); do
+            commit=$(git rev-list -n 1 "$t")
+            if git merge-base --is-ancestor "$green" "$commit"; then
+              say "no nightly: $t already names $commit, which has the newest green commit $green"
+              exit 0
+            fi
+          done
+          date=$(TZ=Europe/Nicosia date +%Y%m%d)
+          tag=$(git tag -l 'v*' | python3 -I ci/release_cycle.py nightly --date "$date")
+          if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            say "no nightly: $tag exists already"
+            exit 0
+          fi
+          if [ "$DRY_RUN" = true ]; then
+            say "dry run: would tag $green as $tag"
+            exit 0
+          fi
+          object=$(gh api "repos/$REPO/git/tags" -f tag="$tag" -f message="$tag" -f object="$green" \
+            -f type=commit --jq .sha)
+          gh api "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$object" > /dev/null
+          gh workflow run release.yml --repo "$REPO" --ref "$tag"
+          say "tagged $green as $tag and started release.yml at it"

@@ -177,9 +177,9 @@ The canary is the owner's own live secretary (section 4's 5wce), not a test host
 - **Saturday:** the candidate becomes the release, and the canary is on it; from the next night it
   follows nightly again.
 
-The procedure is in `RELEASING.md` of `pasekahq/.github`. The nightly build, the Thursday cut, a
-backport bot and the canary's script are not automated yet; until they are, the maintainer runs
-them by hand as that file says.
+The procedure is in `RELEASING.md` of `pasekahq/.github`. The nightly build, the Thursday cut,
+the candidates and the backports are automated as the section "Automation" below says; the
+canary's script follows in its own change.
 
 ### Heavy checks and evals (replaces section 3)
 
@@ -213,3 +213,62 @@ loopback around the real release assets (their digests as GitHub lists them):
 The release description opens with the changelog of the commits since the previous tag
 (git-cliff) and lists the products `ecosystem.lock` pins at the tag with their versions (qb today;
 the gate and ummanu once they are pinned), then the checksums in a collapsed block.
+
+### Automation (2026-12-08)
+
+The owner's decisions of 2026-12-08 (msg 18023 to 18031, 18055): the cycle runs by itself; the maintainer
+only merges the cut and the backports and tags the Saturday release.
+
+**Version numbers.** `ci/release_cycle.py` derives every number from the tags, with unit tests in
+`ci/test_release_cycle.py`:
+
+- A *release* is a plain tag `v0.M.P`; a *candidate* is `v0.M.P-rc.N`, *open* while `v0.M.P` does
+  not exist. Every other pre-release (`-alpha.N`, `-nightly.YYYYMMDD`) is a build of `main`.
+- The release `main` leads to is the patch after the highest version that is released or has a
+  candidate. Before the first cut there is neither, and it is the highest core version of any tag,
+  `0.1.0` of the alphas: the first nightly is `v0.1.0-nightly.YYYYMMDD`, after every
+  `v0.1.0-alpha.N` and before `v0.1.0-rc.1` and `v0.1.0`.
+- So the Thursday cut moves the nightlies on: once `v0.1.0-rc.1` exists, `main` leads to `0.1.1`
+  and the next nightly is `v0.1.1-nightly.YYYYMMDD`, after every candidate of the week, and the
+  canary's move from the nightly of Thursday to the week's candidate and back to Sunday's nightly
+  never goes down by semver. This is the formula `v0.M.(P+1)-nightly` above, with `0.M.P` the
+  highest version released *or cut*, not only released; without the "cut", the nightlies of Friday
+  and Saturday would sort before the week's candidate (`v0.1.0-nightly.20261211` <
+  `v0.1.0-rc.1`), a downgrade for an install that took the candidate.
+- The monthly minor is the maintainer's choice, made by running the cut by hand with `minor`:
+  `0.(M+1).0` on a new branch `release/0.(M+1)`.
+
+**Nightly** (`nightly.yml`, daily at 23:17 UTC). The newest of `main`'s last 30 commits whose CI
+run of its push to `main` passed is tagged `v<upcoming>-nightly.<date in Europe/Nicosia>`, unless
+a tag `v*` names it or a later commit of `main` (`main` did not change since).
+
+**The Thursday cut** (`cut.yml`, Thursday 05:23 UTC, after the canary's night). The version is
+the open candidate's, else the release `main` leads to. Its branch `release/0.M` is created at the
+newest release tag when it does not exist (at the newest tag while there is no release). The run
+then opens the pull request of `main` into it, `release: cut 0.M.P`, unless `main` is already in
+the branch or the pull request is open. The maintainer merges it with a merge commit.
+
+**Candidates** (`release-gate.yml`, job `candidate`). After the gate's `install` and `upgrade`
+pass on a push to `release/0.M`, the branch's head is tagged as its next candidate `v0.M.P-rc.N`
+(the open candidate's version, else the patch after the branch's newest release, else `0.M.0`),
+unless a tag names it already or the branch moved on. A candidate is thus never a head the gate
+failed.
+
+**Backports** (`backport.yml`). The label `backport` on a pull request merged into `main`, put on
+before or after the merge, cherry-picks its commit (`-x`; a merge commit against its first parent,
+a rebase merge commit by commit) onto the current release branch, the `release/0.M` of the highest
+`M`, as `backport/<number>-to-0.M`, and opens the pull request `backport: <title> (#<number>)` into
+it. A conflict, an empty pick or a refused push opens an issue instead and says so on the original
+pull request. A pull request from a fork gets a read-only token on its events, so the maintainer
+runs the workflow by hand with its number. The bot is a short script of the workflow, not an
+action from the marketplace: it needs `git` and `gh` only, and keeps the rules above in one place.
+
+**Tokens.** Everything runs with the workflow's own token, no app key or personal token in the
+repository's secrets. A tag, a branch or a pull request made with that token starts no workflow,
+so each run starts what the event would have: `release.yml` at the new tag (it accepts
+`workflow_dispatch` at a tag `v*` and refuses any other ref), and `ci.yml` and `assurance.yml` at
+a backport branch (a cut's head is `main`'s commit, whose `ci.yml` checks come from its push; the
+cut starts `assurance.yml` at `main`). The checks of such a run are on the head commit, which the
+pull request shows. The pull requests need the setting "Allow GitHub Actions to create and approve
+pull requests" of the organization and the repository; no ruleset requires an approval, so the
+approving half of the setting grants nothing more.

@@ -67,12 +67,16 @@ there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, am
 (workflow `judge-eval.yml`, informational) runs only by hand.
 A pushed tag `v*` on `main` or a release branch runs workflow `release.yml`, which publishes the
 GitHub release (ADR-0112) with its build provenance (ADR-0120), then installs it clean by the
-README's command (job `installed`); nothing else triggers it. A plain `v0.M.P` is the stable
+README's command (job `installed`); besides the tag's push, only the workflows that make a tag
+start it at that tag. A plain `v0.M.P` is the stable
 release, a tag with `-` a pre-release of channel nightly (ADR-0153). Workflow `release-gate.yml`
 (each push to `release/*`) installs the previous release clean and upgrades it to the branch's
-build, `paseka doctor` passing after both (`ci/upgrade_run.py --from`, `--install-only`); workflow
+build, `paseka doctor` passing after both (`ci/upgrade_run.py --from`, `--install-only`), then
+tags the branch's head as its next candidate `-rc.N`; workflow
 `channels.yml` (daily) checks that main's `deploy/bootstrap.sh` installs the release GitHub marks
-latest.
+latest. Workflows `nightly.yml` (the nightly tag of main's newest green commit), `cut.yml` (the
+Thursday pull request of main into `release/0.M`) and `backport.yml` (label `backport`) automate
+the rest of the cycle; `ci/release_cycle.py` derives their version numbers (ADR-0153, automation).
 Job `systemd-units` also measures the IO classes with io delegated (`ci/io_classes_run.py`, ADR-0103).
 Job `upgrade` installs the released v0.1.0-alpha.9 as its owner does and upgrades it in place
 with this checkout (`ci/upgrade_run.py`, ADR-0173); a known compatibility bug is an entry of its

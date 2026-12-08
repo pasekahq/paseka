@@ -5,10 +5,14 @@ name: Release
 # 2026-12-08). A tag with a '-' (v0.1.0-alpha.12, v0.1.1-nightly.20261210, v0.1.1-rc.1) is a
 # pre-release, which only channel nightly installs; a plain v0.M.P is the weekly release, which
 # GitHub marks latest and channel stable installs. Job `installed` then installs the published
-# release clean on a fresh runner by the README's command. Nothing else starts this workflow.
+# release clean on a fresh runner by the README's command. A tag that a workflow makes with its
+# token starts no workflow by its push, so workflows nightly.yml and release-gate.yml (job
+# `candidate`) start this one at their tag by workflow_dispatch; a run at a ref that is no tag v*
+# fails in the guard. Nothing else starts this workflow.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,6 +40,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           refuse() { echo "::error title=release tag::$1"; exit 1; }
+          case "$GITHUB_REF" in
+            refs/tags/v*) ;;
+            *) refuse "the run is at $GITHUB_REF, not at a tag v*" ;;
+          esac
           commit=$(git rev-parse --verify -q "refs/tags/$TAG^{commit}") ||
             refuse "the tag $TAG names no commit in the checkout"
           [ "$(git rev-parse HEAD)" = "$commit" ] ||
