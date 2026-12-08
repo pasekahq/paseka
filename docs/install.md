@@ -233,7 +233,15 @@ ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
 hive, is a `FAIL` naming the install to run; ADR-0158), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
-token), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
+token), whether a release newer than these binaries is out on the install's channel (`update`,
+ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
+asked of GitHub's release API with `curl`, or of `PASEKA_GITHUB_API` when set; for stable the
+release GitHub marks latest, and while there is none the newest release of any channel, which the
+line says; for nightly the newest release, pre-releases included): `ok update: v0.1.1 is out on
+channel stable, newer than the installed v0.1.0; rerun the install command to upgrade
+(docs/install.md, Upgrade)`, else `ok update: v0.1.0 on channel stable, the newest release`; this
+line is always `ok`, also as `ok update: not checked: <why>` when the API cannot be reached, so
+neither an available release nor an offline host fails doctor, and, one line per connector of the registry named by the connector (ADR-0159 section 6),
 the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
 beside it, which sends the key only in the check's request), `garmin`, `exa`, `groq`, `github`,
 `cloudflare` and `google` in that order ([connectors](connectors.md#the-connector-registry)): `ok garmin: not connected: no

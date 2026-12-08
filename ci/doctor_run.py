@@ -19,7 +19,15 @@ of the install) first and ``qb login`` for a terminal last, and exit 1; the gate
 the fake gateway stopped (its socket file left, nobody listening) and ``getMe`` answered 401,
 which must give exactly the ``units`` (naming the system engine and its ``journalctl -u``),
 ``sockets`` (``qb.socket`` refused), ``qb`` and ``bot`` FAIL lines and exit 1. Every run's ``hive``
-line is ``ok``: no hive and no ``hive.toml`` under the scratch HOME (ADR-0158); every run ends
+line is ``ok``: no hive and no ``hive.toml`` under the scratch HOME (ADR-0158). The fake Bot API
+also stands for GitHub's release API (``PASEKA_GITHUB_API``), and every run's ``update`` line is
+``ok`` (ADR-0153): the healthy run, without ``bootstrap.channel`` beside the config, names the
+release ``releases/latest`` answers on channel stable, the run without the credential, with
+``nightly`` in ``bootstrap.channel``, the newest release of the listing, the run with route
+``main`` unavailable, ``releases/latest`` answering 404 as before a first stable release, that
+newest release on channel stable with the fallback said, each as out and newer than the build's
+``paseka --version`` (or, for a build that is not a release, as the newest release), and the
+last run, the API answering 500, ``not checked`` with the status. Every run ends
 with one line per connector of
 ``CONNECTORS``, the registry's names in its order, each ``ok`` and not connected, with what it
 adds and how to connect it: no stash under the scratch HOME (ADR-0159). The token must appear in
@@ -30,6 +38,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -71,7 +80,12 @@ QB_CODE = "sudo sh /var/lib/paseka/bootstrap.<account>.sh --user <account> --qb-
 QB_TERMINAL = ("run as this account: stty -echo; qb login --config $HOME/.config/qb/gateway.toml "
                "anthropic-1 && XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload "
                "qb-gateway.service; stty echo")
-CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot", *CONNECTORS]
+CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot", "update", *CONNECTORS]
+# The release API of the fake GitHub: the release GitHub marks latest, the listing's newest one.
+RELEASES = "/repos/pasekahq/paseka/releases"
+STABLE = "v999.0.0"
+NIGHTLY = "v999.1.0-nightly.20261209"
+UPGRADE = "rerun the install command to upgrade (docs/install.md, Upgrade)"
 NOT_CONNECTED = [f"ok {name}: {line}" for name, line in CONNECTORS.items()]
 SHOW = ("show --property=Id --property=User --property=SocketUser --property=Environment "
         "--no-pager paseka-engine.service paseka-priv.service paseka-qb-proxy.socket")
@@ -107,14 +121,27 @@ esac
 
 
 class BotApi(BaseHTTPRequestHandler):
-    """Answers ``getMe`` of ``TOKEN`` with the bot, or 401 once ``refuse`` is set."""
+    """Answers ``getMe`` of ``TOKEN`` with the bot, or 401 once ``refuse`` is set, and stands for
+    GitHub's release API: ``releases/latest`` names ``STABLE`` (404 once ``no_stable`` is set,
+    as before a first stable release), ``releases?per_page=1`` lists ``NIGHTLY``, and both answer
+    500 once ``api_down`` is set."""
 
     refuse = False
+    no_stable = False
+    api_down = False
 
     def answer(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(length)
-        if self.path != f"/bot{TOKEN}/getMe":
+        if self.path in (f"{RELEASES}/latest", f"{RELEASES}?per_page=1"):
+            if BotApi.api_down:
+                status, body = 500, {"message": "Server Error"}
+            elif self.path.endswith("/latest"):
+                status, body = ((404, {"message": "Not Found"}) if BotApi.no_stable
+                                else (200, {"tag_name": STABLE, "prerelease": False}))
+            else:
+                status, body = 200, [{"tag_name": NIGHTLY, "prerelease": True}]
+        elif self.path != f"/bot{TOKEN}/getMe":
             status, body = 404, {"ok": False, "error_code": 404, "description": "Not Found"}
         elif BotApi.refuse:
             status, body = 401, {"ok": False, "error_code": 401, "description": "Unauthorized"}
@@ -148,6 +175,19 @@ def check_of(line: str) -> str:
     if len(words) < 2 or words[0] not in ("ok", "FAIL") or not words[1].endswith(":"):
         raise Failure(f"not a doctor line: {line!r}")
     return words[1][:-1]
+
+
+def update_line(identity: str, tag: str, on: str) -> str:
+    """The ``update`` line of a build ``identity`` (``paseka --version``) when the newest release
+    on ``on`` (``channel stable`` and the like) is ``tag``, newer than any release identity."""
+    described = re.fullmatch(r"(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(\d+)-g[0-9a-f]+(-dirty)?",
+                             identity)
+    if described is None:
+        return (f"ok update: this build {identity} is not a release; the newest release on {on} "
+                f"is {tag}")
+    exact = described.group(2) == "0" and described.group(3) is None
+    shown = described.group(1) if exact else identity
+    return f"ok update: {tag} is out on {on}, newer than the installed {shown}; {UPGRADE}"
 
 
 def doctor(paseka: str, config: Path, env: dict[str, str]) -> tuple[int, list[str]]:
@@ -220,7 +260,12 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         encoding="utf-8",
     )
     env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-               HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
+               HOME=str(home), XDG_RUNTIME_DIR=str(runtime),
+               PASEKA_GITHUB_API=f"http://127.0.0.1:{bot.server_address[1]}")
+    said = subprocess.run([paseka, "--version"], capture_output=True, text=True, check=True,
+                          timeout=30, env=env).stdout.strip()
+    identity = said.removeprefix("paseka ")
+    channel = work / "bootstrap.channel"
     for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"):
         env.pop(name, None)
     listeners = {}
@@ -244,6 +289,10 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
                 "system paseka-engine.service, system paseka-priv.service")
         if green[2] != want:
             raise Failure(f"the units line of the healthy run is {green[2]!r}, want {want!r}")
+        # No bootstrap.channel beside the config: channel stable, the release GitHub marks latest.
+        want = update_line(identity, STABLE, "channel stable")
+        if green[7] != want:
+            raise Failure(f"the update line of the healthy run is {green[7]!r}, want {want!r}")
         if not green[4].endswith(", route main ready vendor-a/model-a, credential of login "
                                  "anthropic-1 present"):
             raise Failure(f"the qb line of the healthy run is {green[4]!r}")
@@ -251,10 +300,16 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         # ready, but its credential file does not exist (ADR-0121).
         away = credential.with_name("anthropic-1.json.away")
         credential.rename(away)
+        # This run's install follows channel nightly: the newest release, pre-releases included.
+        channel.write_text("nightly\n", encoding="ascii")
         try:
             code, fresh = doctor(paseka, config, env)
         finally:
             away.rename(credential)
+            channel.unlink()
+        want = update_line(identity, NIGHTLY, "channel nightly")
+        if fresh[7] != want:
+            raise Failure(f"the update line on channel nightly is {fresh[7]!r}, want {want!r}")
         failed = [line for line in fresh if line.startswith("FAIL ")]
         if code != 1 or [check_of(line) for line in failed] != ["qb"] or \
                 ", route main ready vendor-a/model-a, but the model is not connected: login " \
@@ -269,10 +324,18 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         routes = ANSWERS["qb"]["GET /v1/model/routes"]
         ANSWERS["qb"]["GET /v1/model/routes"] = {"routes": [
             {"alias": "main", "state": "unavailable", "vendor": "vendor-a", "model": "model-a"}]}
+        # No stable release yet: channel stable takes the newest release of any channel.
+        BotApi.no_stable = True
         try:
             code, unsigned = doctor(paseka, config, env)
         finally:
             ANSWERS["qb"]["GET /v1/model/routes"] = routes
+            BotApi.no_stable = False
+        want = update_line(identity, NIGHTLY, "channel stable (no stable release yet, so the newest "
+                                              "release of any channel)")
+        if unsigned[7] != want:
+            raise Failure(f"the update line without a stable release is {unsigned[7]!r}, want "
+                          f"{want!r}")
         failed = [line for line in unsigned if line.startswith("FAIL ")]
         if code != 1 or [check_of(line) for line in failed] != ["qb"] or \
                 "route main is unavailable" not in failed[0] or not signs_in(failed[0]):
@@ -285,7 +348,11 @@ def check(paseka: str, work: Path) -> tuple[list[str], list[str]]:
         stopped.shutdown(socket.SHUT_RDWR)
         stopped.close()
         BotApi.refuse = True
+        BotApi.api_down = True
         code, red = doctor(paseka, config, env)
+        want = f"ok update: not checked: {env['PASEKA_GITHUB_API']}{RELEASES}/latest: HTTP 500"
+        if red[7] != want:
+            raise Failure(f"the update line with the release API down is {red[7]!r}, want {want!r}")
         failed = [check_of(line) for line in red if line.startswith("FAIL ")]
         if code != 1 or failed != ["units", "sockets", "qb", "bot"]:
             raise Failure(f"the run without qb, the system engine inactive and with a refused "

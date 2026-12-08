@@ -1,5 +1,5 @@
-//! `paseka-inbox doctor`: the version checks, the units and sockets checks and the connector
-//! lines through their public functions, the user runtime directory of `systemctl --user`, and
+//! `paseka-inbox doctor`: the version checks, the units and sockets checks, the update check with
+//! its semver order and the connector lines through their public functions, the user runtime directory of `systemctl --user`, and
 //! the binary on a fake `systemctl` with an unusable config.
 
 mod common;
@@ -14,7 +14,7 @@ use common::Scratch;
 use common::checks::{CALENDAR, Checks, GMAIL, SECRETS, put, put_google, put_keys, tg_beside};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health, RoutesAnswer};
-use paseka_core::doctor::{self, Checked, Enabled, Line};
+use paseka_core::doctor::{self, Channel, Checked, Enabled, Line, Newest};
 use paseka_stash::connectors;
 
 const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
@@ -284,7 +284,7 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
 
     assert_eq!(code, Some(1));
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 13, "{stdout}");
+    assert_eq!(lines.len(), 14, "{stdout}");
     assert!(
         lines[0].starts_with("FAIL kernel: uname -r: uname: No such file or directory, "),
         "{}",
@@ -303,8 +303,14 @@ fn the_binary_prints_every_check_and_exits_1_when_one_cannot_run() {
     }
     assert_eq!(lines[5], "ok hive: not installed, no hive.toml");
     assert!(lines[6].starts_with("FAIL bot: "), "{}", lines[6]);
+    // No curl on this PATH: the update check cannot ask and still passes.
+    assert!(
+        lines[7].starts_with("ok update: not checked: curl: "),
+        "{}",
+        lines[7]
+    );
     for (line, name) in
-        lines[7..]
+        lines[8..]
             .iter()
             .zip(["garmin", "exa", "groq", "github", "cloudflare", "google"])
     {
@@ -1208,4 +1214,174 @@ fn only_the_logins_a_turn_route_lists_count_and_a_bad_gateway_config_fails() {
             line.text
         );
     }
+}
+
+fn newest(tag: &str, fallback: bool) -> impl FnOnce(Channel) -> Result<Newest, String> {
+    let tag = tag.to_owned();
+    move |_| Ok(Newest { tag, fallback })
+}
+
+#[test]
+fn release_tags_sort_in_semver_order() {
+    for (newer, older) in [
+        ("v0.1.1", "v0.1.0"),
+        ("v0.2.0", "v0.1.9"),
+        ("v0.1.10", "v0.1.9"),
+        ("v1.0.0", "v0.99.99"),
+        ("v0.1.0", "v0.1.0-alpha.12"),
+        ("v0.1.0-alpha.12", "v0.1.0-alpha.9"),
+        ("v0.1.0-alpha.10", "v0.1.0-alpha"),
+        ("v0.1.0-beta", "v0.1.0-alpha.99"),
+        ("v0.1.0-alpha.beta", "v0.1.0-alpha.1"),
+        ("v0.1.1-nightly.20261209", "v0.1.0"),
+        ("v0.1.1-nightly.20261210", "v0.1.1-nightly.20261209"),
+    ] {
+        assert_eq!(
+            doctor::semver_newer(newer, older),
+            Some(true),
+            "{newer} > {older}"
+        );
+        assert_eq!(
+            doctor::semver_newer(older, newer),
+            Some(false),
+            "{older} < {newer}"
+        );
+    }
+    assert_eq!(doctor::semver_newer("v0.1.0", "v0.1.0"), Some(false));
+    assert_eq!(
+        doctor::semver_newer("v0.1.0+build.2", "v0.1.0"),
+        Some(false)
+    );
+    for wrong in [
+        "nightly",
+        "v0.1",
+        "v0.1.0.1",
+        "v0.x.0",
+        "v0.1.0-",
+        "v0.1.0-a..b",
+    ] {
+        assert_eq!(doctor::semver_newer(wrong, "v0.1.0"), None, "{wrong}");
+    }
+}
+
+#[test]
+fn the_release_tag_of_a_build_identity_is_its_describe_tag() {
+    assert_eq!(
+        doctor::installed_tag("v0.1.0-alpha.12-0-g1a2b3c4"),
+        Some("v0.1.0-alpha.12")
+    );
+    assert_eq!(
+        doctor::installed_tag("v0.1.0-5-gabcdef0-dirty"),
+        Some("v0.1.0")
+    );
+    for other in [
+        "unreleased",
+        "untagged-42-g1a2b3c4",
+        "v0.1.0",
+        "v0.1.0-x-g12",
+        "main-0-g1a2b",
+    ] {
+        assert_eq!(doctor::installed_tag(other), None, "{other}");
+    }
+}
+
+#[test]
+fn the_channel_is_the_recorded_one_else_stable() {
+    assert_eq!(Channel::of_record(Some("nightly\n")), Channel::Nightly);
+    assert_eq!(Channel::of_record(Some("stable\n")), Channel::Stable);
+    assert_eq!(Channel::of_record(Some("alpha\n")), Channel::Stable);
+    assert_eq!(Channel::of_record(None), Channel::Stable);
+}
+
+#[test]
+fn the_update_check_says_when_a_newer_release_of_the_channel_is_out() {
+    assert_eq!(
+        doctor::update(
+            "v0.1.0-0-g1a2b3c4",
+            Channel::Stable,
+            newest("v0.1.1", false)
+        ),
+        ok(
+            "ok update: v0.1.1 is out on channel stable, newer than the installed v0.1.0; rerun \
+            the install command to upgrade (docs/install.md, Upgrade)"
+        )
+    );
+    assert_eq!(
+        doctor::update(
+            "v0.1.0-alpha.12-3-g1a2b3c4",
+            Channel::Stable,
+            newest("v0.1.0-alpha.13", true)
+        ),
+        ok(
+            "ok update: v0.1.0-alpha.13 is out on channel stable (no stable release yet, so the \
+            newest release of any channel), newer than the installed v0.1.0-alpha.12-3-g1a2b3c4; \
+            rerun the install command to upgrade (docs/install.md, Upgrade)"
+        )
+    );
+    assert_eq!(
+        doctor::update(
+            "v0.1.1-0-g1a2b3c4",
+            Channel::Nightly,
+            newest("v0.1.2-nightly.20261209", false)
+        ),
+        ok(
+            "ok update: v0.1.2-nightly.20261209 is out on channel nightly, newer than the \
+            installed v0.1.1; rerun the install command to upgrade (docs/install.md, Upgrade)"
+        )
+    );
+}
+
+#[test]
+fn the_update_check_passes_without_a_newer_release_and_when_it_cannot_ask() {
+    assert_eq!(
+        doctor::update(
+            "v0.1.0-0-g1a2b3c4",
+            Channel::Stable,
+            newest("v0.1.0", false)
+        ),
+        ok("ok update: v0.1.0 on channel stable, the newest release")
+    );
+    assert_eq!(
+        doctor::update(
+            "v0.1.0-4-g1a2b3c4-dirty",
+            Channel::Stable,
+            newest("v0.1.0", false)
+        ),
+        ok("ok update: v0.1.0-4-g1a2b3c4-dirty on channel stable, the newest release")
+    );
+    assert_eq!(
+        doctor::update(
+            "v0.1.2-nightly.20261209-0-g1a2b3c4",
+            Channel::Stable,
+            newest("v0.1.1", false)
+        ),
+        ok(
+            "ok update: v0.1.2-nightly.20261209 on channel stable, newer than its newest release \
+            v0.1.1"
+        )
+    );
+    assert_eq!(
+        doctor::update("unreleased", Channel::Nightly, newest("v0.1.1", false)),
+        ok(
+            "ok update: this build unreleased is not a release; the newest release on channel \
+            nightly is v0.1.1"
+        )
+    );
+    assert_eq!(
+        doctor::update(
+            "v0.1.0-0-g1a2b3c4",
+            Channel::Stable,
+            newest("latest", false)
+        ),
+        ok(
+            "ok update: not checked: the newest release latest on channel stable is not a semver \
+            tag"
+        )
+    );
+    assert_eq!(
+        doctor::update("v0.1.0-0-g1a2b3c4", Channel::Stable, |_| Err(
+            "curl: (6) Could not resolve host: api.github.com".to_owned()
+        )),
+        ok("ok update: not checked: curl: (6) Could not resolve host: api.github.com")
+    );
 }
