@@ -499,6 +499,7 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
                 return finish("updated", f"updated {previous} -> {target}; paseka doctor passed", 0)
             report["steps"].append(f"paseka doctor failed on {target}")
         # Red: the snapshot back, the previous release again.
+        units: list[str] = []
         try:
             units = active_units()
             report["steps"] += restore(backup, repository, snapshot, units)
@@ -510,6 +511,11 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
             report["doctor_after_restore"] = lines
         except CanaryError as e:
             report["steps"].append(f"the restore failed: {e}")
+            # Whatever the restore left, the units run again rather than stay stopped.
+            try:
+                start_units(units)
+            except CanaryError as again_e:
+                report["steps"].append(f"the units could not be started again: {again_e}")
             return finish("restore-failed", f"{target} failed and the restore of snapshot {snapshot[:8]} "
                           f"failed too ({e}); the install needs a hand", 1)
         why = "its install failed" if updated.returncode != 0 else "paseka doctor failed"
@@ -661,6 +667,9 @@ def main(argv: list[str]) -> int:
     # install command) sees the account's own home, name and manager.
     # ~/.local/bin first, where paseka and an account's own restic or rclone live.
     runtime = f"/run/user/{os.getuid()}"
+    for name, default in (("XDG_CONFIG_HOME", CONFIG_HOME), ("XDG_STATE_HOME", STATE_HOME),
+                          ("XDG_CACHE_HOME", CACHE_HOME), ("XDG_DATA_HOME", xdg("XDG_DATA_HOME", ".local/share"))):
+        os.environ[name] = str(default)
     os.environ.update({"HOME": str(HOME), "USER": ACCOUNT, "LOGNAME": ACCOUNT, "XDG_RUNTIME_DIR": runtime,
                        "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus",
                        "PATH": f"{BIN}:{os.environ.get('PATH') or '/usr/local/bin:/usr/bin:/bin'}"})
