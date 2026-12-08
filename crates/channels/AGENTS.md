@@ -55,6 +55,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   and test switch of `connector.rs`, the entry `CLOUDFLARE_R2_BACKUP`, one outcome line in the
   answer and the event from the locale files `tg/r2.en.txt` and `tg/r2.ru.txt`; deleting the token
   deletes the entry. Tests: `tests/stash.rs`, `tests/r2.rs`.
+- `/dashboard` (`tg::dashboard`, ADR-0130 section 12) is an owner-designed addition, not a port:
+  the ingress makes it `Output::Dashboard`, never a turn, and `Link` runs the `paseka-api login`
+  beside the binary on a thread of its own and replies with its link, adding the tunnel or
+  `api.url` hint for a link on this machine's own address. Words in `tg/dashboard.en.txt` and
+  `tg/dashboard.ru.txt`. The unit gives it `%S/paseka/api` writable and `PASEKA_API_STATE`.
 - `uds` is the one client of the modules' Unix-socket HTTP wire; the C1 and C6 clients build on it.
 - A turn or command whose C6 call finds the engine away (`c6::Error::engine_away`: no socket, a
   refused or closed connection, the drain's error: C6 code `stopping`, or `internal` whose

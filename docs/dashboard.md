@@ -1,16 +1,41 @@
 # The web dashboard (`paseka-api`)
 
 `paseka-api.service` serves the dashboard on `api.listen`, loopback `127.0.0.1:8760` by default
-(ADR-0130). Sign in with a one-time link, valid ten minutes, printed by the account that runs it:
+(ADR-0130). Sign in with a one-time link, valid ten minutes. Send `/dashboard` to the bot, or run
+`paseka-api login` as the account that runs it:
 
 ```sh
 systemctl --user enable --now paseka-api.service
 paseka-api login          # prints http://127.0.0.1:8760/#/login/<token>
 ```
 
-From another machine, open an SSH tunnel first (`ssh -L 8760:127.0.0.1:8760 <server>`) and open
-the link there. A public address is the owner's choice: a reverse proxy with TLS in front and
-`api.url` set to its address, which the link then uses. The session cookie lasts 30 days.
+The bot answers `/dashboard` itself, only in the owner's private chat, by running `paseka-api
+login` beside it; the model takes no part. The session cookie lasts 30 days.
+
+## Reaching it from another device
+
+The link uses `api.url`, the loopback address by default. From another machine, open an SSH
+tunnel first (`ssh -L 8760:127.0.0.1:8760 <server>`) and open the link there; the bot's reply
+says so when its link is a loopback one. A public address is the owner's choice: a reverse proxy
+with TLS in front and `api.url` set to its address, which the link then uses. Restart
+`paseka-api.service` after changing `api.url`: it accepts requests only for that address.
+
+With Tailscale, Funnel is such a proxy. It gives the machine a TLS address on the internet
+(ports 443, 8443 or 10000) without opening a port on the host:
+
+```sh
+sudo tailscale funnel --bg --https=8443 http://127.0.0.1:8760
+```
+
+```toml
+# paseka.toml
+[api]
+url = "https://<machine>.<tailnet>.ts.net:8443"
+```
+
+`tailscale funnel status` shows the address. Funnel publishes the sign-in page to the internet;
+only a session made from a login link gets past it. `tailscale serve` instead of `funnel` keeps
+the dashboard inside the tailnet, for the owner's own devices.
 
 ## Home and the tabs
 

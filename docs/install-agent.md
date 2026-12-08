@@ -221,7 +221,8 @@ ssh admin@<host> "sudo su - paseka -c '~/.local/bin/paseka-api login'"
 ```
 
 It prints `http://127.0.0.1:8760/#/login/<token>`, which works once, within ten minutes, in a
-browser on the computer with the tunnel; the session then lasts 30 days. The tunnel needs
+browser on the computer with the tunnel; the session then lasts 30 days. The person can also send
+`/dashboard` to the bot for such a link. The tunnel needs
 OpenSSH 10.6 and a post-quantum key the server accepts on that computer. When you do not run on
 the person's computer, authorize their key with the playbook's `paseka_hardening_admin_pubkeys`.
 
@@ -285,7 +286,7 @@ needs 8 GB or more. To turn it on, see [install](install.md#hive).
 | `getUpdates` answers `409 Conflict`, or shows no message | paseka's channel already reads the updates: ask the person to use @userinfobot. No message: they have not written to the bot yet. |
 | During a rerun or an upgrade the bot answers a message with its failure text | The install restarts the engine, which first lets a running turn end (up to two minutes) and takes no new message meanwhile. Send the message again once it is back; run upgrades while the bot is idle. |
 | The `/secret` form does not open or does nothing | It is Telegram Web, or the link is older than 15 minutes or used. Send `/secret` again and open it on a phone or in Telegram Desktop. |
-| The dashboard link does not load | No tunnel on the computer whose browser opens it, or the link is older than ten minutes or used: run `paseka-api login` again. |
+| The dashboard link does not load | No tunnel on the computer whose browser opens it, or the link is older than ten minutes or used: send `/dashboard` or run `paseka-api login` again. |
 
 To change an answer later, run `sudo sh /var/lib/paseka/bootstrap.paseka.sh --user paseka` with
 only the flag that changes (`--owner-id`, `--bot-name`, `--lang` or `--token-file`); it keeps the

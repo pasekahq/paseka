@@ -2,7 +2,7 @@
 
 Status: proposed
 Date: 2026-11-30
-Affects: crates/api, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
 ## Context
@@ -71,9 +71,8 @@ and for `paseka-api login` run by the account. The core settings the dashboard s
   listen address; every request's `Host` must be one of those (a rebinding name gets `403`).
 - Only hashes are stored; the state directory is 0700. Expired login and session files are
   removed when the next login or session is made.
-- The Mini App's signed init data (ADR-0126 section 5) is phase 3 and not here. Neither is a
-  `/web` command of the bot: it needs the channel to reach this state directory and is left for
-  the Mini App's ADR.
+- The Mini App's signed init data (ADR-0126 section 5) is phase 3 and not here. The bot's
+  `/dashboard` gives the same one-time link (section 12, amendment of 2026-12-08).
 
 ### 4. What the API exposes
 
@@ -342,6 +341,31 @@ of model on the page and for each row in plain words.
   assistant's judge, its cheap jobs); else a ladder route is offered as a choice for `/model` and
   any other is "another job on this server". The alias is shown small beside the name, and the
   effort where a route or a candidate names one.
+
+### 12. The login link from the bot (amendment, 2026-12-08)
+
+An owner-designed addition, not a port. The owner asked for the link in the chat: on a phone,
+`paseka-api login` needs an SSH session first.
+
+- `/dashboard` (also `/dashboard@<bot>`) becomes `Output::Dashboard` in the channel's ingress,
+  after the stash's and the feedback block's commands, flushing a pending coalesced turn first
+  as they do. It never becomes a turn and the model cannot make one. The ingress lets only the
+  owner's private chat through, so the link goes to no one the account's own `paseka-api login`
+  would not reach.
+- `paseka-tg` runs `paseka-api login` from its own directory, never from `PATH`, on a thread of
+  its own, as it runs `paseka-feedback` (ADR-0134), and replies with the printed link. The
+  channel neither links `crates/api` nor writes the login file itself: `paseka-api` stays the
+  one writer of its state's format.
+- When the link's host is this machine's own (loopback, `localhost` or the unspecified address),
+  the reply adds how to open it: an SSH tunnel with the link's port, or a public TLS address
+  with `api.url`. A missing `paseka-api` and its failure line are answered in words. The words
+  are in the channel's locale files `tg/dashboard.en.txt` and `tg/dashboard.ru.txt`, in
+  `engine.language`.
+- `paseka-tg.service` gets `paseka/api` as a state directory with `ReadWritePaths=` and
+  `PASEKA_API_STATE=%S/paseka/api`, the path `paseka-api.service` sets, so the login file lands
+  where the daemon looks.
+- The owner docs give Tailscale Funnel as one ready proxy: `tailscale funnel --https=8443` to
+  the loopback listener, and `api.url` its `https://<machine>.<tailnet>.ts.net:8443`.
 
 ## Consequences
 
