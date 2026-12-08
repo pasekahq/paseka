@@ -6,6 +6,7 @@
 #   paseka-hive --version             paseka-hive <identity>, the release's build identity (ADR-0109)
 #   paseka-hive steward ARGS...       scripts/hive_steward.py
 #   paseka-hive rotation ARGS...      scripts/hive_worktree_rotation.py
+#   paseka-hive github-watch ARGS...  scripts/hive_github_watch.py
 #   paseka-hive ARGS...               scripts/hive.py, the hive CLI (hive.py daemon, board, migrate, ...)
 # The config is --config or HIVE_CONFIG, as for hive.py itself; without HIVE_CONFIG this command sets
 # it to ${XDG_CONFIG_HOME:-$HOME/.config}/paseka/hive.toml when that file exists, the config the
@@ -31,6 +32,7 @@ case "${1:-}" in
     exit 0 ;;
   steward) shift; script=hive_steward.py ;;
   rotation) shift; script=hive_worktree_rotation.py ;;
+  github-watch) shift; script=hive_github_watch.py ;;
   *) script=hive.py ;;
 esac
 if [ ! -x "$python" ]; then
