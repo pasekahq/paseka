@@ -259,6 +259,9 @@ jobs:
       - name: Unit tests of the docs-only CI selection
         timeout-minutes: 2
         run: python3 -m unittest ci.test_ci_selection
+      - name: Unit tests of the release description's pins section
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_release_pins
       - name: Unit tests of the vendored C4G check against the qb pin
         timeout-minutes: 2
         run: python3 ci/test_c4g_pin_check.py
