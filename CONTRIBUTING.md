@@ -20,6 +20,7 @@ cargo deny check advisories bans licenses sources
 Running the tests locally, the fixtures and fakes, and the optional live tests: [docs/dev/testing.md](docs/dev/testing.md).
 CI also runs gitleaks, MSRV, budgets, contract and kill tests. `main` is protected: every change
 lands through a pull request with green CI.
+Link the issue in the PR description with `Fixes #N` so it closes on merge.
 
 ## License
 `paseka` is licensed under [AGPL-3.0-only](LICENSE). Contributions are accepted under this license; there is no CLA and no sign-off is required.
