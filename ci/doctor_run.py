@@ -85,6 +85,8 @@ CHECKS = ["kernel", "systemd", "units", "sockets", "qb", "hive", "bot", "update"
 RELEASES = "/repos/pasekahq/paseka/releases"
 STABLE = "v999.0.0"
 NIGHTLY = "v999.1.0-nightly.20261209"
+# A Saturday's day release, created after the night's nightly and so listed before it, though lower.
+DAY = "v999.0.0"
 UPGRADE = "rerun the install command to upgrade (docs/install.md, Upgrade)"
 NOT_CONNECTED = [f"ok {name}: {line}" for name, line in CONNECTORS.items()]
 SHOW = ("show --property=Id --property=User --property=SocketUser --property=Environment "
@@ -123,7 +125,8 @@ esac
 class BotApi(BaseHTTPRequestHandler):
     """Answers ``getMe`` of ``TOKEN`` with the bot, or 401 once ``refuse`` is set, and stands for
     GitHub's release API: ``releases/latest`` names ``STABLE`` (404 once ``no_stable`` is set,
-    as before a first stable release), ``releases?per_page=1`` lists ``NIGHTLY``, and both answer
+    as before a first stable release), ``releases?per_page=30`` lists ``NIGHTLY`` after a day's release ``DAY``,
+    which the API lists first for it was created last, and both answer
     500 once ``api_down`` is set."""
 
     refuse = False
@@ -133,14 +136,15 @@ class BotApi(BaseHTTPRequestHandler):
     def answer(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         self.rfile.read(length)
-        if self.path in (f"{RELEASES}/latest", f"{RELEASES}?per_page=1"):
+        if self.path in (f"{RELEASES}/latest", f"{RELEASES}?per_page=30"):
             if BotApi.api_down:
                 status, body = 500, {"message": "Server Error"}
             elif self.path.endswith("/latest"):
                 status, body = ((404, {"message": "Not Found"}) if BotApi.no_stable
                                 else (200, {"tag_name": STABLE, "prerelease": False}))
             else:
-                status, body = 200, [{"tag_name": NIGHTLY, "prerelease": True}]
+                status, body = 200, [{"tag_name": DAY, "prerelease": False},
+                                     {"tag_name": NIGHTLY, "prerelease": True}]
         elif self.path != f"/bot{TOKEN}/getMe":
             status, body = 404, {"ok": False, "error_code": 404, "description": "Not Found"}
         elif BotApi.refuse:
