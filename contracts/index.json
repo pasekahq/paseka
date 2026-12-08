@@ -2,10 +2,10 @@
   "C1": {
     "file": "c1-event.schema.json",
     "kind": "json-schema",
-    "version": "1.10.0",
+    "version": "1.10.1",
     "status": "stable",
     "title": "Event (owner inbox)",
-    "source": "secretary-agent brain/event_inbox/inbox.py + Hermes patch 0014 (packet version 1), ADR-0102, ADR-0139, ADR-0143"
+    "source": "hive-py/hive/delivery.py (packet version 1), ADR-0102, ADR-0139, ADR-0143"
   },
   "C2": {
     "file": "c2-mcp-tools.json",
@@ -18,10 +18,10 @@
   "C3": {
     "file": "c3-card-head.schema.json",
     "kind": "json-schema",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "status": "draft",
     "title": "Card -> head -> report",
-    "source": "secretary-agent hive/store.py, hive/heads.py"
+    "source": "hive-py/hive/store.py, hive-py/hive/heads.py"
   },
   "C4": {
     "file": "c4-qb.openapi.json",

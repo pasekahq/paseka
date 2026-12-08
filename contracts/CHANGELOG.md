@@ -5,6 +5,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C1 1.10.1
+- Description only: the packet is named by its version, packet version 1, and the hive's
+  `hive-py/hive/delivery.py` as a producer that writes it; the retired Python inbox it was first
+  kept byte-compatible with is no longer named. Index `source` likewise. No field, type or
+  method changes.
+
+## C3 0.1.2
+- Description only: the hive the contract follows is `hive-py/hive/store.py` and
+  `hive-py/hive/heads.py` of this repository, not the retired outside tree. Index `source`
+  likewise. No field or type changes.
+
 ## C1 1.10.0
 - `Kind` gains `backup_warning` (additive, ADR-0176): a night of `paseka-backup` went over a limit
   of its `[budget]`. The backup publishes it after its repositories, signed with the producer key
