@@ -639,6 +639,8 @@ def tag_source() -> bytes:
 def serve(routes: dict[str, bytes | Path]) -> str:
     """The fake GitHub on a loopback port; its base URL."""
     GitHub.routes = {
+        # Both pages: the checkout's bootstrap.sh lists 30 releases, the older release's, per_page=1.
+        f"/repos{REPO}/releases?per_page=30": json.dumps([{"tag_name": TAG, "prerelease": True}]).encode(),
         f"/repos{REPO}/releases?per_page=1": json.dumps([{"tag_name": TAG, "prerelease": True}]).encode(),
         f"/repos{REPO}/releases/latest": json.dumps({"tag_name": TAG, "prerelease": False}).encode(),
         f"{REPO}/archive/refs/tags/{TAG}.tar.gz": tag_source(),

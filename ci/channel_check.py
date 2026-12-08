@@ -4,9 +4,10 @@
 command runs it, read from a pipe outside a checkout in a HOME without an install, with
 ``--print-tag`` and then with ``--channel nightly --print-tag``. It compares the tags against the
 real GitHub API. The default must name the release GitHub marks latest, or the newest release while
-there is none (HTTP 404). Channel nightly must name the newest release, pre-releases included. The
-script's API calls go through a loopback proxy that forwards each GET to GitHub's API with
-``GH_TOKEN``, because the unauthenticated rate limit of a shared runner address answers 403. The
+there is none (HTTP 404). Channel nightly must name the highest by semver of the first page of the
+list (30 releases), pre-releases included: the API orders by creation, so on a Saturday the day's
+release is listed before the night's nightly, which is the higher version. The script's API calls
+go through a loopback proxy that forwards each GET to GitHub's API with ``GH_TOKEN``, because the unauthenticated rate limit of a shared runner address answers 403. The
 answers stay GitHub's own. Run by workflow ``channels.yml``; exit 0 when both tags match.
 """
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -39,6 +41,25 @@ def get(path: str) -> tuple[int, bytes]:
             return answer.status, answer.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
+
+
+SEMVER = re.compile(r"^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
+
+
+def precedence(tag: str) -> tuple:
+    """Sort key of a ``vMAJOR.MINOR.PATCH[-PRERELEASE]`` tag by semver precedence: a release sorts
+    after its pre-releases, numeric identifiers before alphanumeric ones."""
+    m = SEMVER.match(tag)
+    assert m, tag
+    pre = m.group(4)
+    ids = () if pre is None else tuple((0, int(i), "") if i.isdigit() else (1, 0, i) for i in pre.split("."))
+    return (int(m[1]), int(m[2]), int(m[3]), pre is None, ids)
+
+
+def highest(tags: list[str]) -> str:
+    """The first of the highest tags by semver; the first tag when none is of that shape."""
+    semver = [t for t in tags if SEMVER.match(t)]
+    return max(semver, key=precedence) if semver else tags[0]
 
 
 class Proxy(http.server.BaseHTTPRequestHandler):
@@ -69,17 +90,17 @@ def print_tag(base: str, *args: str) -> str:
 
 
 def main() -> int:
-    status, body = get(f"/repos/{REPO}/releases?per_page=1")
+    status, body = get(f"/repos/{REPO}/releases?per_page=30")
     listed = json.loads(body) if status == 200 else None
     if not isinstance(listed, list) or not listed:
         print(f"::error title=channels::cannot list the releases of {REPO}: HTTP {status}")
         return 1
-    newest = listed[0]["tag_name"]
+    newest = highest([r["tag_name"] for r in listed])
     status, body = get(f"/repos/{REPO}/releases/latest")
     if status == 200:
         stable, note = json.loads(body)["tag_name"], "the release GitHub marks latest"
     elif status == 404:
-        stable, note = newest, "the newest release: there is no stable release yet"
+        stable, note = newest, "the highest release: there is no stable release yet"
     else:
         print(f"::error title=channels::cannot read the latest release of {REPO}: HTTP {status}")
         return 1
@@ -100,7 +121,7 @@ def main() -> int:
         failed = True
     if nightly != newest:
         print(f"::error title=channels::bootstrap.sh --channel nightly installs {nightly}, not "
-              f"{newest}, the newest release")
+              f"{newest}, the highest release")
         failed = True
     if not failed:
         print(f"default: {stable}, {note}; --channel nightly: {newest}")

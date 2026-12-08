@@ -128,7 +128,11 @@ sections above, they replace them; the rest stands.
 - **stable**, the default of the install command, is the weekly Saturday release: a plain tag
   `v0.M.P`, published as a release (not a pre-release), which GitHub marks *latest*.
 - **nightly** (`--channel nightly`) is the build of `main`: the newest release of any kind,
-  pre-releases included. Its tags are pre-releases on `main`, `v0.M.(P+1)-nightly.YYYYMMDD`: by
+  pre-releases included. "Newest" is by semver precedence, not by the API's order (creation):
+  `deploy/bootstrap.sh` takes the highest version of the first page (30) of the release list,
+  because on a Saturday the day's release `v0.M.P` is created after the night's
+  `v0.M.(P+1)-nightly` yet is the lower version, and taking the first listed would refuse the
+  rerun as a downgrade. Nightly tags are pre-releases on `main`, `v0.M.(P+1)-nightly.YYYYMMDD`: by
   semver they sort after the current release and before the release they lead to, so an install
   that moves from nightly back to stable waits for the next stable release instead of going down.
   Section 2's "no letter suffix" stays for releases and hotfixes; a nightly is never one.

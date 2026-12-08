@@ -13,9 +13,11 @@
 #   deploy/bootstrap.sh --user NAME --qb-code-file FILE|-
 # The release is the GitHub release TAG of pasekahq/paseka, by default the newest of the channel
 # (ADR-0153, amendment of 2026-12-08): stable, the release GitHub marks latest (`releases/latest`,
-# the Saturday release, never a pre-release), or nightly, the newest one the API lists, pre-releases
-# (the builds of main) included. While the repository has no stable release, stable takes the
-# newest one the API lists as nightly does, saying so on stderr. The channel is --channel, else the
+# the Saturday release, never a pre-release), or nightly, the highest by semver precedence of the
+# first page of the API's list (30 releases), pre-releases (the builds of main) included: the API
+# orders by creation, so a Saturday release v0.M.P created after the night's v0.M.(P+1)-nightly is
+# listed first and is the lower version. While the repository has no stable release, stable takes
+# the nightly's pick, saying so on stderr. The channel is --channel, else the
 # one bootstrap.channel beside paseka.toml records (an install of a release before channels has
 # none), else stable; a run that installs writes it there (mode 0600), so a rerun stays on its
 # channel. Outside a checkout, an install without --tag whose account runs a newer release than the
@@ -1052,16 +1054,35 @@ channel_default() {
   [ -n "$channel" ] || channel=stable
 }
 
+# Prints the tag_name of each release in the GitHub API answer in the file $1, in its order.
+tag_names() {
+  tr ',{}' '[\n*]' < "$1" |
+    sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p'
+}
+
 # Prints the tag_name of the first release in the GitHub API answer in the file $1, else nothing.
 tag_name() {
-  tr ',{}' '[\n*]' < "$1" |
-    sed -n 's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1
+  tag_names "$1" | head -n 1
+}
+
+# Prints the highest by semver precedence (see precedes) of the tags in the file $1, one per line:
+# the first of those, on a tie. Tags that are not vMAJOR.MINOR.PATCH[-PRERELEASE] are passed over;
+# when there is none of that shape, the first tag, as the API lists it, else nothing.
+highest_tag() {
+  best=
+  while IFS= read -r candidate; do
+    printf '%s\n' "$candidate" | grep -Eq '^v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$' || continue
+    if [ -z "$best" ] || precedes "$best" "$candidate"; then best=$candidate; fi
+  done < "$1"
+  [ -n "$best" ] || best=$(head -n 1 "$1")
+  [ -z "$best" ] || printf '%s\n' "$best"
 }
 
 # Sets an empty $tag to the newest release of $channel (ADR-0153, amendment of 2026-12-08):
-# stable, the release GitHub marks latest, or nightly, the newest one the API lists, pre-releases
-# included, which stable takes too while there is no stable release, saying so on stderr; checks
-# that $tag is a release tag, failing the step release.
+# stable, the release GitHub marks latest, or nightly, the highest by semver of the first page of
+# the API's list, pre-releases included (the list is ordered by creation, not by version), which
+# stable takes too while there is no stable release, saying so on stderr; checks that $tag is a
+# release tag, failing the step release.
 release_tag() {
   if [ -z "$tag" ] && [ "$channel" != nightly ]; then
     url=$api/repos/$repo/releases/latest
@@ -1076,8 +1097,9 @@ release_tag() {
     esac
   fi
   if [ -z "$tag" ]; then
-    fetch "$api/repos/$repo/releases?per_page=1" "$work/releases.json" release
-    tag=$(tag_name "$work/releases.json")
+    fetch "$api/repos/$repo/releases?per_page=30" "$work/releases.json" release
+    tag_names "$work/releases.json" > "$work/releases.tags"
+    tag=$(highest_tag "$work/releases.tags")
     [ -n "$tag" ] || fail release "$repo has no release yet; pass --release-dir DIR, an unpacked release directory such as the artifact paseka-x86_64-unknown-linux-musl of the latest green main"
   fi
   case "$tag" in
