@@ -635,9 +635,9 @@ fn deferred_restart(arguments: &[String]) -> bool {
         }
         match name {
             "--on-active" => {
-                if !value
+                if value
                     .and_then(timespan_seconds)
-                    .is_some_and(|s| s >= MIN_RESTART_DELAY_S)
+                    .is_none_or(|s| s < MIN_RESTART_DELAY_S)
                 {
                     return false;
                 }
