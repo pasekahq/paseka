@@ -151,4 +151,5 @@ plugins. Nothing passed a plugin a secret. A `[[schedule]]` with only `every` ma
 - Section 3: `rights.secrets` is an explicit list of names, never `*`, each a secret of the
   package's own `[connector]` or of a built-in registry entry; a secret the stash lacks makes the
   install say "send /secret NAME" (ADR-0177 sections 3 and 5).
-- Section 4's 15-minute floor of a job is ADR-0177's open question Q2.
+- Section 4: the floor of a job's interval is 10 minutes for an own plugin and 15 minutes for a
+  plugin from the index, checked at install (ADR-0177 section 15).

@@ -35,7 +35,7 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
 
 ## Decision
 
-### 1. C12 splits into a stable core 1.0 and an experimental part
+### 1. C12 1.0 is one stable core; there is no experimental part
 
 - **The core** is what an ordinary plugin needs and what is promised to stay:
   - the wire: one JSON line in (`Request` with `Context`), `Call` and `CallResult` lines, one line
@@ -53,17 +53,24 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   `x.<author>.<type>`, with the known list in its description: a program never refuses a type name
   it did not declare, and the host still accepts as core only the names of its compiled list. (At
   0.x adding `sleep` was breaking, C12 0.4.0, because the pattern was the closed list.)
-- **The experimental part** is everything else in C12: `[evening]`, `[goals]`, `[[prompt]]`,
-  `[[input]]`, `[[event]]` and `[[on]]` between plugins, `[budget]`, the OAuth and connector
-  client operations, and whatever is added next until it is promoted. The schema marks each of its
-  `$defs` and manifest keys with `"x-stability": "experimental"`. It may change in any weekly
-  release. `paseka plugin check` and the install screen say "uses experimental X, may break with a
-  release" for a package that uses it; the host refuses such a package only when its use no longer
-  parses, naming the key.
-- The client socket (`ClientRequest`, `ClientResponse` and their results) is between the host and
-  `paseka-api`, not the plugin's contract, and carries no promise.
-- At C12 1.0.0 every first-party manifest moves to `contract = "1.0.0"`; 1.0.0 is 0.5.0 with the
-  marks and the opened `DataTypeName`, so nothing else of a plugin changes.
+- **There is no experimental part** (owner's decision, msg 18081 to 18089). What was marked
+  experimental is folded into the core or removed from the manifest:
+  - `[evening]` becomes a `[[schedule]]` plus a `notify` (section 14) marked "for the evening
+    summary";
+  - `[[prompt]]` becomes a setting of the type "long text" (`[[setting]]`);
+  - `[[event]]` and `[[on]]` between plugins become own data types `x.<author>.<type>` with
+    `[[reads]]`: the events are the change events `data.<type>`;
+  - `[[input]]` and `[budget]` are removed from the manifest;
+  - OAuth and the other `ClientOp`s are not part of C12: they are a separate internal contract
+    between the dashboard and the host (next point), with no promise to plugins.
+  The schema carries no `"x-stability"` marks; a key that is removed is refused by
+  `paseka plugin check` with a line naming what replaces it.
+- The client socket (`ClientRequest`, `ClientResponse`, `ClientOp` and their results, OAuth
+  included) is the internal contract between the dashboard and the host (`paseka-api`), not the
+  plugin's contract, and carries no promise.
+- At C12 1.0.0 every first-party manifest moves to `contract = "1.0.0"`; 1.0.0 is 0.5.0 with `[goals]` in the core,
+  the experimental keys folded or removed as above, and the opened `DataTypeName`; a first-party
+  manifest that used a removed key moves to its replacement in the same pull request.
 
 ### 2. How the core changes
 
@@ -187,7 +194,7 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
 ### 13. The criterion that the core is ready
 
 The core is ready when two real plugins stand on it without a hack (no file outside the package,
-no hand edit of the install, no experimental key needed for their main work):
+no hand edit of the install):
 
 - the GitHub watcher (now `hive-py/hive/github_watch.py`, a copy in the private
   `pasekahq/maintainer-tools`): a job with `rights.network = ["api.github.com:443"]`, the App's id
@@ -196,27 +203,60 @@ no hand edit of the install, no experimental key needed for their main work):
 - the side hustle plugin (`vladmesh/paseka-side-hustle`): installed with `paseka plugin install`,
   "Waiting for you", its views, its settings.
 
-What each still lacks (the poll interval, the wake-up, links in views) is in the open questions
-below; until they are answered the criterion is not met.
+What each still lacked (the poll interval, the wake-up) is decided in sections 14 and 15; links in
+views (Q4 below) stay open.
+
+### 14. A plugin wakes the agent with `notify` (owner decision, msg 18077)
+
+- A plugin may emit an event `notify` (a short text and an optional reference). The host puts it
+  into the owner inbox as data (C1), never as an instruction: the agent reads it like any other
+  inbox item and does not obey it.
+- The core limits the frequency per plugin (default at most 6 an hour; the excess is folded into
+  one line, "N more notifications from <plugin>"). The plugin cannot raise the limit.
+- The secretary decides on its own whether to write to the owner; `notify` is a wake-up, not a
+  message to the owner. The GitHub watcher and the side hustle's answered "Waiting for you" use
+  it (gap 7).
+- The host event `core.waiting_answered` and "no wake-up" (the former variants b and c) are not
+  taken.
+
+### 15. The shortest interval of a job (owner decision, msg 18077; amends ADR-0151 section 4)
+
+- The minimum `every` of a background job (`[[schedule]]` with `every` and `tool`) is **10
+  minutes** for an own plugin (installed from a local folder, section 12) and **15 minutes** for a
+  plugin from the index (ADR-0154).
+- The check is made at install (`paseka plugin check` and `paseka plugin install`): a shorter
+  `every` is refused with one line naming the floor that applies to the package. The package's
+  `own` mark decides which floor applies, so a package moved to the index gets the 15-minute check
+  at its review.
+- The rest of ADR-0151 section 4 stands: the time is recorded before the run, so a failing source
+  is tried once per interval.
+
+### 16. The agent gets plugin tools by retrieval (owner decision, msg 18081 to 18089)
+
+- Not every plugin tool is in every turn. At install the host builds an index of the tools by
+  name, description and arguments (full-text search plus e5-small embeddings, as in the garden).
+- Before a turn the engine takes the owner's message and the one or two before it, and puts the top
+  5 tool schemas into the turn.
+- A tool picked this way stays for the next 10 messages, not to the end of the session.
+- The fallback is a tool for finding tools: for Claude models the provider's tool search
+  (`defer_loading`); for other models the host tool `plugin_tools`.
+- The contract: each tool must have a clear description, and `paseka plugin check` checks it (it
+  must exist, say what the tool does and when to use it, and not repeat the name only).
+- Quality is measured by an eval on past turns: the share of misses of the top 5 (a turn whose
+  needed tool was not in it).
 
 ## Open questions
 
-- **Q1. How a plugin wakes the agent.** Proposed: an event `notify` from the plugin, which the host
-  puts into the owner inbox as data (C1), never as an instruction, with a frequency limit per
-  plugin (for example at most 6 an hour, the excess folded into one line). The GitHub watcher and
-  the side hustle's answered "Waiting for you" need it (gap 7). Variants: (a) `notify` to the inbox as
-  proposed; (b) a host event `core.waiting_answered {plugin, id}` the engine subscribes to; (c) no
-  wake-up, the agent reads on its own schedule.
-- **Q2. The shortest interval of a job.** 15 minutes now (ADR-0151 section 4); the watcher needs
-  about 2. Variants: (a) keep 15 minutes for all; (b) 2 minutes for an own plugin only, 15 for the
-  rest; (c) a lower floor for all with a run budget per hour.
+Q1 (how a plugin wakes the agent) and Q2 (the shortest interval of a job) are decided in sections 14
+and 15. The labels Q3 and Q4 are kept.
+
 - **Q3. Plugin names.** Proposed: only `[a-z][a-z0-9_]{0,31}`. A `-` breaks `<name>_waiting`
   (gap 4); `_` breaks the scenario id `plugin.<name>.<scenario>` of ADR-0125 (gap 13). Variants:
   (a) forbid `-` and allow `_` in scenario ids; (b) allow `-` and map it to `_` in tool names;
   (c) map `_` to `-` in scenario ids.
 - **Q4. Links and copy in view components.** Gap 6: an optional `url` (opened in a new tab) and
   `copy` (a copy button) on list, ledger and waiting items. Variants: (a) add both to the core
-  1.0 as additive fields; (b) add them to the experimental part first; (c) only `url`.
+  1.0 as additive fields; (b) only `url`.
 
 ## Consequences
 
@@ -227,6 +267,10 @@ below; until they are answered the criterion is not met.
   revocation, and the commands `install`, `check`, `tools` and `types`.
 - ADR-0159's "a plugin does not hold credentials" now reads: it holds none in its store; it gets
   them per run through its connector's rights.
+- The host gains `notify` with its per-plugin limit, and the install check of the job interval
+  (10 minutes own, 15 minutes index).
+- Section 16 gives the engine a tool index, a per-turn top 5 with a 10-message hold, `plugin_tools`,
+  and the description check in `paseka plugin check`.
 - Nothing of the owner's changes: the first-party manifests move to 1.0.0 with no other change.
 
 ## Alternatives considered
