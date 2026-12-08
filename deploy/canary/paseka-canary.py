@@ -35,11 +35,11 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import getpass
 import hashlib
 import hmac
 import json
 import os
+import pwd
 import re
 import shutil
 import socket
@@ -51,10 +51,23 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
-HOME = Path.home()
-CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
-STATE_HOME = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
-CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache")
+# The account's home from the password database: a user manager may carry another HOME in its
+# environment (one imported from the session that started it).
+ACCOUNT = pwd.getpwuid(os.getuid()).pw_name
+HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def xdg(name: str, default: str) -> Path:
+    """``$name`` when it lies in the account's home, else ``HOME/default``."""
+    value = os.environ.get(name, "")
+    if value.startswith(f"{HOME}/"):
+        return Path(value)
+    return HOME / default
+
+
+CONFIG_HOME = xdg("XDG_CONFIG_HOME", ".config")
+STATE_HOME = xdg("XDG_STATE_HOME", ".local/state")
+CACHE_HOME = xdg("XDG_CACHE_HOME", ".cache")
 PASEKA_CONF = CONFIG_HOME / "paseka"
 CANARY_TOML = PASEKA_CONF / "canary.toml"
 STATE = STATE_HOME / "paseka-canary"
@@ -183,7 +196,9 @@ def load_config(path: Path = CANARY_TOML) -> dict:
 
 
 def expand(value: str) -> Path:
-    return Path(os.path.expanduser(value)) if value.startswith("~") else Path(value)
+    if value == "~" or value.startswith("~/"):
+        return HOME / value[2:]
+    return Path(value)
 
 
 def backup_config() -> dict:
@@ -249,7 +264,9 @@ def systemctl(*args: str, timeout: float = 600, check: bool = True) -> subproces
 
 def restic(backup: dict, repository: str, *args: str, timeout: float = 1800) -> str:
     url = backup["repositories"][repository]
-    done = run(["restic", "-r", os.path.expanduser(url), "--password-file", str(backup["password_file"]),
+    if url.startswith("~/"):
+        url = str(HOME / url[2:])
+    done = run(["restic", "-r", url, "--password-file", str(backup["password_file"]),
                 "--retry-lock", "5m", *args], timeout)
     if done.returncode != 0:
         tail = done.stderr.strip().splitlines()[-1:] or [""]
@@ -282,7 +299,7 @@ def bootstrap(config: dict, tag: str, work: Path) -> subprocess.CompletedProcess
             raise CanaryError(f"cannot download {config['bootstrap_url']}: {e}") from e
     args = ["--channel", "nightly", "--tag", tag, *config["bootstrap_args"]]
     if config["bootstrap"] == "root":
-        command = ["sudo", "-n", "sh", "-s", "--", "--user", getpass.getuser(), *args]
+        command = ["sudo", "-n", "sh", "-s", "--", "--user", ACCOUNT, *args]
     else:
         command = ["sh", "-s", "--", *args]
     log(f"$ {' '.join(command)} < {config['bootstrap_url']}")
@@ -640,6 +657,9 @@ def main(argv: list[str]) -> int:
     sub.add_parser("install")
     sub.add_parser("status")
     args = parser.parse_args(argv)
+    # What the canary runs (restic with its rclone config, paseka doctor, the install command)
+    # sees the account's own home and name.
+    os.environ.update({"HOME": str(HOME), "USER": ACCOUNT, "LOGNAME": ACCOUNT})
     if args.command == "install":
         return command_install()
     if args.command == "report":
