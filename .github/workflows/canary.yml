@@ -40,7 +40,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - run: sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3
       - name: Unit tests of the canary's choices
         run: python3 -m unittest ci.test_canary
       - name: The red and the green night of the canary
