@@ -1,0 +1,4 @@
+link = Dashboard sign-in link; it works once, within ten minutes:
+local = This is the server's own address. From another device, open an SSH tunnel first (ssh -L {port}:127.0.0.1:{port} <server>) and open the link there, or give the dashboard a public TLS address and set api.url (docs/dashboard.md).
+missing = The dashboard is not installed on this server: there is no paseka-api beside paseka-tg.
+failed = Could not issue a sign-in link: {reason}

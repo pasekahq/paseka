@@ -195,8 +195,9 @@ WRITES = {
 }
 # The directories a daemon writes under the user's state home by a fixed path, not a paseka.toml
 # key: `paseka-tg` runs `paseka-feedback` for /bug and /feedback, whose store is
-# `$XDG_STATE_HOME/paseka/feedback` (ADR-0131, ADR-0134).
-STATE_WRITES = {"paseka-tg.service": ("paseka/feedback",)}
+# `$XDG_STATE_HOME/paseka/feedback` (ADR-0131, ADR-0134), and `paseka-api login` for /dashboard,
+# whose login file goes to `$XDG_STATE_HOME/paseka/api` (ADR-0130 section 12).
+STATE_WRITES = {"paseka-tg.service": ("paseka/feedback", "paseka/api")}
 # The bearer token of `paseka-hive-mcp` in the synthetic config.
 HIVE_TOKEN = "synthetic-units-hive-token-0123456789abcdef"
 MODES = ("default", "sandbox", "system")

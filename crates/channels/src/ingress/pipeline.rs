@@ -11,7 +11,7 @@ use paseka_contracts::config::Language;
 use serde_json::Value;
 
 use super::coalesce::{Coalescer, Timing};
-use super::command::{Command, FeedbackRequest, StashRequest};
+use super::command::{Command, FeedbackRequest, StashRequest, is_dashboard};
 use super::event::{Event, MessageKind, ReplyContext};
 use super::forward::forward_label;
 use super::media::{
@@ -104,6 +104,14 @@ pub enum Output {
         message_id: i64,
         /// The request.
         request: FeedbackRequest,
+    },
+    /// Send the owner a one-time login link of the web dashboard from `paseka-api login`
+    /// (ADR-0130 section 12): never a turn.
+    Dashboard {
+        /// Chat to reply in.
+        chat_id: i64,
+        /// The request's message.
+        message_id: i64,
     },
     /// Tell the owner something at once (a failed download).
     Notice {
@@ -429,6 +437,16 @@ impl Ingress {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,
                 request,
+            });
+            return;
+        }
+        if is_dashboard(&text) {
+            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
+                out.push(Output::Turn(self.turn(pending)));
+            }
+            out.push(Output::Dashboard {
+                chat_id: msg.chat.id,
+                message_id: msg.message_id,
             });
             return;
         }

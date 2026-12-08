@@ -303,6 +303,13 @@ impl Dispatch for Link {
                 self.counts.commands += 1;
                 super::feedback::spawn(&self.outbox, chat_id, message_id, request, self.language);
             }
+            Output::Dashboard {
+                chat_id,
+                message_id,
+            } => {
+                self.counts.commands += 1;
+                super::dashboard::spawn(&self.outbox, chat_id, message_id, self.language);
+            }
             Output::Notice {
                 chat_id,
                 reply_to,

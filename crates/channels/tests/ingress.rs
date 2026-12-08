@@ -626,6 +626,29 @@ fn a_command_sends_the_pending_turn_first_and_is_not_coalesced() {
 }
 
 #[test]
+fn the_dashboard_command_sends_the_pending_turn_first_and_never_becomes_a_turn() {
+    let mut h = H::new();
+    h.send(&text_update(1, 1, "draft the report"), ms(0));
+    h.poll(ms(180));
+    let out = h.send(&text_update(2, 2, "/dashboard@test_bot"), ms(500));
+    assert!(
+        matches!(
+            &out[..],
+            [
+                Output::Turn(t),
+                Output::Dashboard {
+                    chat_id: 1001,
+                    message_id: 2
+                }
+            ] if t.text == "draft the report"
+        ),
+        "{out:?}"
+    );
+    assert_eq!(h.ingress.next_deadline(), None);
+    empty(&h.drain());
+}
+
+#[test]
 fn an_album_becomes_one_turn() {
     let mut h = H::new();
     let first = with_message(

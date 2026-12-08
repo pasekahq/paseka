@@ -143,6 +143,16 @@ impl FeedbackRequest {
     }
 }
 
+/// Whether `text` is `/dashboard` (also `/dashboard@bot`; words after it are ignored): the owner's
+/// request of a one-time login link of the web dashboard (ADR-0130 section 12). `paseka-tg`
+/// answers it itself by running `paseka-api login`: it never reaches the engine as a turn.
+pub(crate) fn is_dashboard(text: &str) -> bool {
+    let text = text.trim_start();
+    let head = text.split(char::is_whitespace).next().unwrap_or(text);
+    head.strip_prefix('/')
+        .is_some_and(|word| command_name(word).eq_ignore_ascii_case("dashboard"))
+}
+
 /// Flags of `/model` the reference parser consumes; only `--global` changes the reply here.
 const MODEL_FLAGS: [&str; 4] = ["global", "session", "refresh", "once"];
 
@@ -459,5 +469,15 @@ mod feedback_tests {
         assert_eq!(F::parse("/feedback send xyz"), Some(F::Usage));
         assert_eq!(F::parse("/insights 30"), Some(F::Insights(Some(30))));
         assert_eq!(F::parse("/new"), None);
+    }
+
+    #[test]
+    fn the_dashboard_command_parses_with_and_without_the_bot_name() {
+        use super::is_dashboard;
+        assert!(is_dashboard("/dashboard"));
+        assert!(is_dashboard("  /Dashboard@some_bot please"));
+        assert!(!is_dashboard("/dashboards"));
+        assert!(!is_dashboard("dashboard"));
+        assert!(!is_dashboard("/status"));
     }
 }
