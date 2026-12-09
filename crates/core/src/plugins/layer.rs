@@ -1037,6 +1037,22 @@ impl Layer {
             .is_some())
     }
 
+    /// Whether the layer holds the path `source_ref` of `ty`, a removed one too.
+    ///
+    /// # Errors
+    /// A store error.
+    pub fn holds(&self, ty: Type, source_ref: &str) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM source WHERE type = ?1 AND source_ref = ?2",
+                params![ty.as_str(), source_ref],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Marks `package`'s one-time replay of `ty` done at `now`; marking it again keeps the
     /// first.
     ///

@@ -6,7 +6,8 @@
 //! `CallResult` added to `answers` there, or none without that file), `fake_connect` (`{"connect": "host:port"}`) with the run's broker's
 //! reply line, `fake_touch` by adding a line to `touched` in its store, `fake_keep` by adding the
 //! line `{face, args, event}` to `kept` in its store, `fake_data` with the events of
-//! `args.events`, and `fake_refuse` with a refusal.
+//! `args.events` (without them, those of `events.json` in its store, or none without that file),
+//! and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -30,9 +31,12 @@ fn main() -> ExitCode {
     let mut out = io::stdout().lock();
     let tool = request["tool"].as_str().unwrap_or_default();
     let answered = match (request["op"].as_str(), tool) {
-        (Some("call"), "fake_data") => Some(json!({
-            "type": "response", "ok": true, "result": {}, "events": request["args"]["events"],
-        })),
+        (Some("call"), "fake_data") => match events_of(&request) {
+            Ok(events) => Some(json!({
+                "type": "response", "ok": true, "result": {}, "events": events,
+            })),
+            Err(_) => return ExitCode::from(1),
+        },
         (Some("call"), "fake_refuse") => Some(json!({
             "type": "response", "ok": false,
             "refusal": {"code": "unavailable", "message": "the fake refuses"},
@@ -101,6 +105,19 @@ fn main() -> ExitCode {
     match writeln!(out, "{response}").and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(1),
+    }
+}
+
+/// The events `fake_data` answers: `args.events`, else those of `events.json` in the store.
+fn events_of(request: &Value) -> io::Result<Value> {
+    if !request["args"]["events"].is_null() {
+        return Ok(request["args"]["events"].clone());
+    }
+    let store = Path::new(request["store"].as_str().unwrap_or_default());
+    match std::fs::read_to_string(store.join("events.json")) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => Err(e),
     }
 }
 
