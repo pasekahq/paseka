@@ -2103,7 +2103,10 @@ fn a_products_new_record_from_a_host_run_is_dropped_with_an_audit_line() {
     let records = [meal(1, "2026-01-14 08:05", 410.0)];
     send_from_host(&scratch, &host, "kitchen", &data_event("meal", &records));
     assert_eq!(host.deliver_due(now() + 1), 0);
-    assert!(records_of(&scratch, layer::Type::Meal, "2026-01-14").is_empty());
+    assert_eq!(
+        records_of(&scratch, layer::Type::Meal, "2026-01-14"),
+        Vec::<layer::Record>::new()
+    );
     assert!(
         audit(&host, "kitchen").contains(
             &"dropped a meal record \"kitchen:meal:1\" of kitchen: a run of face host adds no \
