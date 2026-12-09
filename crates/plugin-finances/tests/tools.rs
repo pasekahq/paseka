@@ -166,7 +166,7 @@ fn taxi_12_euro_is_a_record_with_its_category_and_the_month_totals() {
     let store = Store::new("taxi");
     let r = store.call("finances_log", taxi());
     assert!(r.ok, "{:?}", r.refusal);
-    assert_eq!(r.events.unwrap()[0].name, "finances.txn_logged");
+    assert!(r.events.is_none(), "{:?}", r.events);
     let logged = r.result.unwrap();
     assert_eq!(value(&logged, "/logged/category"), json!("транспорт"));
     assert_eq!(value(&logged, "/logged/kind"), json!("expense"));
@@ -512,7 +512,7 @@ fn a_correction_keeps_the_previous_version_and_a_delete_leaves_the_totals() {
         json!({"id": id, "reason": "владелец: такси стоило 13", "amount": "13"}),
     );
     assert!(r.ok, "{:?}", r.refusal);
-    assert_eq!(r.events.unwrap()[0].name, "finances.txn_corrected");
+    assert!(r.events.is_none(), "{:?}", r.events);
     let fixed = r.result.unwrap();
     assert_eq!(value(&fixed, "/record/amount"), json!("13.00"));
     assert_eq!(value(&fixed, "/record/category"), json!("транспорт"));

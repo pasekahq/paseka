@@ -2,7 +2,7 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.6.0"
+version = "0.6.1"
 contract = "0.5.0"
 class = "product"
 default_enabled = false
@@ -18,10 +18,6 @@ network = []
 archive = []
 garden = []
 hive = false
-
-[budget]
-model_calls_per_day = 0
-usd_cents_per_day = 0
 
 # The block of the core's one evening summary (ADR-0139): each goal against the day.
 [evening]
@@ -206,26 +202,6 @@ label_en = "Primary source"
 label_ru = "Основной источник"
 dated = false
 options = ["garmin"]
-
-[[input]]
-kind = "text"
-description_en = "What the owner did: push-ups, steps, a run, in their words, with the amount."
-description_ru = "Что владелец сделал: отжимания, шаги, пробежку, своими словами и с количеством."
-
-[[event]]
-name = "activity.entry_logged"
-payload = "schema/events.json#/entry_logged"
-description_en = "An entry was stored: its id, day and time."
-
-[[event]]
-name = "activity.entry_corrected"
-payload = "schema/events.json#/entry_corrected"
-description_en = "An entry was corrected or deleted: its id and day."
-
-[[event]]
-name = "activity.day_changed"
-payload = "schema/events.json#/day_changed"
-description_en = "A connector's entries of a day were added, updated or decided by the owner: the day."
 
 # Steps and workouts from any connector, by type (ADR-0160 section 3): optional, the plugin works
 # with no connector.

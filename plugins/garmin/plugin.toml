@@ -4,7 +4,7 @@
 # JSON form is C12 `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and
 # `<key>_ru` are one text per language.
 name = "garmin"
-version = "0.5.0"
+version = "0.5.1"
 contract = "0.5.0"
 class = "connector"
 default_enabled = false
@@ -23,10 +23,6 @@ archive = []
 garden = []
 hive = false
 secrets = ["GARMIN_API_KEY"]
-
-[budget]
-model_calls_per_day = 0
-usd_cents_per_day = 0
 
 # The host's job (ADR-0151): the last three days from Garmin once an hour while the plugin is on.
 [[schedule]]

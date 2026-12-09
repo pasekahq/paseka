@@ -1,7 +1,7 @@
 # The finances product plugin "Finances" (ADR-0142, ADR-0144). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "finances"
-version = "0.2.0"
+version = "0.2.1"
 contract = "0.5.0"
 class = "product"
 default_enabled = false
@@ -17,10 +17,6 @@ network = []
 archive = []
 garden = []
 hive = false
-
-[budget]
-model_calls_per_day = 0
-usd_cents_per_day = 0
 
 # The block of the core's one evening summary (ADR-0139): the day's expenses and open questions.
 [evening]
@@ -203,18 +199,3 @@ tool = "finances_salary"
 text_en = "Has your salary come in? How much arrived, and on which day?"
 text_ru = "Пришла зарплата? Сколько пришло на руки и какого числа?"
 quiet_hours = true
-
-[[input]]
-kind = "text"
-description_en = "What the owner spent, earned, lent or paid as a deposit, in their words."
-description_ru = "Что владелец потратил, получил, дал в долг или внёс залогом, своими словами."
-
-[[event]]
-name = "finances.txn_logged"
-payload = "schema/events.json#/txn_logged"
-description_en = "A record was stored: its id, day and time."
-
-[[event]]
-name = "finances.txn_corrected"
-payload = "schema/events.json#/txn_corrected"
-description_en = "A record was corrected or deleted: its id and day."

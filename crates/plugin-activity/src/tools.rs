@@ -131,18 +131,6 @@ pub fn parse<T: DeserializeOwned>(args: &Map<String, Value>) -> Result<T, Fail> 
         .map_err(|e| invalid(format!("arguments: {e}")))
 }
 
-/// An event of `name` on `day`.
-pub fn event(name: &str, day: &str, payload: Value) -> EventOut {
-    EventOut {
-        name: name.to_owned(),
-        day: Some(day.to_owned()),
-        payload: match payload {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        },
-    }
-}
-
 /// The most characters of a `notify` text.
 pub const NOTIFY_MAX: usize = 280;
 

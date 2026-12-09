@@ -130,14 +130,13 @@ fn run(request: &Request, host: &mut Calls<'_>) -> Result<(Value, Vec<EventOut>)
                 message,
             })?;
             let args = request.args.clone().unwrap_or_default();
-            let mut events = source::follow_primary(&mut conn, &ctx)?;
+            source::follow_primary(&mut conn, &ctx)?;
             let done = if tool == source::DATA_TOOL {
                 source::consume(&mut conn, &ctx, request.event.as_ref())?
             } else {
                 tools::call(&mut conn, &ctx, host, tool, &args)?
             };
-            events.extend(done.events);
-            Ok((done.result, events))
+            Ok((done.result, done.events))
         }
     }
 }

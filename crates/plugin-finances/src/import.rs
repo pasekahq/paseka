@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::money;
 use crate::record::{self, Checked, LogArgs};
-use crate::tools::{Ctx, Done, Fail, event, kind_label};
+use crate::tools::{Ctx, Done, Fail, kind_label};
 
 /// The time of a record whose line names no `HH:MM`: midday, far from any day boundary.
 const NOON: &str = "12:00";
@@ -390,7 +390,7 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
     let mut records = Vec::new();
     let mut already = Vec::new();
     let mut duplicates = Vec::new();
-    let mut written: Vec<(usize, i64, String, i64)> = Vec::new();
+    let mut written: Vec<(usize, i64)> = Vec::new();
     for (p, r) in ready {
         let source = r.source_ref.clone().unwrap_or_default();
         if let Some(id) = imported(&tx, &source)? {
@@ -413,7 +413,7 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
             continue;
         }
         let id = record::insert(&tx, ctx, &r)?;
-        written.push((p.line, id, r.when.day.clone(), r.when.at));
+        written.push((p.line, id));
         let exp = money::exponent(&r.currency).unwrap_or(2);
         records.push(json!({
             "line": p.line,
@@ -496,17 +496,7 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
     }
     tx.commit()?;
     result["written"] = json!(true);
-    let events = written
-        .iter()
-        .map(|(_, id, day, at)| {
-            event(
-                "finances.txn_logged",
-                day,
-                json!({"txn_id": id, "day": day, "at": at}),
-            )
-        })
-        .collect();
-    Ok(Done { result, events })
+    Ok(Done::only(result))
 }
 
 #[cfg(test)]
