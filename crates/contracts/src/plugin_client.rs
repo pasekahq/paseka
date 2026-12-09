@@ -26,14 +26,6 @@ pub enum ClientOp {
     Settings,
     /// Sets `key` of `plugin` to `value` from `valid_from`, one `SettingEntry`.
     SettingsSet,
-    /// The prompts of `plugin`, or of every plugin, a `PromptEntry` list.
-    Prompts,
-    /// The prompt `id` of `plugin`, a `PromptText`.
-    Prompt,
-    /// Overrides the prompt `id` of `plugin` with `text`, a `PromptText`.
-    PromptSet,
-    /// Drops the override of the prompt `id` of `plugin`, a `PromptText`.
-    PromptRestore,
     /// "Waiting for you", a C12 `WaitingEntry` list.
     Waiting,
     /// The core's own settings, a `SettingEntry` list.
@@ -97,12 +89,6 @@ pub struct ClientRequest {
     /// `settings_set`: the first day a dated value holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valid_from: Option<Day>,
-    /// `prompt`, `prompt_set`, `prompt_restore`: the prompt id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// `prompt_set`: the owner's text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
     /// `goals_nudged`: the `GoalOffer.id` reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_id: Option<String>,
@@ -467,36 +453,4 @@ pub enum ConnectorState {
     Connected,
     /// The check failed or could not run.
     Failing,
-}
-
-/// A prompt of an installed plugin.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PromptEntry {
-    /// The plugin.
-    pub plugin: PluginName,
-    /// Its id.
-    pub id: String,
-    /// Its title in the asked language; the id when it has none.
-    pub title: String,
-    /// The sha256 of the factory text.
-    pub factory_sha256: String,
-    /// Whether the owner's override is in force.
-    pub overridden: bool,
-    /// Whether the override was made against another factory text.
-    pub made_against_older_factory: bool,
-}
-
-/// A prompt's texts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PromptText {
-    /// The factory text.
-    pub factory_text: String,
-    /// The text in force: the override, or the factory text.
-    pub text: String,
-    /// Whether an override is in force.
-    pub overridden: bool,
-    /// The sha256 of the factory text.
-    pub factory_sha256: String,
 }

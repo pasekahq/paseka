@@ -63,12 +63,12 @@ pub struct Package {
     pub manifest: Manifest,
 }
 
-/// Whether `name` is a plugin name: `^[a-z][a-z0-9_-]{0,31}$`.
+/// Whether `name` is a plugin name: `^[a-z][a-z0-9_]{0,31}$`.
 pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && name.len() <= 32
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// The text of `text` in `lang` (`ru` or `en`), English when it has no such text.
@@ -644,15 +644,6 @@ impl Package {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// The text of a factory prompt file of the package.
-    ///
-    /// # Errors
-    /// The file is unreadable.
-    pub fn prompt_text(&self, file: &str) -> Result<String, String> {
-        let path = self.dir.join(file);
-        fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
     /// Whether a tool is a `write` tool.
     pub fn is_write_tool(&self, tool: &str) -> bool {
         self.tool(tool).is_some_and(|t| t.kind == ToolKind::Write)
@@ -832,9 +823,13 @@ guide_links = ["https://example.invalid/keys", ""]
 
     #[test]
     fn names_and_contract_versions() {
-        assert!(is_name("nutrition") && is_name("a-b_c1"));
+        assert!(is_name("nutrition") && is_name("a_b1"));
         assert!(
-            !is_name("Nutrition") && !is_name("1a") && !is_name("") && !is_name(&"a".repeat(33))
+            !is_name("Nutrition")
+                && !is_name("1a")
+                && !is_name("")
+                && !is_name(&"a".repeat(33))
+                && !is_name("a-b")
         );
         assert!(compatible("0.5.0") && compatible("0.5.7"));
         assert!(!compatible("0.4.2") && !compatible("0.6.0") && !compatible("1.5.0"));

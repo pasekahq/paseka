@@ -1839,26 +1839,6 @@
         coreBox.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
       });
     }
-    const plugins = block(t('adv_plugins'), '.blk-plugin-prompts');
-    const box = h('div.prompts', null, h('p.muted', { text: t('loading') }));
-    plugins.appendChild(box);
-    main.appendChild(plugins);
-    api('GET', '/api/prompts').then(function (list) {
-      V.clear(box);
-      list = Array.isArray(list) ? list : [];
-      if (!list.length) { box.appendChild(h('p.empty', { text: t('adv_none') })); return; }
-      box.appendChild(h('ul.prompt-list', null, list.map(function (p) {
-        return h('li.prompt-item' + (p.overridden ? '.is-modified' : ''), null,
-          h('a.prompt-link', { href: SECRETARY + '/' + encodeURIComponent(p.plugin) + '/' + encodeURIComponent(p.id), text: p.title || p.id }),
-          h('span.small.muted', { text: ' ' + pluginTitle(p.plugin) + ', ' }),
-          h('span.prompt-state' + (p.overridden ? '.is-modified' : ''), { text: p.overridden ? t('adv_modified') : t('adv_factory') }),
-          p.made_against_older_factory ? h('p.small.prompt-older', { text: t('adv_older') }) : null);
-      })));
-    }, function (err) {
-      if (err.status === 401) return;
-      V.clear(box);
-      box.appendChild(h('p.notice.notice-warn', { text: t('error', { m: err.message }) }));
-    });
   }
 
   // A line diff (longest common subsequence) of two texts: [['=', line] | ['-', line] | ['+', line]].
@@ -1902,56 +1882,6 @@
       if (d[0] === '+') return h('ins.d-line.d-ins', { text: d[1] || ' ' });
       return h('span.d-line.d-same', { text: d[1] || ' ' });
     })));
-  }
-
-  function renderPrompt(pluginName, id) {
-    const main = page(id);
-    const head = main.querySelector('.h1');
-    V.append(main, [h('p.crumb', null, h('a', { href: SECRETARY, text: t('adv_back') })), warning()]);
-    const status = h('p.form-status', { role: 'status' });
-    const area = h('textarea.prompt-text', { id: 'prompt-text', rows: '16', spellcheck: 'false' });
-    const diffBox = h('div.diff-box');
-    const state2 = { factory: '' };
-    const show = function (p) {
-      state2.factory = p.factory_text || '';
-      area.value = p.text || '';
-      head.textContent = id + (p.overridden ? ' (' + t('adv_modified') + ')' : '');
-      drawDiff(diffBox, state2.factory, area.value);
-    };
-    area.addEventListener('input', function () { drawDiff(diffBox, state2.factory, area.value); });
-    const base = '/api/prompts/' + encodeURIComponent(pluginName) + '/' + encodeURIComponent(id);
-    const save = h('button.btn.btn-primary', {
-      type: 'button',
-      text: t('adv_save'),
-      onclick: function () {
-        status.textContent = t('loading');
-        api('PUT', base, { text: area.value }).then(function (p) { show(p); status.textContent = t('adv_saved'); },
-          function (err) { status.textContent = t('adv_failed', { m: err.message }); });
-      },
-    });
-    const restore = h('button.btn.btn-danger', {
-      type: 'button',
-      text: t('adv_restore'),
-      onclick: function () {
-        if (!window.confirm(t('adv_restore_confirm'))) return;
-        status.textContent = t('loading');
-        api('POST', base + '/restore', {}).then(function (p) { show(p); status.textContent = t('adv_restored'); },
-          function (err) { status.textContent = t('adv_failed', { m: err.message }); });
-      },
-    });
-    const checkNote = h('p.small.muted.check-note', { id: 'check-note', text: t('adv_check_na') });
-    const check = h('button.btn', { type: 'button', text: t('adv_check'), disabled: !(state.session && state.session.prompt_check), 'aria-describedby': 'check-note' });
-    V.append(main, [
-      h('div.field', null, h('label.field-label', { for: area.id, text: t('adv_text') }), area),
-      h('div.form-actions', null, save, restore, check),
-      checkNote,
-      status,
-      h('section.blk', null, h('h2.h2', { text: t('adv_diff') }), diffBox),
-    ]);
-    api('GET', base).then(show, function (err) {
-      if (err.status === 401) return;
-      status.textContent = t('error', { m: err.message });
-    });
   }
 
   // A core prompt (ADR-0138): the text in force with Save and back to the seed, a diff against
@@ -2104,7 +2034,6 @@
         else if (parts[1] === 'plugins') renderSettingsPlugins();
         else if (parts[1] === 'connectors') renderConnectors();
         else if (parts[1] === 'secretary' && parts[2] === '_core' && parts[3]) renderCorePrompt(parts[3]);
-        else if (parts[1] === 'secretary' && parts[2] && parts[3]) renderPrompt(parts[2], parts[3]);
         else if (parts[1] === 'secretary') renderAdvanced();
         else renderSettings();
         break;

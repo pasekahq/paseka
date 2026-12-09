@@ -249,8 +249,6 @@ fn console_request(op: ClientOp, plugin: Option<&str>, enabled: Option<bool>) ->
         key: None,
         value: None,
         valid_from: None,
-        id: None,
-        text: None,
         offer_id: None,
         used: None,
         connector: None,

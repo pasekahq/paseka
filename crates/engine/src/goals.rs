@@ -156,8 +156,6 @@ fn request(op: ClientOp) -> ClientRequest {
         key: None,
         value: None,
         valid_from: None,
-        id: None,
-        text: None,
         offer_id: None,
         used: None,
         connector: None,

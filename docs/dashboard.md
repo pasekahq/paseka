@@ -82,7 +82,7 @@ change (ADR-0138).
 
 Every setting lives in Settings (ADR-0130 section 10): General (look, time, goal nudges, server,
 session), Plugins (each plugin's switch and, on its own page, its settings), Connectors, Models and
-subscriptions, and Assistant settings (the prompts of the core and the plugins, behind the warning).
+subscriptions, and Assistant settings (the core prompts, behind the warning).
 A plugin's tab has a gear "Settings" that leads to its page; the search field at the top finds
 any setting, general or of a plugin, and a plugin setting found there can be saved in place.
 

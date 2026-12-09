@@ -58,8 +58,6 @@ fn read_as(def: &str, value: &Value) -> Option<(Option<String>, Option<String>)>
         "ConnectorGuideStep" => readings::<h::ConnectorGuideStep, g::ConnectorGuideStep>(value),
         "ConnectorService" => readings::<h::ConnectorService, g::ConnectorService>(value),
         "ConnectorState" => readings::<h::ConnectorState, g::ConnectorState>(value),
-        "PromptEntry" => readings::<h::PromptEntry, g::PromptEntry>(value),
-        "PromptText" => readings::<h::PromptText, g::PromptText>(value),
         _ => return None,
     })
 }
@@ -101,8 +99,6 @@ fn every_client_fixture_reads_and_writes_as_the_generated_type() {
         "GoalsNudged",
         "PluginEntry",
         "PluginRemoval",
-        "PromptEntry",
-        "PromptText",
         "SettingEntry",
         "TypeHint",
     ];
