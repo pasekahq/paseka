@@ -1,7 +1,7 @@
 //! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
-//! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
-//! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
+//! owner's settings, the core's settings (`core_settings`) with its one evening summary
+//! (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
 //! evening message (`lone`, ADR-0143 section 8), a plugin's `notify` into the owner inbox
 //! under its hourly limit (`notify`, ADR-0177 section 14), the cached list of the plugins' open questions
 //! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
@@ -33,15 +33,12 @@ use paseka_contracts::generated::c12::{
     Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op, Refusal,
     RefusalCode, Request, RequestFace, RequestType, Response, SettingType, View, ViewKind,
 };
-use paseka_contracts::plugin_client::{
-    PluginEntry, PromptEntry, PromptText, SettingEntry, TypeHint,
-};
+use paseka_contracts::plugin_client::{PluginEntry, SettingEntry, TypeHint};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use super::Settings;
 use super::layer::Layer;
-use super::manifest::{self, Package, hex, text_in};
+use super::manifest::{self, Package, text_in};
 use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
 use super::series::{self, Wanted};
@@ -1392,84 +1389,6 @@ impl Host {
         let settings = self.settings_of(plugin, lang)?;
         Ok(json!({"plugin": plugin, "changed": changed, "settings": settings}))
     }
-
-    /// The prompts of `plugin`, or of every installed plugin, in `lang`.
-    ///
-    /// # Errors
-    /// `unknown_plugin`.
-    pub fn prompts(&self, plugin: Option<&str>, lang: &str) -> Result<Vec<PromptEntry>, Refusal> {
-        let packages = match plugin {
-            Some(name) => vec![self.package(name)?],
-            None => self.packages(),
-        };
-        let mut out = Vec::new();
-        for package in &packages {
-            for prompt in package.manifest.prompt.as_deref().unwrap_or_default() {
-                let (_, sha) = factory(package, &prompt.id)?;
-                let over = lock(&self.registry)
-                    .prompt_override(package.name(), &prompt.id)
-                    .map_err(internal)?;
-                out.push(PromptEntry {
-                    plugin: package.name().to_owned(),
-                    id: prompt.id.clone(),
-                    title: prompt
-                        .title
-                        .as_ref()
-                        .map_or_else(|| prompt.id.clone(), |t| text_in(t, lang)),
-                    factory_sha256: sha.clone(),
-                    overridden: over.is_some(),
-                    made_against_older_factory: over.is_some_and(|(_, against)| against != sha),
-                });
-            }
-        }
-        Ok(out)
-    }
-
-    /// The texts of `plugin`'s prompt `id`.
-    ///
-    /// # Errors
-    /// `unknown_plugin`, `not_found`.
-    pub fn prompt(&self, plugin: &str, id: &str) -> Result<PromptText, Refusal> {
-        let package = self.package(plugin)?;
-        let (factory, sha) = factory(&package, id)?;
-        let over = lock(&self.registry)
-            .prompt_override(plugin, id)
-            .map_err(internal)?;
-        Ok(PromptText {
-            text: over
-                .as_ref()
-                .map_or_else(|| factory.clone(), |(t, _)| t.clone()),
-            overridden: over.is_some(),
-            factory_text: factory,
-            factory_sha256: sha,
-        })
-    }
-
-    /// Stores the owner's text of a prompt, or removes it (`None`), and answers the texts.
-    ///
-    /// # Errors
-    /// As [`Host::prompt`].
-    pub fn set_prompt(
-        &self,
-        plugin: &str,
-        id: &str,
-        text: Option<&str>,
-    ) -> Result<PromptText, Refusal> {
-        let package = self.package(plugin)?;
-        let (_, sha) = factory(&package, id)?;
-        lock(&self.registry)
-            .set_prompt_override(plugin, id, text.map(|t| (t, sha.as_str())))
-            .map_err(internal)?;
-        self.audit(
-            plugin,
-            &if text.is_some() {
-                format!("prompt {id} edited")
-            } else {
-                format!("prompt {id} restored")
-            },
-        );
-        self.prompt(plugin, id)
-    }
 }
 
 /// The hints of the user types `package` introduces that look like a core type, in manifest
@@ -1528,26 +1447,6 @@ fn listeners_among(packages: &[Package], emitter: &str, name: &str) -> Vec<(Stri
         }
     }
     out
-}
-
-/// The factory text of `package`'s prompt `id` and its sha256.
-fn factory(package: &Package, id: &str) -> Result<(String, String), Refusal> {
-    let Some(prompt) = package
-        .manifest
-        .prompt
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .find(|p| p.id == id)
-    else {
-        return Err(refusal(
-            RefusalCode::NotFound,
-            format!("{} has no prompt {id}", package.name()),
-        ));
-    };
-    let text = package.prompt_text(&prompt.file).map_err(internal)?;
-    let sha = hex(&Sha256::digest(text.as_bytes()));
-    Ok((text, sha))
 }
 
 /// The result of a successful response, the refusal of a failed one.

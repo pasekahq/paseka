@@ -274,7 +274,6 @@ fn logout_ends_the_session() {
     ));
     assert_eq!(ok.status, 200);
     assert_eq!(body(&ok)["language"], "ru");
-    assert_eq!(body(&ok)["prompt_check"], false);
     let out = bed.server.handle(&request(
         "POST",
         "/api/logout",
@@ -1652,4 +1651,47 @@ fn the_settings_search_has_a_row_for_each_goal_nudge_setting() {
         .find(|l| l.starts_with("  .main[data-page=\"settings\"] { grid-template-columns"))
         .expect("the settings' two columns");
     assert!(wide.contains("row-gap: 16px"), "{wide}");
+}
+
+#[test]
+fn the_plugin_prompts_are_not_served_and_ask_the_host_nothing() {
+    let bed = bed("plugin-prompts", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    for (method, target) in [
+        ("GET", "/api/prompts"),
+        ("GET", "/api/prompts?plugin=nutrition"),
+        ("GET", "/api/prompts/nutrition/reply"),
+        ("PUT", "/api/prompts/nutrition/reply"),
+        ("POST", "/api/prompts/nutrition/reply/restore"),
+    ] {
+        let sent = if method == "GET" {
+            ""
+        } else {
+            r#"{"text": "Mine."}"#
+        };
+        let answer = bed.server.handle(&request(method, target, &c, sent));
+        assert_eq!(answer.status, 404, "{method} {target}");
+    }
+    assert_eq!(*bed.seen.lock().unwrap(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_plugin_name_with_a_dash_is_404_and_one_with_an_underscore_reaches_the_host() {
+    let bed = bed("plugin-names", true);
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    for target in ["/api/plugins/a-b/view/web", "/api/plugins/a-b/settings"] {
+        let answer = bed.server.handle(&request("GET", target, &c, ""));
+        assert_eq!(answer.status, 404, "{target}");
+    }
+    assert_eq!(*bed.seen.lock().unwrap(), Vec::<Value>::new());
+    let view = bed
+        .server
+        .handle(&request("GET", "/api/plugins/a_b/view/web", &c, ""));
+    assert_eq!(view.status, 200);
+    assert_eq!(
+        *bed.seen.lock().unwrap(),
+        vec![json!({"op": "view", "plugin": "a_b", "view": "web", "lang": "ru"})]
+    );
 }

@@ -178,20 +178,6 @@ fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
                 lang,
             )?)
         }
-        ClientOp::Prompts => to_value(&host.prompts(request.plugin.as_deref(), lang)?),
-        ClientOp::Prompt => {
-            let id = need(request.id.as_deref(), "id")?;
-            to_value(&host.prompt(plugin()?, id)?)
-        }
-        ClientOp::PromptSet => {
-            let id = need(request.id.as_deref(), "id")?;
-            let text = need(request.text.as_deref(), "text")?;
-            to_value(&host.set_prompt(plugin()?, id, Some(text))?)
-        }
-        ClientOp::PromptRestore => {
-            let id = need(request.id.as_deref(), "id")?;
-            to_value(&host.set_prompt(plugin()?, id, None)?)
-        }
         ClientOp::Waiting => to_value(&host.waiting(lang)),
         ClientOp::CoreSettings => to_value(&host.core_settings(lang)),
         ClientOp::Connectors => to_value(&host.connectors(lang, request.dashboard.as_deref())),

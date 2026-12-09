@@ -337,7 +337,6 @@ impl Server {
             ("POST", ["plugins", name, "settings"]) if plugin_name(name) => {
                 self.settings_set(name, body())
             }
-            (_, ["prompts", ..]) => self.prompts(request, parts, lang),
             (_, ["core-prompts", ..]) => self.core_prompts(request, parts),
             _ => refusal(404, "not_found", "no such endpoint"),
         }
@@ -437,47 +436,6 @@ impl Server {
             pending.sort_by_key(|(at, _)| *at);
             Ok(Value::Array(pending.into_iter().map(|(_, v)| v).collect()))
         }))
-    }
-
-    /// The advanced page's prompts: list, text, edit and restore through the host.
-    fn prompts(&self, request: &Request, parts: &[&str], lang: &str) -> Response {
-        match (request.method.as_str(), parts) {
-            ("GET", ["prompts"]) => match request.param("plugin") {
-                Some(name) if plugin_name(name) => {
-                    self.ask("prompts", &[("plugin", json!(name)), ("lang", json!(lang))])
-                }
-                Some(_) => refusal(404, "unknown_plugin", "no such plugin"),
-                None => self.ask("prompts", &[("lang", json!(lang))]),
-            },
-            ("GET", ["prompts", name, id]) if plugin_name(name) && prompt_id(id) => {
-                self.ask("prompt", &[("plugin", json!(name)), ("id", json!(id))])
-            }
-            ("PUT", ["prompts", name, id]) if plugin_name(name) && prompt_id(id) => {
-                match serde_json::from_slice::<Value>(&request.body)
-                    .ok()
-                    .as_ref()
-                    .and_then(|b| b.get("text"))
-                    .and_then(Value::as_str)
-                {
-                    Some(text) => self.ask(
-                        "prompt_set",
-                        &[
-                            ("plugin", json!(name)),
-                            ("id", json!(id)),
-                            ("text", json!(text)),
-                        ],
-                    ),
-                    None => refusal(400, "invalid", "the body must be {\"text\": \"...\"}"),
-                }
-            }
-            ("POST", ["prompts", name, id, "restore"]) if plugin_name(name) && prompt_id(id) => {
-                self.ask(
-                    "prompt_restore",
-                    &[("plugin", json!(name)), ("id", json!(id))],
-                )
-            }
-            _ => refusal(404, "not_found", "no such endpoint"),
-        }
     }
 
     fn known_authority(&self, host: &str) -> bool {
@@ -713,7 +671,6 @@ impl Server {
             "language": self.settings.language,
             "url": self.settings.url,
             "version": BUILD_VERSION,
-            "prompt_check": false,
             "board": self.board.is_some(),
             "core_prompts": self.engine.is_some(),
             "models": self.settings.qb.is_some(),
@@ -1063,13 +1020,13 @@ fn asset(request: &Request) -> Response {
     answer
 }
 
-/// `^[a-z][a-z0-9_-]{0,31}$`, the plugin names of C12.
+/// `^[a-z][a-z0-9_]{0,31}$`, a plugin name.
 pub fn plugin_name(name: &str) -> bool {
     name.len() <= 32
         && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
         && name
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// `^[a-z][a-z0-9_]{0,63}$`, a tool name.
@@ -1159,27 +1116,16 @@ pub fn core_prompt_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// A prompt id: 1 to 64 of `a-z 0-9 _ - .`, not starting with `.`.
-pub fn prompt_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && !id.starts_with('.')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-.".contains(&b))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn names() {
-        assert!(plugin_name("nutrition") && plugin_name("a-b_1"));
+        assert!(plugin_name("nutrition") && plugin_name("a_b1"));
         assert!(!plugin_name("Nutrition") && !plugin_name("") && !plugin_name("1a"));
-        assert!(!plugin_name(&"a".repeat(33)));
+        assert!(!plugin_name(&"a".repeat(33)) && !plugin_name("a-b"));
         assert!(tool_name("nutrition_day") && !tool_name("nutrition-day"));
-        assert!(prompt_id("photo.v2") && !prompt_id("..") && !prompt_id("a/b"));
     }
 
     #[test]
