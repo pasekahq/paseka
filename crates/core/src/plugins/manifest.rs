@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.5.0";
+pub const CONTRACT: &str = "0.5.1";
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -756,6 +756,61 @@ tool = "example_add"
         assert_eq!(text_in(&m.summary, "ru"), "Keeps a ledger.");
         assert!(parse("name = \"x\"\nunknown = 1\n").is_err());
         assert!(parse("name = 1.5\n").is_err());
+    }
+
+    #[test]
+    fn a_connector_table_reads_its_flat_keys_with_folded_texts_and_guide() {
+        const CONNECTOR: &str = r#"
+[connector]
+secrets = ["EXAMPLE_KEY"]
+hosts = ["api.example.invalid:443"]
+check_what_en = "the signed-in user"
+check_what_ru = "the signed-in user (ru)"
+check_method = "GET"
+check_path = "/v1/me"
+check_header = "Authorization"
+check_prefix = "Bearer "
+check_body = ""
+check_accept = "application/json"
+guide_en = ["Open the key page.", "Send the key with /secret."]
+guide_ru = ["Step one (ru).", "Step two (ru)."]
+guide_links = ["https://example.invalid/keys", ""]
+"#;
+        let c = parse(&format!("{TOML}{CONNECTOR}"))
+            .unwrap()
+            .connector
+            .unwrap();
+        assert_eq!(c.secrets, ["EXAMPLE_KEY"]);
+        assert_eq!(c.hosts, ["api.example.invalid:443"]);
+        let what = c.check_what.unwrap();
+        assert_eq!(what.en, "the signed-in user");
+        assert_eq!(what.ru.as_deref(), Some("the signed-in user (ru)"));
+        assert_eq!(c.check_method.as_deref(), Some("GET"));
+        assert_eq!(c.check_path.as_deref(), Some("/v1/me"));
+        assert_eq!(c.check_header.as_deref(), Some("Authorization"));
+        assert_eq!(c.check_prefix.as_deref(), Some("Bearer "));
+        assert_eq!(c.check_body.as_deref(), Some(""));
+        assert_eq!(c.check_accept.as_deref(), Some("application/json"));
+        let guide = c.guide.unwrap();
+        assert_eq!(
+            guide.en,
+            ["Open the key page.", "Send the key with /secret."]
+        );
+        assert_eq!(guide.ru.unwrap(), ["Step one (ru).", "Step two (ru)."]);
+        assert_eq!(c.guide_links.unwrap(), ["https://example.invalid/keys", ""]);
+    }
+
+    #[test]
+    fn a_connector_table_needs_no_check_and_refuses_an_unknown_key() {
+        let bare =
+            "\n[connector]\nsecrets = [\"EXAMPLE_KEY\"]\nhosts = [\"api.example.invalid:443\"]\n";
+        let c = parse(&format!("{TOML}{bare}")).unwrap().connector.unwrap();
+        assert_eq!(c.secrets, ["EXAMPLE_KEY"]);
+        assert_eq!(c.check_what, None);
+        assert_eq!(c.check_method, None);
+        assert_eq!(c.guide, None);
+        assert!(parse(&format!("{TOML}{bare}check_timeout = 5\n")).is_err());
+        assert_eq!(parse(TOML).unwrap().connector, None);
     }
 
     #[test]

@@ -59,6 +59,13 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   and 15 minutes for a plugin from the index; raise a shorter one. A plugin may emit the event
   `notify` (a short text and an optional reference) to wake the agent.
 
+## C12 0.5.1
+- `Manifest` gains the optional top-level table `[connector]` (additive, ADR-0177 section 5), the
+  definitions `Connector` and `ConnectorGuide`: `secrets` and `hosts`, the optional flat header
+  check keys `check_what_en`/`check_what_ru`, `check_method`, `check_path`, `check_header`,
+  `check_prefix`, `check_body` and `check_accept`, and the guide `guide_en`/`guide_ru` with one
+  `guide_links` entry (`https://` or `""`) per step. A 0.5.0 manifest still loads.
+
 ## C1 1.10.1
 - Description only: the packet is named by its version, packet version 1, and the hive's
   `hive-py/hive/delivery.py` as a producer that writes it; the retired Python inbox it was first
