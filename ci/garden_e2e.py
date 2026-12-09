@@ -61,6 +61,15 @@ SHORT_MAX_MS = 150.0
 POINTERS_P95_MS = 150.0
 QUIET_S = 2              # worker::QUIET
 HINTED_WITHIN_S = 600    # after indexing, the worker's hints of 3 000 facts (well under edge::HINT_WAIT)
+# The fusion recall() reads, the defaults of search.rs SearchParams::at: rrf_k, the dense and the
+# lexical weight and the candidates per source. C7 answers at most SEARCH_K_MAX hits (api.rs
+# MAX_SEARCH_K). DENSE_BEFORE_MAX is the deepest dense rank that can come before the dense first
+# and SCORE_EPS the tolerance of a decoded score; both are argued in recall().
+RRF_K, DENSE_WEIGHT, LEXICAL_WEIGHT, CANDIDATES = 60, 2, 1, 100
+SEARCH_K_MAX = 50
+DENSE_BEFORE_MAX = 62
+SCORE_EPS = 2e-8
+CUTOFFS = (1, 7, 20, 50)
 
 
 class Ctx:
@@ -484,39 +493,128 @@ def index_query_1s(ctx: Ctx) -> C.Result:
     return res
 
 
+def lexical_rank(score: float, dense_rank: int | None) -> int | None:
+    """The lexical rank l whose term LEXICAL_WEIGHT / (RRF_K + l), added to the dense term of
+    `dense_rank` (none past CANDIDATES), gives the fused `score`: 0 when the dense term alone
+    does, None when no l of 1 to CANDIDATES does."""
+    dense = DENSE_WEIGHT / (RRF_K + dense_rank) if dense_rank and dense_rank <= CANDIDATES else 0.0
+    rest = score - dense
+    if abs(rest) <= SCORE_EPS:
+        return 0
+    if rest < 0:
+        return None
+    lex = round(LEXICAL_WEIGHT / rest - RRF_K)
+    ok = 1 <= lex <= CANDIDATES and abs(LEXICAL_WEIGHT / (RRF_K + lex) - rest) <= SCORE_EPS
+    return lex if ok else None
+
+
 def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None:
     """For every query: the reference dense ranking over the stored facts (independent helper,
-    exact dot products); the daemon's `search` (k + 2) must contain the dense first. With the
-    defaults of search.rs SearchParams::at (rrf_k 5, dense weight 2, lexical weight 1) the dense
-    first scores at least 2/6; another hit reaches that only with dense rank d and lexical rank
-    l where 1/(5+l) + 2/(5+d) >= 1/3, which needs d <= 7 (d = 7 only as a tie at l = 1), so at
-    most six hits come before it and it is in the top 7. Also recall@k of the dense top-k
-    inside the first k of the answer, as a figure."""
+    exact dot products) against the daemon's `search` for SEARCH_K_MAX hits.
+
+    With the defaults of search.rs SearchParams::at (rrf_k 60, dense weight 2, lexical weight 1,
+    100 candidates per source, history weight 1; no reranker) a hit scores 2/(60+d) for its dense
+    rank d plus 1/(60+l) for its lexical rank l, each where it has one, so the dense first scores
+    at least 2/61. A hit of one list alone scores at most 2/62 or 1/61; only a hit of both lists
+    reaches 2/61, when 1/(60+l) + 2/(60+d) >= 2/61, which needs d <= 62 (62 only as a tie at
+    l = 1) and l <= 61 (60+d) / (2 (d-1)) - 60, less the deeper d is. Lexical ranks are distinct,
+    so at most 55 hits do at once (each d from the deepest takes the smallest free l) and the
+    dense first is in the top 56. The first check holds that bound inside C7's 50 hits: the dense
+    first is answered with only hits of the reference dense top 62 before it, or 50 such hits fill
+    the answer. At rrf_k 5 the same argument gave d <= 7 and the top 7, the check before rrf_k 60.
+
+    The second check reads the daemon's own dense rank of the reference's first from its score:
+    where it is answered, it must score 2/61 plus nothing or one lexical term 1/(60+l), l <= 100.
+    The daemon sums f32 terms, within 5e-9 of the exact ones; the 101 sums of dense rank 1 lie at
+    least 3.9e-5 apart, and of the 9 999 sums of dense ranks 2 to 100 one comes within SCORE_EPS of
+    one of them. So a dense side that ranks another fact first (other vectors of these texts,
+    another embedding of the query) fails it, and so does a search without its dense side.
+
+    Both at 0.99: a near-tie of two dot products may order differently in the daemon's f32 sums.
+    Figures: the dense first within the top 1, 7, 20 and 50 (the top 7 was the check at rrf_k 5),
+    its lexical rank, the answered hits whose score decodes with their reference dense rank or
+    only with a neighbouring one, and recall@k of the dense top-k inside the first k of the answer.
+
+    Measured on this corpus (3 000 facts, 376 queries; corpus, queries and fusion are
+    deterministic, and the top-7 rate was 0.867 in two runs): both checks 1.0; the dense first
+    within the top 1, 7, 20 and 50 in 0.540, 0.867, 1.0 and 1.0 of the queries, at most 19 hits
+    before it, the deepest of dense rank 57; 18 791 of 18 800 answered scores decode with their
+    reference dense rank and the other 9 with a neighbouring one. The dense first has no lexical
+    rank within the top 50 for 92 queries, so a search by words alone would not answer it there."""
     db = C.store_copy(d.root, d.root / "recall.sqlite3")
     facts = C.store_facts(db)
     ids = dict(C.q(db, "SELECT seq, id FROM facts"))
     ref = C.RefHelper(ctx.helper, ctx.sound_dir(model))
     try:
         pv = {seq: C.floats(ref.embed("passage", t)) for seq, t in facts.items()}
-        top1_in, overlap, lat, rows = 0, [], [], []
+        lat, rows = [], []
         qs = [x for x in ctx.queries if x["tokens_class"] != "long"]
         for qy in qs:
             qv = C.floats(ref.embed("query", qy["text"]))
-            ranked = sorted(pv, key=lambda s: (-C.dot(qv, pv[s]), ids[s]))
-            want = [ids[s] for s in ranked[:k]]
-            ans, sec, err = C.timed_search(d.sock, "search", qy["text"], k=k + 2)
-            got = [f["fact_id"] for f in (ans or {}).get("facts", [])]
+            dots = {s: C.dot(qv, v) for s, v in pv.items()}
+            ranked = sorted(pv, key=lambda s: (-dots[s], ids[s]))
+            rank = {ids[s]: i + 1 for i, s in enumerate(ranked)}
+            ans, sec, err = C.timed_search(d.sock, "search", qy["text"], k=SEARCH_K_MAX)
+            hits = (ans or {}).get("facts", [])
+            got = [f["fact_id"] for f in hits]
             lat.append(sec * 1000)
-            top1_in += want[0] in got
-            overlap.append(len(set(want) & set(got[:k])) / k)
-            rows.append({"q": qy["i"], "want": want, "got": got, "err": err})
+            rows.append({"q": qy["i"], "want": [ids[s] for s in ranked[:k]], "got": got,
+                         "scores": [f.get("score", 0.0) for f in hits], "dense_ranks": [rank.get(g) for g in got],
+                         "gap_first_second": dots[ranked[0]] - dots[ranked[1]],
+                         "lexical_only": bool(ans and ans.get("lexical_only")), "err": err})
     finally:
         ref.close()
-    rate = top1_in / len(qs)
-    res.check("dense top-1 inside the daemon's top-k", rate >= 0.99, round(rate, 4), 0.99)
-    res.metrics["recall"] = {"queries": len(qs), "k": k, "dense_top1_in_answer": rate,
-                             "mean_dense_overlap_at_k": sum(overlap) / len(overlap),
-                             "quiet_search_ms": {"p50": C.pct(lat, 50), "p95": C.pct(lat, 95)}}
+    n = len(rows)
+    bound_ok, scored_ok, answered, deepest, before_n, first_lex = 0, 0, 0, 0, [], {}
+    decoded, neighbour, n_hits = 0, 0, 0
+    for r in rows:
+        first, got, ranks = r["want"][0], r["got"], r["dense_ranks"]
+        pos = got.index(first) if first in got else None
+        r["position"] = pos
+        before = ranks[:pos] if pos is not None else ranks
+        before_n.append(pos if pos is not None else len(got))
+        deepest = max([deepest] + [x if x is not None else CANDIDATES + 1 for x in before])
+        bound_ok += (all(x is not None and x <= DENSE_BEFORE_MAX for x in before)
+                     and (pos is not None or len(got) == SEARCH_K_MAX))
+        if pos is not None:
+            answered += 1
+            lex = lexical_rank(r["scores"][pos], 1)
+            scored_ok += lex is not None
+            band = ("undecoded" if lex is None else "none" if lex == 0 else "1" if lex == 1 else
+                    "2-10" if lex <= 10 else "11-50" if lex <= 50 else "51-100")
+            first_lex[band] = first_lex.get(band, 0) + 1
+        for score, dr in zip(r["scores"], ranks):
+            n_hits += 1
+            if lexical_rank(score, dr) is not None:
+                decoded += 1
+            elif dr and any(lexical_rank(score, x) is not None for x in (dr - 1, dr + 1) if x):
+                neighbour += 1
+    within = {str(c): round(sum(p is not None and p < c for p in (r["position"] for r in rows)) / n, 4)
+              for c in CUTOFFS}
+    bound_rate = bound_ok / n
+    scored_rate = scored_ok / answered if answered else 0.0
+    overlap = [len(set(r["want"]) & set(r["got"][:k])) / k for r in rows]
+    res.metrics["recall"] = {
+        "queries": n, "search_k": SEARCH_K_MAX, "dense_top1_within": within,
+        "hits_before_dense_top1": {"p50": C.pct(before_n, 50), "p95": C.pct(before_n, 95),
+                                   "max": max(before_n, default=None)},
+        "deepest_dense_rank_before_top1": deepest, "fusion_bound_rate": bound_rate,
+        "dense_top1_answered": answered, "dense_rank1_score_rate": scored_rate,
+        "dense_top1_lexical_rank": first_lex,
+        "hits_decoded": {"decoded": decoded, "with_a_neighbouring_rank": neighbour, "of": n_hits},
+        "closest_first_second_gap": min((r["gap_first_second"] for r in rows), default=None),
+        "lexical_only_answers": sum(r["lexical_only"] for r in rows),
+        "errors": sum(bool(r["err"]) for r in rows),
+        "k": k, "mean_dense_overlap_at_k": sum(overlap) / len(overlap),
+        "quiet_search_ms": {"p50": C.pct(lat, 50), "p95": C.pct(lat, 95)}}
+    res.note(f"dense top-1 within the top {'/'.join(within)}: {'/'.join(str(v) for v in within.values())}; "
+             f"hits before it p50/p95/max {C.pct(before_n, 50)}/{C.pct(before_n, 95)}/{max(before_n, default=None)}, "
+             f"deepest dense rank before it {deepest}; its lexical rank {first_lex}; "
+             f"answered hits decoded {decoded}/{n_hits}, {neighbour} more with a neighbouring dense rank")
+    res.check(f"only dense top-{DENSE_BEFORE_MAX} hits before the dense top-1", bound_rate >= 0.99,
+              round(bound_rate, 4), 0.99)
+    res.check("dense top-1 scored at dense rank 1", answered and scored_rate >= 0.99,
+              {"rate": round(scored_rate, 4), "answered": answered}, 0.99)
     (ctx.out / f"{res.scenario}.recall.json").write_text(json.dumps(rows, ensure_ascii=False))
 
 
