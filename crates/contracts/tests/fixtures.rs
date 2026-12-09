@@ -655,6 +655,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::GoalsNudged>("c12/valid/GoalsNudged.used.json");
     roundtrip::<c::Introduces>("c12/valid/Introduces.glucose.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.connector.json");
+    roundtrip::<c::Manifest>("c12/valid/Manifest.connector_table.json");
+    roundtrip::<c::Manifest>("c12/valid/Manifest.connector_table_unchecked.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.full.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.introducer.json");
     roundtrip::<c::Manifest>("c12/valid/Manifest.minimal.json");
@@ -706,6 +708,7 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Workout>("c12/valid/Workout.unmeasured.json");
     roundtrip::<c::WorkoutPayload>("c12/valid/WorkoutPayload.two.json");
     refused::<c::ClientRequest>("c12/invalid/ClientRequest.extra_user.json");
+    refused::<c::Manifest>("c12/invalid/Manifest.extra_connector_key.json");
     refused::<c::Manifest>("c12/invalid/Manifest.extra_key.json");
 }
 

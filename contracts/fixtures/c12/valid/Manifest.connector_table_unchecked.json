@@ -1,0 +1,30 @@
+{
+  "name": "watch",
+  "version": "0.3.0",
+  "contract": "0.5.1",
+  "class": "product",
+  "default_enabled": false,
+  "title": {
+    "en": "Watch"
+  },
+  "summary": {
+    "en": "A fictional watch's key, declared without a live check."
+  },
+  "program": "paseka-plugin-watch",
+  "rights": {
+    "network": [
+      "api.watch.invalid:443"
+    ],
+    "secrets": [
+      "WATCH_API_KEY"
+    ]
+  },
+  "connector": {
+    "secrets": [
+      "WATCH_API_KEY"
+    ],
+    "hosts": [
+      "api.watch.invalid:443"
+    ]
+  }
+}

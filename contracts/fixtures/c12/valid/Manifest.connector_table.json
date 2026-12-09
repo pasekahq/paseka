@@ -1,0 +1,91 @@
+{
+  "name": "watch",
+  "version": "0.3.0",
+  "contract": "0.5.1",
+  "class": "connector",
+  "default_enabled": false,
+  "title": {
+    "en": "Watch"
+  },
+  "summary": {
+    "en": "Steps, workouts and weigh-ins from a fictional watch."
+  },
+  "program": "paseka-plugin-watch",
+  "rights": {
+    "network": [
+      "api.watch.invalid:443"
+    ],
+    "secrets": [
+      "WATCH_API_KEY"
+    ]
+  },
+  "connector": {
+    "secrets": [
+      "WATCH_API_KEY"
+    ],
+    "hosts": [
+      "api.watch.invalid:443"
+    ],
+    "check_what": {
+      "en": "the signed-in user",
+      "ru": "the signed-in user (ru)"
+    },
+    "check_method": "GET",
+    "check_path": "/v1/me",
+    "check_header": "Authorization",
+    "check_prefix": "Bearer ",
+    "check_body": "",
+    "check_accept": "application/json",
+    "guide": {
+      "en": [
+        "Open the key page of the watch's account.",
+        "Send the key to the bot with /secret WATCH_API_KEY."
+      ],
+      "ru": [
+        "Step one (ru).",
+        "Step two (ru)."
+      ]
+    },
+    "guide_links": [
+      "https://watch.invalid/account/keys",
+      ""
+    ]
+  },
+  "tool": [
+    {
+      "name": "watch_sync",
+      "kind": "write",
+      "faces": [
+        "agent",
+        "client"
+      ],
+      "description": {
+        "en": "Syncs now."
+      },
+      "input": "schema/tools.json#/watch_sync/input"
+    },
+    {
+      "name": "watch_replay",
+      "kind": "read",
+      "faces": [],
+      "description": {
+        "en": "Sends the stored records again."
+      },
+      "input": "schema/tools.json#/watch_replay/input"
+    }
+  ],
+  "schedule": [
+    {
+      "id": "sync",
+      "every": "1h",
+      "tool": "watch_sync",
+      "quiet_hours": false
+    }
+  ],
+  "writes": [
+    {
+      "type": "steps_day",
+      "replay": "watch_replay"
+    }
+  ]
+}
