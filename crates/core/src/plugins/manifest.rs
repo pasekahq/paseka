@@ -434,6 +434,8 @@ impl Package {
             ));
         }
         check_schedules(&manifest).map_err(|e| format!("{}: {e}", path.display()))?;
+        // No package carries the own mark yet.
+        super::rights::check(&manifest, false).map_err(|e| format!("{}: {e}", path.display()))?;
         let has_tab = dir.join("views").join("web.json").is_file();
         check_data(&manifest, has_tab).map_err(|e| format!("{}: {e}", path.display()))?;
         for schedule in manifest.schedule.as_deref().unwrap_or_default() {
