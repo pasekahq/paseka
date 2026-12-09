@@ -1,6 +1,5 @@
 //! The tools of ADR-0126 section 11.2 over the store: catalogue, meals with their checks and
-//! revisions, dishes, days and periods against the dated targets, waiting questions and the
-//! closing of a day.
+//! revisions, dishes, days and periods against the dated targets, and waiting questions.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,8 +86,6 @@ pub struct Ctx {
     pub settings: Map<String, Value>,
     /// The history of the dated settings as `(key, valid_from, value)`.
     pub dated: Vec<(String, String, String)>,
-    /// The event a host delivery carries: `(id, name, day)`.
-    pub event: Option<(String, String, Option<String>)>,
     /// Whether the owner's language is Russian (else English): the language of the questions
     /// the program opens itself.
     pub ru: bool,
@@ -101,17 +98,6 @@ fn parse<T: DeserializeOwned>(args: &Map<String, Value>) -> Result<T, Fail> {
 
 fn json_text(value: &impl serde::Serialize) -> Result<String, Fail> {
     serde_json::to_string(value).map_err(|e| internal(format!("encode: {e}")))
-}
-
-fn event(name: &str, day: &str, payload: Value) -> EventOut {
-    EventOut {
-        name: name.to_owned(),
-        day: Some(day.to_owned()),
-        payload: match payload {
-            Value::Object(map) => map,
-            _ => Map::new(),
-        },
-    }
 }
 
 /// Runs `tool` with `args`; `host` calls the host's tools, none in a run that may not call.
@@ -155,7 +141,6 @@ pub fn call(
         }
         "nutrition_period" => period(conn, ctx, &parse(args)?).map(Done::only),
         "nutrition_waiting" => waiting(conn, ctx, &parse(args)?),
-        "nutrition_close_day" => close_day(conn, ctx).map(Done::only),
         "nutrition_replay" => replay(conn, &parse(args)?),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
@@ -970,14 +955,6 @@ fn meal_json(conn: &Connection, meal: i64) -> Result<Value, Fail> {
     Ok(view)
 }
 
-fn is_closed(conn: &Connection, day: &str) -> Result<bool, Fail> {
-    Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM day_summary WHERE day = ?1)",
-        params![day],
-        |r| r.get(0),
-    )?)
-}
-
 const ORIGINS: [&str; 6] = ["chat", "photo", "barcode", "receipt", "backfill", "import"];
 
 #[derive(Debug, Deserialize)]
@@ -1048,29 +1025,18 @@ fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Done, Fail> {
     let meal = tx.last_insert_rowid();
     insert_items(&tx, meal, &items)?;
     let asked = ask_defaulted(&tx, ctx, meal, &args.items, &items)?;
-    let closed = is_closed(&tx, &when.day)?;
     let meal_view = meal_json(&tx, meal)?;
     let day = day_view(&tx, ctx, &when.day)?;
     let published = layer::changed(&tx, meal)?;
     tx.commit()?;
-    let mut events = vec![event(
-        "nutrition.meal_logged",
-        &when.day,
-        json!({"meal_id": meal, "day": when.day, "at": when.at}),
-    )];
-    if closed {
-        events.push(event(
-            "nutrition.day_changed",
-            &when.day,
-            json!({"day": when.day}),
-        ));
-    }
-    events.push(published);
     let mut result = json!({"meal": meal_view, "day": day});
     if !asked.is_empty() {
         result["asked"] = Value::Array(asked);
     }
-    Ok(Done { result, events })
+    Ok(Done {
+        result,
+        events: vec![published],
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1143,12 +1109,6 @@ fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<Done,
             published = Some(layer::changed(&tx, args.meal_id)?);
         }
     }
-    let mut changed_closed = Vec::new();
-    for day in [&old_day, &new_day] {
-        if is_closed(&tx, day)? && !changed_closed.contains(day) {
-            changed_closed.push(day.clone());
-        }
-    }
     let meal_view = if args.delete {
         Value::Null
     } else {
@@ -1161,15 +1121,6 @@ fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<Done,
         day_view(&tx, ctx, &old_day)?
     };
     tx.commit()?;
-    let mut events = vec![event(
-        "nutrition.meal_corrected",
-        &new_day,
-        json!({"meal_id": args.meal_id, "day": new_day}),
-    )];
-    for day in changed_closed {
-        events.push(event("nutrition.day_changed", &day, json!({"day": day})));
-    }
-    events.extend(published);
     Ok(Done {
         result: json!({
             "meal": meal_view,
@@ -1178,7 +1129,7 @@ fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<Done,
             "day": day,
             "previous_day": old,
         }),
-        events,
+        events: published.into_iter().collect(),
     })
 }
 
@@ -1434,7 +1385,7 @@ fn stats(totals: &BTreeMap<String, Total>, targets: &BTreeMap<&'static str, Targ
     Value::Object(out)
 }
 
-/// The day: its meals, totals, stats against that day's targets and its closed summary.
+/// The day: its meals, totals and stats against that day's targets.
 fn day_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
     let ids: Vec<i64> = {
         let mut stmt = conn.prepare("SELECT id FROM meal WHERE day = ?1 ORDER BY at, id")?;
@@ -1451,20 +1402,6 @@ fn day_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
         && SEVEN
             .iter()
             .all(|k| totals.get(*k).is_some_and(|t| t.complete));
-    let summary: Option<(String, i64, String)> = conn
-        .query_row(
-            "SELECT totals, closed_at, event_id FROM day_summary WHERE day = ?1",
-            params![day],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let closed = summary.map(|(totals, at, id)| {
-        json!({
-            "totals": serde_json::from_str::<Value>(&totals).unwrap_or(Value::Null),
-            "closed_at": at,
-            "event_id": id,
-        })
-    });
     Ok(json!({
         "day": day,
         "meals": meals,
@@ -1473,7 +1410,6 @@ fn day_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
         "complete": complete,
         "stats": stats(&totals, &targets),
         "targets": targets_json(&targets),
-        "closed": closed,
     }))
 }
 
@@ -2002,16 +1938,7 @@ fn apply_grams(
             params![parts.join("|"), meal],
         )?;
     }
-    let mut events = vec![event(
-        "nutrition.meal_corrected",
-        &day,
-        json!({"meal_id": meal, "day": day}),
-    )];
-    if is_closed(conn, &day)? {
-        events.push(event("nutrition.day_changed", &day, json!({"day": day})));
-    }
-    events.push(layer::changed(conn, meal)?);
-    Ok(Some((day, events)))
+    Ok(Some((day, vec![layer::changed(conn, meal)?])))
 }
 
 fn open_questions(conn: &Connection) -> Result<Vec<Value>, Fail> {
@@ -2136,56 +2063,6 @@ fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done,
         result: Value::Object(out),
         events,
     })
-}
-
-// ---------------------------------------------------------------------------------------------
-// Closing a day
-
-fn close_day(conn: &mut Connection, ctx: &Ctx) -> Result<Value, Fail> {
-    let Some((id, name, event_day)) = &ctx.event else {
-        return Err(invalid("nutrition_close_day takes an event from the host"));
-    };
-    let tx = conn.transaction()?;
-    let seen: Option<String> = tx
-        .query_row(
-            "SELECT result FROM event_seen WHERE event_id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(result) = seen {
-        let mut value: Value = serde_json::from_str(&result).unwrap_or(Value::Null);
-        value["repeated"] = json!(true);
-        return Ok(value);
-    }
-    let day = event_day
-        .clone()
-        .ok_or_else(|| invalid("the event carries no day"))?;
-    let result = if name == "core.day_closed" {
-        let (totals, items) = day_totals(&tx, &day)?;
-        let complete = items > 0
-            && SEVEN
-                .iter()
-                .all(|k| totals.get(*k).is_some_and(|t| t.complete));
-        let targets = targets_json(&targets(ctx, &day));
-        let totals = values::totals_json(&totals);
-        tx.execute(
-            "INSERT INTO day_summary (day, totals, complete, targets, expenditure, closed_at, event_id)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6)
-             ON CONFLICT(day) DO UPDATE SET totals = ?2, complete = ?3, targets = ?4,
-                                            closed_at = ?5, event_id = ?6",
-            params![day, totals.to_string(), complete, targets.to_string(), ctx.now, id],
-        )?;
-        json!({"day": day, "closed": true, "complete": complete, "items": items, "totals": totals, "targets": targets})
-    } else {
-        json!({"day": day, "closed": false, "unchanged": true, "event": name})
-    };
-    tx.execute(
-        "INSERT INTO event_seen (event_id, at, result) VALUES (?1, ?2, ?3)",
-        params![id, ctx.now, result.to_string()],
-    )?;
-    tx.commit()?;
-    Ok(result)
 }
 
 // ---------------------------------------------------------------------------------------------

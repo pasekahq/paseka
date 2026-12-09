@@ -3,14 +3,15 @@
 The first product plugin of paseka (ADR-0126 section 11, ADR-0133). The program
 `paseka-plugin-nutrition` (crate `crates/plugin-nutrition`) keeps the owner's food journal: a
 catalogue with versions, meals with their items, dishes cooked once and eaten in parts, dated
-targets, waiting questions and closed days. Every number is computed by the program; the agent
+targets and waiting questions. Every number is computed by the program; the agent
 and the clients only show it.
 
 Only meals reach the core data layer (ADR-0167 section 4.3): each write that changes a meal's items
 or time sends it as a `data.meal` record `nutrition:meal:<id>` with the meal's time and its totals
 of energy, protein, fat and carbs (one decimal; `estimate` when any of them is a best guess or
 incomplete), a deleted meal with `deleted`; `nutrition_replay` sends every stored meal again. The
-catalogue, dishes, portions and items stay in the plugin's store.
+catalogue, dishes, portions and items stay in the plugin's store. The plugin emits no other event
+and listens to none: a past day answers its totals against its own dated targets.
 
 The plugin reads the layer's `weight` (ADR-0167 section 10) and writes none: `nutrition_day`
 answers `weight`, the last weigh-in on or before the day (its kg, day and local time), and the tab
@@ -19,8 +20,7 @@ while the layer moves the type, the answer has no `weight`.
 
 - `plugin.toml`: the manifest (C12 `Manifest`).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
-  v0.1.0-alpha.9's is refused), the tools' input and output schemas (`tools.json`) and the events'
-  payloads (`events.json`).
+  v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).
 - `skills/nutrition-logging/`: the agent's skill, copied into the engine's skills directory under
   `plugin-nutrition` while the plugin is on.
 - `prompts/`: factory prompts the owner may override.

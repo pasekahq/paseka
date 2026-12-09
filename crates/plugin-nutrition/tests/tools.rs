@@ -1,6 +1,6 @@
 //! The nutrition program on a scratch store with the package of this repository: migrate and
 //! seed, the seven values always numbers and an empty day zero, duplicates, corrections in place,
-//! product versions, the day boundary, dated targets and the closing of a day (ADR-0126 sections
+//! product versions, the day boundary and dated targets (ADR-0126 sections
 //! 11 and 12, ADR-0133). The day's weight through the program binary with the host's scripted
 //! `CallResult` lines (ADR-0167 section 10). Fictional data only.
 
@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use paseka_contracts::generated::c12::{
-    Context, ContextLang, DatedValue, Event, Op, RefusalCode, Request, RequestFace, RequestType,
-    Response,
+    Context, ContextLang, DatedValue, Op, RefusalCode, Request, RequestFace, RequestType, Response,
 };
 use paseka_plugin_nutrition::tools::Fail;
 use paseka_plugin_nutrition::{handle, time};
@@ -74,7 +73,7 @@ impl Store {
         store
     }
 
-    fn request(&self, op: Op, tool: Option<&str>, args: Value, event: Option<Event>) -> Request {
+    fn request(&self, op: Op, tool: Option<&str>, args: Value) -> Request {
         Request {
             r#type: RequestType::Request,
             id: "test".to_owned(),
@@ -97,7 +96,7 @@ impl Store {
             settings: self.settings.clone(),
             dated: Some(self.dated.clone()),
             face: RequestFace::Agent,
-            event,
+            event: None,
             on_behalf_of: None,
             may_call: true,
             broker: None,
@@ -107,14 +106,11 @@ impl Store {
     }
 
     fn op(&self, op: Op) -> Response {
-        handle(&self.request(op, None, json!({}), None), &mut no_weigh_ins)
+        handle(&self.request(op, None, json!({})), &mut no_weigh_ins)
     }
 
     fn call(&self, tool: &str, args: Value) -> Response {
-        handle(
-            &self.request(Op::Call, Some(tool), args, None),
-            &mut no_weigh_ins,
-        )
+        handle(&self.request(Op::Call, Some(tool), args), &mut no_weigh_ins)
     }
 
     fn ok(&self, tool: &str, args: Value) -> Value {
@@ -216,8 +212,7 @@ fn a_catalogue_meal_answers_its_values_and_the_day_totals_equal_the_sum() {
         json!({"words": "a coffee", "items": [{"product": "coffee", "amount": 200}]}),
     );
     assert!(r.ok);
-    let events = r.events.unwrap();
-    assert_eq!(events[0].name, "nutrition.meal_logged");
+    assert_eq!(event_names(&r), ["data.meal"]);
     let day = store.ok("nutrition_day", json!({}));
     assert_eq!(value(&day, "/totals/energy_kcal/value"), json!(662.5));
     assert_eq!(value(&day, "/totals/caffeine_mg/value"), json!(80.0));
@@ -568,52 +563,67 @@ fn the_day_has_fat_and_carbs_stats_with_their_targets() {
 }
 
 #[test]
-fn closing_a_day_twice_with_one_event_leaves_one_summary() {
-    let store = Store::new("close");
-    store.ok(
-        "nutrition_log",
-        json!({"words": "oats", "at": "2026-01-14 08:00", "items": [{"product": "oats"}]}),
-    );
-    let event = Event {
-        id: "41".to_owned(),
-        name: "core.day_closed".to_owned(),
-        emitter: "core".to_owned(),
-        day: Some("2026-01-14".to_owned()),
-        at: now(),
-        payload: Map::new(),
-    };
-    let close = || {
-        handle(
-            &store.request(
-                Op::Call,
-                Some("nutrition_close_day"),
-                json!({}),
-                Some(event.clone()),
-            ),
-            &mut no_weigh_ins,
-        )
-    };
-    let first = close();
-    assert!(first.ok, "{:?}", first.refusal);
-    let first = first.result.unwrap();
-    assert_eq!(value(&first, "/totals/energy_kcal/value"), json!(189.5));
-    let second = close().result.unwrap();
-    assert_eq!(value(&second, "/repeated"), json!(true));
-    assert_eq!(store.count("SELECT COUNT(*) FROM day_summary"), 1);
-    assert_eq!(store.count("SELECT COUNT(*) FROM event_seen"), 1);
+fn a_late_meal_moves_between_days_each_judged_by_the_target_it_had() {
+    let mut store = Store::new("late");
+    store.dated = vec![
+        DatedValue {
+            key: "protein_g_min".to_owned(),
+            valid_from: "2026-01-01".to_owned(),
+            value: "100".to_owned(),
+        },
+        DatedValue {
+            key: "protein_g_min".to_owned(),
+            valid_from: "2026-01-15".to_owned(),
+            value: "40".to_owned(),
+        },
+    ];
+    store
+        .settings
+        .insert("protein_g_min".to_owned(), json!("40"));
+    // Logged today into yesterday, after the target changed.
     let late = store.call(
         "nutrition_log",
-        json!({"words": "late", "at": "2026-01-14 20:00", "items": [{"product": "apple", "unit": "piece"}]}),
+        json!({"words": "chicken", "at": "2026-01-14 20:00",
+               "items": [{"product": "chicken breast", "amount": 200}]}),
     );
-    let names: Vec<String> = late.events.unwrap().into_iter().map(|e| e.name).collect();
+    assert!(late.ok, "{:?}", late.refusal);
+    assert_eq!(event_names(&late), ["data.meal"]);
+    let logged = late.result.unwrap();
+    assert_eq!(value(&logged, "/day/day"), json!("2026-01-14"));
     assert_eq!(
-        names,
-        [
-            "nutrition.meal_logged",
-            "nutrition.day_changed",
-            "data.meal"
-        ]
+        value(&logged, "/day/stats/protein_g/target/min"),
+        json!(100.0)
     );
+    assert_eq!(value(&logged, "/day/stats/protein_g/state"), json!("under"));
+    let past = store.ok("nutrition_day", json!({"day": "2026-01-14"}));
+    assert_eq!(value(&past, "/stats/protein_g/value"), json!(45.0));
+    assert_eq!(value(&past, "/stats/protein_g/state"), json!("under"));
+    // Moved to today, it is judged by today's target and leaves yesterday empty under its own.
+    let moved = store.call(
+        "nutrition_correct",
+        json!({"meal_id": value(&logged, "/meal/meal_id"), "reason": "eaten this morning",
+               "at": "2026-01-15 08:00"}),
+    );
+    assert!(moved.ok, "{:?}", moved.refusal);
+    assert_eq!(event_names(&moved), ["data.meal"]);
+    let corrected = moved.result.unwrap();
+    assert_eq!(value(&corrected, "/day/day"), json!("2026-01-15"));
+    assert_eq!(
+        value(&corrected, "/day/stats/protein_g/target/min"),
+        json!(40.0)
+    );
+    assert_eq!(
+        value(&corrected, "/day/stats/protein_g/state"),
+        json!("met")
+    );
+    assert_eq!(value(&corrected, "/previous_day/day"), json!("2026-01-14"));
+    assert_eq!(
+        value(&corrected, "/previous_day/stats/protein_g/target/min"),
+        json!(100.0)
+    );
+    let past = store.ok("nutrition_day", json!({"day": "2026-01-14"}));
+    assert_eq!(value(&past, "/meals"), json!([]));
+    assert_eq!(value(&past, "/stats/protein_g/target/min"), json!(100.0));
 }
 
 #[test]
@@ -695,8 +705,7 @@ fn an_amount_not_given_opens_a_question_whose_first_answer_corrects_the_meal() {
         json!({"answer": {"id": qid, "option": "two pieces (360 g)"}}),
     );
     assert!(answer.ok, "{:?}", answer.refusal);
-    let names: Vec<String> = answer.events.unwrap().into_iter().map(|e| e.name).collect();
-    assert_eq!(names, ["nutrition.meal_corrected", "data.meal"]);
+    assert_eq!(event_names(&answer), ["data.meal"]);
     let answered = answer.result.unwrap();
     assert_eq!(value(&answered, "/answered/applied"), json!(true));
     assert_eq!(
@@ -913,10 +922,7 @@ fn a_logged_meal_publishes_its_record_with_its_totals_and_estimate() {
             "items": [{"product": "гречка", "amount": 150}, {"product": "куриная грудка", "amount": 120}]
         }),
     );
-    assert_eq!(
-        event_names(&catalogue),
-        ["nutrition.meal_logged", "data.meal"]
-    );
+    assert_eq!(event_names(&catalogue), ["data.meal"]);
     let id = value(catalogue.result.as_ref().unwrap(), "/meal/meal_id");
     assert_eq!(
         one_record(&catalogue),
@@ -987,10 +993,7 @@ fn a_correction_of_items_or_time_publishes_the_meal_again_and_one_of_words_does_
         "nutrition_correct",
         json!({"meal_id": id, "reason": "the owner said 100 g", "items": [{"product": "rice", "amount": 100}]}),
     );
-    assert_eq!(
-        event_names(&grams),
-        ["nutrition.meal_corrected", "data.meal"]
-    );
+    assert_eq!(event_names(&grams), ["data.meal"]);
     let record = one_record(&grams);
     assert_eq!(record["source_ref"], json!(format!("nutrition:meal:{id}")));
     assert_eq!(record["energy_kcal"], json!(360.0));
@@ -1011,7 +1014,7 @@ fn a_correction_of_items_or_time_publishes_the_meal_again_and_one_of_words_does_
         json!({"meal_id": id, "reason": "typo", "words": "white rice"}),
     );
     assert!(words.ok, "{:?}", words.refusal);
-    assert_eq!(event_names(&words), ["nutrition.meal_corrected"]);
+    assert!(event_names(&words).is_empty(), "{:?}", words.events);
 }
 
 #[test]
@@ -1185,7 +1188,6 @@ fn the_days_weight_is_the_latest_weigh_in_by_time_across_pages() {
         Op::Call,
         Some("nutrition_day"),
         json!({"day": "2026-01-14"}),
-        None,
     );
     let run = run(
         &day,
@@ -1219,7 +1221,6 @@ fn the_wider_query_runs_only_when_thirty_days_hold_no_weigh_in() {
         Op::Call,
         Some("nutrition_day"),
         json!({"day": "2026-01-14"}),
-        None,
     );
     let older = run(
         &day,
@@ -1245,7 +1246,7 @@ fn the_wider_query_runs_only_when_thirty_days_hold_no_weigh_in() {
 #[test]
 fn no_weight_when_the_run_may_not_call() {
     let s = Store::new("weight-absent");
-    let mut day = s.request(Op::Call, Some("nutrition_day"), json!({}), None);
+    let mut day = s.request(Op::Call, Some("nutrition_day"), json!({}));
     day.may_call = false;
     let relayed = run(&day, &[]);
     assert_eq!(relayed.calls, Vec::<Value>::new());
@@ -1256,7 +1257,7 @@ fn no_weight_when_the_run_may_not_call() {
 #[test]
 fn another_refusal_of_data_query_fails_the_day() {
     let s = Store::new("weight-refused");
-    let day = s.request(Op::Call, Some("nutrition_day"), json!({}), None);
+    let day = s.request(Op::Call, Some("nutrition_day"), json!({}));
     let refused = run(&day, &[query_refused("not_allowed")]);
     assert!(!refused.response.ok, "{:?}", refused.response.result);
     assert_eq!(
