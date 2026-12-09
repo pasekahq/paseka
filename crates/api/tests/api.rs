@@ -96,7 +96,8 @@ fn answers(request: &Value) -> Value {
             json!({"ok": true, "result": {"granted": false, "reason": "state"}})
         }
         "waiting" => json!({"ok": true, "result": [{"plugin": "nutrition", "id": "w1",
-            "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000}]}),
+            "question": "Один кусок или два?", "options": ["один", "два"], "created_at": 1_799_990_000,
+            "url": "https://example.invalid/questions/w1", "copy": "w1: one piece"}]}),
         _ => json!({"ok": false, "refusal": {"code": "invalid", "message": "unexpected op"}}),
     }
 }
@@ -643,6 +644,12 @@ fn home_shows_waiting_and_says_what_is_not_available() {
         ("2027-01-15 05:13", "2027-01-15")
     };
     assert_eq!(home["waiting"][0]["created_local"], local);
+    // A question's link and copy text (ADR-0177 section 19) pass through unchanged.
+    assert_eq!(
+        home["waiting"][0]["url"],
+        "https://example.invalid/questions/w1"
+    );
+    assert_eq!(home["waiting"][0]["copy"], "w1: one piece");
     assert_eq!(home["today"], today);
     assert!(home["done"].is_null() && home["done_reason"] == "not_available");
     assert!(home["next"].is_null() && home["next_reason"] == "not_available");

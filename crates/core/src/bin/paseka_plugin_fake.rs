@@ -8,7 +8,8 @@
 //! reply line, `fake_touch` by adding a line to `touched` in its store, `fake_keep` by adding the
 //! line `{face, args, event}` to `kept` in its store, `fake_data` with the events of
 //! `args.events` (without them, those of `events.json` in its store, or none without that file),
-//! and `fake_refuse` with a refusal.
+//! a `<name>_waiting` with the open questions of `waiting.json` in its store (none without that
+//! file), and `fake_refuse` with a refusal.
 
 #![forbid(unsafe_code)]
 
@@ -102,6 +103,10 @@ fn main() -> ExitCode {
             Ok(answer) => answer,
             Err(_) => return ExitCode::from(1),
         },
+        (Some("call"), t) if t.ends_with("_waiting") => match waiting_of(&request) {
+            Ok(open) => json!({"open": open}),
+            Err(_) => return ExitCode::from(1),
+        },
         _ => json!({}),
     };
     let response = json!({"type": "response", "ok": true, "result": result});
@@ -120,6 +125,17 @@ fn events_of(request: &Value) -> io::Result<Value> {
     match std::fs::read_to_string(store.join("events.json")) {
         Ok(text) => Ok(serde_json::from_str(&text)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => Err(e),
+    }
+}
+
+/// The open questions a `<name>_waiting` answers: those of `waiting.json` in the store, or none
+/// without that file.
+fn waiting_of(request: &Value) -> io::Result<Value> {
+    let store = Path::new(request["store"].as_str().unwrap_or_default());
+    match std::fs::read_to_string(store.join("waiting.json")) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!([])),
         Err(e) => Err(e),
     }
 }
