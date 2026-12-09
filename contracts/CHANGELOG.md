@@ -58,6 +58,11 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   keys, the guide). The `every` of a `[[schedule]]` job is at least 10 minutes for an own plugin
   and 15 minutes for a plugin from the index; raise a shorter one. A plugin may emit the event
   `notify` (a short text and an optional reference) to wake the agent.
+- The face rule (section 8): a product or developer plugin adds records only in runs of face
+  `agent` or `client`; from any other run, such as a job, the host drops a record whose
+  `(type, source_ref)` the layer does not hold, with an audit line, except in the one-time first
+  replay of a kept type. A connector's records are filed from any face. A `source_ref` is
+  `<plugin>:<what>:<id>` with any `<what>`.
 
 ## C12 0.5.1
 - `Manifest` gains the optional top-level table `[connector]` (additive, ADR-0177 section 5), the

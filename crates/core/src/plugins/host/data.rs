@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
     CallResult, CallResultType, DataCorrect, DataQuery, DataQueryResult, DataRecord, DataSource,
-    DataType, EventOut, Meal, Op, Refusal, RefusalCode, RequestFace, Sleep, StepsDay, UserRecord,
-    Weight, Workout,
+    DataType, EventOut, Meal, Op, PluginClass, Refusal, RefusalCode, RequestFace, Sleep, StepsDay,
+    UserRecord, Weight, Workout,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -405,10 +405,17 @@ impl Host {
         Ok(None)
     }
 
-    /// The outbox payload of `event`, a `data.<type>` event of `package`, with only its valid
-    /// records; none when the event is dropped. Each drop is an audit line of the emitter naming
-    /// the type and the record's `source_ref`.
-    pub(super) fn data_payload(&self, package: &Package, event: &EventOut) -> Option<String> {
+    /// The outbox payload of `event`, a `data.<type>` event of `package` from its run of `face`
+    /// running `tool`, with only its valid records that the run may file; none when the event is
+    /// dropped. Each drop is an audit line of the emitter naming the type and the record's
+    /// `source_ref`.
+    pub(super) fn data_payload(
+        &self,
+        package: &Package,
+        event: &EventOut,
+        face: RequestFace,
+        tool: Option<&str>,
+    ) -> Option<String> {
         let emitter = package.name();
         let name = &event.name;
         let Some(ty) = data_type(name) else {
@@ -449,12 +456,27 @@ impl Host {
                 return None;
             }
         };
+        let adds = match self.may_add(package, face, tool, ty, kept.as_ref()) {
+            Ok(adds) => adds,
+            Err(e) => {
+                self.audit(emitter, &format!("dropped event {name}: {e}"));
+                return None;
+            }
+        };
         let mut valid = Vec::with_capacity(records.len());
         for record in records {
-            let checked = check_record(ty, emitter, record).and_then(|()| match &kept {
-                Some(kept) => layer::check(kept.ty(), emitter, record),
-                None => Ok(()),
-            });
+            let checked = check_record(ty, emitter, record)
+                .and_then(|()| match &kept {
+                    Some(kept) => layer::check(kept.ty(), emitter, record),
+                    None => Ok(()),
+                })
+                .and_then(|()| {
+                    if adds || self.holds(kept.as_ref(), record)? {
+                        Ok(())
+                    } else {
+                        Err(format!("a run of face {} adds no record", face.as_str()))
+                    }
+                });
             match checked {
                 Ok(()) => valid.push(record.clone()),
                 Err(why) => self.audit(
@@ -467,6 +489,54 @@ impl Host {
             }
         }
         (!valid.is_empty()).then(|| json!({ "records": valid }).to_string())
+    }
+
+    /// Whether a run of `package` of `face` running `tool` may add new records of `ty` to what
+    /// the layer holds (ADR-0177 section 8): a connector's run, a run of face `agent` or `client`,
+    /// or the one-time first replay of a kept type.
+    ///
+    /// # Errors
+    /// The layer cannot tell whether that replay is done.
+    fn may_add(
+        &self,
+        package: &Package,
+        face: RequestFace,
+        tool: Option<&str>,
+        ty: &str,
+        kept: Option<&Kept>,
+    ) -> Result<bool, String> {
+        if package.manifest.class == PluginClass::Connector
+            || matches!(face, RequestFace::Agent | RequestFace::Client)
+        {
+            return Ok(true);
+        }
+        let replay = package
+            .writes()
+            .iter()
+            .find(|w| w.r#type == ty)
+            .and_then(|w| w.replay.as_deref());
+        match (kept, tool) {
+            (Some(kept), Some(tool)) if replay == Some(tool) => lock(&self.layer)
+                .marked(package.name(), kept.ty())
+                .map(|marked| !marked)
+                .map_err(|e| e.to_string()),
+            _ => Ok(false),
+        }
+    }
+
+    /// Whether the layer holds `record`'s `(type, source_ref)`; never for a routed type.
+    ///
+    /// # Errors
+    /// A store error.
+    fn holds(&self, kept: Option<&Kept>, record: &Value) -> Result<bool, String> {
+        let (Some(kept), Some(source_ref)) =
+            (kept, record.get("source_ref").and_then(Value::as_str))
+        else {
+            return Ok(false);
+        };
+        lock(&self.layer)
+            .holds(kept.ty(), source_ref)
+            .map_err(|e| e.to_string())
     }
 
     /// The `Request.subscribed` of a run of `package`: those of the types it writes that an enabled
