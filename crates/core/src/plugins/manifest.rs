@@ -116,7 +116,7 @@ pub fn compatible(theirs: &str, own: &str, previous: Option<(u64, u64)>) -> Resu
 
 /// The checks of a `[[schedule]]`: one with `day_setting` (ADR-0150) names an `int` setting, its
 /// time is an `at_setting` naming a `time` setting, and `days` is 1 to 7; one with `evening = true`
-/// follows [`check_evening`], at most one per plugin.
+/// follows `check_evening`, at most one per plugin.
 ///
 /// # Errors
 /// One line naming the schedule and what is wrong.
