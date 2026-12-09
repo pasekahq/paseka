@@ -15,10 +15,11 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `untrusted-source-data`. The core gives it a policy of its own: data, never followed; the agent
   decides whether the owner needs to know now, else `NO_REPLY_DONE`.
 ## C12 1.0.0
-- Breaking (ADR-0177): announced on 2026-12-09, ships with the release of 2026-12-19; the release
-  of 2026-12-12 stays on C12 0.5.0. During the one release after the break the host accepts 0.5.0
-  manifests that use none of the removed keys (ADR-0177 section 2). A manifest holding `[evening]`,
-  `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]] events`, `[[input]]` or `[budget]` is refused at
+- Breaking (ADR-0177): announced on 2026-12-09, ships with the release of 2026-12-12 (v0.1.0), the
+  first stable release. In v0.1.0, the release that brings 1.0.0, the host also accepts 0.5.0
+  manifests that use none of the removed keys; the next release closes that window (ADR-0177
+  section 2). A manifest holding `[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]] events`,
+  `[[input]]` or `[budget]` is refused at
   `paseka plugin check`, install and enable in every contract version, with one line naming the
   key's replacement; an installed package refused this way stays listed as disabled with that line.
   An outside plugin moves to `contract = "1.0.0"` with the changes below.
