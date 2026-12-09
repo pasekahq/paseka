@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::daemon::{Daemon, Started, call, launch};
-use common::{Scratch, sign, unix_now};
+use common::{Scratch, sign, text, unix_now};
 use paseka_contracts::generated::c1::{
     Counts, ErrorCode, GetResponse, Row, RowOutcome, Status, UncertainList,
 };
@@ -191,10 +191,6 @@ fn fill(inbox: &mut Inbox, t: f64) {
         .expect("claim")
         .expect("claimable");
     publish(inbox, "rec:pending", at);
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8(bytes.to_vec()).expect("UTF-8")
 }
 
 /// The one stderr line of a refused run with exit `code`, and that stdout is empty.

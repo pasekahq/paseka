@@ -2,8 +2,8 @@
 //! MCP face on `plugins.listen`, the client socket on `plugins.socket`, the event deliveries,
 //! `core.day_closed`, the one evening summary (ADR-0139) and the lone goal nudge (ADR-0143);
 //! `list`, `enable NAME` and `disable NAME` are the console's operations, sent to the daemon when
-//! it runs and done here under its lock when it does not; `exec` is the launcher of one program
-//! run.
+//! it runs and done here under its lock when it does not; `check DIR` loads a package folder as
+//! the host would, with no config, daemon or install; `exec` is the launcher of one program run.
 
 #![forbid(unsafe_code)]
 
@@ -24,6 +24,7 @@ use paseka_contracts::plugin_client::{ClientOp, ClientRequest, PluginEntry};
 use paseka_core::cli::{flags, version};
 use paseka_core::connectors::Launch;
 use paseka_core::plugins::host::now;
+use paseka_core::plugins::manifest::Package;
 use paseka_core::plugins::{Host, Settings, client, mcp, run};
 
 const USAGE: &str = "usage: paseka-plugins --version
@@ -31,6 +32,7 @@ const USAGE: &str = "usage: paseka-plugins --version
        paseka-plugins list [--config PATH]
        paseka-plugins enable NAME [--config PATH]
        paseka-plugins disable NAME [--config PATH]
+       paseka-plugins check DIR
        paseka-plugins exec NAME STORE PROGRAM --read PACKAGE --direct -- PROGRAM
 ";
 /// Exit status of a usage error or an unusable config.
@@ -62,6 +64,10 @@ fn main() -> ExitCode {
                 None => usage(),
             }
         }
+        Some("check") => match (args.next(), args.next()) {
+            (Some(dir), None) => check(Path::new(&dir)),
+            _ => usage(),
+        },
         Some("exec") => exec(&args.collect::<Vec<_>>()),
         Some("--version") if args.len() == 0 => version("paseka-plugins"),
         Some("--help" | "-h") => match io::stdout().lock().write_all(USAGE.as_bytes()) {
@@ -290,6 +296,9 @@ fn console(settings: Settings, request: &ClientRequest) -> Result<serde_json::Va
 }
 
 fn entry_line(entry: &PluginEntry) -> String {
+    if let Some(line) = &entry.refused {
+        return format!("{} off refused: {line}", entry.name);
+    }
     format!(
         "{} {} {} {}",
         entry.name,
@@ -339,6 +348,22 @@ fn toggle(flag: Option<&Path>, name: &str, on: bool) -> ExitCode {
     let line = format!("{}\n", entry_line(&entry));
     match io::stdout().lock().write_all(line.as_bytes()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+/// Loads the package folder `dir` as the host does, its name checked only by the grammar:
+/// `ok <name> <version>` and 0, else the one line of the problem and 1, both on stdout.
+fn check(dir: &Path) -> ExitCode {
+    let (line, code) = match Package::check(dir) {
+        Ok(package) => (
+            format!("ok {} {}\n", package.name(), package.manifest.version),
+            ExitCode::SUCCESS,
+        ),
+        Err(problem) => (format!("{problem}\n"), ExitCode::from(1)),
+    };
+    match io::stdout().lock().write_all(line.as_bytes()) {
+        Ok(()) => code,
         Err(_) => ExitCode::from(1),
     }
 }

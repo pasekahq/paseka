@@ -1,6 +1,7 @@
 //! The hand-written client socket types read and write every C12 fixture of their definitions
 //! exactly as the generated C12 types do: the same refusals and the same bytes back.
-//! `fixtures.rs` proves the generated types round-trip those fixtures.
+//! `fixtures.rs` proves the generated types round-trip those fixtures. `PluginEntry.refused` is
+//! the host's own field, which no C12 fixture holds and C12's `PluginEntry` refuses.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -106,4 +107,20 @@ fn every_client_fixture_reads_and_writes_as_the_generated_type() {
         assert!(valid_defs.contains(def), "no valid fixture of {def}");
     }
     assert!(refused > 0, "no invalid client fixture is refused");
+}
+
+#[test]
+fn a_refused_plugin_entry_keeps_its_line_only_in_the_hand_written_type() {
+    let text = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/fixtures/c12/valid/PluginEntry.basic.json"),
+    )
+    .expect("fixture is readable");
+    let mut value: Value = serde_json::from_str(&text).expect("fixture is JSON");
+    value["refused"] = Value::from("plugin.toml: line");
+    let (by_hand, by_generated) = readings::<h::PluginEntry, g::PluginEntry>(&value);
+    let by_hand: Value =
+        serde_json::from_str(&by_hand.expect("hand-written type reads it")).expect("written JSON");
+    assert_eq!(by_hand, value);
+    assert_eq!(by_generated, None);
 }

@@ -10,6 +10,7 @@ beside the engine, and the engine reaches the tools of the plugins that are on a
 paseka plugin list
 paseka plugin enable nutrition     # its tools reach the bot at its next turn
 paseka plugin disable nutrition    # the data is kept
+paseka plugin check ./mypackage    # checks a package folder; needs no config and no daemon
 ```
 
 The same switch is on the dashboard, in Settings → Plugins, where each plugin also has its own page
@@ -18,6 +19,16 @@ the plugins that are off once while you get acquainted, and again when you ask f
 of them does, and turns one on when you say yes in the chat. A plugin you say no to, or turn off
 anywhere, is not offered again until you turn it on. The keys of the host are the
 `[plugins]` table of [`paseka.example.toml`](paseka.example.toml).
+
+`paseka plugin check DIR` loads the folder as the host would, whatever the folder is named, and
+prints `ok <name> <version>`, or the one line of what is wrong and exits 1. The host refuses a
+package that fails to load with that one line: a key C12 removed (`[budget]`, `[[input]]`,
+`events` in a `[[uses]]`) names its replacement whatever the package's `contract` says, and a
+`contract` the host does not take names both versions (the host takes its own major at a minor up
+to its own, and only its own minor while it is 0.x). A refused package stays installed: `paseka
+plugin list` and `paseka doctor` show it as off with its line, the dashboard lists it as off,
+`paseka plugin enable` refuses it with the same line, it serves no tools even when it was on, and
+the other packages run. Fixed, it comes back on or off as it was.
 
 ## Data types between packages
 

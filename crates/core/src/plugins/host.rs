@@ -30,8 +30,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use paseka_contracts::generated::c1::{EventTrust, Kind};
 
 use paseka_contracts::generated::c12::{
-    Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op, Refusal,
-    RefusalCode, Request, RequestFace, RequestType, Response, SettingType, View, ViewKind,
+    Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
+    PluginClass, Refusal, RefusalCode, Request, RequestFace, RequestType, Response, SettingType,
+    View, ViewKind,
 };
 use paseka_contracts::plugin_client::{PluginEntry, SettingEntry, TypeHint};
 use serde_json::{Map, Value, json};
@@ -280,11 +281,11 @@ impl Host {
         }
     }
 
-    /// The installed packages, each fault said on stderr.
+    /// The installed packages, the line of each refused one said on stderr.
     pub fn packages(&self) -> Vec<Package> {
-        let (packages, faults) = manifest::discover(&self.settings.dir);
-        for fault in faults {
-            eprintln!("paseka-plugins: {fault}");
+        let (packages, refused) = manifest::discover(&self.settings.dir);
+        for (_, line) in refused {
+            eprintln!("paseka-plugins: {line}");
         }
         packages
     }
@@ -294,6 +295,12 @@ impl Host {
     /// # Errors
     /// `unknown_plugin` when no valid package has that name.
     pub fn package(&self, name: &str) -> Result<Package, Refusal> {
+        self.load(name, RefusalCode::UnknownPlugin)
+    }
+
+    /// The installed package `name`; one that fails to load is refused with `refused` and its
+    /// line, and a missing one as `unknown_plugin`.
+    fn load(&self, name: &str, refused: RefusalCode) -> Result<Package, Refusal> {
         if !manifest::is_name(name) {
             return Err(refusal(RefusalCode::UnknownPlugin, "not a plugin name"));
         }
@@ -304,7 +311,7 @@ impl Host {
                 format!("no plugin {name} is installed"),
             ));
         }
-        Package::load(&dir).map_err(|e| refusal(RefusalCode::UnknownPlugin, e))
+        Package::load(&dir).map_err(|e| refusal(refused, e))
     }
 
     /// Whether `name` is on; a registry error counts as off.
@@ -369,15 +376,42 @@ impl Host {
             writes: package.writes().iter().map(|w| w.r#type.clone()).collect(),
             type_hints: Some(type_hints(package)).filter(|hints| !hints.is_empty()),
             declined: self.declined(&m.name).then_some(true),
+            refused: None,
         }
     }
 
-    /// Every installed plugin's entry in `lang`.
+    /// The entry of the package in the directory `name` that fails to load with `line`: off
+    /// whatever the registry says, its title the name, with nothing read from its manifest.
+    fn refused_entry(&self, name: String, line: String) -> PluginEntry {
+        PluginEntry {
+            version: String::new(),
+            class: PluginClass::Product,
+            enabled: false,
+            title: name.clone(),
+            summary: String::new(),
+            has_program: false,
+            tabs: Vec::new(),
+            settings_count: 0,
+            reads: Vec::new(),
+            writes: Vec::new(),
+            type_hints: None,
+            declined: self.declined(&name).then_some(true),
+            refused: Some(line),
+            name,
+        }
+    }
+
+    /// Every installed plugin's entry in `lang` by name, a refused package's included.
     pub fn entries(&self, lang: &str) -> Vec<PluginEntry> {
-        self.packages()
-            .iter()
-            .map(|p| self.entry(p, lang))
-            .collect()
+        let (packages, refused) = manifest::discover(&self.settings.dir);
+        let mut entries: Vec<PluginEntry> = packages.iter().map(|p| self.entry(p, lang)).collect();
+        entries.extend(
+            refused
+                .into_iter()
+                .map(|(name, line)| self.refused_entry(name, line)),
+        );
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries
     }
 
     /// The `agent` tools of the enabled plugins with their packages.
@@ -947,10 +981,11 @@ impl Host {
     /// Turns `name` on (ADR-0129 section 9) and answers its entry in `lang`.
     ///
     /// # Errors
-    /// The package is missing or invalid, its uses close a cycle, or its migration or seed
-    /// failed; the plugin then stays as it was.
+    /// `unknown_plugin` for a missing package, `invalid` with its line for one that fails to load;
+    /// also when its uses close a cycle or its migration or seed failed. The plugin then stays as
+    /// it was.
     pub fn enable(&self, name: &str, lang: &str) -> Result<PluginEntry, Refusal> {
-        let package = self.package(name)?;
+        let package = self.load(name, RefusalCode::Invalid)?;
         self.check_cycles(&package)?;
         manifest::check_introduced(&package, &self.packages())
             .map_err(|e| refusal(RefusalCode::Invalid, e))?;
@@ -1418,30 +1453,15 @@ fn routes(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, Strin
 }
 
 /// The `(listener, tool)` pairs among the enabled `packages` whose `[[on]]` take event `name` of
-/// `emitter`.
+/// `emitter`, the core or the listener itself.
 fn listeners_among(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for package in packages {
-        let listens = |event: &str| {
-            emitter == "core"
-                || emitter == package.name()
-                || package
-                    .manifest
-                    .uses
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|u| {
-                        u.plugin == emitter
-                            && u.events
-                                .as_deref()
-                                .unwrap_or_default()
-                                .iter()
-                                .any(|e| e == event)
-                    })
-        };
+        if emitter != "core" && emitter != package.name() {
+            continue;
+        }
         for on in package.manifest.on.as_deref().unwrap_or_default() {
-            if on.event == name && listens(name) {
+            if on.event == name {
                 out.push((package.name().to_owned(), on.tool.clone()));
             }
         }

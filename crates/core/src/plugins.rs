@@ -72,6 +72,30 @@ fn optional(config: &Config, key: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The absolute path of `key`, else `default`.
+fn absolute(config: &Config, key: &str, default: Option<PathBuf>) -> Result<PathBuf, String> {
+    match optional(config, key)? {
+        Some(text) if Path::new(&text).is_absolute() => Ok(PathBuf::from(text)),
+        Some(_) => Err(format!("{key} must be an absolute path")),
+        None => default.ok_or_else(|| format!("set {key}: its default needs HOME")),
+    }
+}
+
+/// `plugins.dir` of `config`, else its default under the data home of `env`.
+///
+/// # Errors
+/// The key is not an absolute path, or the environment gives no default; one line.
+pub fn packages_dir(
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<PathBuf, String> {
+    absolute(
+        config,
+        "plugins.dir",
+        xdg(env, "XDG_DATA_HOME", ".local/share", "paseka/plugins"),
+    )
+}
+
 /// `$<var>/<rest>` when the variable is an absolute path, else `$HOME/<home_rest>`.
 fn xdg(
     env: &dyn Fn(&str) -> Option<OsString>,
@@ -99,17 +123,8 @@ impl Settings {
         env: &dyn Fn(&str) -> Option<OsString>,
         launcher: &Path,
     ) -> Result<Self, String> {
-        let path = |key: &str, default: Option<PathBuf>| -> Result<PathBuf, String> {
-            match optional(config, key)? {
-                Some(text) if Path::new(&text).is_absolute() => Ok(PathBuf::from(text)),
-                Some(_) => Err(format!("{key} must be an absolute path")),
-                None => default.ok_or_else(|| format!("set {key}: its default needs HOME")),
-            }
-        };
-        let dir = path(
-            "plugins.dir",
-            xdg(env, "XDG_DATA_HOME", ".local/share", "paseka/plugins"),
-        )?;
+        let path = |key: &str, default: Option<PathBuf>| absolute(config, key, default);
+        let dir = packages_dir(config, env)?;
         let state = path(
             "plugins.state",
             xdg(env, "XDG_STATE_HOME", ".local/state", "paseka/plugins"),

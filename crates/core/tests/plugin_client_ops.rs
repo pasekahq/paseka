@@ -1,5 +1,5 @@
 //! The plugin host's client socket ops and plugin names: an op the socket does not serve is
-//! refused as an invalid request, and a package whose name holds `-` is not installed.
+//! refused as an invalid request, and a package whose name holds `-` is refused.
 //! Fixture packages run by the scripted `paseka-plugin-fake`. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -69,26 +69,27 @@ fn a_package_named_with_a_dash_is_refused_and_one_with_an_underscore_is_installe
     let dir = scratch.0.join("plugins");
     write_package(&dir, "a-b", &product("a-b"));
     write_package(&dir, "a_b", &product("a_b"));
-    let (packages, faults) = discover(&dir);
+    let (packages, refused) = discover(&dir);
     let names: Vec<&str> = packages.iter().map(|p| p.manifest.name.as_str()).collect();
     assert_eq!(names, ["a_b"]);
-    assert_eq!(faults.len(), 1, "{faults:?}");
-    assert_eq!(faults[0].lines().count(), 1, "{}", faults[0]);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    let (name, line) = &refused[0];
+    assert_eq!(name, "a-b");
+    assert_eq!(line.lines().count(), 1, "{line}");
     assert!(
-        faults[0].ends_with("name \"a-b\" is not the directory's name or not a plugin name"),
-        "{}",
-        faults[0]
+        line.ends_with("name \"a-b\" is not the directory's name or not a plugin name"),
+        "{line}"
     );
 
     let socket = serve(&scratch);
     let listed = ask(&socket, r#"{"op": "plugins"}"#).result.unwrap();
-    let listed: Vec<&str> = listed
+    let listed: Vec<(&str, bool)> = listed
         .as_array()
         .unwrap()
         .iter()
-        .map(|p| p["name"].as_str().unwrap())
+        .map(|p| (p["name"].as_str().unwrap(), p.get("refused").is_some()))
         .collect();
-    assert_eq!(listed, ["a_b"]);
+    assert_eq!(listed, [("a-b", true), ("a_b", false)]);
     let refused = ask(&socket, r#"{"op": "settings", "plugin": "a-b"}"#);
     assert_eq!(refused.refusal.unwrap().code, RefusalCode::UnknownPlugin);
 }

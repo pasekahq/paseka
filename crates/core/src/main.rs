@@ -15,7 +15,7 @@ use std::process::{Command, ExitCode};
 const USAGE: &str =
     "usage: paseka [--version | contracts | inbox ARGS... | status [--config PATH] \
 | doctor [--config PATH] | report export [--config PATH] [--out PATH] | feedback ARGS...
-| plugin list|enable NAME|disable NAME [--config PATH] | --help]
+| plugin list|enable NAME|disable NAME [--config PATH] | plugin check DIR | --help]
   status   the daemons, the owner session and the gateway routes, one line each
   doctor   after an install: kernel, systemd, units, sockets, qb health, the hive's release, the bot token,
            a newer release of the install's channel and each connector, one ok or FAIL line each;
@@ -25,7 +25,7 @@ const USAGE: &str =
   feedback cases, insights, a batch or bug report to approve by its hash and export
            (`paseka feedback --help`); nothing leaves without your yes
   plugin   the product plugins: list them, turn one on (its tools reach the bot at its next
-           turn) or off (its data is kept)
+           turn) or off (its data is kept), or check a package folder before installing it
 ";
 
 fn main() -> ExitCode {
