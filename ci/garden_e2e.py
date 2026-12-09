@@ -532,8 +532,15 @@ def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None
 
     Both at 0.99: a near-tie of two dot products may order differently in the daemon's f32 sums.
     Figures: the dense first within the top 1, 7, 20 and 50 (the top 7 was the check at rrf_k 5),
-    its lexical rank, the share of answered hits whose score decodes with their reference dense
-    rank, and recall@k of the dense top-k inside the first k of the answer."""
+    its lexical rank, the answered hits whose score decodes with their reference dense rank or
+    only with a neighbouring one, and recall@k of the dense top-k inside the first k of the answer.
+
+    Measured on this corpus (3 000 facts, 376 queries; corpus, queries and fusion are
+    deterministic, and the top-7 rate was 0.867 in two runs): both checks 1.0; the dense first
+    within the top 1, 7, 20 and 50 in 0.540, 0.867, 1.0 and 1.0 of the queries, at most 19 hits
+    before it, the deepest of dense rank 57; 18 791 of 18 800 answered scores decode with their
+    reference dense rank and the other 9 with a neighbouring one. The dense first has no lexical
+    rank within the top 50 for 92 queries, so a search by words alone would not answer it there."""
     db = C.store_copy(d.root, d.root / "recall.sqlite3")
     facts = C.store_facts(db)
     ids = dict(C.q(db, "SELECT seq, id FROM facts"))
@@ -558,7 +565,8 @@ def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None
     finally:
         ref.close()
     n = len(rows)
-    bound_ok, scored_ok, answered, deepest, before_n, first_lex, decoded, n_hits = 0, 0, 0, 0, [], {}, 0, 0
+    bound_ok, scored_ok, answered, deepest, before_n, first_lex = 0, 0, 0, 0, [], {}
+    decoded, neighbour, n_hits = 0, 0, 0
     for r in rows:
         first, got, ranks = r["want"][0], r["got"], r["dense_ranks"]
         pos = got.index(first) if first in got else None
@@ -577,7 +585,10 @@ def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None
             first_lex[band] = first_lex.get(band, 0) + 1
         for score, dr in zip(r["scores"], ranks):
             n_hits += 1
-            decoded += lexical_rank(score, dr) is not None
+            if lexical_rank(score, dr) is not None:
+                decoded += 1
+            elif dr and any(lexical_rank(score, x) is not None for x in (dr - 1, dr + 1) if x):
+                neighbour += 1
     within = {str(c): round(sum(p is not None and p < c for p in (r["position"] for r in rows)) / n, 4)
               for c in CUTOFFS}
     bound_rate = bound_ok / n
@@ -590,7 +601,7 @@ def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None
         "deepest_dense_rank_before_top1": deepest, "fusion_bound_rate": bound_rate,
         "dense_top1_answered": answered, "dense_rank1_score_rate": scored_rate,
         "dense_top1_lexical_rank": first_lex,
-        "hits_decoded": {"decoded": decoded, "of": n_hits},
+        "hits_decoded": {"decoded": decoded, "with_a_neighbouring_rank": neighbour, "of": n_hits},
         "closest_first_second_gap": min((r["gap_first_second"] for r in rows), default=None),
         "lexical_only_answers": sum(r["lexical_only"] for r in rows),
         "errors": sum(bool(r["err"]) for r in rows),
@@ -599,7 +610,7 @@ def recall(res: C.Result, ctx: Ctx, d: C.Daemon, model: str, k: int = 5) -> None
     res.note(f"dense top-1 within the top {'/'.join(within)}: {'/'.join(str(v) for v in within.values())}; "
              f"hits before it p50/p95/max {C.pct(before_n, 50)}/{C.pct(before_n, 95)}/{max(before_n, default=None)}, "
              f"deepest dense rank before it {deepest}; its lexical rank {first_lex}; "
-             f"answered hits decoded {decoded}/{n_hits}")
+             f"answered hits decoded {decoded}/{n_hits}, {neighbour} more with a neighbouring dense rank")
     res.check(f"only dense top-{DENSE_BEFORE_MAX} hits before the dense top-1", bound_rate >= 0.99,
               round(bound_rate, 4), 0.99)
     res.check("dense top-1 scored at dense rank 1", answered and scored_rate >= 0.99,
