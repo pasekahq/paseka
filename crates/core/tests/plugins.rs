@@ -1022,8 +1022,6 @@ fn request(op: ClientOp, plugin: Option<&str>) -> ClientRequest {
         key: None,
         value: None,
         valid_from: None,
-        id: None,
-        text: None,
         offer_id: None,
         used: None,
         connector: None,
@@ -1166,12 +1164,6 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(answer.result.unwrap()["value"], json!("100"));
     let answer = client::send(&settings.socket, &request(ClientOp::Waiting, None)).unwrap();
     assert_eq!(answer.result, Some(json!([])));
-    let answer = client::send(
-        &settings.socket,
-        &request(ClientOp::Prompts, Some("nutrition")),
-    )
-    .unwrap();
-    assert_eq!(answer.result.unwrap().as_array().map(Vec::len), Some(2));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert_eq!(
         answer.result.unwrap()["stats"]["protein_g"]["target"]["min"],
