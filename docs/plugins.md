@@ -54,8 +54,17 @@ quiet_hours = true
 At the summary's time the host calls that tool with `{"day": ...}`; the `text` and `ref` of the
 run's first notify become the plugin's block, and a run without one gives no block. The schedule
 names no `cron`, `every`, `at_setting`, `day_setting`, `days` or `text`, a plugin has at most one,
-and a connector none. This notify is never sent on its own. A notify from any other run is not
-delivered yet: the host drops it with the audit line `notify delivery comes with the next change`.
+and a connector none. This notify is never sent on its own and does not count against the limit
+below.
+
+A notify from any other run (a tool the agent or the dashboard calls, a job, a delivered event)
+wakes the agent: the host puts it into the owner inbox as data, never as an instruction, and the
+agent decides whether the owner needs to hear of it now. At most 6 notifies of a plugin reach the
+inbox in any hour; the ones over that are folded into one event that counts them once the hour
+has room. While the inbox is down the host tries a notify again for up to a day under the same
+id, so it arrives once. A notify of a call another plugin relays (`[[uses]]`) is dropped, and so is
+every notify while paseka has no inbox configured (`inbox.root` and `inbox.socket`) or once its
+plugin is turned off; each drop is a line of the plugin's audit.
 
 ## Data types between packages
 

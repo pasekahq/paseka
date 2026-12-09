@@ -185,12 +185,17 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   passes the filters and the summary is not within 90 minutes; it then counts as a used nudge
   (`plugins/host/lone.rs`, the pure `lone::lone`, ADR-0143 section 8 and its phase 5 amendment).
   A plugin's notify (`Host::plugin_notify`, `plugins/host/notify.rs`, ADR-0177 section 14) is one
-  C1 `plugin_notify` (`plugin:<plugin>:notify:<n>`, the text cut to 280 characters), signed and
-  sent as the summary is, at most 6 per plugin in any 60 minutes; one over that is counted, and
-  the daemon's step `notify_folds` publishes one fold event with the count once the window has
-  room. The counters live in the daemon's memory and start empty after a restart. No plugin run
-  reaches it yet: a `notify` in the response of any run but the evening one is dropped with the
-  audit line `notify delivery comes with the next change`, and a run's event that is neither
+  C1 `plugin_notify` (`plugin:<plugin>:notify:<n>`, the text cut to 280 characters and the ref to
+  200), signed and sent as the summary is, at most 6 per plugin in any 60 minutes; one over that
+  is counted, and the daemon's step `notify_folds` publishes one fold event with the count once
+  the window has room. The counters live in the daemon's memory and start empty after a restart.
+  A `notify` in the response of a run of face `agent`, `client` or `host` other than the evening
+  one is written, cut, to the outbox with one delivery to the listener `notify::INBOX`
+  (`core:inbox`, not a plugin name), and `deliver_due` publishes it with `n` its outbox id: a
+  retry under the outbox's backoff (for a day while the inbox is down) reuses its id, and a
+  folded notify counts as delivered. The notify of a relayed call (face `plugin`), one without a
+  text, and every notify while no inbox is configured are dropped at the run with an audit line
+  of the plugin, as is one whose plugin is off when it falls due; a run's event that is neither
   `notify` nor `data.<type>` is dropped. The host writes no event of its own to the outbox.
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
