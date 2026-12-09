@@ -34,9 +34,15 @@ class Plan(unittest.TestCase):
         self.assertTrue(steps[-1].quiet)
         self.assertFalse(steps[0].quiet)
 
-    def test_fuzz_locks_only(self):
-        self.assertEqual(planned("fuzz/replay/Cargo.lock", "fuzz/Cargo.lock"),
-                         [FMT, metadata("fuzz/Cargo.toml"), metadata("fuzz/replay/Cargo.toml")])
+    def test_fuzz_lock_only(self):
+        for lock, manifest in (("fuzz/Cargo.lock", "fuzz/Cargo.toml"),
+                               ("fuzz/replay/Cargo.lock", "fuzz/replay/Cargo.toml")):
+            with self.subTest(lock):
+                self.assertEqual(planned(lock), [FMT, metadata(manifest)])
+
+    def test_both_locks(self):
+        self.assertEqual(planned("fuzz/Cargo.lock", "Cargo.lock"),
+                         [FMT, metadata("Cargo.toml"), metadata("fuzz/Cargo.toml")])
 
 
 if __name__ == "__main__":
