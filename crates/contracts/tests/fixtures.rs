@@ -112,6 +112,7 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::Kind>("c1/valid/Kind.evening_summary.json");
     roundtrip::<c::Kind>("c1/valid/Kind.goal_nudge.json");
     roundtrip::<c::Kind>("c1/valid/Kind.job_result.json");
+    roundtrip::<c::Kind>("c1/valid/Kind.plugin_notify.json");
     roundtrip::<c::Kind>("c1/valid/Kind.quota_dead.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_due.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_fallback.json");
@@ -138,6 +139,8 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::Event>("c1/valid/root.backup_warning.json");
     roundtrip::<c::Event>("c1/valid/root.gate_preview.json");
     roundtrip::<c::Event>("c1/valid/root.job_result.json");
+    roundtrip::<c::Event>("c1/valid/root.plugin_notify.json");
+    roundtrip::<c::Event>("c1/valid/root.plugin_notify_folded.json");
     roundtrip::<c::Event>("c1/valid/root.reminder_due.json");
     roundtrip::<c::Event>("c1/valid/root.task_result.json");
     roundtrip::<c::Event>("c1/valid/root.watchdog_alert.json");

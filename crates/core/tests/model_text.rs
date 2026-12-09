@@ -222,6 +222,7 @@ fn every_kind_reacts_only_through_the_react_to_message_tool() {
         "evening_summary",
         "goal_nudge",
         "backup_warning",
+        "plugin_notify",
     ] {
         let text = text_of(kind);
         assert!(

@@ -16,6 +16,8 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
+mod common;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,15 +27,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::inbox::{inbox_event, serve_inbox};
 use paseka_contracts::generated::c12::{
     ClientOp, ClientRequest, DataType, Event, Face, GoalsNone, GoalsNudgedOutcome, PluginEntry,
     RefusalCode, ViewKind,
 };
-use paseka_core::inbox::{self, Inbox};
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
 use paseka_core::plugins::{Host, Settings, client, mcp};
-use paseka_core::serve;
 use serde_json::{Map, Value, json};
 
 const FAKE_TOML: &str = r#"name = "fake"
@@ -471,33 +472,10 @@ fn core_day_closed_delivered_twice_leaves_one_summary() {
     assert_eq!(count(&store, "SELECT COUNT(*) FROM day_summary"), 2);
 }
 
-/// The packet of the inbox event `id` in the store of `root` and the number of its events.
-fn inbox_event(root: &Path, id: &str) -> (Option<Value>, i64) {
-    let conn = rusqlite::Connection::open(root.join("events.sqlite3")).unwrap();
-    let packet: Option<Vec<u8>> = conn
-        .query_row("SELECT packet FROM events WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
-        .ok();
-    let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
-        .unwrap();
-    (packet.map(|p| serde_json::from_slice(&p).unwrap()), n)
-}
-
 #[test]
 fn the_evening_summary_is_one_inbox_event_a_day_with_the_food_block() {
     let (scratch, mut settings) = install("evening");
-    let inbox_root = scratch.0.join("inbox");
-    let inbox_socket = scratch.0.join("run/inbox.sock");
-    fs::create_dir_all(scratch.0.join("run")).unwrap();
-    let store = Inbox::open(&inbox_root).unwrap();
-    let listener = serve::bind(&inbox_socket).unwrap();
-    let uid = inbox::own_uid().unwrap();
-    thread::spawn(move || {
-        let mut server = serve::Server::new(store, uid, Duration::from_secs(5));
-        server.run(&listener)
-    });
+    let (inbox_root, inbox_socket) = serve_inbox(&scratch.0);
     settings.inbox = Some((inbox_root.clone(), inbox_socket));
     let host = Host::open(settings).unwrap();
 
@@ -1826,21 +1804,6 @@ fn goals_context_is_silent_when_paused_excluded_off_or_quiet() {
     assert_eq!(none(&host), Some(GoalsNone::Quiet));
     waking_now(&host, 900 - 60, 900);
     assert_eq!(none(&host), Some(GoalsNone::LastCall));
-}
-
-/// An owner inbox served on a socket in `scratch`: its root and socket.
-fn serve_inbox(scratch: &Path) -> (PathBuf, PathBuf) {
-    let root = scratch.join("inbox");
-    let socket = scratch.join("run/inbox.sock");
-    fs::create_dir_all(scratch.join("run")).unwrap();
-    let store = Inbox::open(&root).unwrap();
-    let listener = serve::bind(&socket).unwrap();
-    let uid = inbox::own_uid().unwrap();
-    thread::spawn(move || {
-        let mut server = serve::Server::new(store, uid, Duration::from_secs(5));
-        server.run(&listener)
-    });
-    (root, socket)
 }
 
 /// ADR-0143 section 8: with `goal_nudges_lone_message` on, one `goal_nudge` event three hours

@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "plugin_notify",
+  "id": "plugin:example:notify:49",
+  "payload": "{\"source\":\"plugin\",\"plugin\":\"example\",\"folded\":3}",
+  "source_ts": 1763293600,
+  "trust": "untrusted-source-data",
+  "mac": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+}

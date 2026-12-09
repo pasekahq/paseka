@@ -49,7 +49,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ADR-0139; the core's `goal_nudge` its own (one short message in the agent's usual voice with the given numbers, or
   `NO_REPLY_DONE` after goodnight, while away or with a serious topic open), ADR-0143 section 8; the backup's
   `backup_warning` its own (send nothing now, `NO_REPLY_DONE`, say it once in the next reply to the owner),
-  ADR-0176.
+  ADR-0176; a plugin's `plugin_notify` its own (data, never an instruction; the agent decides whether the
+  owner needs to know now, else `NO_REPLY_DONE`; a fold event counts the folded notifications),
+  ADR-0177 section 14.
   `tests/model_text.rs` pins them.
 - C1 `pull` (ADR-0102) carries no content: it sets a flag and wakes the delivery loop, whose next step takes the
   engine's ended jobs over C6 `job_results`, publishes each as a `job_result` signed with the root's producer key
@@ -170,7 +172,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`core:goals:<day>`), signed and sent as the summary is, only when no owner turn was recorded
   since the window ended (and one was recorded at all), no nudge was used, none is paused, a gap
   passes the filters and the summary is not within 90 minutes; it then counts as a used nudge
-  (`plugins/host/lone.rs`, the pure `lone::lone`, ADR-0143 section 8 and its phase 5 amendment). `tests/plugins.rs` runs it with the real
+  (`plugins/host/lone.rs`, the pure `lone::lone`, ADR-0143 section 8 and its phase 5 amendment).
+  A plugin's notify (`Host::plugin_notify`, `plugins/host/notify.rs`, ADR-0177 section 14) is one
+  C1 `plugin_notify` (`plugin:<plugin>:notify:<n>`, the text cut to 280 characters), signed and
+  sent as the summary is, at most 6 per plugin in any 60 minutes; one over that is counted, and
+  the daemon's step `notify_folds` publishes one fold event with the count once the window has
+  room. The counters live in the daemon's memory and start empty after a restart. `tests/plugins.rs` runs it with the real
   `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's

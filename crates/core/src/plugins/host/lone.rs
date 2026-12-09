@@ -7,16 +7,14 @@
 //! The decision is the pure [`lone`] over a [`Moment`], so it is tested with a fake clock.
 
 use std::path::Path;
-use std::time::Duration;
 
-use paseka_contracts::generated::c1::{EventTrust, Kind};
+use paseka_contracts::generated::c1::Kind;
 use paseka_contracts::generated::c12::{GoalOfferItem, GoalState};
-use serde_json::{Map, json};
+use serde_json::json;
 
 use super::core_settings::LONE_MESSAGE;
 use super::goals::{LAST_CALL_MINUTES, LAST_TURN, Moment, Nudging, gaps};
 use super::{Host, lock};
-use crate::inbox;
 use crate::plugins::registry::OfferLedger;
 
 /// Minutes before the quiet window's start of the lone message's check.
@@ -229,31 +227,14 @@ impl Host {
         items: &[GoalOfferItem],
     ) -> Result<String, String> {
         let id = format!("{EVENT_PREFIX}{day}");
-        let mut packet = Map::new();
-        packet.insert("version".into(), json!(1));
-        packet.insert("kind".into(), json!(Kind::GoalNudge.as_str()));
-        packet.insert("id".into(), json!(id));
-        packet.insert("payload".into(), json!(self.lone_payload(day, items)));
-        packet.insert("source_ts".into(), json!(super::now().max(0)));
-        packet.insert(
-            "trust".into(),
-            json!(EventTrust::UntrustedSourceData.as_str()),
-        );
-        let signed = inbox::signed_packet(root, packet).map_err(|e| e.to_string())?;
-        let body = serde_json::to_vec(&json!({ "packet": signed })).map_err(|e| e.to_string())?;
-        let uid = inbox::own_uid().map_err(|e| e.to_string())?;
-        let (status, answer) = crate::c6::exchange(
+        super::publish_event(
+            root,
             socket,
-            "POST /v1/publish",
-            Some(&body),
-            (Duration::from_secs(5), Duration::from_secs(30)),
-            Some(uid),
-        )
-        .map_err(|e| format!("{}: {e}", socket.display()))?;
-        match status {
-            200 | 409 => Ok(id),
-            _ => Err(format!("the inbox answered {status}: {answer}")),
-        }
+            Kind::GoalNudge,
+            &id,
+            &self.lone_payload(day, items),
+        )?;
+        Ok(id)
     }
 }
 

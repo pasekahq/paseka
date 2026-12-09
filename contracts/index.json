@@ -2,10 +2,10 @@
   "C1": {
     "file": "c1-event.schema.json",
     "kind": "json-schema",
-    "version": "1.10.1",
+    "version": "1.11.0",
     "status": "stable",
     "title": "Event (owner inbox)",
-    "source": "hive-py/hive/delivery.py (packet version 1), ADR-0102, ADR-0139, ADR-0143"
+    "source": "hive-py/hive/delivery.py (packet version 1), ADR-0102, ADR-0139, ADR-0143, ADR-0177"
   },
   "C2": {
     "file": "c2-mcp-tools.json",

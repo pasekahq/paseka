@@ -2,7 +2,8 @@
 //! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
 //! owner's settings and prompt overrides, the core's settings (`core_settings`) with its one
 //! evening summary (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
-//! evening message (`lone`, ADR-0143 section 8), the cached list of the plugins' open questions
+//! evening message (`lone`, ADR-0143 section 8), a plugin's `notify` into the owner inbox
+//! under its hourly limit (`notify`, ADR-0177 section 14), the cached list of the plugins' open questions
 //! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
 //! types from their writers to their readers (`data`, ADR-0160, ADR-0167), and the removal of a
 //! package with its types (`remove`, ADR-0167 section 9).
@@ -14,6 +15,7 @@ pub mod evening;
 pub mod goals;
 pub mod jobs;
 pub mod lone;
+pub mod notify;
 pub mod remove;
 pub mod waiting;
 
@@ -23,7 +25,9 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use paseka_contracts::generated::c1::{EventTrust, Kind};
 
 use paseka_contracts::generated::c12::{
     Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
@@ -39,6 +43,7 @@ use super::manifest::{self, Package, hex, text_in};
 use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
 use super::series::{self, Wanted};
+use crate::inbox;
 use paseka_civil::{Zone, civil_from_days};
 
 /// The `core_state` key of the last day `core.day_closed` was emitted for.
@@ -54,8 +59,8 @@ const DELIVERY_LIFETIME: i64 = 86_400;
 /// The longest wait between two attempts of one delivery.
 const MAX_BACKOFF: i64 = 3_600;
 
-/// The host: its settings, the owner's zone, the registry, the data layer, one lock per plugin
-/// and the OAuth consents waiting for their state.
+/// The host: its settings, the owner's zone, the registry, the data layer, one lock per plugin,
+/// the OAuth consents waiting for their state and the plugins' notify counters.
 #[derive(Debug)]
 pub struct Host {
     settings: Settings,
@@ -67,6 +72,7 @@ pub struct Host {
     wake: (Mutex<bool>, Condvar),
     waiting: waiting::Cache,
     consents: connectors::Consents,
+    notices: notify::Limits,
 }
 
 /// The current Unix time in seconds.
@@ -88,6 +94,43 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn internal(message: impl Into<String>) -> Refusal {
     refusal(RefusalCode::Internal, message)
+}
+
+/// Publishes one C1 event of `kind` with `id` and `payload` to the inbox at `socket`, signed with
+/// the producer key of `root`, its `source_ts` the time of the call. An id the inbox already
+/// holds (a retry after a lost answer) counts as published.
+fn publish_event(
+    root: &Path,
+    socket: &Path,
+    kind: Kind,
+    id: &str,
+    payload: &str,
+) -> Result<(), String> {
+    let mut packet = Map::new();
+    packet.insert("version".into(), json!(1));
+    packet.insert("kind".into(), json!(kind.as_str()));
+    packet.insert("id".into(), json!(id));
+    packet.insert("payload".into(), json!(payload));
+    packet.insert("source_ts".into(), json!(now().max(0)));
+    packet.insert(
+        "trust".into(),
+        json!(EventTrust::UntrustedSourceData.as_str()),
+    );
+    let signed = inbox::signed_packet(root, packet).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec(&json!({ "packet": signed })).map_err(|e| e.to_string())?;
+    let uid = inbox::own_uid().map_err(|e| e.to_string())?;
+    let (status, answer) = crate::c6::exchange(
+        socket,
+        "POST /v1/publish",
+        Some(&body),
+        (Duration::from_secs(5), Duration::from_secs(30)),
+        Some(uid),
+    )
+    .map_err(|e| format!("{}: {e}", socket.display()))?;
+    match status {
+        200 | 409 => Ok(()),
+        _ => Err(format!("the inbox answered {status}: {answer}")),
+    }
 }
 
 /// Whether `value` is a valid value of a setting of `ty` (the empty text unsets it).
@@ -193,6 +236,7 @@ impl Host {
             wake: (Mutex::new(false), Condvar::new()),
             waiting: waiting::Cache::default(),
             consents: connectors::Consents::default(),
+            notices: notify::Limits::default(),
         })
     }
 

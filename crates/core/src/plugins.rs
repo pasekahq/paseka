@@ -53,8 +53,8 @@ pub struct Settings {
     /// `hive_mcp.hive_command` and `hive_mcp.hive_config`: the hive's CLI that carries the
     /// plugins' `[[schedule]]` as series; none makes no series.
     pub hive: Option<series::HiveCli>,
-    /// `inbox.root` and `inbox.socket`: where the evening summary is published (ADR-0139); none
-    /// when either key is unset, and then no summary is sent.
+    /// `inbox.root` and `inbox.socket`: where the evening summary, the lone goal nudge and the
+    /// plugins' notifies are published; none when either key is unset, and then none is sent.
     pub inbox: Option<(PathBuf, PathBuf)>,
     /// `stash.dir`, else the stash's default under the state home: where the owner's secrets
     /// saved through /secret are read for a plugin's `rights.secrets` (ADR-0151); none when the
