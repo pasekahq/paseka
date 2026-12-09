@@ -61,8 +61,6 @@ const MAX_BACKOFF: i64 = 3_600;
 /// The event a plugin's run emits to wake the agent or, from its evening run, to give its block
 /// of the evening summary (ADR-0177 section 14).
 pub const NOTIFY: &str = "notify";
-/// The audit line of a `notify` from any run but the evening one, which is not delivered yet.
-pub const NOTIFY_LATER: &str = "notify delivery comes with the next change";
 /// The most characters of a `text` setting's one line.
 pub const TEXT_MAX: usize = 200;
 /// The most characters of a `text_long` setting.
@@ -788,10 +786,12 @@ impl Host {
     }
 
     /// Writes the `data.<type>` events of a successful response of `package`'s run of `face`
-    /// running `tool`, with the valid records that run may file, to the outbox in one
-    /// transaction: an answer that files a hundred days is one commit, not a hundred (each a few
-    /// fsyncs). A `notify` of the `evening` run belongs to the evening summary; any other is
-    /// dropped with the audit line [`NOTIFY_LATER`], and an event of another name is dropped.
+    /// running `tool`, with the valid records that run may file, and its `notify` events, each
+    /// to the listener [`notify::INBOX`], to the outbox in one transaction: an answer that files
+    /// a hundred days is one commit, not a hundred (each a few fsyncs). A `notify` of the
+    /// `evening` run belongs to the evening summary and is not written; one of a relayed call,
+    /// or any while no inbox is configured, is dropped with an audit line
+    /// (`Host::notify_payload`); an event of another name is dropped.
     fn take_events(
         &self,
         package: &Package,
@@ -803,10 +803,12 @@ impl Host {
     ) {
         let mut kept = Vec::new();
         let mut payloads = Vec::new();
+        let mut notices = Vec::new();
         for event in response.events.as_deref().unwrap_or_default() {
             if event.name == NOTIFY {
-                if !evening {
-                    self.audit(package.name(), NOTIFY_LATER);
+                if !evening && let Some(payload) = self.notify_payload(package.name(), event, face)
+                {
+                    notices.push((event, payload));
                 }
                 continue;
             }
@@ -824,12 +826,16 @@ impl Host {
             payloads.push(payload);
             kept.push(event);
         }
-        if kept.is_empty() {
+        if kept.is_empty() && notices.is_empty() {
             return;
         }
         // The readers of each type once per response, not once per event: an answer that files
         // a hundred days would read every manifest a hundred times (seconds under a slow disk).
-        let enabled = self.enabled_packages();
+        let enabled = if kept.is_empty() {
+            Vec::new()
+        } else {
+            self.enabled_packages()
+        };
         let mut listeners: HashMap<&str, Vec<(String, String)>> = HashMap::new();
         for e in &kept {
             listeners.entry(e.name.as_str()).or_insert_with(|| {
@@ -838,16 +844,20 @@ impl Host {
                     .unwrap_or_default()
             });
         }
+        let inbox = [(notify::INBOX.to_owned(), NOTIFY.to_owned())];
+        let notices = notices.iter().map(|(e, payload)| (*e, payload, &inbox[..]));
         let events: Vec<Emitted<'_>> = kept
             .iter()
             .zip(&payloads)
-            .map(|(e, payload)| Emitted {
+            .map(|(e, payload)| (*e, payload, &listeners[e.name.as_str()][..]))
+            .chain(notices)
+            .map(|(e, payload, listeners)| Emitted {
                 emitter: package.name(),
                 name: &e.name,
                 day: e.day.as_deref(),
                 payload,
                 at: now,
-                listeners: &listeners[e.name.as_str()],
+                listeners,
             })
             .collect();
         let written = lock(&self.registry).emit_all(&events);
@@ -880,6 +890,8 @@ impl Host {
             };
             let outcome = if d.listener == data::LAYER {
                 self.file(&d, now)
+            } else if d.listener == notify::INBOX {
+                self.publish_notify(&d, now)
             } else if self.enabled(&d.listener) {
                 self.deliver(&d.listener, &d.tool, event).map(|_| ())
             } else {
@@ -905,7 +917,13 @@ impl Host {
                         d.outbox_id, d.name, refused.message
                     )
                 };
-                let _ = registry.audit(now, &d.listener, &what);
+                // A notify's lines are its plugin's: the inbox is no plugin.
+                let owner = if d.listener == notify::INBOX {
+                    &d.emitter
+                } else {
+                    &d.listener
+                };
+                let _ = registry.audit(now, owner, &what);
             } else {
                 done += 1;
             }

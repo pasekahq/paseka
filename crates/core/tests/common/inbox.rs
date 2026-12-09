@@ -9,11 +9,15 @@ use paseka_core::inbox::{self, Inbox};
 use paseka_core::serve;
 use serde_json::Value;
 
+/// The root and socket of the owner inbox in `scratch`, the run directory made.
+fn paths(scratch: &Path) -> (PathBuf, PathBuf) {
+    fs::create_dir_all(scratch.join("run")).expect("run dir");
+    (scratch.join("inbox"), scratch.join("run/inbox.sock"))
+}
+
 /// An owner inbox served on a socket in `scratch`: its root and socket.
 pub(crate) fn serve_inbox(scratch: &Path) -> (PathBuf, PathBuf) {
-    let root = scratch.join("inbox");
-    let socket = scratch.join("run/inbox.sock");
-    fs::create_dir_all(scratch.join("run")).expect("run dir");
+    let (root, socket) = paths(scratch);
     let store = Inbox::open(&root).expect("inbox");
     let listener = serve::bind(&socket).expect("bind");
     let uid = inbox::own_uid().expect("uid");
@@ -21,6 +25,14 @@ pub(crate) fn serve_inbox(scratch: &Path) -> (PathBuf, PathBuf) {
         let mut server = serve::Server::new(store, uid, Duration::from_secs(5));
         server.run(&listener)
     });
+    (root, socket)
+}
+
+/// The root and socket [`serve_inbox`] serves in `scratch`, its store made with its key and
+/// nothing listening: an inbox that is down until [`serve_inbox`] serves it.
+pub(crate) fn inbox_down(scratch: &Path) -> (PathBuf, PathBuf) {
+    let (root, socket) = paths(scratch);
+    drop(Inbox::open(&root).expect("inbox"));
     (root, socket)
 }
 

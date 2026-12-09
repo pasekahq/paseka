@@ -1,8 +1,8 @@
 //! The core's evening summary from the plugins' `evening = true` schedules (ADR-0139, ADR-0177
 //! section 1) with the real inbox store and socket: each block is the first `notify` of the
-//! evening run, that notify is never published alone, and a `notify` of any other run is dropped
-//! with one audit line. Fixture packages run by the scripted `paseka-plugin-fake`. Fictional data
-//! only.
+//! evening run, that notify is never published alone and does not count against the plugin's
+//! hourly limit, and a `notify` of any other run is published alone. Fixture packages run by the
+//! scripted `paseka-plugin-fake`. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -16,7 +16,8 @@ use common::packages::{audit, head, settings, stage, tool, write_package};
 use paseka_contracts::generated::c12::Face;
 use paseka_core::plugins::Host;
 use paseka_core::plugins::host::evening::EVENT_PREFIX;
-use paseka_core::plugins::host::{NOTIFY_LATER, now};
+use paseka_core::plugins::host::notify::LIMIT;
+use paseka_core::plugins::host::now;
 use serde_json::{Map, Value, json};
 
 /// The evening schedule naming the read tool `fake_data`.
@@ -59,6 +60,13 @@ fn published_notifies(root: &Path) -> i64 {
         |r| r.get(0),
     )
     .unwrap()
+}
+
+/// The events in the outbox of the registry in `scratch`.
+fn outbox(scratch: &Scratch) -> i64 {
+    let conn = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))
+        .unwrap()
 }
 
 /// Runs the summary of the logical day of now at `21:45`; answers that day.
@@ -123,30 +131,52 @@ fn an_evening_notify_is_not_published_alone() {
     let (summary, events) = inbox_event(&root, &format!("{EVENT_PREFIX}{day}"));
     assert!(summary.is_some());
     assert_eq!(events, 1);
+    assert_eq!(outbox(&scratch), 0);
+    assert_eq!(host.deliver_due(now()), 0);
     assert_eq!(published_notifies(&root), 0);
-    assert!(!audit(&host, "diary").contains(&NOTIFY_LATER.to_owned()));
+    assert!(
+        audit(&host, "diary")
+            .iter()
+            .all(|line| !line.contains("notify")),
+        "{:?}",
+        audit(&host, "diary")
+    );
 }
 
 #[test]
-fn a_notify_of_another_run_is_dropped_with_its_audit_line() {
+fn a_notify_of_another_run_is_published_alone() {
     let scratch = Scratch::new();
     let (host, root) = host(&scratch, &[("diary", true)]);
     let mut args = Map::new();
     args.insert("events".to_owned(), json!([notify("Two pages written.")]));
     host.call("diary", "fake_data", args, Face::Client, "en")
         .unwrap();
+    assert_eq!(outbox(&scratch), 1);
 
-    assert_eq!(
-        audit(&host, "diary")
-            .iter()
-            .filter(|line| *line == NOTIFY_LATER)
-            .count(),
-        1
-    );
-    assert_eq!(inbox_event(&root, "").1, 0);
-    let conn = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
-    let outbox: i64 = conn
-        .query_row("SELECT COUNT(*) FROM outbox", [], |r| r.get(0))
+    assert_eq!(host.deliver_due(now()), 1);
+    assert_eq!(published_notifies(&root), 1);
+    assert_eq!(inbox_event(&root, "").1, 1);
+}
+
+#[test]
+fn an_evening_notify_does_not_count_against_the_hourly_limit() {
+    let scratch = Scratch::new();
+    let (host, root) = host(&scratch, &[("diary", true)]);
+    let full: Vec<Value> = (1..=LIMIT).map(|i| notify(&format!("Page {i}."))).collect();
+    let mut args = Map::new();
+    args.insert("events".to_owned(), json!(full));
+    host.call("diary", "fake_data", args, Face::Client, "en")
         .unwrap();
-    assert_eq!(outbox, 0);
+    let t = now();
+    assert_eq!(host.deliver_due(t), LIMIT);
+    stage(&scratch, "diary", &json!([notify("Two pages written.")]));
+
+    // The window is full, yet the evening run gives its block, and nothing is folded.
+    let day = run_summary(&host);
+    let (summary, _) = inbox_event(&root, &format!("{EVENT_PREFIX}{day}"));
+    let payload: Value =
+        serde_json::from_str(summary.unwrap()["payload"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["blocks"][0]["text"], json!("Two pages written."));
+    assert_eq!(host.notify_folds(t), None);
+    assert_eq!(published_notifies(&root), i64::try_from(LIMIT).unwrap());
 }

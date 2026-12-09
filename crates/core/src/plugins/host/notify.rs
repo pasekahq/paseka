@@ -1,15 +1,19 @@
-//! A plugin's `notify` into the owner inbox (ADR-0177 section 14): one C1 `plugin_notify` per
-//! notify, at most [`LIMIT`] events per plugin in any [`WINDOW`], the notifies over it folded
-//! into one event that counts them once the plugin's window has room again.
+//! A plugin's `notify` into the owner inbox (ADR-0177 section 14): the `notify` of a run of face
+//! `agent`, `client` or `host` but the evening one goes through the outbox to the listener
+//! [`INBOX`], whose delivery publishes it as one C1 `plugin_notify` numbered by its outbox id, at
+//! most [`LIMIT`] events per plugin in any [`WINDOW`], the notifies over it folded into one event
+//! that counts them once the plugin's window has room again.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use paseka_contracts::generated::c1::Kind;
-use serde_json::{Map, json};
+use paseka_contracts::generated::c12::{EventOut, Refusal, RequestFace};
+use serde_json::{Map, Value, json};
 
-use super::{Host, lock, publish_event};
+use super::{Host, internal, lock, publish_event};
 use crate::plugins::manifest;
+use crate::plugins::registry::Due;
 
 /// The most events of one plugin published in any [`WINDOW`], its fold events included.
 pub const LIMIT: usize = 6;
@@ -21,6 +25,9 @@ pub const MAX_TEXT: usize = 280;
 pub const MAX_REF: usize = 200;
 /// Seconds before a failed fold event is tried again.
 const RETRY: i64 = 60;
+/// The listener of a plugin's `notify` in the outbox, the owner inbox: not a plugin name, so it
+/// never takes a package's delivery.
+pub const INBOX: &str = "core:inbox";
 
 /// What became of one notify.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +92,11 @@ fn event_id(plugin: &str, n: u64) -> String {
     format!("plugin:{plugin}:notify:{n}")
 }
 
+/// The first `max` characters of `text`.
+fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
 impl Host {
     /// Publishes notify `n` of `plugin` at `now` as one C1 `plugin_notify` with `text` (cut to
     /// [`MAX_TEXT`] characters) and `reference` (cut to [`MAX_REF`]), or counts it into the fold
@@ -128,15 +140,9 @@ impl Host {
         let mut payload = Map::new();
         payload.insert("source".into(), json!("plugin"));
         payload.insert("plugin".into(), json!(plugin));
-        payload.insert(
-            "text".into(),
-            json!(text.chars().take(MAX_TEXT).collect::<String>()),
-        );
+        payload.insert("text".into(), json!(cut(text, MAX_TEXT)));
         if let Some(reference) = reference {
-            payload.insert(
-                "ref".into(),
-                json!(reference.chars().take(MAX_REF).collect::<String>()),
-            );
+            payload.insert("ref".into(), json!(cut(reference, MAX_REF)));
         }
         let id = event_id(plugin, n);
         publish_event(
@@ -147,6 +153,70 @@ impl Host {
             &json!(payload).to_string(),
         )?;
         Ok(Notified::Published(id))
+    }
+
+    /// The outbox payload of `event`, a `notify` of `plugin`'s run of `face` that is not its
+    /// evening run: `text` cut to [`MAX_TEXT`] characters and `ref` to [`MAX_REF`]. None, with an
+    /// audit line of the plugin, for the notify of a relayed call (face `plugin`), one without a
+    /// text, and any while no inbox is configured, which would only retry it for a day.
+    pub(super) fn notify_payload(
+        &self,
+        plugin: &str,
+        event: &EventOut,
+        face: RequestFace,
+    ) -> Option<String> {
+        let field = |key: &str| event.payload.get(key).and_then(Value::as_str);
+        let text = field("text").filter(|text| !text.is_empty());
+        let dropped = if face == RequestFace::Plugin {
+            Some("notify of a relayed call dropped")
+        } else if self.settings.inbox.is_none() {
+            Some("notify dropped: no inbox is configured")
+        } else if text.is_none() {
+            Some("notify without a text dropped")
+        } else {
+            None
+        };
+        if let Some(why) = dropped {
+            self.audit(plugin, why);
+            return None;
+        }
+        let mut payload = Map::new();
+        payload.insert("text".into(), json!(cut(text?, MAX_TEXT)));
+        if let Some(reference) = field("ref") {
+            payload.insert("ref".into(), json!(cut(reference, MAX_REF)));
+        }
+        Some(Value::Object(payload).to_string())
+    }
+
+    /// Delivers the outbox's notify `due` to the inbox at `now` through [`Host::plugin_notify`]
+    /// with its outbox id as `n`, so each retry reuses its C1 id; a folded notify counts as
+    /// delivered. One of a plugin turned off since it was written, or written while an inbox was
+    /// configured and delivered under a config without one, is dropped with an audit line.
+    ///
+    /// # Errors
+    /// The publish failed: the outbox tries it again.
+    pub(super) fn publish_notify(&self, due: &Due, now: i64) -> Result<(), Refusal> {
+        let plugin = due.emitter.as_str();
+        let n = due.outbox_id;
+        if !self.enabled(plugin) {
+            self.audit(plugin, &format!("notify {n} dropped: the plugin is off"));
+            return Ok(());
+        }
+        if self.settings.inbox.is_none() {
+            self.audit(
+                plugin,
+                &format!("notify {n} dropped: no inbox is configured"),
+            );
+            return Ok(());
+        }
+        let payload: Map<String, Value> = serde_json::from_str(&due.payload)
+            .map_err(|e| internal(format!("notify {n}: payload: {e}")))?;
+        let field = |key: &str| payload.get(key).and_then(Value::as_str);
+        let text = field("text").ok_or_else(|| internal(format!("notify {n}: no text")))?;
+        let number = u64::try_from(n).map_err(|e| internal(format!("notify {n}: {e}")))?;
+        self.plugin_notify(plugin, number, text, field("ref"), now)
+            .map(|_| ())
+            .map_err(internal)
     }
 
     /// Publishes one fold event (`folded`, the count) for each plugin with notifies over the
