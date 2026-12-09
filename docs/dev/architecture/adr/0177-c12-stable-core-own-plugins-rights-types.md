@@ -2,8 +2,8 @@
 
 Status: accepted
 Date: 2026-12-08
-Affects: none
-Amends: ADR-0129 (section 1, the version rule; section 5, where the program is found), ADR-0151 (sections 2 and 3, the network and secret rights), ADR-0154 (section 3, the rights shown at install; section 4, the personal plugin), ADR-0159 (section 1, "a plugin does not hold credentials"; section 6, the registry is only a compiled table), ADR-0160 (section 1, who writes from which run; section 8, the third-party connector's `[check]`), ADR-0167 (section 2, how the list of core types grows; section 9, the limits and the hint of a user type)
+Affects: contract:C12
+Amends: ADR-0129 (section 1, the version rule; section 5, where the program is found), ADR-0151 (sections 2 and 3, the network and secret rights), ADR-0154 (section 3, the rights shown at install; section 4, the personal plugin), ADR-0159 (section 1, "a plugin does not hold credentials"; section 6, the registry is only a compiled table), ADR-0160 (section 1, who writes from which run; section 8, the third-party connector's `[check]`), ADR-0167 (section 2, how the list of core types grows; section 9, the limits and the hint of a user type), ADR-0125 (the plugin evals: the scenario id `plugin.<name>.<scenario>` allows `_` in `<name>`)
 Relates to: ADR-0153 (the weekly release), ADR-0175 (C12 0.5.0), ADR-0126 (product plugins), ADR-0128 (the stash, /secret), ADR-0056 and ADR-0059 (the broker, C11, the archive's sources), ADR-0119 (the TOML subset), ADR-0125 (the plugins' eval scenario ids)
 
 ## Context
@@ -83,7 +83,8 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   manifest of its own major at any minor up to its own, and of the previous major during the one
   release after a break; a later minor than its own, or any other major, is refused with one line
   naming both versions. The 0.5.0 manifests are that previous version for the release that brings
-  1.0.0.
+  1.0.0. The previous-major window covers only manifests without removed keys: a manifest holding a
+  removed key is refused at `paseka plugin check`, install and enable in every contract version.
 
 ### 3. Secrets: an explicit list of names, for every plugin
 
@@ -203,8 +204,8 @@ no hand edit of the install):
 - the side hustle plugin (`vladmesh/paseka-side-hustle`): installed with `paseka plugin install`,
   "Waiting for you", its views, its settings.
 
-What each still lacked (the poll interval, the wake-up) is decided in sections 14 and 15; links in
-views (Q4 below) stay open.
+What each still lacked (the poll interval, the wake-up, links and copy in views) is decided in
+sections 14, 15 and 19.
 
 ### 14. A plugin wakes the agent with `notify` (owner decision, msg 18077)
 
@@ -233,6 +234,8 @@ views (Q4 below) stay open.
 
 ### 16. The agent gets plugin tools by retrieval (owner decision, msg 18081 to 18089)
 
+Deferred: not part of C12 1.0.0; it waits for the retrieval architecture work (owner msg 18226).
+
 - Not every plugin tool is in every turn. At install the host builds an index of the tools by
   name, description and arguments (full-text search plus e5-small embeddings, as in the garden).
 - Before a turn the engine takes the owner's message and the one or two before it, and puts the top
@@ -256,18 +259,20 @@ These were assumptions of the draft; they are accepted decisions now:
 - Section 5: `[connector]` uses flat keys and only the header check; an OAuth check stays in the
   compiled table.
 
-## Open questions
+### 18. Plugin names (owner decision, msg 18226 to 18228)
 
-Q1 (how a plugin wakes the agent) and Q2 (the shortest interval of a job) are decided in sections 14
-and 15. The labels Q3 and Q4 are kept.
+- A plugin name is `[a-z][a-z0-9_]{0,31}`; `-` is refused. `PluginName` loses `-` from its
+  pattern `^[a-z][a-z0-9_-]{0,31}$`, so every plugin has a valid `<name>_waiting` and other
+  `<name>_<operation>` tool names (gap 4).
+- The eval scenario id `plugin.<name>.<scenario>` of ADR-0125 allows `_` in `<name>` (gap 13);
+  this amends ADR-0125's rule of where a plugin's evals live.
 
-- **Q3. Plugin names.** Proposed: only `[a-z][a-z0-9_]{0,31}`. A `-` breaks `<name>_waiting`
-  (gap 4); `_` breaks the scenario id `plugin.<name>.<scenario>` of ADR-0125 (gap 13). Variants:
-  (a) forbid `-` and allow `_` in scenario ids; (b) allow `-` and map it to `_` in tool names;
-  (c) map `_` to `-` in scenario ids.
-- **Q4. Links and copy in view components.** Gap 6: an optional `url` (opened in a new tab) and
-  `copy` (a copy button) on list, ledger and waiting items. Variants: (a) add both to the core
-  1.0 as additive fields; (b) only `url`.
+### 19. Links and copy in views (owner decision, msg 18226 to 18228)
+
+- An item of a list or ledger component and a waiting entry ("Waiting for you") gain two optional
+  fields: `url`, a link the dashboard opens in a new tab, and `copy`, a text the dashboard copies
+  with a copy button (gap 6).
+- Both are additive fields of the core 1.0: a plugin that sets neither is unchanged.
 
 ## Consequences
 
@@ -280,8 +285,9 @@ and 15. The labels Q3 and Q4 are kept.
   them per run through its connector's rights.
 - The host gains `notify` with its per-plugin limit, and the install check of the job interval
   (10 minutes own, 15 minutes index).
-- Section 16 gives the engine a tool index, a per-turn top 5 with a 10-message hold, `plugin_tools`,
-  and the description check in `paseka plugin check`.
+- Section 16 is deferred: it is not part of C12 1.0.0 and waits for the retrieval architecture
+  work. When taken, it gives the engine a tool index, a per-turn top 5 with a 10-message hold,
+  `plugin_tools`, and the description check in `paseka plugin check`.
 - Nothing of the owner's changes: the first-party manifests move to 1.0.0 with no other change.
 
 ## Alternatives considered
