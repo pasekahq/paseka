@@ -1,7 +1,7 @@
 # The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
-version = "0.3.1"
+version = "0.3.2"
 contract = "0.5.0"
 class = "product"
 default_enabled = false
@@ -17,10 +17,6 @@ network = ["world.openfoodfacts.org:443"]
 archive = ["telegram"]
 garden = []
 hive = true
-
-[budget]
-model_calls_per_day = 0
-usd_cents_per_day = 0
 
 # The block of the core's one evening summary (ADR-0139): at the core setting `summary_time` the
 # host calls `nutrition_day` for the day and puts its totals against the targets into the summary.
@@ -125,14 +121,6 @@ description_en = "Open questions to the owner about their food («Ждёт ва�
 description_ru = "Открытые вопросы владельцу о еде («Ждёт вас» в дашборде): список, задать вопрос с вариантами, ответить словами владельца из чата. Засчитывается первый ответ — из чата или из веба; ответ с граммами на вопрос программы сам исправляет запись."
 input = "schema/tools.json#/nutrition_waiting/input"
 output = "schema/tools.json#/nutrition_waiting/output"
-
-[[tool]]
-name = "nutrition_close_day"
-kind = "write"
-faces = []
-description_en = "Write the day's summary when the host closes the day; idempotent on the event id."
-input = "schema/tools.json#/nutrition_close_day/input"
-output = "schema/tools.json#/nutrition_close_day/output"
 
 [[tool]]
 name = "nutrition_replay"
@@ -252,21 +240,6 @@ text_en = "What did you eat since the last meal you told me about?"
 text_ru = "Что вы ели после последнего приёма пищи, о котором рассказали?"
 quiet_hours = true
 
-[[input]]
-kind = "photo"
-description_en = "A photo of a meal, a dish or a label."
-description_ru = "Фото еды, блюда или этикетки."
-
-[[input]]
-kind = "barcode"
-description_en = "A product's barcode."
-description_ru = "Штрихкод продукта."
-
-[[input]]
-kind = "text"
-description_en = "What the owner ate, in their words."
-description_ru = "Что владелец съел, своими словами."
-
 [[prompt]]
 id = "reply"
 file = "prompts/reply.md"
@@ -282,33 +255,3 @@ sha256 = "ec88d0360a775dbc5c1108460a2fae578b2a7e71003707444a17274b7e73b70b"
 title_en = "How the bot estimates a meal from a photo"
 title_ru = "Как бот оценивает еду по фото"
 evals = ["plugin.nutrition.capture"]
-
-[[uses]]
-plugin = "body"
-version = "^0.1"
-tools = ["body_energy_day"]
-events = ["body.day_changed"]
-required = false
-
-[[event]]
-name = "nutrition.meal_logged"
-payload = "schema/events.json#/meal_logged"
-description_en = "A meal was stored: its id, day and time eaten."
-
-[[event]]
-name = "nutrition.meal_corrected"
-payload = "schema/events.json#/meal_corrected"
-description_en = "A meal was corrected or deleted: its id and day."
-
-[[event]]
-name = "nutrition.day_changed"
-payload = "schema/events.json#/day_changed"
-description_en = "A day already closed changed: a late meal or a correction."
-
-[[on]]
-event = "core.day_closed"
-tool = "nutrition_close_day"
-
-[[on]]
-event = "body.day_changed"
-tool = "nutrition_close_day"
