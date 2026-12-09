@@ -34,8 +34,8 @@ const api = function (method, url, body) {
   return refuse ? Promise.reject(new Error(refuse)) : Promise.resolve({});
 };
 const form = V.settingsForm('notes', [
-  { key: 'greeting', type: 'text', label: { en: 'Greeting', ru: 'Приветствие' }, value: 'Hello' },
-  { key: 'reply_prompt', type: 'text_long', label: { en: 'Reply prompt', ru: 'Подсказка ответа' }, value: 'First line\nSecond line' },
+  { key: 'greeting', type: 'text', label: 'Greeting', value: 'Hello' },
+  { key: 'reply_prompt', type: 'text_long', label: 'Reply prompt', value: 'First line\nSecond line' },
 ], { api: api, today: '2026-01-05' });
 const [textRow, longRow] = form.children;
 
