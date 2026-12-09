@@ -1,9 +1,0 @@
-{
-  "id": "12",
-  "name": "core.plugin_enabled",
-  "emitter": "core",
-  "at": 1768356000,
-  "payload": {
-    "plugin": "other"
-  }
-}

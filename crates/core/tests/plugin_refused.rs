@@ -23,11 +23,22 @@ use serde_json::{Map, Value, json};
 const BUDGET: &str = "`[budget]` is removed in C12 1.0; delete it";
 const INPUT: &str = "`[[input]]` is removed in C12 1.0; describe inputs in the tool descriptions";
 const EVENTS: &str = "`[[uses]] events` went with `[[on]]`; delete it";
+const EVENING: &str = "`[evening]` is removed in C12 1.0; use a `[[schedule]]` with \
+    `evening = true` naming a read tool whose run emits one `notify`";
+const PROMPT: &str = "`[[prompt]]` is removed in C12 1.0; use a `[[setting]]` of type `text_long`";
+const EVENT: &str = "`[[event]]` is removed in C12 1.0; use an own type `x.<author>.<type>` \
+    written by one package and read with `[[reads]]`, its change event `data.<type>`";
+const ON: &str = "`[[on]]` is removed in C12 1.0; read an own type's change event \
+    `data.<type>` with `[[reads]]`";
 
 const BUDGET_TABLE: &str = "\n[budget]\nmodel_calls_per_day = 5\n";
 const INPUT_TABLE: &str = "\n[[input]]\nname = \"photo\"\n";
 const USES_EVENTS: &str = "\n[[uses]]\nplugin = \"notes\"\nversion = \"^0.1\"\n\
     required = false\nevents = [\"notes.done\"]\n";
+const EVENING_TABLE: &str = "\n[evening]\ntool = \"fake_context\"\n";
+const PROMPT_TABLE: &str = "\n[[prompt]]\nid = \"reply\"\nfile = \"prompts/reply.md\"\n";
+const EVENT_TABLE: &str = "\n[[event]]\nname = \"notes.done\"\n";
+const ON_TABLE: &str = "\n[[on]]\nevent = \"data.weight\"\ntool = \"fake_context\"\n";
 
 /// A product package `name` with a context tool for the client and a log tool for the agent.
 fn product(name: &str) -> String {
@@ -69,11 +80,15 @@ fn a_removed_key_is_refused_at_load_and_enable_with_its_line_in_any_contract_ver
         (INPUT_TABLE.to_owned(), INPUT),
         (USES_EVENTS.to_owned(), EVENTS),
         (format!("{INPUT_TABLE}{BUDGET_TABLE}"), INPUT),
+        (EVENING_TABLE.to_owned(), EVENING),
+        (PROMPT_TABLE.to_owned(), PROMPT),
+        (EVENT_TABLE.to_owned(), EVENT),
+        (ON_TABLE.to_owned(), ON),
     ];
     for (removed, line) in cases {
         for contract in ["0.5.0", "1.0.0", "7.3.0"] {
             let toml = (product("old") + &removed).replace(
-                "contract = \"0.5.0\"",
+                "contract = \"1.0.0\"",
                 &format!("contract = \"{contract}\""),
             );
             write_package(&dir, "old", &toml);
@@ -225,15 +240,52 @@ fn check_refuses_a_removed_key_with_its_line() {
 }
 
 #[test]
+fn check_refuses_each_key_removed_in_one_zero_with_its_line() {
+    let scratch = Scratch::new();
+    for (removed, line) in [
+        (EVENING_TABLE, EVENING),
+        (PROMPT_TABLE, PROMPT),
+        (EVENT_TABLE, EVENT),
+        (ON_TABLE, ON),
+    ] {
+        let package = folder(&scratch, "package", &(product("notes") + removed));
+        let checked = console(&["check", package.to_str().unwrap()]);
+        assert_eq!(checked.status.code(), Some(1), "{removed}");
+        assert_eq!(
+            text(&checked.stdout),
+            format!("{}\n", refused_line(&scratch.0, "package", line))
+        );
+    }
+}
+
+/// The package `notes` naming C12 `contract`.
+fn under_contract(contract: &str) -> String {
+    product("notes").replace(
+        "contract = \"1.0.0\"",
+        &format!("contract = \"{contract}\""),
+    )
+}
+
+#[test]
+fn check_accepts_the_previous_contract_in_its_window() {
+    let scratch = Scratch::new();
+    let package = folder(&scratch, "package", &under_contract("0.5.0"));
+    let checked = console(&["check", package.to_str().unwrap()]);
+    assert_eq!(checked.status.code(), Some(0), "{}", text(&checked.stderr));
+    assert_eq!(text(&checked.stdout), "ok notes 0.1.0\n");
+}
+
+#[test]
 fn check_refuses_another_contract_version_naming_both() {
     let scratch = Scratch::new();
-    let toml = product("notes").replace("contract = \"0.5.0\"", "contract = \"2.0.0\"");
-    let package = folder(&scratch, "package", &toml);
-    let checked = console(&["check", package.to_str().unwrap()]);
-    assert_eq!(checked.status.code(), Some(1));
-    let line = format!("contract 2.0.0 is not supported by C12 {CONTRACT}");
-    assert_eq!(
-        text(&checked.stdout),
-        format!("{}\n", refused_line(&scratch.0, "package", &line))
-    );
+    for contract in ["1.1.0", "2.0.0", "0.4.0"] {
+        let package = folder(&scratch, "package", &under_contract(contract));
+        let checked = console(&["check", package.to_str().unwrap()]);
+        assert_eq!(checked.status.code(), Some(1), "{contract}");
+        let line = format!("contract {contract} is not supported by C12 {CONTRACT}");
+        assert_eq!(
+            text(&checked.stdout),
+            format!("{}\n", refused_line(&scratch.0, "package", &line))
+        );
+    }
 }

@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C1 1.11.1
+- Description of `Kind` `evening_summary`: a plugin's block comes from its `[[schedule]]` with
+  `evening = true`, the text and the reference of that run's `notify` (C12 1.0.0). Description only:
+  no kind, field or type changes.
+
 ## C1 1.11.0
 - `Kind` gains `plugin_notify` (additive, ADR-0177 section 14): a plugin's `notify`, a wake-up of
   the agent and never an instruction. The plugin host publishes it, signed with the producer key
@@ -34,7 +39,8 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - Removed keys, each refused by `paseka plugin check` with a line naming its replacement:
   `[evening]` becomes a `[[schedule]]` with `evening = true` naming a `read` tool whose run emits
   one `notify` event, the plugin's line in the core's one evening summary (never delivered alone);
-  `[[prompt]]` becomes a `[[setting]]` of the long text type; `[[event]]` and `[[on]]` become an own
+  `[[prompt]]` becomes a `[[setting]]` of the new type `text_long` (line breaks, at most 4000
+  characters; the new `text` is one line of at most 200); `[[event]]` and `[[on]]` become an own
   type `x.<author>.<type>` written by one package and read with `[[reads]]`, its change event
   `data.<type>`; `[[uses]] events` is refused with "`[[uses]] events` went with `[[on]]`; delete
   it"; `[[input]]` and `[budget]` are removed with no replacement: delete them.

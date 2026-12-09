@@ -690,6 +690,23 @@
       "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fat_g, carbs_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, weight?: the last weigh-in on or before the day as Stat fields {value (kg), unit: kg, target: null, state: unknown, note: its local time} with {day, local_at}, absent when there is none}"
     }
   },
+  "nutrition_evening": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "day": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "A logical day YYYY-MM-DD; default today."
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary"
+    }
+  },
   "nutrition_goals": {
     "input": {
       "type": "object",

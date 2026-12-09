@@ -1,7 +1,7 @@
 {
   "name": "example",
   "version": "0.1.0",
-  "contract": "0.1.0",
+  "contract": "1.0.0",
   "class": "product",
   "default_enabled": false,
   "title": {
@@ -16,13 +16,10 @@
   "evals": "evals",
   "rights": {
     "network": [
-      "example.invalid:443"
+      "example.invalid:443",
+      "*.example.invalid:443"
     ],
     "hive": true
-  },
-  "budget": {
-    "model_calls_per_day": 0,
-    "usd_cents_per_day": 0
   },
   "tool": [
     {
@@ -39,13 +36,13 @@
       "output": "schema/tools.json#/example_add/output"
     },
     {
-      "name": "example_close_day",
-      "kind": "write",
+      "name": "example_evening",
+      "kind": "read",
       "faces": [],
       "description": {
-        "en": "Closes a day."
+        "en": "The day's line of the evening summary."
       },
-      "input": "schema/tools.json#/example_close_day/input"
+      "input": "schema/tools.json#/example_evening/input"
     }
   ],
   "setting": [
@@ -59,6 +56,15 @@
       },
       "dated": true,
       "unit": "pcs"
+    },
+    {
+      "key": "reply_style",
+      "type": "text_long",
+      "default": "Two short lines.\nNumbers from the answer.",
+      "label": {
+        "en": "How the bot replies"
+      },
+      "dated": false
     }
   ],
   "schedule": [
@@ -69,24 +75,12 @@
         "en": "How was the day?"
       },
       "quiet_hours": true
-    }
-  ],
-  "input": [
+    },
     {
-      "kind": "text",
-      "description": {
-        "en": "A line about an entry."
-      }
-    }
-  ],
-  "prompt": [
-    {
-      "id": "parse",
-      "file": "prompts/parse.md",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-      "evals": [
-        "plugin.example.capture"
-      ]
+      "id": "day_line",
+      "tool": "example_evening",
+      "evening": true,
+      "quiet_hours": true
     }
   ],
   "uses": [
@@ -96,25 +90,7 @@
       "tools": [
         "other_day"
       ],
-      "events": [
-        "other.day_changed"
-      ],
       "required": false
-    }
-  ],
-  "event": [
-    {
-      "name": "example.added",
-      "payload": "schema/events.json#/added",
-      "description": {
-        "en": "An entry was added."
-      }
-    }
-  ],
-  "on": [
-    {
-      "event": "core.day_closed",
-      "tool": "example_close_day"
     }
   ]
 }

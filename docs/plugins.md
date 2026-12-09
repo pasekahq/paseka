@@ -22,13 +22,40 @@ anywhere, is not offered again until you turn it on. The keys of the host are th
 
 `paseka plugin check DIR` loads the folder as the host would, whatever the folder is named, and
 prints `ok <name> <version>`, or the one line of what is wrong and exits 1. The host refuses a
-package that fails to load with that one line: a key C12 removed (`[budget]`, `[[input]]`,
-`events` in a `[[uses]]`) names its replacement whatever the package's `contract` says, and a
-`contract` the host does not take names both versions (the host takes its own major at a minor up
-to its own, and only its own minor while it is 0.x). A refused package stays installed: `paseka
+package that fails to load with that one line: a key C12 removed (`[evening]`, `[[prompt]]`,
+`[[event]]`, `[[on]]`, `events` in a `[[uses]]`, `[[input]]`, `[budget]`) names its replacement
+whatever the package's `contract` says, and a `contract` the host does not take names both versions
+(the host speaks C12 1.0.0: it takes 1.0.x and, in the one release after the break, 0.5.x; a later
+minor or another major is refused). A refused package stays installed: `paseka
 plugin list` and `paseka doctor` show it as off with its line, the dashboard lists it as off,
 `paseka plugin enable` refuses it with the same line, it serves no tools even when it was on, and
 the other packages run. Fixed, it comes back on or off as it was.
+
+## Settings, the evening block and notify
+
+A package's `[[setting]]`s are the owner's values in Settings → Plugins and in the chat. Their
+types are `int`, `decimal`, `bool`, `time` (`HH:MM`), `enum` and `set` (of `options`), `range`
+(`<min>-<max>`), `text` (one line of at most 200 characters) and `text_long` (line breaks allowed,
+at most 4000 characters, such as an instruction the plugin's skill reads); a longer value is
+refused with one line. TOML has no multi-line strings here, so a long default is written with `\n`.
+
+A plugin's run may answer the event `notify`: `{"text": ..., "ref": ...}`, a text of at most 280
+characters and an optional reference of at most 200. The plugin's line in the core's one evening
+summary is such a notify, from a `[[schedule]]` marked `evening`:
+
+```toml
+[[schedule]]
+id = "evening"
+evening = true               # the plugin's block of the core's evening summary
+tool = "nutrition_evening"   # a read tool of the plugin, usually faces = []
+quiet_hours = true
+```
+
+At the summary's time the host calls that tool with `{"day": ...}`; the `text` and `ref` of the
+run's first notify become the plugin's block, and a run without one gives no block. The schedule
+names no `cron`, `every`, `at_setting`, `day_setting`, `days` or `text`, a plugin has at most one,
+and a connector none. This notify is never sent on its own. A notify from any other run is not
+delivered yet: the host drops it with the audit line `notify delivery comes with the next change`.
 
 ## Data types between packages
 
@@ -86,8 +113,7 @@ At install and at every enable the host refuses, with one line naming what is wr
 whose type is neither a core type nor `x.<author>.<type>`, that names a type twice in one table,
 whose `tool` or `replay` is not its own tool, that misses a required `tool` or `replay`,
 that introduces a type without `author`, of another author or introduced by another installed
-package, whose schema file is missing or not of the flat form, or that declares an `[[event]]` or
-`[[on]]` in the namespace `data`.
+package, or whose schema file is missing or not of the flat form.
 
 ## Removing a package
 
@@ -122,7 +148,9 @@ waits on, for example when it had to guess an amount. Its tab in the dashboard i
 (Nutrition) and shows these numbers.
 
 The plugin's schedules are reminder series of the hive: the next ones show under "next" on Home.
-One evening summary of the core carries a block from every plugin that is on (ADR-0139). It is off
+One evening summary of the core carries the block of every plugin that is on and has an evening
+schedule (ADR-0139, above): nutrition's is the day's energy and protein against that day's targets.
+It is off
 until you set its time in Settings → General (`summary_time`, `HH:MM` in `engine.timezone`), so
 turning a plugin on sends nothing unasked.
 

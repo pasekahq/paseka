@@ -1,8 +1,8 @@
 # The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
-version = "0.3.2"
-contract = "0.5.0"
+version = "0.3.3"
+contract = "1.0.0"
 class = "product"
 default_enabled = false
 title_en = "Nutrition and macros"
@@ -18,13 +18,14 @@ archive = ["telegram"]
 garden = []
 hive = true
 
-# The block of the core's one evening summary (ADR-0139): at the core setting `summary_time` the
-# host calls `nutrition_day` for the day and puts its totals against the targets into the summary.
-# The plugin sends no evening message of its own.
-[evening]
-tool = "nutrition_day"
-text_en = "Food today: the totals against your targets."
-text_ru = "Питание за сегодня: итоги против ваших целей."
+# The block of the core's one evening summary (ADR-0139, ADR-0177 section 1): at the core setting
+# `summary_time` the host calls `nutrition_evening` for the day, whose notify gives the day's energy
+# and protein against the targets. The plugin sends no evening message of its own.
+[[schedule]]
+id = "evening"
+evening = true
+tool = "nutrition_evening"
+quiet_hours = true
 
 # The goals of the core's goal nudges (ADR-0143): after each write, delivered event, enable, day
 # close and settings change the host calls `nutrition_goals` for the day and keeps its answer;
@@ -94,6 +95,15 @@ description_en = "A day's meals, totals (an empty day is 0), shares of energy an
 description_ru = "Приёмы пищи за день, итоги (пустой день — 0), доли энергии, состояние каждой цели и последнее взвешивание на этот день или раньше, если оно есть."
 input = "schema/tools.json#/nutrition_day/input"
 output = "schema/tools.json#/nutrition_day/output"
+
+[[tool]]
+name = "nutrition_evening"
+kind = "read"
+faces = []
+description_en = "The day's line of the core's evening summary: one notify with the day's energy and protein against that day's targets; the host calls it at the summary's time."
+description_ru = "Строка дня для вечерней сводки: одно уведомление с энергией и белком дня против целей этого дня; хост вызывает его во время сводки."
+input = "schema/tools.json#/nutrition_evening/input"
+output = "schema/tools.json#/nutrition_evening/output"
 
 [[tool]]
 name = "nutrition_goals"
@@ -233,25 +243,26 @@ label_en = "Ask what I ate at (off when empty)"
 label_ru = "Спрашивать, что я ел, в (пусто — не спрашивать)"
 dated = false
 
+# The owner's texts of how the bot reports a stored meal and estimates a meal from a photo.
+[[setting]]
+key = "reply_prompt"
+type = "text_long"
+default = "After a meal is stored, answer the owner in two short lines, in the owner's language:\n\n1. What was stored: each item with its amount and its energy and protein, the meal's energy and\n   protein, and \"≈\" before any value that is an estimate.\n2. The day so far: energy and protein against today's targets, and the gap to the protein target\n   when there is one. Say \"unknown\" for a total that is not complete; never treat unknown as zero.\n\nTake every number from the tool's answer (`meal.totals`, `day.totals`, `day.stats`); never add up\nnumbers yourself."
+label_en = "How the bot reports a stored meal"
+label_ru = "Как бот сообщает о записанном приёме пищи"
+dated = false
+
+[[setting]]
+key = "photo_prompt"
+type = "text_long"
+default = "The owner sent a photo of food. Before estimating:\n\n1. If the photo shows a label or a barcode, read the values per 100 g from the label (convert kJ to\n   kcal by dividing by 4.184 and say so) or look the barcode up with `nutrition_lookup_barcode`.\n2. If the dish matches a product or a batch dish in the catalogue (`nutrition_find`), use it with\n   the amount the owner names or the catalogue's portion.\n3. Otherwise estimate each item's weight and its seven values, mark them as estimates\n   (`\"estimate\": true`) and say in the reply that they are estimates.\n\nA photo of the label may come after the photo of the dish: if it does, correct the meal in place\nwith `nutrition_correct`."
+label_en = "How the bot estimates a meal from a photo"
+label_ru = "Как бот оценивает еду по фото"
+dated = false
+
 [[schedule]]
 id = "ask"
 at_setting = "ask_time"
 text_en = "What did you eat since the last meal you told me about?"
 text_ru = "Что вы ели после последнего приёма пищи, о котором рассказали?"
 quiet_hours = true
-
-[[prompt]]
-id = "reply"
-file = "prompts/reply.md"
-sha256 = "2f69c961453473c18178f569be404acec08fb9a1187d945ac7592ceae27efb28"
-title_en = "How the bot reports a stored meal"
-title_ru = "Как бот сообщает о записанном приёме пищи"
-evals = ["plugin.nutrition.capture", "plugin.nutrition.query"]
-
-[[prompt]]
-id = "photo"
-file = "prompts/photo.md"
-sha256 = "ec88d0360a775dbc5c1108460a2fae578b2a7e71003707444a17274b7e73b70b"
-title_en = "How the bot estimates a meal from a photo"
-title_ru = "Как бот оценивает еду по фото"
-evals = ["plugin.nutrition.capture"]

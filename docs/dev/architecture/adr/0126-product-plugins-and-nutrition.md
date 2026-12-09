@@ -3,6 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 Affects: none
+Amended by: ADR-0177 (section 18: a plugin name is `[a-z][a-z0-9_]{0,31}`; `-` is refused).
 Relates to: ADR-0002 (module classes), ADR-0016 (the engine loads no Hermes plugins), ADR-0047 (the garden as a live module), ADR-0054 (the core tier and skills as data), ADR-0056 and ADR-0064 (the connector runner, its launcher and its network broker), ADR-0071 (typed tools over MCP for the engine), ADR-0082 and ADR-0100 (timed cards, series and reminders), ADR-0085 (the owner's images reach the model), ADR-0091 (hardware profiles), ADR-0108 (one SQLite writer per file), ADR-0115 and ADR-0118 (backup and module manifests), ADR-0119 (the strict TOML subset), ADR-0125 (the eval suite and the plugin eval contract of its section 6.10, proposed)
 
 ## Context
@@ -131,7 +132,7 @@ plugin" 0.1.0** (`contracts/c12-plugin.schema.json`), which also holds the progr
 
 | Field | Meaning |
 |---|---|
-| `name` | `^[a-z][a-z0-9_-]{0,31}$`, equal to the directory name; the namespace of its tools, tags, settings, store and series |
+| `name` | `^[a-z][a-z0-9_-]{0,31}$`, equal to the directory name; the namespace of its tools, tags, settings, store and series. ADR-0177 section 18 removes `-` from this pattern. |
 | `version` | the plugin's semver; the store's schema version is separate (`schema/`) |
 | `contract` | the C12 version it speaks; the host refuses another major |
 | `class` | `product` (on the Functions page) or `developer` (on the Developers page, off by default) |

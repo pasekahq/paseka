@@ -23,7 +23,6 @@ while the layer moves the type, the answer has no `weight`.
   v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).
 - `skills/nutrition-logging/`: the agent's skill, copied into the engine's skills directory under
   `plugin-nutrition` while the plugin is on.
-- `prompts/`: factory prompts the owner may override.
 - `views/`: the web tab and the Mini App card (C12 `View`).
 - `seed/products.json`: a small generic catalogue; every value an estimate.
 - `evals/`: the scenarios of ADR-0125 section 6.10.

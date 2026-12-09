@@ -1,8 +1,8 @@
 # The finances product plugin "Finances" (ADR-0142, ADR-0144). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "finances"
-version = "0.2.1"
-contract = "0.5.0"
+version = "0.2.2"
+contract = "1.0.0"
 class = "product"
 default_enabled = false
 title_en = "Finances"
@@ -18,11 +18,13 @@ archive = []
 garden = []
 hive = false
 
-# The block of the core's one evening summary (ADR-0139): the day's expenses and open questions.
-[evening]
-tool = "finances_day"
-text_en = "Money today: what was spent, and what waits for your answer."
-text_ru = "Деньги за сегодня: сколько потрачено и что ждёт вашего ответа."
+# The block of the core's one evening summary (ADR-0139, ADR-0177 section 1): the notify of
+# `finances_evening`, the day's expenses and open questions.
+[[schedule]]
+id = "evening"
+evening = true
+tool = "finances_evening"
+quiet_hours = true
 
 [[tool]]
 name = "finances_log"
@@ -95,6 +97,15 @@ description_en = "A day's records, expenses and income, and the open questions."
 description_ru = "Записи дня, расходы и доходы, открытые вопросы."
 input = "schema/tools.json#/finances_day/input"
 output = "schema/tools.json#/finances_day/output"
+
+[[tool]]
+name = "finances_evening"
+kind = "read"
+faces = []
+description_en = "The day's line of the core's evening summary: one notify with the day's expenses and income and the open questions; the host calls it at the summary's time."
+description_ru = "Строка дня для вечерней сводки: одно уведомление с расходами и доходами дня и открытыми вопросами; хост вызывает его во время сводки."
+input = "schema/tools.json#/finances_evening/input"
+output = "schema/tools.json#/finances_evening/output"
 
 [[tool]]
 name = "finances_category"

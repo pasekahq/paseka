@@ -3,6 +3,7 @@
 Status: proposed
 Date: 2026-12-01
 Affects: crates/plugin-activity, dep:paseka-contracts, dep:serde, dep:serde_json, dep:rusqlite, plugins/activity, contract:C12, crates/api, crates/core, Cargo.toml, Cargo.lock, ci/release.sh, ci/budgets.sh, deploy/install.sh, docs/dev/architecture/module-map.md
+Amended by: ADR-0177 (section 1: `[[event]]` leaves the manifest, so activity emits no own events, `activity.day_changed` included, and its package has no `schema/events.json`).
 Relates to: ADR-0141 (the activity plugin "Sport and movement", its phases and the owner's answers),
 ADR-0133 and ADR-0144 (the nutrition and finances crates, the pattern), ADR-0129 (C12 and the
 host), ADR-0130 (paseka-api and the web client, section 10: a plugin's settings have one place),
@@ -27,7 +28,8 @@ owner's data with no list in the package; the calorie balance is out of scope.
 2. **The package** `plugins/activity/`: `plugin.toml`, `schema/0001-init.sql`, `schema/tools.json`
    and `schema/events.json`, `skills/activity-logging/`, `views/web.json` and `views/settings.json`,
    and `evals/`. No `seed/`: the package ships no kind (ADR-0141 section 2, the owner's msg 15111).
-   As with nutrition, nothing of the package is compiled in.
+   As with nutrition, nothing of the package is compiled in. ADR-0177 section 1 removes
+   `schema/events.json` from the package.
 3. **Amounts.** An amount is an integer in thousandths of the kind's unit (`30` push-ups is
    30000, `5.2` km is 5200), read from decimal text or a JSON number's decimal text, never through
    a float; zero, a negative amount or more than three decimals are refused. Sums are exact.
@@ -131,7 +133,8 @@ through that plugin's declared read tools, relayed by the host.
     Entries answer `source` (`garmin`) and their `detail` names it, so the tab labels them.
 17. **The store** gains `0002-sources.sql`: `entry.held`, `entry.title`, a unique `source_ref`,
     `waiting.about_ref`, and the tables `source_pending`, `source_skip` and `source_event`. The
-    event `activity.day_changed {day}` says that a source's entries of a day changed.
+    event `activity.day_changed {day}` says that a source's entries of a day changed. ADR-0177
+    section 1 removes this event: activity emits no own events.
 
 ## Consequences
 

@@ -1,7 +1,0 @@
-{
-  "op": "connector_authorize",
-  "connector": "google",
-  "dashboard": "http://127.0.0.1:8760",
-  "session": "5f0c8d3a9b6e4f21a7c3d2e1b0a99887",
-  "lang": "en"
-}

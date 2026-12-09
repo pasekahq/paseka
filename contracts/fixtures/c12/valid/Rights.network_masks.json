@@ -1,0 +1,7 @@
+{
+  "network": [
+    "api.example.invalid:443",
+    "*.example.invalid:443",
+    "*:443"
+  ]
+}

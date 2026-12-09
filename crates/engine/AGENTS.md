@@ -93,7 +93,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   until the owner confirms it. Tests: `tests/core_prompts.rs` and the unit tests of the store.
 - The goal nudges (`src/goals.rs`, ADR-0143 section 5) are an owner-designed addition, not a
   port: only a top-level owner turn (`Origin::TopLevelOwner`) with `plugins.socket` set asks the
-  plugin host's C12 `goals_context`, the whole call within `goals::DEADLINE` (400 ms, its own bound); a late or
+  plugin host's client op `goals_context`, the whole call within `goals::DEADLINE` (400 ms, its own bound); a late or
   failed call is one stderr line and the turn runs without it. An offer becomes the
   `<goals-today>` block after the garden's pointers in the turn's ephemeral context, never
   journaled, framed by the core prompt `goal_nudges` in force (a guidance text of the store that
@@ -101,11 +101,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   in the agent's usual voice (ADR-0143, amendment of the tone).
   `goals::Nudge` removes the marker `⟦goal⟧` from every interim and final text and from the
   journal: the first marked line of a turn with an offer is kept, every other marked line is
-  dropped, and then C12 `goals_nudged {offer_id, used}` is reported. Tests: `tests/goals.rs`
+  dropped, and then the client op `goals_nudged {offer_id, used}` is reported. Tests: `tests/goals.rs`
   (`serve` with a fake plugin host) and the unit tests of `goals`.
 - The product plugins for the agent (`src/tools/plugins.rs`, `src/prompt/plugins.rs`, ADR-0129,
   amendment of 2026-12-06) are an owner-designed addition, not a port: `plugins_list`,
-  `plugin_enable` and `plugin_disable` over C12 `plugins` and `toggle` on `plugins.socket`, the
+  `plugin_enable` and `plugin_disable` over the client ops `plugins` and `toggle` on `plugins.socket`, the
   console's own operations, registered only with that socket and the MCP server `plugins`
   (`plugins::SERVER`); enable and disable run only in a top-level owner turn. A top-level owner
   turn reads the catalog of the plugins that are off and not declined within

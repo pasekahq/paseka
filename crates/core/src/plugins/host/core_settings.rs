@@ -302,7 +302,10 @@ impl Host {
                 }
                 Ok(values.join(","))
             }
-            SettingType::Decimal | SettingType::Range => bad(format!("{key} has no such value")),
+            SettingType::Decimal
+            | SettingType::Range
+            | SettingType::Text
+            | SettingType::TextLong => bad(format!("{key} has no such value")),
         }
     }
 

@@ -3,6 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Amended by: ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
 ## Context
@@ -94,7 +95,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `POST /api/plugins/<name>/calls` | `call` for each of 1 to 32 `{tool, args}` in order, `{"results": [{status, body}]}` as each `call/<tool>` would answer (ADR-0146) |
 | `GET`, `POST /api/plugins/<name>/settings` | `settings`, `settings_set` |
 | `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only, `today`, and `server`: the host name of `/proc/sys/kernel/hostname` and `api.url` |
-| `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore` |
+| `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore`. Removed by ADR-0177 section 1; the core prompts' `/api/core-prompts` routes of ADR-0138 stay. |
 
 - A host answer `ok` becomes `200` with its `result` unchanged. A refusal becomes
   `{"refusal": {code, message}}` with `404` (`unknown_plugin`, `unknown_tool`), `409` (`off`),
@@ -162,7 +163,8 @@ The Advanced page lists the host's prompts, shows the edit form behind the warni
 line diff of the text against the factory text (computed in the client: it is presentation, not
 plugin logic), "restore factory" (`prompt_restore`) and "check after edit". The eval runner of
 ADR-0125 `.prompt-edit` does not exist yet and the host offers no op for it, so the button says
-that the check is not available yet; it becomes live when the host gains the op.
+that the check is not available yet; it becomes live when the host gains the op. ADR-0177
+section 1 removes the plugin prompts from this page; it keeps the core prompts of ADR-0138.
 
 ### 7. Install and budgets
 

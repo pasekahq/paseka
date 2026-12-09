@@ -368,6 +368,22 @@
    "description": "{day, main_currency, expenses, income, exact, records, by_category, open, rates_missing}"
   }
  },
+ "finances_evening": {
+  "input": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "day": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+   }
+  },
+  "output": {
+   "type": "object",
+   "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary"
+  }
+ },
  "finances_category": {
   "input": {
    "type": "object",

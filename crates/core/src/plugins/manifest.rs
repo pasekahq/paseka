@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use paseka_contracts::generated::c12::{
-    Introduces, Manifest, PluginClass, Reads, SettingType, Text, Tool, ToolKind, View, ViewKind,
-    Writes,
+    Introduces, Manifest, PluginClass, Reads, Schedule, SettingType, Text, Tool, ToolKind, View,
+    ViewKind, Writes,
 };
 use paseka_toml_subset::{Entry, Value as TomlValue};
 use serde_json::{Map, Value};
@@ -18,9 +18,9 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "0.5.1";
+pub const CONTRACT: &str = "1.0.0";
 /// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
-pub const PREVIOUS: Option<(u64, u64)> = None;
+pub const PREVIOUS: Option<(u64, u64)> = Some((0, 5));
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -114,8 +114,9 @@ pub fn compatible(theirs: &str, own: &str, previous: Option<(u64, u64)>) -> Resu
     }
 }
 
-/// The checks of a `[[schedule]]` with `day_setting` (C12 0.1.5, ADR-0150): it names an `int`
-/// setting, its time is an `at_setting` naming a `time` setting, and `days` is 1 to 7.
+/// The checks of a `[[schedule]]`: one with `day_setting` (ADR-0150) names an `int` setting, its
+/// time is an `at_setting` naming a `time` setting, and `days` is 1 to 7; one with `evening = true`
+/// follows `check_evening`, at most one per plugin.
 ///
 /// # Errors
 /// One line naming the schedule and what is wrong.
@@ -123,8 +124,18 @@ pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
     let settings = manifest.setting.as_deref().unwrap_or_default();
     let typed =
         |key: &str, ty: SettingType| settings.iter().any(|s| s.key == key && s.r#type == ty);
+    let mut evening: Option<&str> = None;
     for schedule in manifest.schedule.as_deref().unwrap_or_default() {
         let id = &schedule.id;
+        if schedule.evening == Some(true) {
+            check_evening(manifest, schedule)?;
+            if let Some(first) = evening.replace(id) {
+                return Err(format!(
+                    "schedule {id}: a plugin has one evening schedule, and {first} is one"
+                ));
+            }
+            continue;
+        }
         if let Some(days) = schedule.days
             && (schedule.day_setting.is_none() || !(1..=7).contains(&days))
         {
@@ -155,12 +166,50 @@ pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
+/// The rules of a `[[schedule]]` with `evening = true` (ADR-0177 section 1): it names `tool`, a
+/// `read` tool of the plugin, and none of `cron`, `every`, `at_setting`, `day_setting`, `days` and
+/// `text`; a `connector` has none.
+fn check_evening(manifest: &Manifest, schedule: &Schedule) -> Result<(), String> {
+    let id = &schedule.id;
+    if manifest.class == PluginClass::Connector {
+        return Err(format!(
+            "schedule {id}: a connector has no evening schedule"
+        ));
+    }
+    let foreign = [
+        (schedule.cron.is_some(), "cron"),
+        (schedule.every.is_some(), "every"),
+        (schedule.at_setting.is_some(), "at_setting"),
+        (schedule.day_setting.is_some(), "day_setting"),
+        (schedule.days.is_some(), "days"),
+        (schedule.text.is_some(), "text"),
+    ];
+    if let Some((_, key)) = foreign.iter().find(|(has, _)| *has) {
+        return Err(format!("schedule {id}: an evening schedule takes no {key}"));
+    }
+    let tools = manifest.tool.as_deref().unwrap_or_default();
+    match &schedule.tool {
+        Some(tool)
+            if tools
+                .iter()
+                .any(|t| t.name == *tool && t.kind == ToolKind::Read) =>
+        {
+            Ok(())
+        }
+        Some(tool) => Err(format!(
+            "schedule {id}: evening tool {tool} is not a read tool of the plugin"
+        )),
+        None => Err(format!(
+            "schedule {id}: an evening schedule names its read tool in tool"
+        )),
+    }
+}
+
 /// The data type rules (ADR-0160 section 1, ADR-0167 sections 5 and 9): a `connector` writes at
-/// least one type and has no tab view (`has_tab`), `[evening]`, `[goals]`, `[[uses]]` or
-/// `[[reads]]`; each type a core type or `x.<author>.<type>`, at most once per table; each `tool`
-/// and `replay` is its tool; a delivered type's reader names a `tool`, and a connector's or a
-/// delivered type's writer a `replay`; `[[introduces]]` only of the manifest's `author`; no
-/// `[[event]]` or `[[on]]` is in `data.`.
+/// least one type and has no tab view (`has_tab`), `[goals]`, `[[uses]]` or `[[reads]]`; each
+/// type a core type or `x.<author>.<type>`, at most once per table; each `tool` and `replay` is
+/// its tool; a delivered type's reader names a `tool`, and a connector's or a delivered type's
+/// writer a `replay`; `[[introduces]]` only of the manifest's `author`.
 ///
 /// # Errors
 /// One line naming what is wrong.
@@ -171,7 +220,6 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
     if connector {
         let foreign = [
             (has_tab, "tab view views/web.json"),
-            (manifest.evening.is_some(), "[evening]"),
             (manifest.goals.is_some(), "[goals]"),
             (
                 manifest.uses.as_ref().is_some_and(|u| !u.is_empty()),
@@ -227,26 +275,7 @@ pub fn check_data(manifest: &Manifest, has_tab: bool) -> Result<(), String> {
             _ => {}
         }
     }
-    check_introduces(manifest)?;
-    let namespaced = manifest
-        .event
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|e| ("[[event]]", &e.name))
-        .chain(
-            manifest
-                .on
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|o| ("[[on]]", &o.event)),
-        )
-        .find(|(_, name)| data::in_namespace(name));
-    if let Some((table, name)) = namespaced {
-        return Err(format!("{table} {name}: the namespace data is the host's"));
-    }
-    Ok(())
+    check_introduces(manifest)
 }
 
 /// Checks that `name` of `table` is a core type of C12's list or a user type.
@@ -400,6 +429,25 @@ const REMOVED: &[(Place<'static>, &str)] = &[
         Place::Key("uses", "events"),
         "`[[uses]] events` went with `[[on]]`; delete it",
     ),
+    (
+        Place::Table("evening"),
+        "`[evening]` is removed in C12 1.0; use a `[[schedule]]` with `evening = true` naming a \
+         read tool whose run emits one `notify`",
+    ),
+    (
+        Place::Table("prompt"),
+        "`[[prompt]]` is removed in C12 1.0; use a `[[setting]]` of type `text_long`",
+    ),
+    (
+        Place::Table("event"),
+        "`[[event]]` is removed in C12 1.0; use an own type `x.<author>.<type>` written by one \
+         package and read with `[[reads]]`, its change event `data.<type>`",
+    ),
+    (
+        Place::Table("on"),
+        "`[[on]]` is removed in C12 1.0; read an own type's change event `data.<type>` with \
+         `[[reads]]`",
+    ),
 ];
 
 /// The line of `place` when it holds a removed key.
@@ -501,17 +549,6 @@ impl Package {
                 ));
             }
         }
-        if let Some(evening) = &manifest.evening
-            && !tools
-                .iter()
-                .any(|t| t.name == evening.tool && t.kind == ToolKind::Read)
-        {
-            return Err(format!(
-                "{}: [evening] tool {} is not a read tool of the plugin",
-                path.display(),
-                evening.tool
-            ));
-        }
         if let Some(goals) = &manifest.goals
             && !tools
                 .iter()
@@ -612,6 +649,17 @@ impl Package {
                 })
             })
             .collect()
+    }
+
+    /// The read tool of its `[[schedule]]` with `evening = true`, checked by [`Package::load`].
+    pub fn evening_tool(&self) -> Option<&str> {
+        self.manifest
+            .schedule
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|s| s.evening == Some(true))
+            .and_then(|s| s.tool.as_deref())
     }
 
     /// The `host:port` entries of its `rights.network`.
@@ -798,7 +846,7 @@ mod tests {
     const TOML: &str = r#"
 name = "example"
 version = "0.1.0"
-contract = "0.5.0"
+contract = "1.0.0"
 class = "product"
 default_enabled = false
 title_en = "Example"
@@ -823,10 +871,6 @@ kind = "read"
 faces = ["client"]
 description_en = "A day."
 input = "schema/tools.json#/example_day/input"
-
-[[on]]
-event = "core.day_closed"
-tool = "example_add"
 "#;
 
     #[test]
@@ -836,7 +880,6 @@ tool = "example_add"
         assert_eq!(m.title.ru.as_deref(), Some("Пример"));
         assert_eq!(m.summary.ru, None);
         assert_eq!(m.tool.as_ref().map(Vec::len), Some(2));
-        assert_eq!(m.on.as_ref().map(Vec::len), Some(1));
         assert_eq!(text_in(&m.summary, "ru"), "Keeps a ledger.");
         assert!(parse("name = \"x\"\nunknown = 1\n").is_err());
         assert!(parse("name = 1.5\n").is_err());
@@ -932,11 +975,26 @@ guide_links = ["https://example.invalid/keys", ""]
         let budget = "`[budget]` is removed in C12 1.0; delete it";
         let input = "`[[input]]` is removed in C12 1.0; describe inputs in the tool descriptions";
         let events = "`[[uses]] events` went with `[[on]]`; delete it";
+        let evening = "`[evening]` is removed in C12 1.0; use a `[[schedule]]` with \
+                       `evening = true` naming a read tool whose run emits one `notify`";
+        let prompt = "`[[prompt]]` is removed in C12 1.0; use a `[[setting]]` of type `text_long`";
+        let event = "`[[event]]` is removed in C12 1.0; use an own type `x.<author>.<type>` \
+                     written by one package and read with `[[reads]]`, its change event \
+                     `data.<type>`";
+        let on = "`[[on]]` is removed in C12 1.0; read an own type's change event `data.<type>` \
+                  with `[[reads]]`";
         let uses = "\n[[uses]]\nplugin = \"other\"\nversion = \"^0.1\"\nrequired = false\n";
         let cases = [
             ("\n[budget]\nmodel_calls_per_day = 5\n".to_owned(), budget),
             ("\n[[input]]\nname = \"photo\"\n".to_owned(), input),
             (format!("{uses}events = [\"other.done\"]\n"), events),
+            ("\n[evening]\ntool = \"example_day\"\n".to_owned(), evening),
+            ("\n[[prompt]]\nid = \"reply\"\n".to_owned(), prompt),
+            ("\n[[event]]\nname = \"example.added\"\n".to_owned(), event),
+            (
+                "\n[[on]]\nevent = \"example.added\"\ntool = \"example_add\"\n".to_owned(),
+                on,
+            ),
             (
                 "\n[[input]]\nname = \"photo\"\n\n[budget]\nmodel_calls_per_day = 5\n".to_owned(),
                 input,
@@ -944,7 +1002,7 @@ guide_links = ["https://example.invalid/keys", ""]
         ];
         for (tail, line) in cases {
             for contract in ["0.5.0", "9.0.0"] {
-                let text = format!("{TOML}{tail}").replace("\"0.5.0\"", &format!("\"{contract}\""));
+                let text = format!("{TOML}{tail}").replace("\"1.0.0\"", &format!("\"{contract}\""));
                 assert_eq!(parse(&text), Err(line.to_owned()), "{tail}");
             }
         }
@@ -1001,5 +1059,60 @@ guide_links = ["https://example.invalid/keys", ""]
         let reminder = package_with("[[schedule]]\nid = \"ask\"\ncron = \"0 9 * * *\"\ntext_en = \"Hi\"\ntool = \"example_day\"\nquiet_hours = true\n")
             .unwrap();
         assert_eq!(reminder.jobs(), Vec::<Job>::new());
+    }
+
+    const EVENING: &str = "[[schedule]]\nid = \"evening\"\nevening = true\ntool = \"example_day\"\nquiet_hours = true\n";
+
+    #[test]
+    fn an_evening_schedule_names_one_read_tool_and_no_time() {
+        let package = |schedule: &str| Package {
+            dir: PathBuf::new(),
+            manifest: parse(&format!("{TOML}\n{schedule}")).unwrap(),
+        };
+        assert_eq!(package(EVENING).evening_tool(), Some("example_day"));
+        assert_eq!(package(EVENING).jobs(), Vec::<Job>::new());
+        assert_eq!(check_schedules(&package(EVENING).manifest), Ok(()));
+        let checked =
+            |schedule: &str| check_schedules(&parse(&format!("{TOML}\n{schedule}")).unwrap());
+        let refused = [
+            (
+                EVENING.replace("example_day", "example_add"),
+                "schedule evening: evening tool example_add is not a read tool of the plugin",
+            ),
+            (
+                EVENING.replace("tool = \"example_day\"\n", ""),
+                "schedule evening: an evening schedule names its read tool in tool",
+            ),
+            (
+                EVENING.replace("quiet_hours", "every = \"1h\"\nquiet_hours"),
+                "schedule evening: an evening schedule takes no every",
+            ),
+            (
+                EVENING.replace("quiet_hours", "cron = \"0 21 * * *\"\nquiet_hours"),
+                "schedule evening: an evening schedule takes no cron",
+            ),
+            (
+                EVENING.replace("quiet_hours", "text_en = \"Hi\"\nquiet_hours"),
+                "schedule evening: an evening schedule takes no text",
+            ),
+            (
+                format!(
+                    "{EVENING}\n{}",
+                    EVENING.replace("id = \"evening\"", "id = \"late\"")
+                ),
+                "schedule late: a plugin has one evening schedule, and evening is one",
+            ),
+        ];
+        for (schedule, line) in refused {
+            assert_eq!(checked(&schedule), Err(line.to_owned()), "{schedule}");
+        }
+        let connector =
+            parse(&format!("{TOML}\n{EVENING}").replace("\"product\"", "\"connector\""));
+        assert_eq!(
+            check_schedules(&connector.unwrap()),
+            Err("schedule evening: a connector has no evening schedule".to_owned())
+        );
+        let off = EVENING.replace("evening = true", "evening = false");
+        assert_eq!(package(&off).evening_tool(), None);
     }
 }

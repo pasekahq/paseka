@@ -2,8 +2,8 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.6.1"
-contract = "0.5.0"
+version = "0.6.2"
+contract = "1.0.0"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
@@ -19,11 +19,13 @@ archive = []
 garden = []
 hive = false
 
-# The block of the core's one evening summary (ADR-0139): each goal against the day.
-[evening]
-tool = "activity_day"
-text_en = "Activity today: each goal against the day, and the day's entries."
-text_ru = "Активность за сегодня: каждая цель против дня и записи дня."
+# The block of the core's one evening summary (ADR-0139, ADR-0177 section 1): the notify of
+# `activity_evening`, each goal against the day.
+[[schedule]]
+id = "evening"
+evening = true
+tool = "activity_evening"
+quiet_hours = true
 
 # The goals for the core's goal nudges (ADR-0143): the only reminders about a goal (the owner's answer 5).
 [goals]
@@ -82,6 +84,15 @@ description_en = "A day's goals with their state (met, under, over) and what rem
 description_ru = "Цели дня с состоянием и остатком, записи дня и значение каждого вида (0 без записей)."
 input = "schema/tools.json#/activity_day/input"
 output = "schema/tools.json#/activity_day/output"
+
+[[tool]]
+name = "activity_evening"
+kind = "read"
+faces = []
+description_en = "The day's line of the core's evening summary: one notify with each goal against the day; the host calls it at the summary's time."
+description_ru = "Строка дня для вечерней сводки: одно уведомление с каждой целью против дня; хост вызывает его во время сводки."
+input = "schema/tools.json#/activity_evening/input"
+output = "schema/tools.json#/activity_evening/output"
 
 [[tool]]
 name = "activity_period"

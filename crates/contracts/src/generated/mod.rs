@@ -37,7 +37,7 @@ pub struct Contract {
 pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "C1",
-        version: "1.11.0",
+        version: "1.11.1",
         file: "c1-event.schema.json",
         title: "Event (owner inbox)",
         status: "stable",
@@ -121,7 +121,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C12",
-        version: "0.5.1",
+        version: "1.0.0",
         file: "c12-plugin.schema.json",
         title: "Product plugin",
         status: "draft",

@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 Affects: contract:C12, contract:C9, crates/core, crates/engine, crates/contracts, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, deploy/paseka.toml.in, ci/release.sh, ci/budgets.sh, docs/dev/architecture/module-map.md
-Amended by: ADR-0177 (section 1's version rule: the stable core C12 1.0 and the one-release window; section 5: an own plugin's program is in its folder)
+Amended by: ADR-0177 (section 1's version rule: the stable core C12 1.0 and the one-release window; section 1: the client socket ops `prompts`, `prompt`, `prompt_set` and `prompt_restore` and the shapes `PromptEntry` and `PromptText` are removed, and the client socket leaves C12 for the hand-written module `paseka_contracts::plugin_client`; section 5: an own plugin's program is in its folder)
 Relates to: ADR-0126 (product plugins, proposed: this record implements its phase 1 host side), ADR-0125 section 6.10 (the plugin eval contract), ADR-0056 and ADR-0064 (the connectors' launcher), ADR-0071 (typed tools over MCP), ADR-0108 (one SQLite writer per file), ADR-0119 (the strict TOML subset)
 
 ## Context
@@ -34,7 +34,9 @@ record too. This record fixes the shapes and the host's behaviour; ADR-0133 is t
 - the view spec: `View`, `Component` (the fixed set of ADR-0126 section 7) and `Stat`, whose
   `value` is `null` when unknown.
 - the client socket: `ClientRequest`, `ClientResponse` and the result shapes `PluginEntry`,
-  `SettingEntry`, `PromptEntry`, `PromptText`, `WaitingEntry`.
+  `SettingEntry`, `PromptEntry`, `PromptText`, `WaitingEntry`. ADR-0177 section 1 moves the client
+  socket out of C12 into the hand-written `paseka_contracts::plugin_client` and removes
+  `PromptEntry` and `PromptText`.
 
 The host refuses a manifest whose `contract` has another major version (another minor while
 `0.x`).
@@ -98,7 +100,8 @@ recorded and not granted. The broker for plugins comes with the first plugin tha
 - **The clients.** `serve` listens on `plugins.socket` (mode 0600), one `ClientRequest` line in,
   one `ClientResponse` line out, 1 MiB each way, 30 s. Ops: `plugins`, `toggle`, `view`, `call`
   (only `client` tools), `settings`, `settings_set`, `prompts`, `prompt`, `prompt_set`,
-  `prompt_restore`, `waiting` (each enabled plugin's `<name>_waiting` tool with `{}`).
+  `prompt_restore`, `waiting` (each enabled plugin's `<name>_waiting` tool with `{}`). ADR-0177
+  section 1 removes the ops `prompts`, `prompt`, `prompt_set` and `prompt_restore`.
 
 The engine registers the tools as `mcp__plugins__<tool>` (its prefix for every MCP server).
 
@@ -142,7 +145,8 @@ against the release's `SHA256SUMS` (the installer checks the release before it c
 package). The plugins' stores are backed up with the rest of `@STATE@`, not by a manifest of
 their own. The owner's prompt overrides are stored and served on the client socket
 (`prompts`, `prompt`, `prompt_set`, `prompt_restore`), but the engine still reads the skill as
-shipped: wiring an override into the turn comes with the advanced page (phase 2). The package's
+shipped: wiring an override into the turn comes with the advanced page (phase 2). ADR-0177
+section 1 removes those ops. The package's
 `evals/` carry `scenario.toml` and fictional gold without `run.py`, since this repository holds
 Python only in `ci/` and `hive-py/`; the mechanical assertions run as Rust tests
 (`crates/core/tests/plugins.rs`, `crates/plugin-nutrition/tests/tools.rs`). The budgets of phase 1

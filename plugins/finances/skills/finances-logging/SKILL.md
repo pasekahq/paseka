@@ -200,9 +200,9 @@ yes:
 
 ## Evening summary / Вечерняя сводка
 
-The evening summary is the core's, one a day (ADR-0139): its blocks hold this plugin's
-`finances_day` result. Send the day's expenses and any open question from that block as its
-policy says; do not call `finances_day` again for it.
+The evening summary is the core's, one a day (ADR-0139): its blocks hold this plugin's line of
+the day, the `text` of `finances_evening` (the day's expenses and income and the open questions).
+Send it as its policy says, keeping its numbers; do not call `finances_day` for it.
 
 ## Privacy
 

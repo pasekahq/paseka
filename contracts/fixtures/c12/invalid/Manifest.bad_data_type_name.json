@@ -52,7 +52,7 @@
   ],
   "writes": [
     {
-      "type": "heart_rate_day",
+      "type": "heart-rate-day",
       "replay": "watch_replay"
     }
   ]

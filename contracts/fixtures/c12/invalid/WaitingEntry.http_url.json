@@ -1,0 +1,12 @@
+{
+  "plugin": "example",
+  "id": "3",
+  "question": "One piece or two?",
+  "options": [
+    "one",
+    "two"
+  ],
+  "created_at": 1768440600,
+  "url": "http://example.invalid/entries/3",
+  "copy": "Entry 3: one piece"
+}

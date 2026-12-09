@@ -1,7 +1,6 @@
 //! The core data types through the plugin host (ADR-0160 sections 1 to 3, ADR-0167 sections 5,
 //! 6 and 8), with fixture packages run by the scripted `paseka-plugin-fake`: the connector `watch`
-//! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]` and no
-//! `[[on]]`, `rogue` sends `data.workout` without writing it, `kitchen` writes `meal` into the
+//! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]`, `rogue` sends `data.workout` without writing it, `kitchen` writes `meal` into the
 //! data layer, `diary` reads it with `data_query` and `coach` with a tool. `scale` writes and
 //! reads `weight` and corrects it with `data_correct`, and `weigher` reads it with a tool.
 //! `garmin` writes sleep, and `activity` writes the owner's sleep by hand, reads it and corrects
@@ -16,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Scratch;
+use common::packages::{audit, stage};
 use paseka_contracts::generated::c12::{DataType, Event, Face};
 use paseka_contracts::plugin_client::ClientRequest;
 use paseka_core::plugins::host::now;
@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 fn head(name: &str, class: &str) -> String {
     format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.5.0\"\nclass = \"{class}\"\n\
+        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"1.0.0\"\nclass = \"{class}\"\n\
          default_enabled = false\ntitle_en = \"{name}\"\nsummary_en = \"A test package.\"\n\
          program = \"paseka-plugin-fake\"\n"
     )
@@ -133,13 +133,6 @@ fn send(host: &Host, plugin: &str, events: &Value) {
     args.insert("events".to_owned(), events.clone());
     host.call(plugin, "fake_data", args, Face::Client, "en")
         .unwrap();
-}
-
-fn audit(host: &Host, plugin: &str) -> Vec<String> {
-    host.audit_lines(plugin)
-        .into_iter()
-        .map(|(_, what)| what)
-        .collect()
 }
 
 #[test]
@@ -352,8 +345,11 @@ fn the_host_refuses_a_connector_that_breaks_its_class() {
     let scratch = Scratch::new();
     let cases: Vec<(String, &str)> = vec![
         (
-            connector() + &writes("workout", "fake_keep") + "\n[evening]\ntool = \"fake_keep\"\n",
-            "a connector has no [evening]",
+            connector()
+                + &writes("workout", "fake_keep")
+                + "\n[[schedule]]\nid = \"day_line\"\nevening = true\ntool = \"fake_keep\"\n\
+                   quiet_hours = true\n",
+            "schedule day_line: a connector has no evening schedule",
         ),
         (
             connector() + &writes("workout", "fake_keep") + "\n[goals]\ntool = \"fake_keep\"\n",
@@ -439,16 +435,6 @@ fn the_host_refuses_a_package_that_breaks_the_reads_and_writes_rules() {
         (
             product() + "\n[[writes]]\ntype = \"meal\"\nimport = \"fake_keep\"\n",
             "unknown field `import`",
-        ),
-        (
-            product() + "\n[[on]]\nevent = \"data.workout\"\ntool = \"fake_keep\"\n",
-            "[[on]] data.workout: the namespace data is the host's",
-        ),
-        (
-            product()
-                + "\n[[event]]\nname = \"data.weight\"\npayload = \"schema/tools.json#/any\"\n\
-                   description_en = \"A weight.\"\n",
-            "[[event]] data.weight: the namespace data is the host's",
         ),
         (
             connector() + "\n[[provides]]\ntype = \"workout\"\nreplay = \"fake_keep\"\n",
@@ -2062,13 +2048,6 @@ fn the_owners_correction_of_a_nights_interval_is_a_revision() {
     );
     assert_eq!(refused["ok"], json!(false), "{refused}");
     assert_eq!(refused["refusal"]["code"], json!("invalid"));
-}
-
-/// `plugin`'s store holds `events` for a `fake_data` run without them in its arguments.
-fn stage(scratch: &Scratch, plugin: &str, events: &Value) {
-    let store = scratch.0.join("state").join(plugin);
-    fs::create_dir_all(&store).unwrap();
-    fs::write(store.join("events.json"), events.to_string()).unwrap();
 }
 
 /// `plugin` sends `events` from a run of face `host`, a delivery to its `fake_data`.

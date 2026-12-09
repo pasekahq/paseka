@@ -1,0 +1,6 @@
+{
+  "id": "day_line",
+  "tool": "example_evening",
+  "evening": true,
+  "quiet_hours": true
+}

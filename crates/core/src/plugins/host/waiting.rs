@@ -23,6 +23,10 @@ use crate::plugins::manifest::Package;
 
 /// How long a list unchanged by any write is answered without asking again behind it.
 pub const FRESH: Duration = Duration::from_secs(60);
+/// The longest `url` of an open question carried to the client, which must be `https://`.
+const MAX_URL: usize = 2_048;
+/// The most characters of an open question's `copy` text carried to the client.
+const MAX_COPY: usize = 1_000;
 
 /// The kept lists and the refresher's wake-up.
 #[derive(Debug, Default)]
@@ -231,6 +235,16 @@ impl Host {
                         })
                         .unwrap_or_default(),
                     created_at: item.get("created_at").and_then(Value::as_u64).unwrap_or(0),
+                    url: item
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .filter(|u| u.starts_with("https://") && u.len() <= MAX_URL)
+                        .map(str::to_owned),
+                    copy: item
+                        .get("copy")
+                        .and_then(Value::as_str)
+                        .filter(|c| c.chars().count() <= MAX_COPY)
+                        .map(str::to_owned),
                 });
             }
         }
