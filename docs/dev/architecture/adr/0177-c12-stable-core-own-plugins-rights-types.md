@@ -55,19 +55,38 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   0.x adding `sleep` was breaking, C12 0.4.0, because the pattern was the closed list.)
 - **There is no experimental part** (owner's decision, msg 18081 to 18089). What was marked
   experimental is folded into the core or removed from the manifest:
-  - `[evening]` becomes a `[[schedule]]` plus a `notify` (section 14) marked "for the evening
-    summary";
+  - `[evening]` becomes a `[[schedule]]` with `evening = true` whose run emits a `notify`
+    (section 14), the plugin's block of the evening summary (below);
   - `[[prompt]]` becomes a setting of the type "long text" (`[[setting]]`);
   - `[[event]]` and `[[on]]` between plugins become own data types `x.<author>.<type>` with
-    `[[reads]]`: the events are the change events `data.<type>`;
+    `[[reads]]`: the events a plugin receives are the change events `data.<type>`;
+  - `[[uses]] events`, which only let an `[[on]]` hear another plugin's event, is removed with
+    `[[on]]` and refused with the line "`[[uses]] events` went with `[[on]]`; delete it" (PO
+    decision);
   - `[[input]]` and `[budget]` are removed from the manifest;
   - OAuth and the other `ClientOp`s are not part of C12: they are a separate internal contract
-    between the dashboard and the host (next point), with no promise to plugins.
+    between the host and its clients (below), with no promise to plugins.
   The schema carries no `"x-stability"` marks; a key that is removed is refused by
   `paseka plugin check` with a line naming what replaces it.
+- The evening summary stays one message of the core a day, at the owner's `summary_time`. A
+  plugin takes part with one `[[schedule]]` that has `evening = true` and names `tool`, a `read`
+  tool of the plugin, and none of `cron`, `every`, `at_setting`, `day_setting`, `days` and `text`;
+  a plugin has at most one, and a connector has none. At `summary_time` the host runs that tool for
+  the day, and the run's `notify` (its `text` and `ref`) is the plugin's block of the core's one
+  evening summary; a second `notify` of the same run is ignored. The guards (PO decision):
+  - an evening `notify` goes only into the summary: it is never delivered on its own and does not
+    count against the hourly limit of section 14;
+  - each first-party `<name>_evening` line carries the day's key numbers that the plugin's read
+    tool's result gives today, in the owner's language (`Context.lang`), at most 280 characters;
+  - there is one evening message a day, and a plugin whose evening run gives no line is left out.
+- The host delivers no `core.*` event to a plugin in 1.0.0. A
+  plugin derives its day state from `Context.day`, the owner's logical day (`engine.day_start`): a
+  day before it is closed.
 - The client socket (`ClientRequest`, `ClientResponse`, `ClientOp` and their results, OAuth
-  included) is the internal contract between the dashboard and the host (`paseka-api`), not the
-  plugin's contract, and carries no promise.
+  included) is the internal contract between the host and its clients: the dashboard
+  (`paseka-api`), the engine and the console (`paseka plugin`). It is not the plugin's contract and
+  carries no promise. Its types are hand-written in the `paseka-contracts` module
+  `src/plugin_client.rs`, outside C12 and with no contract id of their own (PO decision).
 - At C12 1.0.0 every first-party manifest moves to `contract = "1.0.0"`; 1.0.0 is 0.5.0 with `[goals]` in the core,
   the experimental keys folded or removed as above, and the opened `DataTypeName`; a first-party
   manifest that used a removed key moves to its replacement in the same pull request.
@@ -132,8 +151,9 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
 
 ### 7. `[[uses]]` stays, and `paseka plugin tools` lists what may be used
 
-- `[[uses]]` keeps ADR-0129 section 7: only `read` tools of another plugin, depth one, and always
-  optional (a used plugin that is off answers `unavailable`).
+- `[[uses]]` keeps ADR-0129 section 7 without its `events` key (section 1): only `read` tools of
+  another plugin, depth one, and always optional (a used plugin that is off answers
+  `unavailable`).
 - `paseka plugin tools` lists the installed plugins' tools with their kind, face and input schema,
   in place of a catalog.
 
@@ -213,7 +233,8 @@ sections 14, 15 and 19.
   into the owner inbox as data (C1), never as an instruction: the agent reads it like any other
   inbox item and does not obey it.
 - The core limits the frequency per plugin (default at most 6 an hour; the excess is folded into
-  one line, "N more notifications from <plugin>"). The plugin cannot raise the limit.
+  one line, "N more notifications from <plugin>"). The plugin cannot raise the limit. The
+  `notify` of an evening run is not counted and goes only into the evening summary (section 1).
 - The secretary decides on its own whether to write to the owner; `notify` is a wake-up, not a
   message to the owner. The GitHub watcher and the side hustle's answered "Waiting for you" use
   it (gap 7).
@@ -269,9 +290,12 @@ These were assumptions of the draft; they are accepted decisions now:
 
 ### 19. Links and copy in views (owner decision, msg 18226 to 18228)
 
-- An item of a list or ledger component and a waiting entry ("Waiting for you") gain two optional
-  fields: `url`, a link the dashboard opens in a new tab, and `copy`, a text the dashboard copies
-  with a copy button (gap 6).
+- A waiting entry ("Waiting for you", `WaitingEntry`) and an item of a list or ledger component
+  gain two optional fields: `url`, a link the dashboard opens in a new tab, and `copy`, a text the
+  dashboard copies with a copy button (gap 6).
+- C12 defines no item of a list or ledger component: the item is the free answer of the tool the
+  `Component` binds. So `url` and `copy` of such an item are named in the `Component` description,
+  not in a new item definition; `WaitingEntry` gains them as fields.
 - Both are additive fields of the core 1.0: a plugin that sets neither is unchanged.
 
 ## Consequences
@@ -288,7 +312,8 @@ These were assumptions of the draft; they are accepted decisions now:
 - Section 16 is deferred: it is not part of C12 1.0.0 and waits for the retrieval architecture
   work. When taken, it gives the engine a tool index, a per-turn top 5 with a 10-message hold,
   `plugin_tools`, and the description check in `paseka plugin check`.
-- Nothing of the owner's changes: the first-party manifests move to 1.0.0 with no other change.
+- The owner's evening keeps its content: the one evening message a day is composed from the
+  plugins' evening lines, which carry the same key numbers as today's read tool results.
 
 ## Alternatives considered
 

@@ -18,10 +18,10 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 - Breaking (ADR-0177): announced on 2026-12-09, ships with the release of 2026-12-19; the release
   of 2026-12-12 stays on C12 0.5.0. During the one release after the break the host accepts 0.5.0
   manifests that use none of the removed keys (ADR-0177 section 2). A manifest holding `[evening]`,
-  `[[prompt]]`, `[[event]]`, `[[on]]`, `[[input]]` or `[budget]` is refused at `paseka plugin check`,
-  install and enable in every contract version, with one line naming the key's replacement; an
-  installed package refused this way stays listed as disabled with that line. An outside plugin
-  moves to `contract = "1.0.0"` with the changes below.
+  `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]] events`, `[[input]]` or `[budget]` is refused at
+  `paseka plugin check`, install and enable in every contract version, with one line naming the
+  key's replacement; an installed package refused this way stays listed as disabled with that line.
+  An outside plugin moves to `contract = "1.0.0"` with the changes below.
 - The version rule (section 2): the host accepts a manifest of its own major at any minor up to its
   own, and of the previous major during the one release after a break; a later minor or another
   major is refused. Additive changes are minors in any release; breaking ones come only in the
@@ -31,17 +31,25 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   not declare; a new core type is a minor.
 - `[goals]` is part of the core. Nothing to change.
 - Removed keys, each refused by `paseka plugin check` with a line naming its replacement:
-  `[evening]` becomes a `[[schedule]]` plus a `notify` event; `[[prompt]]` becomes a `[[setting]]`
-  of the long text type; `[[event]]` and `[[on]]` become an own type `x.<author>.<type>` written by
-  one package and read with `[[reads]]`, its change event `data.<type>`; `[[input]]` and `[budget]`
-  are removed with no replacement: delete them.
+  `[evening]` becomes a `[[schedule]]` with `evening = true` naming a `read` tool whose run emits
+  one `notify` event, the plugin's line in the core's one evening summary (never delivered alone);
+  `[[prompt]]` becomes a `[[setting]]` of the long text type; `[[event]]` and `[[on]]` become an own
+  type `x.<author>.<type>` written by one package and read with `[[reads]]`, its change event
+  `data.<type>`; `[[uses]] events` is refused with "`[[uses]] events` went with `[[on]]`; delete
+  it"; `[[input]]` and `[budget]` are removed with no replacement: delete them.
+- No `core.*` event reaches a plugin: `core.day_closed`, `core.plugin_enabled` and
+  `core.plugin_disabled` are gone. A plugin derives its day state from `Context.day`, the owner's
+  logical day; a day before it is closed.
 - The schema carries no `x-stability` marks. `ClientRequest`, `ClientResponse`, `ClientOp` and their
-  results, OAuth included, leave C12: they are an internal contract between the dashboard and the
-  host. A plugin that relied on them has no replacement in C12.
+  results, OAuth included, leave C12: they are an internal contract between the host and its
+  clients (the dashboard, the engine and the console), hand-written in `paseka-contracts`. A plugin
+  that relied on them has no replacement in C12.
 - `PluginName` is `^[a-z][a-z0-9_]{0,31}$`, without `-` (section 18). Rename a plugin whose name
   holds `-`, for example `-` to `_`, with its tools, settings and directory.
 - An item of a list or ledger component and a waiting entry gain the optional fields `url` (opened
-  in a new tab) and `copy` (a copy button) (section 19). Additive; set them to use them.
+  in a new tab) and `copy` (a copy button) (section 19): `WaitingEntry` as fields, a component's
+  item, the tool's free answer, as keys named in the `Component` description. Additive; set them to
+  use them.
 - `rights.secrets` names only secrets of the package's own `[connector]` or of a built-in registry
   entry; declare the connector of any other secret. `rights.network` takes `host:port` and
   `*.domain:port`, and `*:443` only for an own plugin; the index refuses it. The new top-level
