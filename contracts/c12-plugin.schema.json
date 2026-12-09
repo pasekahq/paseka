@@ -160,7 +160,7 @@
         },
         "secrets": {
           "type": "array",
-          "description": "Names of the owner's stash secrets (ADR-0128, saved through /secret) the host passes to the program's runs in `Request.secrets` (ADR-0151); never in a relayed call.",
+          "description": "Names of the owner's stash secrets (ADR-0128, saved through /secret) the host passes to the program's runs in `Request.secrets` (ADR-0151); never in a relayed call. Each is a secret of the package's own `[connector]` or of a built-in registry entry (ADR-0177 section 3).",
           "items": {
             "type": "string",
             "description": "A secret's name.",
@@ -1455,9 +1455,112 @@
         }
       }
     },
+    "Connector": {
+      "type": "object",
+      "description": "A package's connector (`[connector]`, ADR-0177 section 5): the stash secrets of its credential, the hosts it reaches, the header check of ADR-0159 section 6 and the owner's guide. The keys are flat, since the TOML subset has no nested tables: `check_what_en`/`check_what_ru` is the `Text` `check_what` and `guide_en`/`guide_ru` the `ConnectorGuide` `guide`. A connector without the check keys has no live check.",
+      "required": [
+        "secrets",
+        "hosts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "secrets": {
+          "type": "array",
+          "description": "The stash names of its credential; the check sends the first.",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "description": "A secret's name.",
+            "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+          }
+        },
+        "hosts": {
+          "type": "array",
+          "description": "The `host:port` entries it reaches; the check calls the first over HTTPS.",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "description": "`host:port`.",
+            "pattern": "^[A-Za-z0-9.-]+:[0-9]{1,5}$"
+          }
+        },
+        "check_what": {
+          "$ref": "#/$defs/Text"
+        },
+        "check_method": {
+          "type": "string",
+          "description": "The check's HTTP method, such as `GET` or `POST`.",
+          "pattern": "^[A-Z]{1,16}$"
+        },
+        "check_path": {
+          "type": "string",
+          "description": "The path and query of the check's call on the first host.",
+          "pattern": "^/"
+        },
+        "check_header": {
+          "type": "string",
+          "description": "The header that carries the first secret.",
+          "pattern": "^[A-Za-z0-9-]{1,64}$"
+        },
+        "check_prefix": {
+          "type": "string",
+          "description": "The text before the secret in that header; empty for none."
+        },
+        "check_body": {
+          "type": "string",
+          "description": "The JSON body of the check's call, sent as `application/json`; empty for none."
+        },
+        "check_accept": {
+          "type": "string",
+          "description": "The check's `Accept` header.",
+          "minLength": 1
+        },
+        "guide": {
+          "$ref": "#/$defs/ConnectorGuide"
+        },
+        "guide_links": {
+          "type": "array",
+          "description": "The page each step of the guide opens, in step order: one `https://` link, or `\"\"` for a step that opens none.",
+          "items": {
+            "type": "string",
+            "pattern": "^(https://.+)?$"
+          }
+        }
+      }
+    },
+    "ConnectorGuide": {
+      "type": "object",
+      "description": "How the owner gets a connector's credential, the steps in order per install language. TOML writes it as `guide_en` and `guide_ru`; `en` is required, `ru` falls back to it.",
+      "required": [
+        "en"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "en": {
+          "type": "array",
+          "description": "English.",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "description": "One step: what the owner does.",
+            "minLength": 1
+          }
+        },
+        "ru": {
+          "type": "array",
+          "description": "Russian.",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "description": "One step: what the owner does.",
+            "minLength": 1
+          }
+        }
+      }
+    },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[reads]]`, `[[writes]]` and `[[introduces]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]`, `[connector]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[reads]]`, `[[writes]]` and `[[introduces]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
       "required": [
         "name",
         "version",
@@ -1514,6 +1617,9 @@
         },
         "budget": {
           "$ref": "#/$defs/Budget"
+        },
+        "connector": {
+          "$ref": "#/$defs/Connector"
         },
         "tool": {
           "type": "array",
