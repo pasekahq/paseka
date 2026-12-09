@@ -128,6 +128,36 @@ pub fn event(name: &str, day: &str, payload: Value) -> EventOut {
     }
 }
 
+/// The most characters of a `notify` text.
+pub const NOTIFY_MAX: usize = 280;
+
+/// A `notify` event of `text`, cut at a word to [`NOTIFY_MAX`] characters ending in "…".
+pub fn notify(text: &str) -> EventOut {
+    let mut payload = Map::new();
+    payload.insert("text".to_owned(), json!(cut(text, NOTIFY_MAX)));
+    EventOut {
+        name: "notify".to_owned(),
+        day: None,
+        payload,
+    }
+}
+
+/// `text` whole when it has at most `max` characters, else its words that fit before "…".
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max.saturating_sub(1)).collect();
+    let kept = if chars.next().is_some_and(char::is_whitespace) {
+        head.trim_end()
+    } else {
+        head.rfind(char::is_whitespace)
+            .map_or(head.as_str(), |i| head[..i].trim_end())
+    };
+    format!("{kept}…")
+}
+
 /// Runs `tool` with `args`.
 ///
 /// # Errors
@@ -152,6 +182,7 @@ pub fn call(
         "finances_period" => report::period(conn, ctx, &parse(args)?).map(Done::only),
         "finances_months" => report::months(conn, ctx, &parse(args)?).map(Done::only),
         "finances_day" => report::day(conn, ctx, &parse(args)?).map(Done::only),
+        "finances_evening" => report::evening(conn, ctx, &parse(args)?),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
             message: format!("no tool {other}"),

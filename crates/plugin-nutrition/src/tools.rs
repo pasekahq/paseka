@@ -139,6 +139,18 @@ pub fn call(
             }
             goals_view(conn, ctx, &day).map(Done::only)
         }
+        "nutrition_evening" => {
+            let args: DayArgs = parse(args)?;
+            let day = args.day.unwrap_or_else(|| ctx.day.clone());
+            if time::parse_date(&day).is_none() {
+                return Err(invalid("day must be YYYY-MM-DD"));
+            }
+            let view = day_view(conn, ctx, &day)?;
+            Ok(Done {
+                result: json!({}),
+                events: vec![notify(&evening_line(&view, ctx.ru))],
+            })
+        }
         "nutrition_period" => period(conn, ctx, &parse(args)?).map(Done::only),
         "nutrition_waiting" => waiting(conn, ctx, &parse(args)?),
         "nutrition_replay" => replay(conn, &parse(args)?),
@@ -1482,6 +1494,71 @@ fn goals_view(conn: &Connection, ctx: &Ctx, day: &str) -> Result<Value, Fail> {
         items.push(Value::Object(item));
     }
     Ok(json!({"day": day, "items": items}))
+}
+
+/// The most characters of a `notify` text.
+const NOTIFY_MAX: usize = 280;
+
+/// A `notify` event of `text`, cut at a word to [`NOTIFY_MAX`] characters ending in "…".
+fn notify(text: &str) -> EventOut {
+    let mut payload = Map::new();
+    payload.insert("text".to_owned(), json!(cut(text, NOTIFY_MAX)));
+    EventOut {
+        name: "notify".to_owned(),
+        day: None,
+        payload,
+    }
+}
+
+/// `text` whole when it has at most `max` characters, else its words that fit before "…".
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max.saturating_sub(1)).collect();
+    let kept = if chars.next().is_some_and(char::is_whitespace) {
+        head.trim_end()
+    } else {
+        head.rfind(char::is_whitespace)
+            .map_or(head.as_str(), |i| head[..i].trim_end())
+    };
+    format!("{kept}…")
+}
+
+/// The evening line of a `day_view`: its energy and protein against that day's targets, a total
+/// it marks incomplete as unknown: `energy 1850 kcal (1800–2200), protein 95 g (≥120)`.
+fn evening_line(view: &Value, ru: bool) -> String {
+    let mut parts = Vec::new();
+    for (key, label_ru, label_en, unit_ru, unit_en, decimals) in GOALS {
+        if !matches!(key, "energy_kcal" | "protein_g") {
+            continue;
+        }
+        let stat = &view["stats"][key];
+        let label = if ru { label_ru } else { label_en };
+        let known = stat["value"]
+            .as_f64()
+            .filter(|_| stat["complete"].as_bool() == Some(true));
+        let Some(value) = known else {
+            let unknown = if ru {
+                "неизвестно"
+            } else {
+                "unknown"
+            };
+            parts.push(format!("{label} {unknown}"));
+            continue;
+        };
+        let unit = if ru { unit_ru } else { unit_en };
+        let bounds = &stat["target"];
+        let target = match (bounds["min"].as_f64(), bounds["max"].as_f64()) {
+            (Some(min), Some(max)) => format!(" ({min}–{max})"),
+            (Some(min), None) => format!(" (≥{min})"),
+            (None, Some(max)) => format!(" (≤{max})"),
+            (None, None) => String::new(),
+        };
+        parts.push(format!("{label} {} {unit}{target}", shown(value, decimals)));
+    }
+    parts.join(", ")
 }
 
 #[derive(Debug, Deserialize)]
