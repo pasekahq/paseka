@@ -12,8 +12,9 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use paseka_contracts::generated::c12::{
-    ClientOp, ClientRequest, ClientResponse, GoalOffer, GoalPeriod, GoalsContext, GoalsNudged, Lang,
+use paseka_contracts::generated::c12::GoalPeriod;
+use paseka_contracts::plugin_client::{
+    ClientOp, ClientRequest, ClientResponse, GoalOffer, GoalsContext, GoalsNudged, Lang,
 };
 
 /// The whole `goals_context` call, connect to last byte: a later answer starts the turn without
@@ -40,7 +41,7 @@ pub enum Error {
     Io(io::Error),
     /// The deadline passed before the answer's last byte.
     Timeout,
-    /// The answer is not a C12 `ClientResponse` with the expected result.
+    /// The answer is not a `ClientResponse` with the expected result.
     Malformed(String),
     /// The host refused the call.
     Refused(String),
@@ -295,7 +296,7 @@ fn remove_marker(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paseka_contracts::generated::c12::GoalOfferItem;
+    use paseka_contracts::plugin_client::GoalOfferItem;
 
     #[test]
     fn the_goals_context_deadline_is_400_ms() {

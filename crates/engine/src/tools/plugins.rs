@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c4g;
-use paseka_contracts::generated::c12::{ClientOp, ClientResponse, PluginEntry};
+use paseka_contracts::plugin_client::{ClientOp, ClientResponse, PluginEntry};
 use serde_json::{Map, Value, json};
 
 use super::{Args, Context, DuplicateTool, Output, Registry, object_schema, py_json};
@@ -63,7 +63,7 @@ pub enum Error {
     Io(io::Error),
     /// The deadline passed before the answer's last byte.
     Timeout,
-    /// The answer is not a C12 `ClientResponse` with the expected result.
+    /// The answer is not a `ClientResponse` with the expected result.
     Malformed(String),
     /// The host refused the call.
     Refused(String),

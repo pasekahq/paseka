@@ -6,7 +6,8 @@
 //! start of each top-level owner turn and stored with the session only when it changed, as that
 //! block is; a plugin turned on or declined leaves it at the owner's next turn.
 
-use paseka_contracts::generated::c12::{PluginClass, PluginEntry};
+use paseka_contracts::generated::c12::PluginClass;
+use paseka_contracts::plugin_client::PluginEntry;
 
 /// The catalog's first line, which also marks it in a stored prompt.
 const HEADER: &str = "# Plugins you can turn on";
