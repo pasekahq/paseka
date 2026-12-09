@@ -98,3 +98,18 @@ fn the_week_table_marks_met_and_missed_goals() {
 fn the_week_table_shows_the_average_without_today_against_the_goals() {
     node("averages_node.mjs");
 }
+
+/// An item of a list or ledger and a waiting entry: an `https://` url is a link opening in a new tab and any other url
+/// none; `copy` is a button that writes the text to the clipboard and says so, or without a clipboard shows it selected
+/// in a read-only field.
+#[test]
+fn an_items_https_url_is_a_link_and_its_copy_text_a_copy_button() {
+    node("links_node.mjs");
+}
+
+/// Settings → Plugins: a `text` setting is a one-line input of at most 200 characters and a `text_long` one a textarea
+/// of at most 4000 whose saved value keeps its line breaks; a refusal of the host is the error line.
+#[test]
+fn text_settings_are_a_line_and_a_multiline_field_saved_as_typed() {
+    node("text_settings_node.mjs");
+}
