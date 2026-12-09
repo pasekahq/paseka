@@ -1165,7 +1165,7 @@ fn goal_offer(
     config: &Config,
     origin: Origin,
     trace: Option<&Trace>,
-) -> Option<(goals::Client, paseka_contracts::generated::c12::GoalOffer)> {
+) -> Option<(goals::Client, paseka_contracts::plugin_client::GoalOffer)> {
     if origin != Origin::TopLevelOwner {
         return None;
     }
@@ -1187,7 +1187,7 @@ fn goal_offer(
                 "ms": ms,
                 "offer": context.offer.as_ref().map(|o| o.id.clone()),
                 "items": context.offer.as_ref().map_or(0, |o| o.items.len()),
-                "none": context.none.map(paseka_contracts::generated::c12::GoalsNone::as_str),
+                "none": context.none,
             }),
             context.offer.filter(|o| !o.items.is_empty()),
         ),
@@ -1208,7 +1208,7 @@ fn goal_offer(
 /// read is one stderr line and the seeds.
 fn with_goals(
     context: Option<String>,
-    offer: Option<&(goals::Client, paseka_contracts::generated::c12::GoalOffer)>,
+    offer: Option<&(goals::Client, paseka_contracts::plugin_client::GoalOffer)>,
     (db, seeds, brain): (&Path, &[Seed], &Brain),
 ) -> Option<String> {
     let Some((_, offer)) = offer else {
@@ -1274,7 +1274,7 @@ fn strip_messages(
 /// minutes. With a trace, one `goals_nudged` line.
 fn report_nudge(client: &goals::Client, offer_id: &str, used: bool, trace: Option<&Trace>) {
     let outcome = match client.nudged(offer_id, used) {
-        Ok(nudged) => Some(nudged.outcome.as_str()),
+        Ok(nudged) => Some(nudged.outcome),
         Err(e) => {
             let text = format!("paseka-engine: goals nudged: {e}");
             let _ = writeln!(std::io::stderr().lock(), "{}", text.replace('\n', " "));
