@@ -1,15 +1,15 @@
 //! The plugin host's client socket (ADR-0126 section 4, ADR-0129): one JSON request plus `\n`
 //! per connection, one JSON answer plus `\n`, at most 1 MiB each way, within 30 s.
 //!
-//! The request is C12's `ClientRequest` and the answer C12's `ClientResponse`; its `result` stays
-//! a JSON value, so the daemon passes the host's results through unchanged.
+//! The request is a `plugin_client::ClientRequest` and the answer a `ClientResponse`; its `result`
+//! stays a JSON value, so the daemon passes the host's results through unchanged.
 
 use std::io::{Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use paseka_contracts::generated::c12::{ClientRequest, ClientResponse};
+use paseka_contracts::plugin_client::{ClientRequest, ClientResponse};
 use serde_json::{Map, Value};
 
 /// The most bytes of one answer.
@@ -137,7 +137,7 @@ pub fn decode(answer: &[u8]) -> Result<Value, Refusal> {
     }
 }
 
-/// One client request: `op` and its fields, checked as a C12 `ClientRequest`.
+/// One client request: `op` and its fields, checked as a `ClientRequest`.
 ///
 /// # Errors
 /// `invalid` when the fields do not make one (a value of the wrong kind, an unknown op).

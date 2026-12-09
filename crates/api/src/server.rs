@@ -14,7 +14,7 @@ use paseka_contracts::generated::c6::{
     CorePromptDecideRequest, CorePromptHistory, CorePromptRequest, CorePromptRestoreRequest,
     CorePromptSetRequest, CorePrompts, Empty, PromptStatus,
 };
-use paseka_contracts::generated::c12::ConnectorGrant;
+use paseka_contracts::plugin_client::{ConnectorGrant, ConnectorGrantReason};
 use serde_json::{Value, json};
 
 use crate::assets;
@@ -574,9 +574,14 @@ impl Server {
         });
         match grant {
             Ok(grant) if grant.granted => consent_outcome(name, None),
-            Ok(grant) => {
-                consent_outcome(name, Some(grant.reason.map_or("exchange", |r| r.as_str())))
-            }
+            Ok(grant) => consent_outcome(
+                name,
+                Some(match grant.reason {
+                    Some(ConnectorGrantReason::State) => "state",
+                    Some(ConnectorGrantReason::Client) => "client",
+                    Some(ConnectorGrantReason::Exchange) | None => "exchange",
+                }),
+            ),
             Err(refused) => {
                 eprintln!(
                     "paseka-api: {name} consent: the host refused: {}",
