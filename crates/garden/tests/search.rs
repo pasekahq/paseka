@@ -1,17 +1,19 @@
 //! Hybrid search and passive pointers over a hand-built store: both time axes on the dense and
-//! the lexical side, private and secret facts, parameter checks. All people, places and texts
-//! are fictional.
+//! the lexical side, private and secret facts, the query each side gets, the dense side's
+//! thread, parameter checks. All people, places and texts are fictional.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
-use paseka_garden::embed::HashEmbedder;
+use std::sync::Mutex;
+
+use paseka_garden::embed::{EmbedError, Embedder, HashEmbedder, dot};
 use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
 };
 use paseka_garden::rerank::NoReranker;
 use paseka_garden::search::{
-    DENSE_WEIGHT, HISTORY_WEIGHT, PointerGate, RRF_K, SearchError, SearchParams, Searcher,
-    index_missing, pointers,
+    Candidates, DENSE_WEIGHT, HISTORY_WEIGHT, PointerGate, RRF_K, SearchError, SearchParams,
+    Searcher, bounded_query, clean_query, dense_query, index_missing, pointers,
 };
 use paseka_garden::store::{Indexed, Store};
 
@@ -338,43 +340,58 @@ fn order(s: &Searcher<'_>, q: &str, p: &SearchParams) -> Vec<Indexed> {
 }
 
 #[test]
-fn the_default_profile_is_rrf_k_5_with_dense_weight_2() {
-    // The profile the owner's gold set promoted on 2026-12-03 (ADR-0045 amendment).
+fn the_default_profile_is_rrf_k_60_with_dense_weight_2_and_no_history_discount() {
+    // The profile the owner's long messages promoted on 2026-12-09 (ADR-0045 and ADR-0081
+    // amendments).
     let p = SearchParams::at(NOW);
-    assert!((p.rrf_k - 5.0).abs() < f32::EPSILON, "{}", p.rrf_k);
+    assert!((p.rrf_k - 60.0).abs() < f32::EPSILON, "{}", p.rrf_k);
     assert!(
         (p.dense_weight - 2.0).abs() < f32::EPSILON,
         "{}",
         p.dense_weight
     );
     assert!((p.lexical_weight - 1.0).abs() < f32::EPSILON);
+    assert!(
+        (p.history_weight - 1.0).abs() < f32::EPSILON,
+        "{}",
+        p.history_weight
+    );
     assert!((p.rrf_k - RRF_K).abs() < f32::EPSILON);
     assert!((p.dense_weight - DENSE_WEIGHT).abs() < f32::EPSILON);
+    assert!((p.history_weight - HISTORY_WEIGHT).abs() < f32::EPSILON);
     assert!(p.validate().is_ok());
 }
 
+/// The default profile with history evidence discounted by the knob.
+fn discounted() -> SearchParams {
+    SearchParams {
+        history_weight: 0.1,
+        ..SearchParams::at(NOW)
+    }
+}
+
 #[test]
-fn history_evidence_ranks_below_a_document_fact() {
+fn history_evidence_keeps_its_rank_by_default_and_the_knob_discounts_it() {
     let store = provenance_garden();
     let s = Searcher::new(&store, None, &NoReranker);
-    let p = SearchParams::at(NOW);
-    assert!((p.history_weight - HISTORY_WEIGHT).abs() < f32::EPSILON);
-    let unweighted = SearchParams {
-        history_weight: 1.0,
-        ..p.clone()
-    };
+    let hits = s.search("shoe size 45", &SearchParams::at(NOW)).unwrap();
+    let ids: Vec<Indexed> = hits.iter().map(|h| h.id.clone()).collect();
     assert_eq!(
-        order(&s, "shoe size 45", &unweighted),
+        ids,
         [hit("f-chat"), hit("f-doc")],
-        "lexically the chat restatement is first"
+        "no discount: the chat restatement keeps its lexical first rank"
     );
-    let hits = s.search("shoe size 45", &p).unwrap();
+    // Ranks 1 and 2 of the lexical side: 1/(60+1) and 1/(60+2).
+    assert!((hits[0].score - 1.0 / 61.0).abs() < 1e-7);
+    assert!((hits[1].score - 1.0 / 62.0).abs() < 1e-7);
+
+    let hits = s.search("shoe size 45", &discounted()).unwrap();
     let ids: Vec<Indexed> = hits.iter().map(|h| h.id.clone()).collect();
     assert_eq!(ids, [hit("f-doc"), hit("f-chat")], "still in the top k");
-    // Ranks 2 and 1 of the lexical side: 1/(5+2) and 1/(5+1) times the weight.
-    assert!((hits[0].score - 1.0 / 7.0).abs() < 1e-6);
+    // Ranks 2 and 1 of the lexical side: 1/(60+2) and 1/(60+1) times the weight.
+    assert!((hits[0].score - 1.0 / 62.0).abs() < 1e-7);
     assert!(
-        (hits[1].score - 0.1 / 6.0).abs() < 1e-6,
+        (hits[1].score - 0.1 / 61.0).abs() < 1e-7,
         "the score is the weighted one: {}",
         hits[1].score
     );
@@ -384,10 +401,9 @@ fn history_evidence_ranks_below_a_document_fact() {
 fn history_evidence_without_a_competitor_is_still_first() {
     let store = provenance_garden();
     let s = Searcher::new(&store, None, &NoReranker);
-    assert_eq!(
-        order(&s, "kayak lake", &SearchParams::at(NOW)),
-        [hit("f-kayak")]
-    );
+    for p in [SearchParams::at(NOW), discounted()] {
+        assert_eq!(order(&s, "kayak lake", &p), [hit("f-kayak")]);
+    }
 }
 
 #[test]
@@ -402,7 +418,7 @@ fn a_record_with_an_archive_ref_is_weighted_too() {
     let s = Searcher::new(&store, None, &NoReranker);
     let p = SearchParams {
         k: 5,
-        ..SearchParams::at(NOW)
+        ..discounted()
     };
     let unweighted = SearchParams {
         history_weight: 1.0,
@@ -434,9 +450,11 @@ fn pointers_use_the_weighted_order() {
         n: 1,
         ..open_gate()
     };
-    let got = pointers(&s, "shoe size 45", &SearchParams::at(NOW), &gate).unwrap();
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].id, hit("f-doc"));
+    for (p, first) in [(SearchParams::at(NOW), "f-chat"), (discounted(), "f-doc")] {
+        let got = pointers(&s, "shoe size 45", &p, &gate).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, hit(first), "history weight {}", p.history_weight);
+    }
 }
 
 #[test]
@@ -452,5 +470,219 @@ fn history_weight_out_of_range_is_refused() {
             s.search("shoe size", &p),
             Err(SearchError::Invalid(_))
         ));
+    }
+}
+
+/// The fake embedder that keeps every query it is asked to embed.
+struct Recording {
+    inner: HashEmbedder,
+    queries: Mutex<Vec<String>>,
+}
+
+impl Recording {
+    fn new() -> Self {
+        Self {
+            inner: HashEmbedder::new(256),
+            queries: Mutex::default(),
+        }
+    }
+
+    fn queries(&self) -> Vec<String> {
+        self.queries.lock().unwrap().clone()
+    }
+}
+
+impl Embedder for Recording {
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
+    }
+
+    fn dim(&self) -> usize {
+        self.inner.dim()
+    }
+
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        self.queries.lock().unwrap().push(text.to_owned());
+        self.inner.embed_query(text)
+    }
+
+    fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        self.inner.embed_passages(texts)
+    }
+}
+
+/// A message of about 2,200 characters, two- and four-byte ones among them, whose one word the
+/// garden knows, "Birch", sits past the first 800 characters and before the last 800.
+fn long_message() -> String {
+    let head = "Пчёлы гудят над ульем 🐝, ".repeat(30);
+    let middle = "мёд и воск, ".repeat(40);
+    let tail = "соты 🍯 в рамке, ".repeat(30);
+    format!("{head}{middle} Birch {middle}{tail}конец")
+}
+
+#[test]
+fn a_long_query_reaches_the_embedder_cut_and_the_index_whole() {
+    let e = Recording::new();
+    let store = garden(&e.inner);
+    let s = Searcher::new(&store, Some(&e), &NoReranker);
+    let q = long_message();
+    let c = s.candidates(&q, &SearchParams::at(NOW)).unwrap();
+
+    let chars: Vec<char> = q.trim().chars().collect();
+    assert!(chars.len() > 2_000, "{}", chars.len());
+    let head: String = chars[..600].iter().collect();
+    let tail: String = chars[chars.len() - 200..].iter().collect();
+    let seen = e.queries();
+    assert_eq!(
+        seen,
+        [format!("{}\n\n{}", head.trim_end(), tail.trim_start())],
+        "the first 600 and the last 200 characters, whole"
+    );
+    let embedded = &seen[0];
+    assert!(embedded.chars().count() <= 600 + 2 + 200);
+    assert!(embedded.starts_with("Пчёлы гудят над ульем 🐝") && embedded.ends_with("конец"));
+    assert!(embedded.contains('🍯') && !embedded.contains("Birch"));
+    assert!(!c.dense.is_empty(), "the dense side ranked the cut query");
+    assert!(
+        c.lexical.iter().any(|(id, _)| *id == hit("f-birch")),
+        "the index searched the middle of the message: {:?}",
+        c.lexical
+    );
+
+    // Without the dense side the embedder is not asked.
+    let lexical_only = SearchParams {
+        dense_weight: 0.0,
+        ..SearchParams::at(NOW)
+    };
+    s.candidates(&q, &lexical_only).unwrap();
+    assert_eq!(e.queries().len(), 1);
+}
+
+/// The candidates of `q` one step after the other on this thread: the lexical side, then the
+/// query's embedding, then the stored vectors.
+fn sequential(store: &Store, e: &dyn Embedder, q: &str, p: &SearchParams) -> Candidates {
+    let q = bounded_query(q);
+    let lexical = store
+        .lexical(
+            &clean_query(&q),
+            p.candidates,
+            p.valid_at,
+            p.known_at,
+            p.include_private,
+        )
+        .unwrap();
+    let v = e.embed_query(&dense_query(&q)).unwrap();
+    let mut dense: Vec<(FactId, f32)> = store
+        .vectors(e.model_id(), p.valid_at, p.known_at, p.include_private)
+        .unwrap()
+        .into_iter()
+        .map(|(id, w)| (id, dot(&v, &w)))
+        .collect();
+    dense.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    dense.truncate(p.candidates);
+    Candidates { lexical, dense }
+}
+
+/// Every candidate with the bits of its score.
+type Bits = (Vec<(Indexed, u32)>, Vec<(FactId, u32)>);
+
+fn bits(c: &Candidates) -> Bits {
+    (
+        c.lexical
+            .iter()
+            .map(|(id, s)| (id.clone(), s.to_bits()))
+            .collect(),
+        c.dense
+            .iter()
+            .map(|(id, s)| (id.clone(), s.to_bits()))
+            .collect(),
+    )
+}
+
+#[test]
+fn the_dense_side_on_its_thread_gives_the_candidates_of_one_step_after_the_other() {
+    let e = HashEmbedder::new(256);
+    let store = garden(&e);
+    let s = Searcher::new(&store, Some(&e), &NoReranker);
+    let now = SearchParams::at(NOW);
+    let then = SearchParams {
+        valid_at: NOW - 50 * DAY,
+        ..now.clone()
+    };
+    let private = SearchParams {
+        include_private: true,
+        ..now.clone()
+    };
+    let long = long_message();
+    let (mut lexical, mut dense) = (0, 0);
+    for (q, p) in [
+        ("where does Mira live", &now),
+        ("Birch Road", &now),
+        ("Alder Street", &then),
+        ("therapist Orrin Hale", &now),
+        ("therapist Orrin Hale", &private),
+        ("погода завтра", &now),
+        (long.as_str(), &now),
+        (long.as_str(), &then),
+    ] {
+        let got = s.candidates(q, p).unwrap();
+        assert_eq!(bits(&got), bits(&sequential(&store, &e, q, p)), "{q}");
+        lexical += got.lexical.len();
+        dense += got.dense.len();
+    }
+    assert!(lexical > 0 && dense > 0, "both sides ranked something");
+}
+
+/// An embedder whose query embedding fails, or panics with `panics`.
+struct Broken {
+    panics: bool,
+}
+
+impl Embedder for Broken {
+    fn model_id(&self) -> &'static str {
+        "broken"
+    }
+
+    fn dim(&self) -> usize {
+        4
+    }
+
+    fn embed_query(&self, _: &str) -> Result<Vec<f32>, EmbedError> {
+        assert!(!self.panics, "the model fell over");
+        Err(EmbedError::Run("the model fell over".into()))
+    }
+
+    fn embed_passages(&self, _: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
+        Err(EmbedError::Run("the model fell over".into()))
+    }
+}
+
+#[test]
+fn a_failed_or_panicking_query_embedding_is_a_search_error() {
+    let store = garden(&HashEmbedder::new(256));
+    let p = SearchParams::at(NOW);
+    for panics in [false, true] {
+        let e = Broken { panics };
+        let s = Searcher::new(&store, Some(&e), &NoReranker);
+        assert!(
+            matches!(
+                s.candidates("Birch Road", &p),
+                Err(SearchError::Embed(EmbedError::Run(_)))
+            ),
+            "panics: {panics}"
+        );
+        assert!(matches!(
+            s.search("Birch Road", &p),
+            Err(SearchError::Embed(_))
+        ));
+        assert!(matches!(
+            pointers(&s, "Birch Road", &p, &open_gate()),
+            Err(SearchError::Embed(_))
+        ));
+        let lexical_only = SearchParams {
+            dense_weight: 0.0,
+            ..p.clone()
+        };
+        assert_eq!(order(&s, "Birch Road", &lexical_only), [hit("f-birch")]);
     }
 }

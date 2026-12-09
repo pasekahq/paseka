@@ -223,7 +223,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   merge, else its name as written, trimmed and keyed after `edge::normalise`, and a record with
   neither gets none (ADR-0055 section 3). `search::pointers` resolves the entity, name and kind
   of every pointer, for facts and records alike; `api` only formats them.
-- A request embeds only its own query and never calls the second level or waits for the inbox;
+- A request embeds only its own query, cut by `search::dense_query`, on a scoped thread of its
+  own while the store's lexical side runs on the request's thread (only the embedder crosses,
+  so `embed::Embedder` is `Sync`), and never calls the second level or waits for the inbox;
   everything else, helper restarts and the passages of facts without a vector of the helper's
   model and the hints of new facts without an attribute (`Edge::hint`) included, runs on the
   daemon's worker thread (`worker`), on its own store connection, which sleeps until its
