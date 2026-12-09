@@ -83,7 +83,8 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   manifest of its own major at any minor up to its own, and of the previous major during the one
   release after a break; a later minor than its own, or any other major, is refused with one line
   naming both versions. The 0.5.0 manifests are that previous version for the release that brings
-  1.0.0.
+  1.0.0. The previous-major window covers only manifests without removed keys: a manifest holding a
+  removed key is refused at `paseka plugin check`, install and enable in every contract version.
 
 ### 3. Secrets: an explicit list of names, for every plugin
 

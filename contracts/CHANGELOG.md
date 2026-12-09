@@ -7,9 +7,12 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 
 ## C12 1.0.0
 - Breaking (ADR-0177): announced on 2026-12-09, ships with the release of 2026-12-19; the release
-  of 2026-12-12 stays on C12 0.5.0. After the break the host accepts 0.5.0 manifests for one more
-  release (ADR-0177 section 2). An outside plugin moves to `contract = "1.0.0"` with the changes
-  below.
+  of 2026-12-12 stays on C12 0.5.0. During the one release after the break the host accepts 0.5.0
+  manifests that use none of the removed keys (ADR-0177 section 2). A manifest holding `[evening]`,
+  `[[prompt]]`, `[[event]]`, `[[on]]`, `[[input]]` or `[budget]` is refused at `paseka plugin check`,
+  install and enable in every contract version, with one line naming the key's replacement; an
+  installed package refused this way stays listed as disabled with that line. An outside plugin
+  moves to `contract = "1.0.0"` with the changes below.
 - The version rule (section 2): the host accepts a manifest of its own major at any minor up to its
   own, and of the previous major during the one release after a break; a later minor or another
   major is refused. Additive changes are minors in any release; breaking ones come only in the
