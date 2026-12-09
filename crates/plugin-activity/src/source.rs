@@ -34,8 +34,7 @@ use serde_json::{Map, Value, json};
 use paseka_contracts::generated::c12::{Event, StepsDay, StepsDayPayload, Workout, WorkoutPayload};
 
 use crate::tools::{
-    Ctx, Done, Fail, Kind, all_kinds, capital, event, find_kind, internal, invalid, kind_by_id,
-    not_found,
+    Ctx, Done, Fail, Kind, all_kinds, capital, find_kind, internal, invalid, kind_by_id, not_found,
 };
 use crate::{amount, kind, time};
 
@@ -557,15 +556,6 @@ pub struct Counts {
     held: i64,
     pending: i64,
     asked: Vec<String>,
-    days: Vec<String>,
-}
-
-impl Counts {
-    fn day(&mut self, day: &str) {
-        if !self.days.iter().any(|d| d == day) {
-            self.days.push(day.to_owned());
-        }
-    }
 }
 
 /// What the owner answered about a device type.
@@ -1194,10 +1184,10 @@ fn refile(
     reason: &str,
     counts: &mut Counts,
 ) -> Result<(), Fail> {
-    let (kind_id, old, held): (i64, i64, bool) = conn.query_row(
-        "SELECT kind_id, amount_milli, held FROM entry WHERE id = ?1",
+    let (kind_id, old): (i64, i64) = conn.query_row(
+        "SELECT kind_id, amount_milli FROM entry WHERE id = ?1",
         params![id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let k = kind_by_id(conn, kind_id)?
         .ok_or_else(|| internal(format!("entry {id} has no kind {kind_id}")))?;
@@ -1215,9 +1205,6 @@ fn refile(
             params![id, milli],
         )?;
         counts.updated += 1;
-        if !held {
-            counts.day(&when.day);
-        }
     }
     let data = serde_json::to_string(&r).map_err(|e| internal(format!("encode: {e}")))?;
     conn.execute(
@@ -1305,25 +1292,22 @@ fn link(conn: &Connection, r: &Record, id: i64, data: &str) -> Result<(), Fail> 
 }
 
 /// Re-merges every live entry of more than one record when the primary source is not the one
-/// they were merged under; answers the events of the days whose values changed.
+/// they were merged under.
 ///
 /// # Errors
 /// A store error.
-pub fn follow_primary(
-    conn: &mut Connection,
-    ctx: &Ctx,
-) -> Result<Vec<paseka_contracts::generated::c12::EventOut>, Fail> {
+pub fn follow_primary(conn: &mut Connection, ctx: &Ctx) -> Result<(), Fail> {
     let row: Option<(String, String)> = conn
         .query_row("SELECT first, applied FROM source_primary", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .optional()?;
     let Some((first, applied)) = row else {
-        return Ok(Vec::new());
+        return Ok(());
     };
     let now = ctx.primary_source.clone().unwrap_or(first);
     if now == applied {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let tx = conn.transaction()?;
     let shared: Vec<i64> = {
@@ -1340,7 +1324,7 @@ pub fn follow_primary(
     }
     tx.execute("UPDATE source_primary SET applied = ?1", params![now])?;
     tx.commit()?;
-    Ok(day_events(&counts))
+    Ok(())
 }
 
 /// Stores `r` as a new device entry of `k`, held when the owner has an entry of that kind and
@@ -1401,7 +1385,6 @@ fn insert_new(
         }
     } else {
         counts.imported += 1;
-        counts.day(&when.day);
     }
     Ok(())
 }
@@ -1486,14 +1469,6 @@ fn counts_json(records: usize, counts: &Counts) -> Value {
     })
 }
 
-fn day_events(counts: &Counts) -> Vec<paseka_contracts::generated::c12::EventOut> {
-    counts
-        .days
-        .iter()
-        .map(|d| event("activity.day_changed", d, json!({"day": d})))
-        .collect()
-}
-
 /// The records of a `data.steps_day` or `data.workout` event, labelled with its connector.
 fn records_of(e: &Event) -> Result<Vec<Record>, Fail> {
     let source = e.emitter.as_str();
@@ -1556,10 +1531,7 @@ pub fn consume(conn: &mut Connection, ctx: &Ctx, event_in: Option<&Event>) -> Re
         params![e.id, ctx.now],
     )?;
     tx.commit()?;
-    Ok(Done {
-        result: counts_json(records.len(), &counts),
-        events: day_events(&counts),
-    })
+    Ok(Done::only(counts_json(records.len(), &counts)))
 }
 
 /// After the owner logged an entry of `k` on `day`: when a device entry of that kind and day is
@@ -1677,19 +1649,16 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
         Some(id) => kind_by_id(conn, id)?.map(|k| k.name),
         None => None,
     };
-    Ok(Done {
-        result: json!({
-            "source_map": {
-                "device_type": draft.device_type,
-                "kind": kind_name,
-                "ignored": kind_id.is_none(),
-            },
-            "imported": counts.imported,
-            "held": counts.held,
-            "asked": counts.asked,
-        }),
-        events: day_events(&counts),
-    })
+    Ok(Done::only(json!({
+        "source_map": {
+            "device_type": draft.device_type,
+            "kind": kind_name,
+            "ignored": kind_id.is_none(),
+        },
+        "imported": counts.imported,
+        "held": counts.held,
+        "asked": counts.asked,
+    })))
 }
 
 /// Keeps the owner's choice for `device_type`, whatever the connector: `kind_id`, or none for
@@ -1726,15 +1695,15 @@ fn file_type(
     // The records of another type that shared a moved entry are filed again by their own type.
     let mut others = Vec::new();
     if before != after && before != Mapping::Unanswered {
-        let filed: Vec<(i64, String)> = {
+        let filed: Vec<i64> = {
             let mut stmt = conn.prepare(
-                "SELECT id, day FROM entry WHERE deleted = 0
+                "SELECT id FROM entry WHERE deleted = 0
                    AND origin LIKE 'source:%' AND device_type = ?1 AND source_data IS NOT NULL",
             )?;
-            let rows = stmt.query_map(params![device_type], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let rows = stmt.query_map(params![device_type], |r| r.get(0))?;
             rows.collect::<Result<_, _>>()?
         };
-        for (id, day) in filed {
+        for id in filed {
             let records = linked(conn, id)?;
             revise(conn, ctx, id, "the owner filed the device type elsewhere")?;
             conn.execute(
@@ -1750,7 +1719,6 @@ fn file_type(
                     others.push(r);
                 }
             }
-            counts.day(&day);
         }
     }
     let pending: Vec<String> = {
@@ -1807,19 +1775,13 @@ pub fn adopt(conn: &Connection, ctx: &Ctx, counts: &mut Counts) -> Result<(), Fa
     Ok(())
 }
 
-/// [`adopt`] and [`refresh_type_questions`] before "Waiting for you" is read: answers the events of the
-/// days filed.
+/// [`adopt`] and [`refresh_type_questions`] before "Waiting for you" is read.
 ///
 /// # Errors
 /// A store error.
-pub fn before_waiting(
-    conn: &Connection,
-    ctx: &Ctx,
-) -> Result<Vec<paseka_contracts::generated::c12::EventOut>, Fail> {
-    let mut counts = Counts::default();
-    adopt(conn, ctx, &mut counts)?;
-    refresh_type_questions(conn, ctx)?;
-    Ok(day_events(&counts))
+pub fn before_waiting(conn: &Connection, ctx: &Ctx) -> Result<(), Fail> {
+    adopt(conn, ctx, &mut Counts::default())?;
+    refresh_type_questions(conn, ctx)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1994,10 +1956,9 @@ pub fn type_set(conn: &mut Connection, ctx: &Ctx, args: &TypeSetArgs) -> Result<
     file_type(&tx, ctx, device_type, kind_id, &mut counts)?;
     let saved = type_item(&tx, ctx, device_type)?;
     tx.commit()?;
-    Ok(Done {
-        result: json!({"saved": saved, "imported": counts.imported, "held": counts.held}),
-        events: day_events(&counts),
-    })
+    Ok(Done::only(
+        json!({"saved": saved, "imported": counts.imported, "held": counts.held}),
+    ))
 }
 
 fn answer_conflict(
@@ -2062,8 +2023,7 @@ fn answer_conflict(
         Keep::Device => "device",
         Keep::Mine => "mine",
     };
-    Ok(Done {
-        result: json!({"kept": kept, "day": day, "deleted": deleted}),
-        events: vec![event("activity.day_changed", day, json!({"day": day}))],
-    })
+    Ok(Done::only(
+        json!({"kept": kept, "day": day, "deleted": deleted}),
+    ))
 }

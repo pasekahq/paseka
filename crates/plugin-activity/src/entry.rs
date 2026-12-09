@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use paseka_contracts::generated::c12::RefusalCode;
 
 use crate::tools::{
-    Ctx, Done, Entry, Fail, Kind, entries_between, entry_by_id, entry_json, event, find_kind,
-    internal, invalid, judged_on, kind_by_id, kind_names, not_found, unit_label, value_of,
+    Ctx, Done, Entry, Fail, Kind, entries_between, entry_by_id, entry_json, find_kind, internal,
+    invalid, judged_on, kind_by_id, kind_names, not_found, unit_label, value_of,
 };
 use crate::{amount, kind, report, time};
 
@@ -278,14 +278,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
             "Logged. The watch has an entry of the same kind that day: it does not count until the owner answers in «Waiting for you» which to keep.",
         ));
     }
-    Ok(Done {
-        result,
-        events: vec![event(
-            "activity.entry_logged",
-            &e.day,
-            json!({"entry_id": id, "day": e.day, "at": e.at}),
-        )],
-    })
+    Ok(Done::only(result))
 }
 
 /// `activity_log`: one entry from the owner's words, or a question when the kind is new to the
@@ -350,7 +343,6 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
             previous_json(&e)
         ],
     )?;
-    let mut days = vec![e.day.clone()];
     if args.delete {
         tx.execute(
             "UPDATE entry SET deleted = 1, revision = revision + 1 WHERE id = ?1",
@@ -394,9 +386,6 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
              WHERE id = ?1",
             params![e.id, k.id, milli, when.at, when.local, when.day, words],
         )?;
-        if when.day != e.day {
-            days.push(when.day.clone());
-        }
     }
     let mut result = Map::new();
     match entry_by_id(&tx, e.id)? {
@@ -412,20 +401,7 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         }
     }
     tx.commit()?;
-    let events = days
-        .iter()
-        .map(|d| {
-            event(
-                "activity.entry_corrected",
-                d,
-                json!({"entry_id": e.id, "day": d}),
-            )
-        })
-        .collect();
-    Ok(Done {
-        result: Value::Object(result),
-        events,
-    })
+    Ok(Done::only(Value::Object(result)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -568,7 +544,7 @@ fn apply_new_kind(
     log_in(conn, ctx, &draft, Lacking::Ask).map(Some)
 }
 
-fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, Done), Fail> {
+fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<Value, Fail> {
     let id = match &answer.id {
         Value::String(text) => text.parse::<i64>().ok(),
         Value::Number(num) => num.as_i64(),
@@ -611,7 +587,7 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
                 answered[key.as_str()] = value.clone();
             }
         }
-        return Ok((answered, done));
+        return Ok(answered);
     }
     let draft: Option<LogArgs> = match draft {
         Some(text) => Some(
@@ -644,7 +620,7 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
             answered[key.as_str()] = value.clone();
         }
     }
-    Ok((answered, done))
+    Ok(answered)
 }
 
 /// `activity_waiting`: the open questions; ask one; answer one (the first answer counts; an
@@ -657,7 +633,7 @@ pub fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<D
     let mut out = Map::new();
     // Steps and runs that waited before they were built in are filed; the questions about device
     // types read as they stand now (ADR-0152).
-    let mut events = crate::source::before_waiting(&tx, ctx)?;
+    crate::source::before_waiting(&tx, ctx)?;
     if let Some(ask) = &args.ask {
         if ask.question.trim().is_empty() {
             return Err(invalid("a question is not empty"));
@@ -677,14 +653,10 @@ pub fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<D
         );
     }
     if let Some(answer) = &args.answer {
-        let (answered, done) = answer_one(&tx, ctx, answer)?;
-        events.extend(done.events);
+        let answered = answer_one(&tx, ctx, answer)?;
         out.insert("answered".to_owned(), answered);
     }
     out.insert("open".to_owned(), Value::Array(open_questions(&tx, ctx)?));
     tx.commit()?;
-    Ok(Done {
-        result: Value::Object(out),
-        events,
-    })
+    Ok(Done::only(Value::Object(out)))
 }

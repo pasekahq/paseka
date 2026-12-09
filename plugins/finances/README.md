@@ -12,8 +12,7 @@ ISO 4217 currency.
   the salary plan `salary_day`, `salary_currency`, `salary_usual`, `salary_time` with its monthly
   schedule `salary` and the tool `finances_salary` (ADR-0150).
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
-  v0.1.0-alpha.9's is refused), the tools' input and output schemas (`tools.json`) and the events'
-  payloads (`events.json`).
+  v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).
 - `skills/finances-logging/`: the agent's skill, copied into the engine's skills directory under
   `plugin-finances` while the plugin is on.
 - `views/`: the web tab and the Mini App card (C12 `View`).

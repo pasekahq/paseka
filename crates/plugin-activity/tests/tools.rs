@@ -587,20 +587,25 @@ fn corrections_keep_the_previous_version() {
     let s = Store::new("correct");
     s.kind("отжимания", "count", "sum");
     s.kind("приседания", "count", "sum");
-    let logged = s.ok(
+    let r = s.call(
         "activity_log",
         json!({"words": "сделал 30 отжиманий", "kind": "отжимания", "amount": 30}),
     );
-    let id = logged["logged"]["id"].clone();
+    assert!(r.ok, "{:?}", r.refusal);
+    assert!(r.events.is_none(), "{:?}", r.events);
+    let id = r.result.unwrap()["logged"]["id"].clone();
     let (code, _) = s.refused(
         "activity_correct",
         json!({"id": id, "reason": " ", "amount": 40}),
     );
     assert_eq!(code, RefusalCode::Invalid);
-    let fixed = s.ok(
+    let r = s.call(
         "activity_correct",
         json!({"id": id, "reason": "было 40", "amount": 40, "kind": "приседания"}),
     );
+    assert!(r.ok, "{:?}", r.refusal);
+    assert!(r.events.is_none(), "{:?}", r.events);
+    let fixed = r.result.unwrap();
     assert_eq!(fixed["entry"]["amount"], json!(40));
     assert_eq!(fixed["entry"]["kind"], json!("приседания"));
     assert_eq!(fixed["entry"]["revision"], json!(2));

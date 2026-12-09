@@ -14,8 +14,8 @@ use crate::report::month_stats;
 use crate::store::key_of;
 use crate::time::{self, When};
 use crate::tools::{
-    Ctx, Done, Fail, KINDS, Line, ORIGINS, Rates, Txn, event, internal, invalid, items_of,
-    not_found, open_questions, txn_by_id, txn_json,
+    Ctx, Done, Fail, KINDS, Line, ORIGINS, Rates, Txn, internal, invalid, items_of, not_found,
+    open_questions, txn_by_id, txn_json,
 };
 
 fn expense_kind() -> String {
@@ -776,14 +776,7 @@ fn log_in(
     if let Some(check) = lines_check(&r, ctx) {
         result["lines_check"] = check;
     }
-    Ok(Done {
-        result,
-        events: vec![event(
-            "finances.txn_logged",
-            &t.day,
-            json!({"txn_id": id, "day": t.day, "at": t.at}),
-        )],
-    })
+    Ok(Done::only(result))
 }
 
 /// When every line of a receipt or an order has its amount and they do not add up to the total,
@@ -932,7 +925,7 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         "INSERT INTO txn_revision (txn_id, revision, at, reason, previous) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![t.id, t.revision, ctx.now, args.reason.trim(), previous],
     )?;
-    let mut days = vec![t.day.clone()];
+    let mut month_day = t.day.clone();
     let mut lines = None;
     if args.delete {
         tx.execute(
@@ -978,9 +971,7 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         )?;
         tx.execute("DELETE FROM txn_item WHERE txn_id = ?1", params![t.id])?;
         insert_items(&tx, t.id, &r.items)?;
-        if r.when.day != t.day {
-            days.push(r.when.day.clone());
-        }
+        month_day.clone_from(&r.when.day);
     }
     let mut result = Map::new();
     let mut rates = Rates::new(&tx);
@@ -992,27 +983,13 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
     if let Some(check) = lines {
         result.insert("lines_check".to_owned(), check);
     }
-    let last = days.last().cloned().unwrap_or_else(|| t.day.clone());
     result.insert(
         "month".to_owned(),
-        month_stats(&tx, &mut rates, ctx, &last)?,
+        month_stats(&tx, &mut rates, ctx, &month_day)?,
     );
     drop(rates);
     tx.commit()?;
-    let events = days
-        .iter()
-        .map(|d| {
-            event(
-                "finances.txn_corrected",
-                d,
-                json!({"txn_id": t.id, "day": d}),
-            )
-        })
-        .collect();
-    Ok(Done {
-        result: Value::Object(result),
-        events,
-    })
+    Ok(Done::only(Value::Object(result)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1095,7 +1072,7 @@ fn completed(mut draft: LogArgs, ctx: &Ctx, answer: &Answer, reply: &str) -> Res
     Ok(draft)
 }
 
-fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, Done), Fail> {
+fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<Value, Fail> {
     let id = match &answer.id {
         Value::String(text) => text.parse::<i64>().ok(),
         Value::Number(num) => num.as_i64(),
@@ -1133,12 +1110,11 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
         },
     };
     let mut answered = json!({"id": id.to_string(), "answer": reply, "applied": false});
-    let mut done = Done::only(Value::Null);
     let mut txn: Option<i64> = None;
     if let Some(draft) = draft {
         let draft: LogArgs = serde_json::from_str(&draft)
             .map_err(|e| internal(format!("question {id}: its draft: {e}")))?;
-        done = log_in(conn, ctx, &completed(draft, ctx, answer, &reply)?, Some(id))?;
+        let done = log_in(conn, ctx, &completed(draft, ctx, answer, &reply)?, Some(id))?;
         txn = done.result.pointer("/logged/id").and_then(Value::as_i64);
         answered["applied"] = json!(txn.is_some());
         answered["logged"] = done.result["logged"].clone();
@@ -1148,7 +1124,7 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
         "UPDATE waiting SET answer = ?1, answered_at = ?2, txn_id = ?3 WHERE id = ?4",
         params![reply, ctx.now, txn, id],
     )?;
-    Ok((answered, done))
+    Ok(answered)
 }
 
 /// `finances_waiting`: the open questions; ask one; answer one (the first answer counts, and an
@@ -1159,7 +1135,6 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<(Value, D
 pub fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done, Fail> {
     let tx = conn.transaction()?;
     let mut out = Map::new();
-    let mut events = Vec::new();
     if let Some(ask) = &args.ask {
         if ask.question.trim().is_empty() {
             return Err(invalid("a question is not empty"));
@@ -1179,16 +1154,12 @@ pub fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<D
         );
     }
     if let Some(answer) = &args.answer {
-        let (answered, done) = answer_one(&tx, ctx, answer)?;
-        events = done.events;
+        let answered = answer_one(&tx, ctx, answer)?;
         out.insert("answered".to_owned(), answered);
     }
     out.insert("open".to_owned(), Value::Array(open_questions(&tx, ctx)?));
     tx.commit()?;
-    Ok(Done {
-        result: Value::Object(out),
-        events,
-    })
+    Ok(Done::only(Value::Object(out)))
 }
 
 // ---------------------------------------------------------------------------------------------
