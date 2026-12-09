@@ -919,3 +919,99 @@ fn the_tables_show_active_kinds_and_kinds_with_entries_in_the_period() {
     let label = kinds["items"][0]["labels"]["shown"].as_str().unwrap();
     assert!(!label.is_empty() && label != "Show in tables", "{label}");
 }
+
+/// The text of the one `notify` event of an evening tool's answer, whose result is empty; at most
+/// 280 characters.
+fn evening_text(response: &Response) -> String {
+    assert!(response.ok, "{:?}", response.refusal);
+    assert_eq!(response.result, Some(json!({})));
+    let events = response.events.as_deref().unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].name, "notify");
+    let text = events[0].payload["text"].as_str().unwrap().to_owned();
+    assert!(text.chars().count() <= 280, "{text}");
+    text
+}
+
+#[test]
+fn the_evening_line_gives_each_goals_value_against_its_bounds() {
+    let mut s = Store::new("evening");
+    s.kind("push-ups", "count", "sum");
+    s.kind("plank", "min", "sum");
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "push-ups", "period": "day", "min": 40, "max": 90}),
+    );
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "plank", "period": "week", "min": 120}),
+    );
+    s.ok(
+        "activity_log",
+        json!({"words": "35 push-ups", "kind": "push-ups", "amount": 35}),
+    );
+    s.ok(
+        "activity_log",
+        json!({"words": "plank 75 min", "kind": "plank", "amount": 75, "at": "2026-01-13 20:00"}),
+    );
+    let mut texts = Vec::new();
+    for lang in [ContextLang::En, ContextLang::Ru] {
+        s.lang = lang;
+        let text = evening_text(&s.call("activity_evening", json!({})));
+        for number in ["35", "40", "90", "75", "120"] {
+            assert!(text.contains(number), "{lang:?}: {number} not in {text}");
+        }
+        texts.push(text);
+    }
+    assert_eq!(
+        texts[0],
+        "Push-ups, day: 35 times (40–90); Plank, this week: 75 min (≥120)"
+    );
+    assert_eq!(
+        texts[1],
+        "Push-ups за день: 35 раз (40–90); Plank за неделю: 75 мин (≥120)"
+    );
+}
+
+#[test]
+fn the_evening_writes_nothing_and_a_day_without_goals_still_has_its_line() {
+    let s = Store::with_lang("evening-read", ContextLang::En);
+    let counter = || std::fs::read(s.dir.0.join("store.sqlite")).unwrap()[24..28].to_vec();
+    let empty = evening_text(&s.call("activity_evening", json!({})));
+    assert!(empty.starts_with("No goals yet"), "{empty}");
+    s.kind("steps", "steps", "sum");
+    s.ok(
+        "activity_log",
+        json!({"words": "6400 steps", "kind": "steps", "amount": 6400}),
+    );
+    let before = counter();
+    let first = evening_text(&s.call("activity_evening", json!({})));
+    let second = evening_text(&s.call("activity_evening", json!({})));
+    assert_eq!(counter(), before);
+    assert_eq!(first, second);
+    assert_eq!(first, "Steps: 6400 steps");
+}
+
+#[test]
+fn a_long_evening_line_is_cut_at_a_word_with_an_ellipsis() {
+    let s = Store::with_lang("evening-long", ContextLang::En);
+    let mut words = Vec::new();
+    for n in 1..=12 {
+        let name = format!("exercise number {n}");
+        s.kind(&name, "count", "sum");
+        s.ok(
+            "activity_goal_set",
+            json!({"kind": name, "period": "day", "min": 10}),
+        );
+        let part = format!("Exercise number {n}, day: 0 times (≥10);");
+        words.extend(part.split_whitespace().map(str::to_owned));
+    }
+    let text = evening_text(&s.call("activity_evening", json!({})));
+    let head = text.strip_suffix('…').unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        text.starts_with("Exercise number 1, day: 0 times (≥10); "),
+        "{text}"
+    );
+    let last = head.split_whitespace().next_back().unwrap();
+    assert!(words.iter().any(|w| w == last), "{text}");
+}

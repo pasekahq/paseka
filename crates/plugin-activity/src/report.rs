@@ -8,9 +8,10 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::source::STEPS;
 use crate::tools::{
-    Ctx, Entry, Fail, Goal, Judged, Kind, all_kinds, capital, entries_between, entry_json, goal_on,
-    invalid, judged_on, state_of, unit_label, value_of,
+    Ctx, Done, Entry, Fail, Goal, Judged, Kind, all_kinds, capital, entries_between, entry_json,
+    goal_on, invalid, judged_on, notify, state_of, unit_label, value_of,
 };
 use crate::{amount, entry, time};
 
@@ -108,18 +109,30 @@ pub fn goal_item(j: &Judged, ctx: &Ctx) -> Value {
     Value::Object(out)
 }
 
-/// A judged goal as one stat of the tab: `{id, title, stat}` (ADR-0147 section 9).
-fn stat_item(j: &Judged, ctx: &Ctx) -> Value {
+/// The title of a judged goal: its kind and period.
+fn title(j: &Judged, ctx: &Ctx) -> String {
     let name = capital(&j.kind.name);
-    let title = match (j.period, ctx.ru) {
+    match (j.period, ctx.ru) {
         ("week", true) => format!("{name} за неделю"),
         ("week", false) => format!("{name}, this week"),
         (_, true) => format!("{name} за день"),
         (_, false) => format!("{name}, day"),
-    };
+    }
+}
+
+/// What the day says when no goal is in force.
+fn no_goals(ctx: &Ctx) -> &'static str {
+    ctx.say(
+        "Целей пока нет: задайте их в Настройки → Плагины → «Спорт и движение» или скажите в чате, например «цель 50 отжиманий в день».",
+        "No goals yet: set them in Settings → Plugins → «Sport and movement», or say one in the chat, such as \"goal 50 push-ups a day\".",
+    )
+}
+
+/// A judged goal as one stat of the tab: `{id, title, stat}` (ADR-0147 section 9).
+fn stat_item(j: &Judged, ctx: &Ctx) -> Value {
     json!({
         "id": j.id(),
-        "title": title,
+        "title": title(j, ctx),
         "stat": {
             "value": amount::number(j.value),
             "target": j.target(),
@@ -157,10 +170,7 @@ pub fn day(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> 
     Ok(json!({
         "day": day,
         "stats": judged.iter().map(|j| stat_item(j, ctx)).collect::<Vec<_>>(),
-        "stats_empty": ctx.say(
-            "Целей пока нет: задайте их в Настройки → Плагины → «Спорт и движение» или скажите в чате, например «цель 50 отжиманий в день».",
-            "No goals yet: set them in Settings → Plugins → «Sport and movement», or say one in the chat, such as \"goal 50 push-ups a day\".",
-        ),
+        "stats_empty": no_goals(ctx),
         "entries": entries
             .iter()
             .map(|e| entry_json(e, kinds.get(&e.kind_id).copied(), ctx))
@@ -169,6 +179,58 @@ pub fn day(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> 
         "goals": judged.iter().map(|j| goal_item(j, ctx)).collect::<Vec<_>>(),
         "waiting": waiting,
     }))
+}
+
+/// `activity_evening`: the evening summary's line of the day `activity_day` reads, one `notify`
+/// event: each goal in force with the period's value against its bounds; with no goal the day's
+/// steps when a steps kind is live, else what the day says without goals. It writes nothing.
+///
+/// # Errors
+/// A day that is not `YYYY-MM-DD`, a store error.
+pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fail> {
+    let d = ctx.day_or_today(args.day.as_deref())?;
+    let mut parts: Vec<String> = judged_on(conn, d)?
+        .iter()
+        .map(|j| goal_line(j, ctx))
+        .collect();
+    if parts.is_empty() {
+        let steps = all_kinds(conn)?
+            .into_iter()
+            .find(|k| !k.archived && k.builtin.as_deref() == Some(STEPS));
+        if let Some(k) = steps {
+            let day = time::date(d);
+            let value = value_of(&k, &entries_between(conn, &day, &day)?);
+            parts.push(format!(
+                "{}: {} {}",
+                capital(&k.name),
+                amount::shown(value, ctx.ru),
+                unit_label(&k.unit, ctx.ru)
+            ));
+        } else {
+            parts.push(no_goals(ctx).to_owned());
+        }
+    }
+    Ok(Done {
+        result: json!({}),
+        events: vec![notify(&parts.join("; "))],
+    })
+}
+
+/// A judged goal as the evening reads it: `Push-ups, day: 35 times (40–90)`.
+fn goal_line(j: &Judged, ctx: &Ctx) -> String {
+    let shown = |milli| amount::shown(milli, ctx.ru);
+    let bounds = match (j.goal.min, j.goal.max) {
+        (Some(min), Some(max)) => format!(" ({}–{})", shown(min), shown(max)),
+        (Some(min), None) => format!(" (≥{})", shown(min)),
+        (None, Some(max)) => format!(" (≤{})", shown(max)),
+        (None, None) => String::new(),
+    };
+    format!(
+        "{}: {} {}{bounds}",
+        title(j, ctx),
+        shown(j.value),
+        unit_label(&j.kind.unit, ctx.ru)
+    )
 }
 
 /// `activity_goals`: the goals in force on the day as C12 `GoalState` (ADR-0143 section 1).

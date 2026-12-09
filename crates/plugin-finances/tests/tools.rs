@@ -1184,3 +1184,97 @@ fn an_imported_line_like_a_record_of_its_day_is_held_out() {
     );
     assert_eq!(forced["records"][0]["line"], json!(5));
 }
+
+/// The text of the one `notify` event of an evening tool's answer, whose result is empty; at most
+/// 280 characters.
+fn evening_text(response: &Response) -> String {
+    assert!(response.ok, "{:?}", response.refusal);
+    assert_eq!(response.result, Some(json!({})));
+    let events = response.events.as_deref().unwrap();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].name, "notify");
+    let text = events[0].payload["text"].as_str().unwrap().to_owned();
+    assert!(text.chars().count() <= 280, "{text}");
+    text
+}
+
+#[test]
+fn the_evening_line_gives_the_days_expenses_and_open_questions() {
+    let mut store = Store::with_lang("evening", ContextLang::En);
+    store.ok(
+        "finances_log",
+        json!({"words": "taxi 37", "amount": "37", "currency": "EUR", "category": "transport"}),
+    );
+    store.ok(
+        "finances_log",
+        json!({"words": "coffee 5", "amount": "5", "currency": "EUR", "category": "eating out"}),
+    );
+    store.ok(
+        "finances_log",
+        json!({"words": "refund 640", "kind": "income", "amount": "640", "currency": "EUR",
+               "category": "other income"}),
+    );
+    for words in ["lunch", "parking"] {
+        let asked = store.ok(
+            "finances_log",
+            json!({"words": words, "category": "transport"}),
+        );
+        assert_eq!(value(&asked, "/logged"), Value::Null);
+    }
+    store.ok(
+        "finances_waiting",
+        json!({"ask": {"question": "Was it a personal expense?", "options": ["yes", "no"]}}),
+    );
+    let day = store.ok("finances_day", json!({}));
+    let numbers = [
+        value(&day, "/expenses/value"),
+        value(&day, "/income/value"),
+        json!(value(&day, "/open").as_array().map(Vec::len)),
+    ];
+    assert_eq!(numbers, [json!(42), json!(640), json!(3)]);
+    let mut texts = Vec::new();
+    for lang in [ContextLang::En, ContextLang::Ru] {
+        store.lang = lang;
+        let text = evening_text(&store.call("finances_evening", json!({})));
+        for number in &numbers {
+            assert!(
+                text.contains(&number.to_string()),
+                "{lang:?}: {number} not in {text}"
+            );
+        }
+        texts.push(text);
+    }
+    assert_eq!(
+        texts[0],
+        "Expenses: 42 EUR, income 640 EUR, open questions: 3"
+    );
+    let locale: Value =
+        serde_json::from_slice(&std::fs::read(package().join("locale.json")).unwrap()).unwrap();
+    let questions = locale["evening.open_questions"]["ru"].as_str().unwrap();
+    assert!(
+        texts[1].ends_with(&format!(", {questions}: 3")),
+        "{}",
+        texts[1]
+    );
+    assert_ne!(texts[1], texts[0]);
+}
+
+#[test]
+fn the_evening_writes_nothing_and_an_empty_day_still_has_its_line() {
+    let store = Store::with_lang("evening-read", ContextLang::En);
+    let counter = || std::fs::read(store.dir.0.join("store.sqlite")).unwrap()[24..28].to_vec();
+    assert_eq!(
+        evening_text(&store.call("finances_evening", json!({}))),
+        "Expenses: 0 EUR"
+    );
+    store.ok(
+        "finances_log",
+        json!({"words": "taxi 37", "amount": "37", "currency": "EUR", "category": "transport"}),
+    );
+    let before = counter();
+    let first = evening_text(&store.call("finances_evening", json!({})));
+    let second = evening_text(&store.call("finances_evening", json!({})));
+    assert_eq!(counter(), before);
+    assert_eq!(first, second);
+    assert_eq!(first, "Expenses: 37 EUR");
+}

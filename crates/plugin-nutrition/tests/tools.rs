@@ -57,6 +57,7 @@ struct Store {
     offset: i64,
     settings: Map<String, Value>,
     dated: Vec<DatedValue>,
+    lang: ContextLang,
 }
 
 impl Store {
@@ -67,6 +68,7 @@ impl Store {
             offset: 0,
             settings: Map::new(),
             dated: Vec::new(),
+            lang: ContextLang::En,
         };
         assert!(store.op(Op::Migrate).ok, "migrate");
         assert!(store.op(Op::Seed).ok, "seed");
@@ -89,7 +91,7 @@ impl Store {
                 tz: "Etc/UTC".to_owned(),
                 utc_offset: self.offset,
                 day_start: self.day_start.clone(),
-                lang: ContextLang::En,
+                lang: self.lang,
             },
             package: package().display().to_string(),
             store: self.dir.0.display().to_string(),
@@ -946,14 +948,11 @@ fn a_logged_meal_publishes_its_record_with_its_totals_and_estimate() {
     assert!(soup.get("deleted").is_none(), "{soup}");
 }
 
-#[test]
-fn an_incomplete_total_marks_the_record_an_estimate() {
-    let store = Store::new("publish-incomplete");
-    store.ok("nutrition_log", weighed_soup(250.0));
-    let legacy = store.ok("nutrition_log", weighed_soup(300.0));
-    // A row stored before every value became required keeps a null.
+/// Stores the protein of the one item of the meal `logged` answered as `null`, as a row stored
+/// before every value became required keeps it.
+fn forget_protein(store: &Store, logged: &Value) {
     let conn = rusqlite::Connection::open(store.dir.0.join("store.sqlite")).unwrap();
-    let id = value(&legacy, "/meal/meal_id").as_i64().unwrap();
+    let id = value(logged, "/meal/meal_id").as_i64().unwrap();
     let stored: String = conn
         .query_row(
             "SELECT nutrients FROM meal_item WHERE meal_id = ?1",
@@ -968,6 +967,14 @@ fn an_incomplete_total_marks_the_record_an_estimate() {
         rusqlite::params![nutrients.to_string(), id],
     )
     .unwrap();
+}
+
+#[test]
+fn an_incomplete_total_marks_the_record_an_estimate() {
+    let store = Store::new("publish-incomplete");
+    store.ok("nutrition_log", weighed_soup(250.0));
+    let legacy = store.ok("nutrition_log", weighed_soup(300.0));
+    forget_protein(&store, &legacy);
     let replay = store.call("nutrition_replay", json!({"type": "meal"}));
     let (records, _) = published(&replay);
     assert_eq!(records.len(), 2);
@@ -978,6 +985,92 @@ fn an_incomplete_total_marks_the_record_an_estimate() {
     assert_eq!(
         (&records[1]["estimate"], &records[1]["protein_g"]),
         (&json!(true), &json!(0.0))
+    );
+}
+
+/// The text of the one `notify` event of an evening tool's answer, whose result is empty; at most
+/// 280 characters.
+fn evening_text(response: &Response) -> String {
+    assert!(response.ok, "{:?}", response.refusal);
+    assert_eq!(response.result, Some(json!({})));
+    assert_eq!(event_names(response), ["notify"]);
+    let text = response.events.as_deref().unwrap()[0].payload["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(text.chars().count() <= 280, "{text}");
+    text
+}
+
+/// The SQLite file change counter of the store, which every committed write raises.
+fn change_counter(store: &Store) -> Vec<u8> {
+    std::fs::read(store.dir.0.join("store.sqlite")).unwrap()[24..28].to_vec()
+}
+
+#[test]
+fn the_evening_line_gives_the_days_energy_and_protein_against_its_targets() {
+    let mut store = Store::new("evening");
+    store
+        .settings
+        .insert("energy_kcal_range".to_owned(), json!("1800-2200"));
+    store
+        .settings
+        .insert("protein_g_min".to_owned(), json!("120"));
+    store.ok(
+        "nutrition_log",
+        json!({"words": "a stew", "items": [{"description": "stew", "values": {
+            "energy_kcal": 1850, "protein_g": 95, "fat_g": 64, "carbs_g": 210, "sat_fat_g": 21,
+            "free_sugar_g": 33, "fibre_g": 27}}]}),
+    );
+    let mut texts = Vec::new();
+    for lang in [ContextLang::En, ContextLang::Ru] {
+        store.lang = lang;
+        let text = evening_text(&store.call("nutrition_evening", json!({})));
+        for number in ["1850", "1800", "2200", "95", "120"] {
+            assert!(text.contains(number), "{lang:?}: {number} not in {text}");
+        }
+        texts.push(text);
+    }
+    assert_eq!(
+        texts[0],
+        "energy 1850 kcal (1800–2200), protein 95 g (≥120)"
+    );
+    assert_eq!(texts[1], "энергия 1850 ккал (1800–2200), белок 95 г (≥120)");
+}
+
+#[test]
+fn the_evening_line_says_unknown_for_an_incomplete_total() {
+    let mut store = Store::new("evening-unknown");
+    store
+        .settings
+        .insert("protein_g_min".to_owned(), json!("120"));
+    let logged = store.ok("nutrition_log", weighed_soup(450.0));
+    forget_protein(&store, &logged);
+    let day = store.ok("nutrition_day", json!({}));
+    assert_eq!(value(&day, "/stats/protein_g/complete"), json!(false));
+    assert_eq!(
+        evening_text(&store.call("nutrition_evening", json!({}))),
+        "energy 450 kcal, protein unknown"
+    );
+    store.lang = ContextLang::Ru;
+    assert_eq!(
+        evening_text(&store.call("nutrition_evening", json!({}))),
+        "энергия 450 ккал, белок неизвестно"
+    );
+}
+
+#[test]
+fn the_evening_writes_nothing_and_an_empty_day_still_has_its_line() {
+    let store = Store::new("evening-read");
+    store.ok("nutrition_log", weighed_soup(450.0));
+    let before = change_counter(&store);
+    let first = evening_text(&store.call("nutrition_evening", json!({})));
+    let second = evening_text(&store.call("nutrition_evening", json!({})));
+    assert_eq!(change_counter(&store), before);
+    assert_eq!(first, second);
+    assert_eq!(
+        evening_text(&store.call("nutrition_evening", json!({"day": "2026-01-10"}))),
+        "energy 0 kcal, protein 0 g"
     );
 }
 
