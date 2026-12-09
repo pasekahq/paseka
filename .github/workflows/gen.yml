@@ -1,0 +1,103 @@
+name: gen
+
+# Regenerates the code derived from contracts/ on a pipeline branch, so that no host outside CI
+# has to build xtask. A push to `pipeline/**` that changes contracts/, or a manual run naming such
+# a branch, runs `cargo xtask gen-contracts` and `cargo xtask module-map` at the branch's head and
+# pushes what they change to the same branch as one commit "gen: regenerate from contracts". Any
+# other branch is refused. A push with the workflow token starts no workflow, so the summary tells
+# the worker to fetch the commit and add one of its own, whose push starts CI.
+on:
+  push:
+    branches: ['pipeline/**']
+    paths: ['contracts/**']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The pipeline/** branch to regenerate
+        type: string
+        required: true
+
+permissions: {}
+
+# Runs of one branch queue instead of racing on its push; none is cancelled.
+concurrency:
+  group: gen-${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}
+  cancel-in-progress: false
+
+# The same as ci.yml, so that the cache keys match main's cache.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: -D warnings
+
+jobs:
+  gen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # push the regenerated commit to the triggering pipeline branch
+    steps:
+      - id: branch
+        name: Resolve the pipeline branch
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          PUSHED_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            branch=${INPUT_REF#refs/heads/}
+          else
+            branch=${PUSHED_REF#refs/heads/}
+          fi
+          case "$branch" in
+            pipeline/?*) ;;
+            *)
+              echo "::error title=gen::'$branch' is not a pipeline/** branch; gen pushes only to the pipeline branch it regenerates"
+              exit 1
+              ;;
+          esac
+          if ! git check-ref-format "refs/heads/$branch"; then
+            echo "::error title=gen::'$branch' is not a valid branch name"
+            exit 1
+          fi
+          echo "name=$branch" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/heads/${{ steps.branch.outputs.name }}
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false # restore main's cache, never save one from a pipeline branch
+      - run: cargo xtask gen-contracts
+      - run: cargo xtask module-map
+      - name: Commit and push the regenerated files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          set -euo pipefail
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          if [ -z "$(git status --porcelain --untracked-files=all)" ]; then
+            say "gen: nothing to regenerate"
+            exit 0
+          fi
+          git add -A
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "gen: regenerate from contracts"
+          git show --stat --format='%H %s' HEAD
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)
+          # No force: a newer push to the branch makes this push fail instead of dropping it.
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" push -q origin "HEAD:refs/heads/$BRANCH"
+          {
+            echo "gen: pushed $(git rev-parse HEAD) \"gen: regenerate from contracts\" to \`$BRANCH\`."
+            echo ""
+            echo "A push made with the workflow token starts no other workflow, so CI has not run on this commit."
+            echo "Next step for the worker: \`git fetch origin && git merge --ff-only origin/$BRANCH\`,"
+            echo "then add one commit of its own, so that the gate's push starts CI on the new head."
+          } >> "$GITHUB_STEP_SUMMARY"
