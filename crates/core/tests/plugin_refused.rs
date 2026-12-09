@@ -11,8 +11,8 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::Scratch;
 use common::packages::{config, head, settings, tool, write_package};
+use common::{Scratch, text};
 use paseka_contracts::generated::c12::{Face, RefusalCode};
 use paseka_contracts::plugin_client::ClientRequest;
 use paseka_core::doctor;
@@ -48,10 +48,6 @@ fn console(args: &[&str]) -> Output {
         .env_remove("PASEKA_CONFIG")
         .output()
         .unwrap()
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8(bytes.to_vec()).unwrap()
 }
 
 /// The names of the agent tools the host serves.

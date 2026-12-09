@@ -98,6 +98,11 @@ pub(crate) fn unix_now() -> f64 {
         .as_secs_f64()
 }
 
+/// `bytes` as UTF-8 text.
+pub(crate) fn text(bytes: &[u8]) -> String {
+    String::from_utf8(bytes.to_vec()).expect("UTF-8")
+}
+
 pub(crate) fn write_mode(path: &Path, bytes: &[u8], mode: u32) {
     fs::write(path, bytes).expect("write");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
