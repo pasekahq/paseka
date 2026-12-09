@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-20
 Affects: crates/garden, dep:ort, dep:spm_precompiled
-Amended by: ADR-0081 (a hit whose evidence is a history archive item has its fused score times `history_weight`, 0.1 by default); the amendment of 2026-12-03 below (default `rrf_k = 5`, dense weight 2).
+Amended by: ADR-0081 (a hit whose evidence is a history archive item has its fused score times `history_weight`, 0.1 by default until 2026-12-09, now 1); the amendment of 2026-12-03 below (default `rrf_k = 5`, dense weight 2); the amendment of 2026-12-09 below (default `rrf_k = 60`, the dense side's query cut to 800 characters and embedded alongside the lexical side).
 
 ## Context
 
@@ -196,3 +196,29 @@ Answer R@3 won three questions and lost none (paired sign test p = 0.25, so not 
 56 questions); answer R@8 lost one. The change adds no work per query. The knobs stay constants
 of the build, not keys of C9. Morphology (lemmas), entity aliases and replacing e5 with bge-m3
 changed nothing or less on the same set and are not adopted here.
+
+## Amendment 2026-12-09: default `rrf_k = 60`; the dense side's query cut and embedded alongside
+
+The owner measured the garden's search on their long messages: about 30% of the engine's turns
+missed its recall budget of about 800 ms and got no facts at all, every message of 1000
+characters or more did, and the history discount of ADR-0081 kept the facts lifted from past
+conversations, more than half of the garden, out of the top almost always.
+
+- `SearchParams::at` defaults to `rrf_k = 60` (`search::RRF_K`); the dense weight stays 2, the
+  lexical weight 1, `candidates` 100, and `history_weight` is 1 (ADR-0081, amendment of
+  2026-12-09). Together they raised hit@3 from 0.26 to 0.50 and crit@5 from 0.13 to 0.25
+  (p < 0.001) against `rrf_k = 5` with `history_weight` 0.1, at no added latency.
+- The dense side embeds `search::dense_query` of the bounded query: above 800 characters only
+  its first 600 and last 200, joined by a blank line, cut at character boundaries. The lexical
+  side keeps the bound of section 3 (4000, 3000 and 900), and so does the lexical ranking of a
+  fact's hints (`search::nearest`). On the same messages the scores did not move (0.44 and 0.22
+  with the cut, 0.43 and 0.22 without) and the p95 of the query's embedding fell from 925 to
+  538 ms.
+- `Searcher::candidates` embeds the query on a scoped thread of its own while the store's
+  lexical ranking runs on the caller's thread; the nearest vectors are ranked after the join,
+  as before. Only the embedder crosses to the thread, so `Embedder` is `Sync` (every
+  implementation already was, apart from a timing wrapper of `garden-eval`, now behind a
+  mutex); the store's connection stays on the caller's thread. A failure of either side is
+  the same `SearchError` as before, the store's first; a panic of the embedding is
+  `EmbedError::Run`; when the system gives no thread the embedding runs after the lexical side
+  on the caller's thread. Running the two sides at once changes no candidate, score or order.

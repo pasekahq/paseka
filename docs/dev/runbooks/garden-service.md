@@ -132,9 +132,8 @@ Expected: `active`; the journal line `paseka-garden ready <RUNTIME_DIR>/paseka/g
 answers `{"version":"paseka-garden ...","dense":"off","failed_proposes":0,"unpublished_misses":N}`;
 `search` answers `facts`, the stored fact among them after step 3, without `lexical_only`: the
 dense side is off, not down, so every answer is lexical by the config. A fact with an
-`archive:` `source_ref` (lifted by the night from the history) ranks below a fact of other
-evidence for the same question, its `score` a tenth of its rank's (`history_weight` 0.1,
-ADR-0081); it is still first when nothing else matches. `unpublished_misses` above
+`archive:` `source_ref` (lifted by the night from the history) ranks as a fact of other evidence
+does (`history_weight` 1, ADR-0081, amended 2026-12-09). `unpublished_misses` above
 0 that does not fall within a minute means the garden cannot reach `inbox.socket`.
 
 Fail: `failed` or `activating (auto-restart)`. The journal's last line names the cause: a refused

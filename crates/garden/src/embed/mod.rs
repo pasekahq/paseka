@@ -27,7 +27,11 @@ pub const TOKENIZER_FILE: &str = "tokenizer.json";
 pub const ENGINE_FILE: &str = "model.paseka-infer";
 
 /// A text embedder. Queries and passages may be encoded differently (prefixes, pooling).
-pub trait Embedder {
+///
+/// `Sync`: a search embeds its query on a thread of its own while the store's lexical side runs
+/// on the caller's (`search::Searcher::candidates`), so the embedder is shared by reference
+/// across threads.
+pub trait Embedder: Sync {
     /// Identity of the model and of every setting that changes the vectors; stored vectors of
     /// another identity are stale.
     fn model_id(&self) -> &str;
@@ -47,7 +51,7 @@ pub trait Embedder {
     fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError>;
 }
 
-impl<E: Embedder + ?Sized> Embedder for Arc<E> {
+impl<E: Embedder + Send + ?Sized> Embedder for Arc<E> {
     fn model_id(&self) -> &str {
         (**self).model_id()
     }

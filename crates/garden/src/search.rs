@@ -7,9 +7,11 @@
 //! hits of the same ranking that carry enough evidence from at least one source; trivial
 //! prompts get none.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::Hash;
+use std::thread;
 
 use crate::edge::{entity_kind, normalise, seed_ref};
 use crate::embed::{EmbedError, Embedder, dot};
@@ -46,24 +48,21 @@ pub struct SearchParams {
     pub history_weight: f32,
 }
 
-/// Default of [`SearchParams::rrf_k`] (ADR-0045, amended 2026-12-03). On the owner's gold set
-/// (56 questions, the live garden after its cleanup) `rrf_k` 5 with [`DENSE_WEIGHT`] 2 raised
-/// answer recall@3 from 0.679 to 0.732 against `rrf_k` 0 with weights 1 and 1, three questions
-/// won and none lost, at no added latency.
-pub const RRF_K: f32 = 5.0;
+/// Default of [`SearchParams::rrf_k`] (ADR-0045, amended 2026-12-03 and 2026-12-09). Measured on
+/// the owner's long messages, `rrf_k` 60 with [`DENSE_WEIGHT`] 2 and [`HISTORY_WEIGHT`] 1 raised
+/// hit@3 from 0.26 to 0.50 and crit@5 from 0.13 to 0.25 (p < 0.001) against `rrf_k` 5 with
+/// history weight 0.1, at no added latency. A larger `rrf_k` flattens the reciprocal ranks, so a
+/// hit both sources rank well beats a hit only one source ranks first.
+pub const RRF_K: f32 = 60.0;
 
 /// Default of [`SearchParams::dense_weight`]; see [`RRF_K`]. The lexical weight stays 1.
 pub const DENSE_WEIGHT: f32 = 2.0;
 
-/// Default of [`SearchParams::history_weight`] (ADR-0081). Facts the night lifts from the
-/// conversation history often restate a curated document's fact or tell a stale event, and
-/// they far outnumber the curated ones. A fused score is a sum of `weight / (rrf_k + rank)`,
-/// so with [`RRF_K`] 5 a history hit at rank `h` of a source passes a document hit at rank `d`
-/// of it only when `5 + d > 10 * (5 + h)`, i.e. `d > 45 + 10h`: a history hit falls behind
-/// every document hit of the first 55 ranks and still ranks where no document hit matches.
-/// The weight was measured with `rrf_k` 0, where it was a plain rank divisor: 0.5 only tied
-/// with the next rank and changed nothing on the gold set; 0.1 did best.
-pub const HISTORY_WEIGHT: f32 = 0.1;
+/// Default of [`SearchParams::history_weight`] (ADR-0081, amended 2026-12-09): 1, no discount.
+/// The earlier 0.1 kept the facts the night lifts from the conversation history, more than half
+/// of the owner's garden, out of the top almost always. The weight stays a knob: below 1 it
+/// multiplies the fused score of a hit whose evidence is a history archive item.
+pub const HISTORY_WEIGHT: f32 = 1.0;
 
 impl SearchParams {
     /// Checks the fusion knobs: `rrf_k` and the weights finite and non-negative, one weight
@@ -300,21 +299,42 @@ const QUERY_MAX_CHARS: usize = 4_000;
 const QUERY_HEAD_CHARS: usize = 3_000;
 const QUERY_TAIL_CHARS: usize = 900;
 
+/// Characters past which the query the dense side embeds is cut, shorter than
+/// [`QUERY_MAX_CHARS`]: the embedder's time grows with the text (ADR-0045, amended 2026-12-09).
+const DENSE_QUERY_MAX_CHARS: usize = 800;
+const DENSE_QUERY_HEAD_CHARS: usize = 600;
+const DENSE_QUERY_TAIL_CHARS: usize = 200;
+
 /// `query` trimmed; above 4000 characters only its first 3000 and last 900 characters,
 /// joined by a blank line, so the work of a search does not grow with the prompt.
-pub fn bounded_query(query: &str) -> std::borrow::Cow<'_, str> {
-    let text = query.trim();
-    if text.chars().nth(QUERY_MAX_CHARS).is_none() {
+pub fn bounded_query(query: &str) -> Cow<'_, str> {
+    head_and_tail(query, QUERY_MAX_CHARS, QUERY_HEAD_CHARS, QUERY_TAIL_CHARS)
+}
+
+/// `query` trimmed; above 800 characters only its first 600 and last 200 characters, joined
+/// by a blank line: the text the dense side embeds. The lexical side searches the longer
+/// [`bounded_query`].
+pub fn dense_query(query: &str) -> Cow<'_, str> {
+    head_and_tail(
+        query,
+        DENSE_QUERY_MAX_CHARS,
+        DENSE_QUERY_HEAD_CHARS,
+        DENSE_QUERY_TAIL_CHARS,
+    )
+}
+
+/// `text` trimmed; above `max` characters only its first `head` and last `tail` (at least 1)
+/// characters, joined by a blank line. Cut at character boundaries, never inside one.
+fn head_and_tail(text: &str, max: usize, head: usize, tail: usize) -> Cow<'_, str> {
+    let text = text.trim();
+    if text.chars().nth(max).is_none() {
         return text.into();
     }
-    let head_end = text
-        .char_indices()
-        .nth(QUERY_HEAD_CHARS)
-        .map_or(text.len(), |(i, _)| i);
+    let head_end = text.char_indices().nth(head).map_or(text.len(), |(i, _)| i);
     let tail_start = text
         .char_indices()
         .rev()
-        .nth(QUERY_TAIL_CHARS - 1)
+        .nth(tail.saturating_sub(1))
         .map_or(0, |(i, _)| i);
     format!(
         "{}\n\n{}",
@@ -497,10 +517,13 @@ impl<'a> Searcher<'a> {
     }
 
     /// Candidates of each source for [`bounded_query`] of `query`, `p.candidates` per source.
+    /// The lexical side searches it (cleaned with `p.rewrite`); the dense side embeds its
+    /// [`dense_query`] on a thread of its own meanwhile, then ranks the vectors.
     ///
     /// # Errors
     ///
-    /// [`SearchError`] when `p` is invalid or the store or the embedder fails.
+    /// [`SearchError`] when `p` is invalid or the store or the embedder fails, the store's
+    /// failure first.
     pub fn candidates(&self, query: &str, p: &SearchParams) -> Result<Candidates, SearchError> {
         p.validate()?;
         let query = bounded_query(query);
@@ -510,33 +533,38 @@ impl<'a> Searcher<'a> {
         } else {
             query.to_owned()
         };
-        let lexical = self.store.lexical(
-            &lexical_query,
-            p.candidates,
-            p.valid_at,
-            p.known_at,
-            p.include_private,
-        )?;
-        let dense = match self.embedder {
-            Some(e) if p.dense_weight > 0.0 => {
-                // The dense side sees the original text, as in the prototype.
-                let q = e.embed_query(query)?;
-                let resident = self.matrix.and_then(|m| {
-                    m.nearest(
-                        e.model_id(),
-                        &q,
-                        p.valid_at,
-                        p.known_at,
-                        p.include_private,
-                        p.candidates,
-                    )
-                });
-                match resident {
-                    Some(scored) => scored,
-                    None => stored_nearest(self.store, e.model_id(), &q, p)?,
-                }
-            }
-            _ => Vec::new(),
+        let lexical = || {
+            self.store.lexical(
+                &lexical_query,
+                p.candidates,
+                p.valid_at,
+                p.known_at,
+                p.include_private,
+            )
+        };
+        let Some(e) = self.embedder.filter(|_| p.dense_weight > 0.0) else {
+            return Ok(Candidates {
+                lexical: lexical()?,
+                dense: Vec::new(),
+            });
+        };
+        // The dense side sees the original text, as in the prototype, cut shorter.
+        let (lexical, q) = embed_alongside(e, &dense_query(query), lexical);
+        let lexical = lexical?;
+        let q = q?;
+        let resident = self.matrix.and_then(|m| {
+            m.nearest(
+                e.model_id(),
+                &q,
+                p.valid_at,
+                p.known_at,
+                p.include_private,
+                p.candidates,
+            )
+        });
+        let dense = match resident {
+            Some(scored) => scored,
+            None => stored_nearest(self.store, e.model_id(), &q, p)?,
         };
         Ok(Candidates { lexical, dense })
     }
@@ -599,6 +627,30 @@ fn weigh_history(store: &Store, hits: &mut [Hit], weight: f32) -> Result<(), Sea
     }
     hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
     Ok(())
+}
+
+/// `e`'s vector of the query `text`, embedded on a scoped thread while `meanwhile` runs on this
+/// one, with what `meanwhile` returned. Only the embedder crosses to the thread; the store's
+/// connection stays here. A panic of the embedding is [`EmbedError::Run`], not a panic here.
+/// When the system gives no thread, the embedding runs here after `meanwhile`.
+fn embed_alongside<T>(
+    e: &dyn Embedder,
+    text: &str,
+    meanwhile: impl FnOnce() -> T,
+) -> (T, Result<Vec<f32>, EmbedError>) {
+    thread::scope(|scope| {
+        let embedding = thread::Builder::new()
+            .name("garden-query".into())
+            .spawn_scoped(scope, || e.embed_query(text));
+        let done = meanwhile();
+        let vector = match embedding {
+            Ok(embedding) => embedding
+                .join()
+                .unwrap_or_else(|_| Err(EmbedError::Run("the query's embedding panicked".into()))),
+            Err(_) => e.embed_query(text),
+        };
+        (done, vector)
+    })
 }
 
 /// The `p.candidates` stored vectors of `model` most like `q` among the facts that hold at the
@@ -1017,6 +1069,78 @@ mod tests {
         assert!(b.starts_with('h') && b.ends_with('t') && !b.contains('m'));
         let exact = "ж".repeat(4_000);
         assert_eq!(bounded_query(&exact), exact.as_str());
+    }
+
+    #[test]
+    fn dense_queries_keep_head_and_tail_by_characters() {
+        assert_eq!(dense_query("  short  "), "short");
+        let exact = "ж🐝".repeat(400);
+        assert_eq!(dense_query(&exact), exact.as_str(), "800 characters stay");
+        // Two- and four-byte characters on both sides of each cut: a cut by bytes would tear
+        // one or keep the wrong count.
+        let head = "aж🐝b".repeat(150);
+        let tail = "🐝ж".repeat(100);
+        let long = format!("  {head}{}{tail}  ", "m".repeat(3_000));
+        let d = dense_query(&long);
+        assert_eq!(d, format!("{head}\n\n{tail}"));
+        assert_eq!(
+            d.chars().count(),
+            DENSE_QUERY_HEAD_CHARS + 2 + DENSE_QUERY_TAIL_CHARS
+        );
+        let over = format!("{exact}x");
+        let d = dense_query(&over);
+        assert_eq!(d.chars().count(), 802, "801 characters are cut");
+        assert!(d.starts_with("ж🐝") && d.ends_with("🐝x"));
+        let longer = format!("{head}{}{tail}", "m".repeat(9_000));
+        assert_eq!(
+            dense_query(&bounded_query(&longer)),
+            format!("{head}\n\n{tail}"),
+            "the dense cut of the bounded query keeps the query's own head and tail"
+        );
+    }
+
+    /// The fake embedder that signals `started` from inside `embed_query`.
+    struct Signalling {
+        inner: crate::embed::HashEmbedder,
+        started: std::sync::mpsc::SyncSender<()>,
+    }
+
+    impl Embedder for Signalling {
+        fn model_id(&self) -> &str {
+            self.inner.model_id()
+        }
+
+        fn dim(&self) -> usize {
+            self.inner.dim()
+        }
+
+        fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+            let _ = self.started.send(());
+            self.inner.embed_query(text)
+        }
+
+        fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
+            self.inner.embed_passages(texts)
+        }
+    }
+
+    #[test]
+    fn the_query_is_embedded_while_the_other_side_runs() {
+        let fake = crate::embed::HashEmbedder::new(16);
+        let (started, seen) = std::sync::mpsc::sync_channel(1);
+        let e = Signalling {
+            inner: fake.clone(),
+            started,
+        };
+        // Run one after the other, the other side would wait out its timeout.
+        let (waited, vector) = embed_alongside(&e, "dentist", || {
+            seen.recv_timeout(std::time::Duration::from_secs(60))
+        });
+        assert!(
+            waited.is_ok(),
+            "the embedding started before the other side ended"
+        );
+        assert_eq!(vector.unwrap(), fake.embed_query("dentist").unwrap());
     }
 
     #[test]

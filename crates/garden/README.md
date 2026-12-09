@@ -65,13 +65,14 @@ names, Russian stems and transliteration) with a dense ranking (bge-m3 int8 cosi
 Without the embedder (`health` answers `dense: off`) they are lexical; while its helper is down
 they answer lexical with `lexical_only: true`.
 
-A fact or a record whose evidence is a history archive item (`source_ref` starting with
-`archive:`, what the night lifts from past conversations) has its fused score multiplied by
-`SearchParams::history_weight`, 0.1 by default, before the reranker and the cut to `k`; the hit's
-`score` is the weighted one (ADR-0081). The fusion is RRF with `rrf_k = 5`, dense weight 2 and
-lexical weight 1 (ADR-0045, amended 2026-12-03), so a history hit at rank `h` of a source passes
-a hit of other evidence at rank `d` only when `d > 45 + 10h`, and it still ranks first when
-nothing else matches. These knobs are constants of the build, not keys of `paseka.toml`.
+The fusion is RRF with `rrf_k = 60`, dense weight 2 and lexical weight 1 (ADR-0045, amended
+2026-12-09). A fact or a record whose evidence is a history archive item (`source_ref` starting
+with `archive:`, what the night lifts from past conversations) ranks as any other:
+`SearchParams::history_weight` is 1 by default, and a value below 1 multiplies such a hit's fused
+score before the reranker and the cut to `k` (ADR-0081). The lexical side searches the query's
+first 3000 and last 900 characters when it is longer than 4000; the dense side embeds only its
+first 600 and last 200 when it is longer than 800, on a thread of its own while the lexical
+side runs. These knobs are constants of the build, not keys of `paseka.toml`.
 
 The seedbed records the night has not processed answer beside the facts (ADR-0055 section 3). A
 record has no vector, so it ranks by the lexical side alone, and it answers a request from its

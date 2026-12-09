@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-26
 Affects: crates/garden, crates/memory, deploy/systemd
-Amended by: the amendment of 2026-12-03 below (the weight under the default `rrf_k = 5`).
+Amended by: the amendment of 2026-12-03 below (the weight under the default `rrf_k = 5`); the amendment of 2026-12-09 below (default weight 1, no discount).
 
 ## Context
 
@@ -111,3 +111,13 @@ hit of other evidence at rank `d` of it only when `5 + d > 10 * (5 + h)`, i.e. `
 so it falls behind every other hit of the first 55 ranks and still ranks first when no other
 hit matches. The default 0.1 is kept; it was measured with `rrf_k = 0`, and the new profile was
 measured with it in place.
+
+## Amendment 2026-12-09: default weight 1, no discount
+
+`search::HISTORY_WEIGHT`, the default of `SearchParams::history_weight`, is 1: a hit whose
+evidence is a history archive item keeps its fused score, as every other hit does. On the
+owner's long messages the discount 0.1 kept the facts lifted from past conversations, more than
+half of the garden, out of the top almost always; with weight 1 and ADR-0045's `rrf_k = 60`
+(its amendment of 2026-12-09) hit@3 rose from 0.26 to 0.50 and crit@5 from 0.13 to 0.25
+(p < 0.001). The knob, its range [0, 1] and the provenance lookup of section 1 stay; at 1 the
+lookup is skipped, so the default search makes no store query for it.

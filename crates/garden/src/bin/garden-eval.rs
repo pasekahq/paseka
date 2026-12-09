@@ -29,10 +29,10 @@
 //! embedder) to recall@k and warm p50 thresholds: one `garden-eval: measured ...` line with the
 //! pointer counts goes to stderr, then one line per missed threshold, and a miss exits 1.
 
-use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use paseka_garden::embed::{EmbedError, Embedder, HashEmbedder};
@@ -194,10 +194,11 @@ fn onnx(_: &Args) -> Result<Option<Box<dyn Embedder>>, String> {
     Err("this build has no `onnx` feature".into())
 }
 
-/// `inner` with the wall time of every `embed_passages` call kept in milliseconds.
+/// `inner` with the wall time of every `embed_passages` call kept in milliseconds (behind a
+/// mutex: an embedder is `Sync`).
 struct Timed<'a> {
     inner: &'a dyn Embedder,
-    ms: RefCell<Vec<f64>>,
+    ms: Mutex<Vec<f64>>,
 }
 
 impl Embedder for Timed<'_> {
@@ -217,7 +218,8 @@ impl Embedder for Timed<'_> {
         let t = Instant::now();
         let vectors = self.inner.embed_passages(texts);
         self.ms
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .push(t.elapsed().as_secs_f64() * 1000.0);
         vectors
     }
@@ -264,11 +266,14 @@ fn run(a: &Args) -> Result<(serde_json::Value, eval::Outcome), String> {
             };
             let timed = Timed {
                 inner: e.as_ref(),
-                ms: RefCell::default(),
+                ms: Mutex::default(),
             };
             let added =
                 index_missing_where(&mut store, &timed, 1, &keep).map_err(|e| e.to_string())?;
-            let ms = timed.ms.into_inner();
+            let ms = timed
+                .ms
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner);
             let at = |q| eval::percentile(&ms, q);
             let passage_ms = json!({ "p50": at(0.5), "p95": at(0.95), "max": at(1.0) });
             (added, Some(passage_ms))
