@@ -1274,7 +1274,7 @@ fn strip_messages(
 /// minutes. With a trace, one `goals_nudged` line.
 fn report_nudge(client: &goals::Client, offer_id: &str, used: bool, trace: Option<&Trace>) {
     let outcome = match client.nudged(offer_id, used) {
-        Ok(nudged) => Some(nudged.outcome.as_str()),
+        Ok(nudged) => Some(nudged.outcome),
         Err(e) => {
             let text = format!("paseka-engine: goals nudged: {e}");
             let _ = writeln!(std::io::stderr().lock(), "{}", text.replace('\n', " "));
