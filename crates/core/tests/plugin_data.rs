@@ -5,7 +5,8 @@
 //! data layer, `diary` reads it with `data_query` and `coach` with a tool. `scale` writes and
 //! reads `weight` and corrects it with `data_correct`, and `weigher` reads it with a tool.
 //! `garmin` writes sleep, and `activity` writes the owner's sleep by hand, reads it and corrects
-//! it. Fictional data only.
+//! it. A product's new record from a run of face `host` is dropped unless the layer holds it or
+//! the run is the writer's first replay (ADR-0177 section 8). Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -15,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Scratch;
-use paseka_contracts::generated::c12::{DataType, Face};
+use paseka_contracts::generated::c12::{DataType, Event, Face};
 use paseka_contracts::plugin_client::ClientRequest;
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
@@ -1099,7 +1100,7 @@ fn data_correct_is_refused_with_one_line_each() {
             json!("data_correct: the owner corrects in a run of face agent or client, not host")
         );
     }
-    let shown = weights_of(&scratch, "2026-01-14");
+    let shown = records_of(&scratch, layer::Type::Weight, "2026-01-14");
     assert_eq!(shown.len(), 1);
     assert_eq!((shown[0].revision, shown[0].corrected), (1, false));
 }
@@ -1113,12 +1114,12 @@ fn lines_of(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// The layer's `weight` records of `day`, deleted ones too.
-fn weights_of(scratch: &Scratch, day: &str) -> Vec<layer::Record> {
+/// The layer's records of `ty` of `day`, deleted ones too.
+fn records_of(scratch: &Scratch, ty: layer::Type, day: &str) -> Vec<layer::Record> {
     Layer::open(&scratch.0.join("state/data.sqlite"), 0)
         .unwrap()
         .query(&Query {
-            ty: layer::Type::Weight,
+            ty,
             select: Select::Days { from: day, to: day },
             deleted: true,
             after: None,
@@ -1661,7 +1662,7 @@ fn a_confirmed_removal_takes_the_introduced_type_with_every_writers_records() {
         "removed 0.1.0 with records [2 x.ivan.glucose], store true, rows plugin 1 setting 0 \
          prompt_override 0 goal_state 0 core_state 0 delivery 1"
     );
-    let weights = weights_of(&scratch, "2026-01-14");
+    let weights = records_of(&scratch, layer::Type::Weight, "2026-01-14");
     assert_eq!(weights.len(), 1);
     assert_eq!(weights[0].sources[0].source_ref, "pen:weight:1");
 
@@ -2061,4 +2062,137 @@ fn the_owners_correction_of_a_nights_interval_is_a_revision() {
     );
     assert_eq!(refused["ok"], json!(false), "{refused}");
     assert_eq!(refused["refusal"]["code"], json!("invalid"));
+}
+
+/// `plugin`'s store holds `events` for a `fake_data` run without them in its arguments.
+fn stage(scratch: &Scratch, plugin: &str, events: &Value) {
+    let store = scratch.0.join("state").join(plugin);
+    fs::create_dir_all(&store).unwrap();
+    fs::write(store.join("events.json"), events.to_string()).unwrap();
+}
+
+/// `plugin` sends `events` from a run of face `host`, a delivery to its `fake_data`.
+fn send_from_host(scratch: &Scratch, host: &Host, plugin: &str, events: &Value) {
+    stage(scratch, plugin, events);
+    let tick = Event {
+        id: "1".to_owned(),
+        name: "tick".to_owned(),
+        emitter: "core".to_owned(),
+        day: None,
+        at: 0,
+        payload: Map::new(),
+    };
+    host.deliver(plugin, "fake_data", tick).unwrap();
+}
+
+/// One `data.<ty>` event of `records`.
+fn data_event(ty: &str, records: &[Value]) -> Value {
+    json!([{"name": format!("data.{ty}"), "payload": {"records": records}}])
+}
+
+/// `kitchen`, a writer of meals whose replay sends the events staged in its store.
+fn replaying_kitchen() -> String {
+    head("kitchen", "product") + &tool("fake_data", "write") + &writes("meal", "fake_data")
+}
+
+#[test]
+fn a_products_new_record_from_a_host_run_is_dropped_with_an_audit_line() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen())]);
+    host.enable("kitchen", "en").unwrap();
+    let records = [meal(1, "2026-01-14 08:05", 410.0)];
+    send_from_host(&scratch, &host, "kitchen", &data_event("meal", &records));
+    assert_eq!(host.deliver_due(now() + 1), 0);
+    assert!(records_of(&scratch, layer::Type::Meal, "2026-01-14").is_empty());
+    assert!(
+        audit(&host, "kitchen").contains(
+            &"dropped a meal record \"kitchen:meal:1\" of kitchen: a run of face host adds no \
+              record"
+                .to_owned()
+        ),
+        "{:?}",
+        audit(&host, "kitchen")
+    );
+}
+
+#[test]
+fn a_record_a_host_run_dropped_is_filed_from_a_client_run() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", kitchen())]);
+    host.enable("kitchen", "en").unwrap();
+    let records = [meal(1, "2026-01-14 08:05", 410.0)];
+    send_from_host(&scratch, &host, "kitchen", &data_event("meal", &records));
+    send_meals(&host, &records);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let meals = records_of(&scratch, layer::Type::Meal, "2026-01-14");
+    assert_eq!(meals.len(), 1);
+    assert_eq!(meals[0].sources[0].source_ref, "kitchen:meal:1");
+}
+
+#[test]
+fn a_host_replay_resending_a_held_record_files_it() {
+    let scratch = Scratch::new();
+    let host = host(
+        &scratch,
+        &[("kitchen", replaying_kitchen()), ("diary", diary())],
+    );
+    host.enable("kitchen", "en").unwrap();
+    send_meals(&host, &[meal(1, "2026-01-14 08:05", 410.0)]);
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    stage(
+        &scratch,
+        "kitchen",
+        &data_event("meal", &[meal(1, "2026-01-14 08:05", 520.0)]),
+    );
+    // The first reader of meals calls kitchen's replay, a run of face `host`.
+    host.enable("diary", "en").unwrap();
+    assert!(audit(&host, "kitchen").contains(&"replay of meal for diary".to_owned()));
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let meals = records_of(&scratch, layer::Type::Meal, "2026-01-14");
+    assert_eq!(meals.len(), 1);
+    assert_eq!(meals[0].value["energy_kcal"], json!(520.0));
+}
+
+#[test]
+fn the_first_replay_of_a_kept_type_adds_records() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("kitchen", replaying_kitchen())]);
+    stage(
+        &scratch,
+        "kitchen",
+        &data_event("meal", &[meal(1, "2026-01-14 08:05", 410.0)]),
+    );
+    host.enable("kitchen", "en").unwrap();
+    assert!(audit(&host, "kitchen").contains(&"replay of meal for core".to_owned()));
+    assert_eq!(host.deliver_due(now() + 1), 1);
+    let meals = records_of(&scratch, layer::Type::Meal, "2026-01-14");
+    assert_eq!(meals.len(), 1);
+    assert_eq!(meals[0].sources[0].source_ref, "kitchen:meal:1");
+}
+
+#[test]
+fn a_connectors_new_records_are_filed_from_a_client_run_and_a_host_run() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("garmin", garmin_sleep())]);
+    host.enable("garmin", "en").unwrap();
+    send_sleep(
+        &host,
+        "garmin",
+        &[garmin_night("2026-01-14", "23:10", "06:40", 81)],
+    );
+    send_from_host(
+        &scratch,
+        &host,
+        "garmin",
+        &data_event("sleep", &[garmin_night("2026-01-16", "23:30", "07:05", 77)]),
+    );
+    host.deliver_due(now() + 1);
+    for (day, source_ref) in [
+        ("2026-01-14", "garmin:sleep:2026-01-14"),
+        ("2026-01-16", "garmin:sleep:2026-01-16"),
+    ] {
+        let nights = records_of(&scratch, layer::Type::Sleep, day);
+        assert_eq!(nights.len(), 1, "{day}");
+        assert_eq!(nights[0].sources[0].source_ref, source_ref);
+    }
 }

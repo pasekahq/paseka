@@ -135,6 +135,8 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   `check_accept`) and the guide (`guide_en`, `guide_ru`, one step per item, and `guide_links`).
   The subset has no nested tables (ADR-0119), so the keys are flat. An OAuth check stays in the
   compiled table until a package needs one.
+- A `[connector]` may omit the check keys, for a credential no header check can test (a GitHub
+  App's key); the doctor shows it as declared, with no check (PO decision).
 - The host enters the package's connector into the registry at install and removes it with the
   package; the doctor and the `connectors` operation read the compiled table and the installed
   connectors alike. The compiled table of `paseka-stash` stays only for the built-in connectors.
@@ -161,12 +163,19 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
 
 ### 8. The boundary between a plugin and a connector is the face
 
-- A **plugin** writes to a core type only in runs of face `agent` or `client`, with a
-  `source_ref` `<plugin>:hand:<id>`: the owner's own entry. A new record a product plugin sends from
-  a run of face `host` is refused by the host with an audit line. A `host` run's replay (ADR-0167
-  section 8) may resend `hand` paths the layer already holds; it may add none.
-- A **connector** (class `connector`) writes in runs of face `host` (its job, its replay), reads
-  nothing and has no views; this is ADR-0160 section 1 made a rule of the host.
+- A **plugin** (class `product` or `developer`) adds records only in runs of face `agent` or
+  `client`: the owner's own entry. Its `source_ref` is `<plugin>:<what>:<id>` with any `<what>`,
+  `hand` or its own, such as `nutrition:meal:<id>` (PO decision).
+- A record a plugin sends from a run of another face (`host`: a job, an event, a replay; `plugin`:
+  a relayed call) is filed only when the layer already holds its `(type, source_ref)`, so a replay
+  may resend and change what the layer holds. A new one is dropped by the host with an audit line
+  of the plugin naming the type and the `source_ref`; a routed type (`steps_day`, `workout`) is
+  never held, so it is always dropped. The one exception is the one-time first replay of a kept
+  type (ADR-0167 section 8): until the layer marks it done, it may add records (PO decision).
+- A **connector** (class `connector`) reads nothing and has no tab view; the host refuses a
+  connector with `[[reads]]` or `views/web.json` at load (ADR-0160 section 1). Its records are
+  filed from a run of any face: its job, its replay, and its own tools the owner runs, such as a
+  "Sync now" (PO decision).
 - Two packages, a plugin and a connector, are preferred to one package with both roles.
 
 ### 9. An own type, and a connector to it

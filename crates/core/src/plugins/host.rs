@@ -574,7 +574,7 @@ impl Host {
             response?
         };
         if response.ok {
-            self.take_events(package, &response, now);
+            self.take_events(package, &response, face, tool, now);
             if may_call {
                 self.first_replays(package, tool, lang);
             }
@@ -736,16 +736,24 @@ impl Host {
             .collect()
     }
 
-    /// Writes the declared events of a successful response, and its `data.<type>` events with
-    /// their valid records, to the outbox in one transaction: an answer that files a hundred days
-    /// is one commit, not a hundred (each a few fsyncs).
-    fn take_events(&self, package: &Package, response: &Response, now: i64) {
+    /// Writes the declared events of a successful response of `package`'s run of `face` running
+    /// `tool`, and its `data.<type>` events with the valid records that run may file, to the
+    /// outbox in one transaction: an answer that files a hundred days is one commit, not a hundred
+    /// (each a few fsyncs).
+    fn take_events(
+        &self,
+        package: &Package,
+        response: &Response,
+        face: RequestFace,
+        tool: Option<&str>,
+        now: i64,
+    ) {
         let declared = package.manifest.event.as_deref().unwrap_or_default();
         let mut kept = Vec::new();
         let mut payloads = Vec::new();
         for event in response.events.as_deref().unwrap_or_default() {
             if data::in_namespace(&event.name) {
-                let Some(payload) = self.data_payload(package, event) else {
+                let Some(payload) = self.data_payload(package, event, face, tool) else {
                     continue;
                 };
                 payloads.push(payload);
