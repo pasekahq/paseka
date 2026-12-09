@@ -15,8 +15,10 @@
 use std::time::Instant;
 
 use paseka_contracts::generated::c12::{
-    GoalItem, GoalItemState, GoalOffer, GoalOfferItem, GoalPeriod, GoalState, GoalsContext,
-    GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang, Op, Refusal, RefusalCode, RequestFace,
+    GoalItem, GoalItemState, GoalPeriod, GoalState, Op, Refusal, RefusalCode, RequestFace,
+};
+use paseka_contracts::plugin_client::{
+    GoalOffer, GoalOfferItem, GoalsContext, GoalsNone, GoalsNudged, GoalsNudgedOutcome, Lang,
 };
 use serde_json::{Map, Value, json};
 

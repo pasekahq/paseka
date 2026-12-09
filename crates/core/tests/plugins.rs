@@ -28,9 +28,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
-use paseka_contracts::generated::c12::{
-    ClientOp, ClientRequest, DataType, Event, Face, GoalsNone, GoalsNudgedOutcome, PluginEntry,
-    RefusalCode, ViewKind,
+use paseka_contracts::generated::c12::{DataType, Event, Face, RefusalCode, ViewKind};
+use paseka_contracts::plugin_client::{
+    ClientOp, ClientRequest, GoalsNone, GoalsNudgedOutcome, PluginEntry,
 };
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};

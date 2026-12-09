@@ -7,10 +7,10 @@
 use std::sync::Mutex;
 use std::thread;
 
-use paseka_contracts::generated::c12::{
+use paseka_contracts::generated::c12::{Refusal, RefusalCode};
+use paseka_contracts::plugin_client::{
     ConnectorAuthorization, ConnectorCapability, ConnectorEntry, ConnectorGrant,
-    ConnectorGrantReason, ConnectorGuideStep, ConnectorService, ConnectorState, Refusal,
-    RefusalCode,
+    ConnectorGrantReason, ConnectorGuideStep, ConnectorService, ConnectorState,
 };
 use paseka_stash::Store;
 use paseka_stash::connectors::{CONNECTORS, Capability, Check, Connector, OAuth, find};
@@ -222,7 +222,7 @@ fn services(oauth: &OAuth, grant: Option<&Grant>, lang: &str) -> Vec<ConnectorSe
         .collect()
 }
 
-/// The C12 entry of `found` whose check found `checked`, its title and guide in `lang`.
+/// The entry of `found` whose check found `checked`, its title and guide in `lang`.
 fn entry(found: &Connector, checked: &Checked, lang: &str) -> ConnectorEntry {
     let (state, todo) = match doctor::classify(found, checked) {
         Verdict::NotConnected => (ConnectorState::NotConnected, None),

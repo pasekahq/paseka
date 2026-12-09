@@ -6,9 +6,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use paseka_contracts::generated::c12::{
-    PluginRemoval, Refusal, RefusalCode, RemovedRows, RemovedType,
-};
+use paseka_contracts::generated::c12::{Refusal, RefusalCode};
+use paseka_contracts::plugin_client::{PluginRemoval, RemovedRows, RemovedType};
 use sha2::{Digest, Sha256};
 
 use super::data::{LAYER, NAMESPACE};
@@ -49,7 +48,7 @@ fn audit_line(answer: &PluginRemoval, rows: &RemovedRows) -> String {
 }
 
 impl Host {
-    /// The C12 client operation `plugin_remove` of the installed package `name`, which must be
+    /// The client operation `plugin_remove` of the installed package `name`, which must be
     /// off. Without `confirm` it removes nothing and answers what it would remove with the token
     /// of that state; with that token it removes and answers what it removed.
     ///

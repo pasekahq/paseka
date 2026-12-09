@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use paseka_contracts::generated::c1::Kind;
-use paseka_contracts::generated::c12::{GoalOfferItem, GoalState};
+use paseka_contracts::generated::c12::GoalState;
+use paseka_contracts::plugin_client::GoalOfferItem;
 use serde_json::json;
 
 use super::core_settings::LONE_MESSAGE;

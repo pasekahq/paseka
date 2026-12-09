@@ -80,11 +80,13 @@ package, whose schema file is missing or not of the flat form, or that declares 
 
 ## Removing a package
 
-A package that is off is removed with the C12 client operation `plugin_remove` (ADR-0167
-section 9); one that is on is refused until it is turned off. Asked without `confirm`, it removes
-nothing and answers what it would remove: the package and its version, each type it introduces
-with its records, whoever wrote them, whether it has a store, its registry rows by table, and a
-`confirm` token of exactly that state. Sent back with that token it removes, in this order:
+A package that is off is removed with the operation `plugin_remove` (ADR-0167 section 9) of the
+host's client socket, whose types are the hand-written `paseka-contracts` module `plugin_client`,
+outside C12 (ADR-0177); one that is on is refused until it is turned off. Asked without
+`confirm`, it removes nothing and answers what it would remove: the package and its version, each
+type it introduces with its records, whoever wrote them, whether it has a store, its registry rows
+by table, and a `confirm` token of exactly that state. Sent back with that token it removes, in
+this order:
 
 1. in `data.sqlite`, in one transaction, every record of the types it introduces with its paths
    and revisions, and its marks;

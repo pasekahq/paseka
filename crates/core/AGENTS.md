@@ -101,11 +101,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   from `engine.timezone` and `engine.day_start` (the TZif reader of `paseka-civil`,
   ADR-0166). Its MCP face lists only the `agent` tools of enabled plugins and its own
   `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,
-  every value checked before any is stored); the client socket serves C12 `ClientRequest`, the
-  core's own settings (`core_settings`) among them, and `connectors` (`plugins/host/connectors.rs`):
-  every connector of the registry with the verdict of `doctor::check` with the host's config, the
-  checks of one request on threads at once. With `hive_mcp.hive_command` and
-  `hive_mcp.hive_config` it keeps each `[[schedule]]` of an enabled plugin whose time is set as one
+  every value checked before any is stored); the client socket serves the ops of the hand-written
+  `paseka-contracts` module `plugin_client` (outside C12, ADR-0177), the core's own settings
+  (`core_settings`) among them, and `connectors` (`plugins/host/connectors.rs`): every connector
+  of the registry with the verdict of `doctor::check` with the host's config, the checks of one
+  request on threads at once. With `hive_mcp.hive_command` and `hive_mcp.hive_config` it keeps
+  each `[[schedule]]` of an enabled plugin whose time is set as one
   hive reminder series (`plugins/series.rs`: the hive's CLI by argv, a cleared environment, 60 s,
   only `create` and `stop`; the table `series` of the registry; ADR-0129 section 9, amendment of
   2026-11-30). A source plugin (ADR-0151, `plugins/host/jobs.rs`) gets, on every run that is not a

@@ -8,7 +8,7 @@
 //! `paseka.toml`, reads it and checks it against `c9::KEYS`) and [`env_file`] (reads an env-file
 //! the config names). These two are the only code in the crate that reads a file or the
 //! environment at run time; nothing else in it holds logic. The one other hand-written module
-//! allowed is `plugin_client.rs`, the wire types of the plugin host's client socket, outside C12
+//! allowed is [`plugin_client`], the wire types of the plugin host's client socket, outside C12
 //! (ADR-0177 section 1). [`routes`] lists the qb route aliases
 //! paseka's own code names. [`BUILD_VERSION`] is the build
 //! identity (ADR-0109) every binary prints with `--version`, the inbox, memory and garden name
@@ -24,6 +24,7 @@
 pub mod config;
 pub mod env_file;
 pub mod generated;
+pub mod plugin_client;
 pub mod routes;
 
 pub use generated::{CONTRACTS, Contract};

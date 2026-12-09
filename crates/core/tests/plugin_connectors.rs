@@ -17,7 +17,7 @@ use common::Scratch;
 use common::checks::{
     CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scope, put, put_google, put_keys, tg_beside,
 };
-use paseka_contracts::generated::c12::{
+use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, ClientResponse, ConnectorAuthorization, ConnectorCapability,
     ConnectorEntry, ConnectorGrant, ConnectorGrantReason, ConnectorGuideStep, ConnectorService,
     ConnectorState, Lang,
