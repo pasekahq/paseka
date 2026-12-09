@@ -1248,6 +1248,14 @@ fn the_evening_line_gives_the_days_expenses_and_open_questions() {
         texts[0],
         "Expenses: 42 EUR, income 640 EUR, open questions: 3"
     );
+    let locale: Value =
+        serde_json::from_slice(&std::fs::read(package().join("locale.json")).unwrap()).unwrap();
+    let questions = locale["evening.open_questions"]["ru"].as_str().unwrap();
+    assert!(
+        texts[1].ends_with(&format!(", {questions}: 3")),
+        "{}",
+        texts[1]
+    );
     assert_ne!(texts[1], texts[0]);
 }
 

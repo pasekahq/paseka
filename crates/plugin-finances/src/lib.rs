@@ -17,7 +17,7 @@ use std::path::Path;
 use paseka_contracts::generated::c12::{
     ContextLang, EventOut, Op, Refusal, RefusalCode, Request, Response, ResponseType,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use tools::{Ctx, Fail};
 
@@ -59,7 +59,16 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         day: c.day.clone(),
         settings: request.settings.clone(),
         ru: matches!(c.lang, ContextLang::Ru),
+        words: locale(Path::new(&request.package)),
     })
+}
+
+/// The texts of the package's `locale.json` by key; none when it is missing or not an object.
+fn locale(package: &Path) -> Map<String, Value> {
+    std::fs::read(package.join("locale.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+        .unwrap_or_default()
 }
 
 /// The response to `request`.

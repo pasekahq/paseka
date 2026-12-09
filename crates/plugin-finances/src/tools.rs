@@ -86,6 +86,8 @@ pub struct Ctx {
     pub settings: Map<String, Value>,
     /// Whether the asked language is Russian (else English).
     pub ru: bool,
+    /// The package's `locale.json`: a text by key, `{en, ru}`; empty when the package has none.
+    pub words: Map<String, Value>,
 }
 
 /// The default of the setting `main_currency` (the owner, 2026-12-01: «по умолчанию евро»).
@@ -104,6 +106,16 @@ impl Ctx {
     /// The text of `ru` or `en` in the asked language.
     pub fn say<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
         if self.ru { ru } else { en }
+    }
+
+    /// The text of `key` from the package's `locale.json` in the asked language, else `en`.
+    pub fn word<'a>(&'a self, key: &str, en: &'a str) -> &'a str {
+        let lang = if self.ru { "ru" } else { "en" };
+        self.words
+            .get(key)
+            .and_then(|t| t.get(lang))
+            .and_then(Value::as_str)
+            .unwrap_or(en)
     }
 }
 

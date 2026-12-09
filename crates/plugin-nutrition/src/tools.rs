@@ -89,6 +89,20 @@ pub struct Ctx {
     /// Whether the owner's language is Russian (else English): the language of the questions
     /// the program opens itself.
     pub ru: bool,
+    /// The package's `locale.json`: a text by key, `{en, ru}`; empty when the package has none.
+    pub words: Map<String, Value>,
+}
+
+impl Ctx {
+    /// The text of `key` from the package's `locale.json` in the asked language, else `en`.
+    pub fn word<'a>(&'a self, key: &str, en: &'a str) -> &'a str {
+        let lang = if self.ru { "ru" } else { "en" };
+        self.words
+            .get(key)
+            .and_then(|t| t.get(lang))
+            .and_then(Value::as_str)
+            .unwrap_or(en)
+    }
 }
 
 fn parse<T: DeserializeOwned>(args: &Map<String, Value>) -> Result<T, Fail> {
@@ -148,7 +162,7 @@ pub fn call(
             let view = day_view(conn, ctx, &day)?;
             Ok(Done {
                 result: json!({}),
-                events: vec![notify(&evening_line(&view, ctx.ru))],
+                events: vec![notify(&evening_line(&view, ctx))],
             })
         }
         "nutrition_period" => period(conn, ctx, &parse(args)?).map(Done::only),
@@ -1528,7 +1542,8 @@ fn cut(text: &str, max: usize) -> String {
 
 /// The evening line of a `day_view`: its energy and protein against that day's targets, a total
 /// it marks incomplete as unknown: `energy 1850 kcal (1800–2200), protein 95 g (≥120)`.
-fn evening_line(view: &Value, ru: bool) -> String {
+fn evening_line(view: &Value, ctx: &Ctx) -> String {
+    let ru = ctx.ru;
     let mut parts = Vec::new();
     for (key, label_ru, label_en, unit_ru, unit_en, decimals) in GOALS {
         if !matches!(key, "energy_kcal" | "protein_g") {
@@ -1540,12 +1555,10 @@ fn evening_line(view: &Value, ru: bool) -> String {
             .as_f64()
             .filter(|_| stat["complete"].as_bool() == Some(true));
         let Some(value) = known else {
-            let unknown = if ru {
-                "неизвестно"
-            } else {
-                "unknown"
-            };
-            parts.push(format!("{label} {unknown}"));
+            parts.push(format!(
+                "{label} {}",
+                ctx.word("evening.unknown", "unknown")
+            ));
             continue;
         };
         let unit = if ru { unit_ru } else { unit_en };

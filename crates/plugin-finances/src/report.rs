@@ -566,7 +566,7 @@ pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fai
     }
     let open = open_questions(conn, ctx)?.len();
     if open > 0 {
-        let questions = ctx.say("открытых вопросов", "open questions");
+        let questions = ctx.word("evening.open_questions", "open questions");
         let _ = write!(line, ", {questions}: {open}");
     }
     Ok(Done {
