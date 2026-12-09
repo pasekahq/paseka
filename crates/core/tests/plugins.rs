@@ -1,19 +1,19 @@
-//! The plugins' host with the real `paseka-plugin-nutrition` and the scripted
-//! `paseka-plugin-fake` (ADR-0129): enable migrates, seeds and copies the skills; the agent's and
-//! the client's faces give the same totals; off hides the tools, answers `off` and keeps the
-//! data; on again shows it; off records a declined offer until on (ADR-0129, amendment of
-//! 2026-12-06); the day starts at `engine.day_start`; `core.day_closed` delivered
-//! twice leaves one summary; a `Call` outside `[[uses]]` or to a `write` tool is refused. The
-//! evening summary is one inbox event a day with the food block (ADR-0139); enum values carry
+//! The plugins' host with the real `paseka-plugin-nutrition` and the scripted `paseka-plugin-fake`
+//! (ADR-0129): enable migrates, seeds and copies the skills; the agent's and the client's faces
+//! give the same totals; off hides the tools, answers `off` and keeps the data; on again shows it;
+//! off records a declined offer until on (ADR-0129, amendment of 2026-12-06); the day starts at
+//! `engine.day_start`; `core.day_closed` emitted twice reaches the fake's `[[on]]` listener once
+//! per delivery through the outbox; a `Call` outside `[[uses]]` or to a `write` tool is refused.
+//! The evening summary is one inbox event a day with the food block (ADR-0139); enum values carry
 //! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
 //! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
 //! offer, counts a used one and pauses after a skipped one. A source plugin (ADR-0151) gets its
 //! run's broker and its declared secrets, never in a relayed call, and its hourly job; a
-//! package's `rights.network` follows the host's grammar at load. The events of one response are written to the outbox in one commit. Activity logs, corrects
-//! and reads weight through the data layer (ADR-0167 section 10); the owner's sleep by hand
-//! joins a watch's night there and shows the owner's interval. The last
-//! test runs `paseka-plugins serve` and speaks MCP and the client socket to it.
-//! Fictional data only.
+//! package's `rights.network` follows the host's grammar at load. The events of one response are
+//! written to the outbox in one commit. Activity logs, corrects and reads weight through the data
+//! layer (ADR-0167 section 10); the owner's sleep by hand joins a watch's night there and shows the
+//! owner's interval. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
+//! to it. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
@@ -29,7 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
-use paseka_contracts::generated::c12::{DataType, Event, Face, RefusalCode, ViewKind};
+use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, ViewKind};
 use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, GoalsNone, GoalsNudgedOutcome, PluginEntry,
 };
@@ -69,10 +69,21 @@ faces = ["client"]
 description_en = "Answers one event per day asked."
 input = "schema/tools.json#/any"
 
+[[tool]]
+name = "fake_keep"
+kind = "write"
+faces = []
+description_en = "Keeps the event delivered to it."
+input = "schema/tools.json#/any"
+
 [[event]]
 name = "fake.day_changed"
 payload = "schema/events.json#/day_changed"
 description_en = "A day changed."
+
+[[on]]
+event = "core.day_closed"
+tool = "fake_keep"
 
 [[uses]]
 plugin = "nutrition"
@@ -261,7 +272,7 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
         .map(|(_, t)| t.name)
         .collect();
     assert!(tools.contains(&"nutrition_log".to_owned()), "{tools:?}");
-    assert!(!tools.contains(&"nutrition_close_day".to_owned()));
+    assert!(!tools.contains(&"nutrition_replay".to_owned()));
 
     let logged = host
         .call("nutrition", "nutrition_log", meal(), Face::Agent, "ru")
@@ -274,7 +285,7 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
     let face = host
         .call(
             "nutrition",
-            "nutrition_close_day",
+            "nutrition_replay",
             Map::new(),
             Face::Client,
             "en",
@@ -426,52 +437,37 @@ fn the_day_starts_at_engine_day_start() {
 }
 
 #[test]
-fn core_day_closed_delivered_twice_leaves_one_summary() {
-    let (_scratch, settings) = install("close");
+fn core_day_closed_emitted_twice_reaches_the_listener_once_per_delivery() {
+    let (_scratch, settings) = install("on");
     let host = Host::open(settings).unwrap();
-    host.enable("nutrition", "en").unwrap();
-    host.call(
-        "nutrition",
-        "nutrition_log",
-        args(json!({"words": "oats", "at": "2026-01-14 08:00", "items": [{"product": "oats"}]})),
-        Face::Agent,
-        "en",
-    )
-    .unwrap();
-    let event = Event {
-        id: "9001".to_owned(),
-        name: "core.day_closed".to_owned(),
-        emitter: "core".to_owned(),
-        day: Some("2026-01-14".to_owned()),
-        at: 1_768_400_000,
-        payload: args(json!({"day": "2026-01-14"})),
-    };
-    let first = host
-        .deliver("nutrition", "nutrition_close_day", event.clone())
-        .unwrap();
-    assert_eq!(energy(&first), json!(189.5));
-    let second = host
-        .deliver("nutrition", "nutrition_close_day", event)
-        .unwrap();
-    assert_eq!(second["repeated"], json!(true));
-    let store = host.store_dir("nutrition");
-    assert_eq!(count(&store, "SELECT COUNT(*) FROM day_summary"), 1);
-
-    // Through the outbox: one delivery to the listener, then nothing due. The meal's own
-    // delivery to the data layer is filed first.
+    host.enable("fake", "en").unwrap();
     let t = now();
-    host.deliver_due(t);
-    host.emit(
-        "core",
-        "core.day_closed",
-        Some("2026-01-13"),
-        &json!({"day": "2026-01-13"}).to_string(),
-        t,
-    )
-    .unwrap();
-    assert_eq!(host.deliver_due(t), 1);
-    assert_eq!(host.deliver_due(t), 0);
-    assert_eq!(count(&store, "SELECT COUNT(*) FROM day_summary"), 2);
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let id = host
+            .emit(
+                "core",
+                "core.day_closed",
+                Some("2026-01-13"),
+                &json!({"day": "2026-01-13"}).to_string(),
+                t,
+            )
+            .unwrap();
+        assert_eq!(host.deliver_due(t), 1);
+        assert_eq!(host.deliver_due(t), 0);
+        ids.push(id.to_string());
+    }
+    let kept = fs::read_to_string(host.store_dir("fake").join("kept")).unwrap();
+    let events: Vec<Value> = kept
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].clone())
+        .collect();
+    assert_eq!(events.len(), 2, "{kept}");
+    for (event, id) in events.iter().zip(&ids) {
+        assert_eq!(event["id"], json!(id));
+        assert_eq!(event["name"], json!("core.day_closed"));
+        assert_eq!(event["day"], json!("2026-01-13"));
+    }
 }
 
 #[test]
@@ -1092,7 +1088,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.3.1 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.2 on"), "{on}");
 
     let init = post(
         port,
@@ -1182,7 +1178,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.3.1 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.2 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1193,7 +1189,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.3.1 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.2 on")),
         "{listed}"
     );
     assert!(
