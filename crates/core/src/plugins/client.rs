@@ -1,4 +1,4 @@
-//! The clients' face (ADR-0129 section 6): `plugins.socket`, one C12 `ClientRequest` line in and
+//! The clients' face (ADR-0129 section 6): `plugins.socket`, one `ClientRequest` line in and
 //! one `ClientResponse` line out per connection, 1 MiB each way, 30 s; and the console's client.
 
 use std::fs;
@@ -11,9 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use paseka_contracts::generated::c12::{
-    ClientOp, ClientRequest, ClientResponse, Face, Lang, Refusal, RefusalCode,
-};
+use paseka_contracts::generated::c12::{Face, Refusal, RefusalCode};
+use paseka_contracts::plugin_client::{ClientOp, ClientRequest, ClientResponse, Lang};
 use serde_json::Value;
 
 use super::Host;

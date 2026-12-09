@@ -15,7 +15,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Scratch;
-use paseka_contracts::generated::c12::{ClientRequest, DataType, Face};
+use paseka_contracts::generated::c12::{DataType, Face};
+use paseka_contracts::plugin_client::ClientRequest;
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
 use paseka_core::plugins::{Host, Settings, client};

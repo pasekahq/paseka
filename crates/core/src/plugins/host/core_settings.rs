@@ -2,7 +2,8 @@
 //! registry's `core_state` as `setting.<key>`: the evening summary's time, the quiet window, the
 //! goal nudges' and the data layer's primary source. A stored empty text, or none, is the default.
 
-use paseka_contracts::generated::c12::{Refusal, RefusalCode, SettingEntry, SettingType};
+use paseka_contracts::generated::c12::{Refusal, RefusalCode, SettingType};
+use paseka_contracts::plugin_client::SettingEntry;
 
 use super::{Host, lock, parse_hhmm, refusal};
 use crate::plugins::manifest::text_in;

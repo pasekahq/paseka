@@ -20,7 +20,7 @@ use std::thread;
 use std::time::Duration;
 
 use paseka_contracts::config::Config;
-use paseka_contracts::generated::c12::{ClientOp, ClientRequest, PluginEntry};
+use paseka_contracts::plugin_client::{ClientOp, ClientRequest, PluginEntry};
 use paseka_core::cli::{flags, version};
 use paseka_core::connectors::Launch;
 use paseka_core::plugins::host::now;

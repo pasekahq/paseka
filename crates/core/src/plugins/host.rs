@@ -30,9 +30,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use paseka_contracts::generated::c1::{EventTrust, Kind};
 
 use paseka_contracts::generated::c12::{
-    Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op,
-    PluginEntry, PromptEntry, PromptText, Refusal, RefusalCode, Request, RequestFace, RequestType,
-    Response, SettingEntry, SettingType, TypeHint, View, ViewKind,
+    Call, CallResult, CallResultType, Context, ContextLang, DatedValue, Event, Face, Op, Refusal,
+    RefusalCode, Request, RequestFace, RequestType, Response, SettingType, View, ViewKind,
+};
+use paseka_contracts::plugin_client::{
+    PluginEntry, PromptEntry, PromptText, SettingEntry, TypeHint,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};

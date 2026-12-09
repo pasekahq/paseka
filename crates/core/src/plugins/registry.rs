@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use paseka_contracts::generated::c12::RemovedRows;
+use paseka_contracts::plugin_client::RemovedRows;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 
