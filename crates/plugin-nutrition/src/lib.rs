@@ -56,15 +56,6 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         .iter()
         .map(|d| (d.key.clone(), d.valid_from.clone(), d.value.clone()))
         .collect();
-    let event = request.event.as_ref().map(|e| {
-        let day = e.day.clone().or_else(|| {
-            e.payload
-                .get("day")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-        (e.id.clone(), e.name.clone(), day)
-    });
     Ok(Ctx {
         now: i64::try_from(c.now).unwrap_or(i64::MAX),
         offset: c.utc_offset,
@@ -72,7 +63,6 @@ pub fn context(request: &Request) -> Result<Ctx, Fail> {
         day: c.day.clone(),
         settings: request.settings.clone(),
         dated,
-        event,
         ru: matches!(c.lang, paseka_contracts::generated::c12::ContextLang::Ru),
     })
 }

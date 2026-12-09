@@ -687,7 +687,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fat_g, carbs_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, closed, weight?: the last weigh-in on or before the day as Stat fields {value (kg), unit: kg, target: null, state: unknown, note: its local time} with {day, local_at}, absent when there is none}"
+      "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fat_g, carbs_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, weight?: the last weigh-in on or before the day as Stat fields {value (kg), unit: kg, target: null, state: unknown, note: its local time} with {day, local_at}, absent when there is none}"
     }
   },
   "nutrition_goals": {
@@ -789,17 +789,6 @@
     "output": {
       "type": "object",
       "description": "{asked?, answered?: {id, answer, applied, meal?, day?}, open: [{id, question, options, created_at, meal_id}]}: an answer to a question the program opened corrects the meal (applied) when it names grams"
-    }
-  },
-  "nutrition_close_day": {
-    "input": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {}
-    },
-    "output": {
-      "type": "object",
-      "description": "{day, closed, complete, items, totals, targets, repeated?}"
     }
   },
   "nutrition_replay": {
