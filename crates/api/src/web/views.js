@@ -147,6 +147,43 @@ window.PasekaViews = (function () {
     return known === 'unit_' + unit ? unit : known;
   }
 
+  // An item's own `url` and `copy` (C12 `WaitingEntry`, an item of a list or ledger): a link opened in a new tab, for
+  // an `https://` url only, and a button that copies the text.
+  function itemActions(item) {
+    const link = typeof item.url === 'string' && item.url.startsWith('https://')
+      ? h('a.item-link', { href: item.url, target: '_blank', rel: 'noopener noreferrer', text: t('item_open') })
+      : null;
+    const copy = typeof item.copy === 'string' ? copyButton(item.copy) : null;
+    return link || copy ? h('span.item-actions', null, link, copy) : null;
+  }
+
+  const COPIED_MS = 1500;
+
+  // A button that copies `text` and says so for a moment. Where the browser gives no clipboard or refuses it, the
+  // button gives way to the text selected in a read-only field, for the owner to copy by hand.
+  function copyButton(text) {
+    const button = h('button.btn.btn-small.item-copy', { type: 'button', text: t('item_copy') });
+    function byHand() {
+      const field = h('input.item-copy-field', { type: 'text', readonly: true, value: text, 'aria-label': t('item_copy') });
+      button.parentNode.replaceChild(field, button);
+      field.focus();
+      field.select();
+    }
+    button.addEventListener('click', function () {
+      const clip = window.navigator && window.navigator.clipboard;
+      if (!clip) { byHand(); return; }
+      clip.writeText(text).then(function () {
+        button.textContent = t('item_copied');
+        button.classList.add('is-copied');
+        window.setTimeout(function () {
+          button.textContent = t('item_copy');
+          button.classList.remove('is-copied');
+        }, COPIED_MS);
+      }, byHand);
+    });
+    return button;
+  }
+
   // ---------- the components ----------
 
   const RENDERERS = {};
@@ -280,6 +317,7 @@ window.PasekaViews = (function () {
           h('span.rec-text', { text: textOf(rec, TEXT_KEYS), title: textOf(rec, TEXT_KEYS) }),
           rec.totals && typeof rec.totals === 'object' ? h('span.rec-totals', null, totalsLine(rec.totals, true))
             : rec.detail ? h('span.rec-totals', { text: I.text(rec.detail) }) : null,
+          itemActions(rec),
         ];
         const items = Array.isArray(rec.items) ? rec.items : [];
         if (items.length) {
@@ -479,6 +517,7 @@ window.PasekaViews = (function () {
           when ? h('span.li-time', { text: when }) : null,
           h('span.li-text', { text: textOf(item, TEXT_KEYS) }),
           item.detail || item.summary ? h('span.li-detail', { text: I.text(item.detail || item.summary) }) : null,
+          itemActions(item),
           bar));
       });
       box.appendChild(list);
@@ -547,6 +586,7 @@ window.PasekaViews = (function () {
       append(li, [
         mark,
         h('p.q-text', { text: entry.question }),
+        itemActions(entry),
         timeOf(entry.created_local) ? h('p.q-meta', { text: t('asked_at', { t: timeOf(entry.created_local) }) }) : null,
         opts,
         note,
@@ -566,9 +606,11 @@ window.PasekaViews = (function () {
     });
   };
 
+  function fieldId() { return 'f-' + Math.random().toString(36).slice(2); }
+
   function fieldInput(field, value) {
     const type = field.type || 'text';
-    const id = 'f-' + Math.random().toString(36).slice(2);
+    const id = fieldId();
     let input;
     if (type === 'bool') {
       input = h('input', { type: 'checkbox', id: id, checked: value === true || value === 'true' });
@@ -737,6 +779,10 @@ window.PasekaViews = (function () {
     return null;
   };
 
+  // The longest value of a `text` and a `text_long` setting (C12 `SettingType`).
+  const TEXT_MAX = 200;
+  const TEXT_LONG_MAX = 4000;
+
   // The plugin's settings (SettingEntry list of the host): each saved on its own, to the plugin's
   // settings or to `ctx.path` (the core's own, ADR-0139).
   function settingsForm(plugin, entries, ctx) {
@@ -754,8 +800,11 @@ window.PasekaViews = (function () {
         input2 = fieldInput({ type: 'decimal' }, parts[1] || '');
         input.setAttribute('aria-label', I.text(entry.label) + ' min');
         input2.setAttribute('aria-label', I.text(entry.label) + ' max');
+      } else if (entry.type === 'text_long') {
+        input = h('textarea.setting-long', { id: fieldId(), rows: 6, maxlength: TEXT_LONG_MAX, value: entry.value === null || entry.value === undefined ? '' : String(entry.value) });
       } else {
         input = fieldInput(entry, entry.type === 'bool' ? entry.value === 'true' : entry.value);
+        if (entry.type === 'text') { input.setAttribute('maxlength', TEXT_MAX); input.classList.add('setting-text'); }
       }
       const note = h('span.form-status', { role: 'status' });
       const save = h('button.btn.btn-small', {

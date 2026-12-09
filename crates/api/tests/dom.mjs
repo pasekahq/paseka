@@ -47,6 +47,7 @@ export class Element extends Node {
   dispatch(type, event) { (this.listeners[type] || []).forEach(function (fn) { fn(event || {}); }); }
   click() { this.dispatch('click'); }
   focus() {}
+  select() { this.selectionStart = 0; this.selectionEnd = String(this.value).length; }
   get children() { return this.childNodes.filter(function (c) { return c instanceof Element; }); }
   all() { return this.children.flatMap(function (c) { return [c].concat(c.all()); }); }
   // Only `tag`, `.class` and `tag.class` selectors: what the code under test asks.

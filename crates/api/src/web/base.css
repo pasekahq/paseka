@@ -246,6 +246,12 @@ table.matrix tr td.goal-missed { background: #F8DEDA; color: #A8372C; }
 .li-bar { flex-basis: 100%; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .li-bar-fill { display: block; height: 100%; background: var(--accent, currentColor); }
 
+/* An item's link and copy button (C12 `url` and `copy`); in a ledger record they stand under its words. */
+.item-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 14px; }
+.rec-head > .item-actions { grid-column: 2; }
+.item-copy.is-copied { color: var(--on); border-color: var(--on); }
+input.item-copy-field { width: 16em; min-height: 34px; font-size: 14px; }
+
 .catalogue-search { display: flex; gap: 8px; }
 .catalogue-search input { flex: 1; min-width: 0; }
 .catalogue { margin-top: 10px; }
@@ -256,6 +262,8 @@ table.matrix tr td.goal-missed { background: #F8DEDA; color: #A8372C; }
 
 .setting-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .setting-row input[type="number"] { width: 5.5em; }
+.setting-row > .setting-text { flex: 1 1 12em; min-width: 0; }
+.setting-row > .setting-long { flex-basis: 100%; }
 .settings-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 0 28px; }
 .settings-list > .field { margin-top: 10px; }
 /* The quiet window beside the day start, and the block of goal nudges (ADR-0143 section 4). */
