@@ -4,6 +4,7 @@
 //! agent; a part without a rate is named, never guessed.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -14,8 +15,8 @@ use crate::record::group_of;
 use crate::store::key_of;
 use crate::time;
 use crate::tools::{
-    Ctx, Fail, Rates, Sum, Txn, exact_json, invalid, missing_json, open_questions, stat, txn_json,
-    txns_between, txns_of_kinds,
+    Ctx, Done, Fail, Rates, Sum, Txn, exact_json, invalid, kind_label, missing_json, notify,
+    open_questions, stat, txn_json, txns_between, txns_of_kinds,
 };
 
 fn expense_kind() -> String {
@@ -356,6 +357,11 @@ fn day_or_today(ctx: &Ctx, day: Option<&str>) -> Result<String, Fail> {
     Ok(day)
 }
 
+/// The title of the expenses in the asked language.
+fn expenses_word(ctx: &Ctx) -> &'static str {
+    ctx.say("Расходы", "Expenses")
+}
+
 /// `finances_period`: the expenses of each day over a period (30 days to `to` by default).
 ///
 /// # Errors
@@ -385,7 +391,7 @@ pub fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, 
         )?;
         all.add(&mut rates, t.amount, &t.currency, &t.day, &main)?;
     }
-    let key = format!("{}, {main}", ctx.say("Расходы", "Expenses"));
+    let key = format!("{}, {main}", expenses_word(ctx));
     let empty = Sum::default();
     let days: Vec<Value> = (last - count + 1..=last)
         .map(|d| {
@@ -489,11 +495,13 @@ pub fn months(conn: &Connection, ctx: &Ctx, args: &MonthsArgs) -> Result<Value, 
 /// # Errors
 /// A malformed day, a store error.
 pub fn day(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> {
-    let day = day_or_today(ctx, args.day.as_deref())?;
-    let main = ctx.main();
-    let mut rates = Rates::new(conn);
-    let txns = txns_between(conn, &day, &day)?;
-    let t = totals(&mut rates, &main, &txns)?;
+    let DayRecords {
+        day,
+        main,
+        mut rates,
+        txns,
+        sums: t,
+    } = day_records(conn, ctx, args)?;
     let records = txns
         .iter()
         .map(|x| txn_json(conn, &mut rates, ctx, x))
@@ -509,6 +517,71 @@ pub fn day(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> 
         "open": open_questions(conn, ctx)?,
         "rates_missing": missing_json([&t.expenses, &t.income]),
     }))
+}
+
+/// A day's records and their expense and income totals in the main currency.
+struct DayRecords<'c> {
+    day: String,
+    main: String,
+    rates: Rates<'c>,
+    txns: Vec<Txn>,
+    sums: Totals,
+}
+
+fn day_records<'c>(
+    conn: &'c Connection,
+    ctx: &Ctx,
+    args: &DayArgs,
+) -> Result<DayRecords<'c>, Fail> {
+    let day = day_or_today(ctx, args.day.as_deref())?;
+    let main = ctx.main();
+    let mut rates = Rates::new(conn);
+    let txns = txns_between(conn, &day, &day)?;
+    let sums = totals(&mut rates, &main, &txns)?;
+    Ok(DayRecords {
+        day,
+        main,
+        rates,
+        txns,
+        sums,
+    })
+}
+
+/// `finances_evening`: the evening summary's line of the day `finances_day` reads, one `notify`
+/// event: the expenses and the income when any, each in the main currency with what lacked a
+/// rate, and the count of open questions when any. It writes nothing.
+///
+/// # Errors
+/// A malformed day, a store error.
+pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fail> {
+    let d = day_records(conn, ctx, args)?;
+    let mut line = format!(
+        "{}: {}",
+        expenses_word(ctx),
+        sum_text(&d.sums.expenses, &d.main, ctx)
+    );
+    if !d.sums.income.is_empty() {
+        let income = sum_text(&d.sums.income, &d.main, ctx);
+        let _ = write!(line, ", {} {income}", kind_label("income", None, ctx.ru));
+    }
+    let open = open_questions(conn, ctx)?.len();
+    if open > 0 {
+        let questions = ctx.word("evening.open_questions", "open questions");
+        let _ = write!(line, ", {questions}: {open}");
+    }
+    Ok(Done {
+        result: json!({}),
+        events: vec![notify(&line)],
+    })
+}
+
+/// A sum as the owner reads it: the converted part in `main`, then what lacked a rate.
+fn sum_text(sum: &Sum, main: &str, ctx: &Ctx) -> String {
+    let mut text = money::shown(sum.converted, main, ctx.ru);
+    if let Some(note) = stat(sum, main, ctx, "")["note"].as_str() {
+        let _ = write!(text, " ({note})");
+    }
+    text
 }
 
 /// The rates the records of this month and the last one lack, for `finances_rate`.
