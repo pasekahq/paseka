@@ -848,6 +848,7 @@ fn install_source(tag: &str) -> (Scratch, Settings) {
            \n[[tool]]\nname = \"fake_touch\"\nkind = \"write\"\nfaces = []\n\
            description_en = \"Syncs.\"\ninput = \"schema/tools.json#/any\"\n\
            \n[rights]\nnetwork = [\"sync.example.invalid:443\"]\nsecrets = [\"SOURCE_KEY\"]\n\
+           \n[connector]\nsecrets = [\"SOURCE_KEY\"]\nhosts = [\"sync.example.invalid:443\"]\n\
            \n[[schedule]]\nid = \"sync\"\nevery = \"1h\"\ntool = \"fake_touch\"\nquiet_hours = true\n";
     fs::write(dir.join("plugin.toml"), toml).unwrap();
     // The fake reads the source's context through a relayed call.

@@ -285,20 +285,35 @@ fn check_introduces(manifest: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses `package` when another of the installed `packages` introduces a type it introduces.
+/// Refuses `package` when another of the installed `packages` introduces a type it introduces
+/// or its `[connector]` declares a secret that `package`'s `[connector]` declares.
 ///
 /// # Errors
-/// One line naming the type and the other package.
+/// One line naming the type or the secret and the other package.
 pub fn check_introduced(package: &Package, packages: &[Package]) -> Result<(), String> {
+    fn secrets(package: &Package) -> &[String] {
+        package
+            .manifest
+            .connector
+            .as_ref()
+            .map(|c| c.secrets.as_slice())
+            .unwrap_or_default()
+    }
+    let others = || packages.iter().filter(|p| p.name() != package.name());
     for introduced in package.introduces() {
-        let other = packages
-            .iter()
-            .filter(|p| p.name() != package.name())
-            .find(|p| p.introduced(&introduced.r#type).is_some());
+        let other = others().find(|p| p.introduced(&introduced.r#type).is_some());
         if let Some(other) = other {
             return Err(format!(
                 "[[introduces]] {}: the installed package {} introduces it",
                 introduced.r#type,
+                other.name()
+            ));
+        }
+    }
+    for secret in secrets(package) {
+        if let Some(other) = others().find(|p| secrets(p).contains(secret)) {
+            return Err(format!(
+                "[connector] secrets entry {secret}: the installed package {} declares it",
                 other.name()
             ));
         }
@@ -434,6 +449,8 @@ impl Package {
             ));
         }
         check_schedules(&manifest).map_err(|e| format!("{}: {e}", path.display()))?;
+        super::rights::check_connector(&manifest)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         // No package carries the own mark yet.
         super::rights::check(&manifest, false).map_err(|e| format!("{}: {e}", path.display()))?;
         let has_tab = dir.join("views").join("web.json").is_file();
