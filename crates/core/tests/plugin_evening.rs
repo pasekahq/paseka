@@ -8,12 +8,11 @@
 
 mod common;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Scratch;
 use common::inbox::{inbox_event, serve_inbox};
-use common::packages::{head, settings, tool, write_package};
+use common::packages::{audit, head, settings, stage, tool, write_package};
 use paseka_contracts::generated::c12::Face;
 use paseka_core::plugins::Host;
 use paseka_core::plugins::host::evening::EVENT_PREFIX;
@@ -47,13 +46,6 @@ fn host(scratch: &Scratch, packages: &[(&str, bool)]) -> (Host, PathBuf) {
     (host, root)
 }
 
-/// Makes `plugin`'s `fake_data` answer `events` when it is called without them.
-fn answer_with(scratch: &Scratch, plugin: &str, events: &Value) {
-    let store = scratch.0.join("state").join(plugin);
-    fs::create_dir_all(&store).unwrap();
-    fs::write(store.join("events.json"), events.to_string()).unwrap();
-}
-
 fn notify(text: &str) -> Value {
     json!({"name": "notify", "payload": {"text": text}})
 }
@@ -67,13 +59,6 @@ fn published_notifies(root: &Path) -> i64 {
         |r| r.get(0),
     )
     .unwrap()
-}
-
-fn audit(host: &Host, plugin: &str) -> Vec<String> {
-    host.audit_lines(plugin)
-        .into_iter()
-        .map(|(_, what)| what)
-        .collect()
 }
 
 /// Runs the summary of the logical day of now at `21:45`; answers that day.
@@ -97,7 +82,7 @@ fn the_summary_holds_the_first_notify_of_each_evening_run_and_nothing_else() {
             ("silent", true),
         ],
     );
-    answer_with(
+    stage(
         &scratch,
         "diary",
         &json!([
@@ -105,13 +90,13 @@ fn the_summary_holds_the_first_notify_of_each_evening_run_and_nothing_else() {
             notify("A second line, ignored.")
         ]),
     );
-    answer_with(
+    stage(
         &scratch,
         "ledger",
         &json!([{"name": "notify", "payload": {"text": "Spent 12 EUR.", "ref": "day:2026-01-14"}}]),
     );
-    answer_with(&scratch, "plain", &json!([notify("Not an evening run.")]));
-    answer_with(&scratch, "silent", &json!([]));
+    stage(&scratch, "plain", &json!([notify("Not an evening run.")]));
+    stage(&scratch, "silent", &json!([]));
 
     let day = run_summary(&host);
     let (packet, _) = inbox_event(&root, &format!("{EVENT_PREFIX}{day}"));
@@ -132,7 +117,7 @@ fn the_summary_holds_the_first_notify_of_each_evening_run_and_nothing_else() {
 fn an_evening_notify_is_not_published_alone() {
     let scratch = Scratch::new();
     let (host, root) = host(&scratch, &[("diary", true)]);
-    answer_with(&scratch, "diary", &json!([notify("Two pages written.")]));
+    stage(&scratch, "diary", &json!([notify("Two pages written.")]));
 
     let day = run_summary(&host);
     let (summary, events) = inbox_event(&root, &format!("{EVENT_PREFIX}{day}"));

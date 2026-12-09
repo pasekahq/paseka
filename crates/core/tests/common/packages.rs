@@ -4,7 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use paseka_core::plugins::Settings;
+use paseka_core::plugins::{Host, Settings};
+use serde_json::Value;
 
 use super::Scratch;
 
@@ -36,6 +37,21 @@ pub(crate) fn write_package(dir: &Path, name: &str, toml: &str) {
         r#"{"any": {"type": "object"}}"#,
     )
     .expect("tools schema");
+}
+
+/// `plugin`'s store in `scratch` holds `events` for a `fake_data` run without them in its arguments.
+pub(crate) fn stage(scratch: &Scratch, plugin: &str, events: &Value) {
+    let store = scratch.0.join("state").join(plugin);
+    fs::create_dir_all(&store).expect("store dir");
+    fs::write(store.join("events.json"), events.to_string()).expect("events.json");
+}
+
+/// The audit lines the host keeps for `plugin`, without their times.
+pub(crate) fn audit(host: &Host, plugin: &str) -> Vec<String> {
+    host.audit_lines(plugin)
+        .into_iter()
+        .map(|(_, what)| what)
+        .collect()
 }
 
 /// The settings of a host over the packages in `scratch`'s `plugins`, with no stash.

@@ -15,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::Scratch;
+use common::packages::{audit, stage};
 use paseka_contracts::generated::c12::{DataType, Event, Face};
 use paseka_contracts::plugin_client::ClientRequest;
 use paseka_core::plugins::host::now;
@@ -132,13 +133,6 @@ fn send(host: &Host, plugin: &str, events: &Value) {
     args.insert("events".to_owned(), events.clone());
     host.call(plugin, "fake_data", args, Face::Client, "en")
         .unwrap();
-}
-
-fn audit(host: &Host, plugin: &str) -> Vec<String> {
-    host.audit_lines(plugin)
-        .into_iter()
-        .map(|(_, what)| what)
-        .collect()
 }
 
 #[test]
@@ -2054,13 +2048,6 @@ fn the_owners_correction_of_a_nights_interval_is_a_revision() {
     );
     assert_eq!(refused["ok"], json!(false), "{refused}");
     assert_eq!(refused["refusal"]["code"], json!("invalid"));
-}
-
-/// `plugin`'s store holds `events` for a `fake_data` run without them in its arguments.
-fn stage(scratch: &Scratch, plugin: &str, events: &Value) {
-    let store = scratch.0.join("state").join(plugin);
-    fs::create_dir_all(&store).unwrap();
-    fs::write(store.join("events.json"), events.to_string()).unwrap();
 }
 
 /// `plugin` sends `events` from a run of face `host`, a delivery to its `fake_data`.
