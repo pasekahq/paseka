@@ -31,10 +31,56 @@ const MAX_REQUEST: u64 = 4096;
 /// The `host:port` entries a run may reach.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Policy {
-    /// The manifest's `source.addresses`.
+    /// The manifest's `source.addresses`, or a plugin's `rights.network`, which alone may hold
+    /// the masks `*.domain:port` and `*:port`.
     pub listed: Vec<String>,
     /// The owner's `allow`, which also admits the addresses [`class`] names.
     pub allow: Vec<String>,
+}
+
+/// The number of dot-separated labels of `host` when each is a non-empty run of ASCII letters,
+/// digits and `-`; none for another text.
+pub(crate) fn labels(host: &str) -> Option<usize> {
+    let mut count = 0;
+    for label in host.split('.') {
+        if label.is_empty()
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
+        count += 1;
+    }
+    Some(count)
+}
+
+/// Whether the listed `rule` admits the requested `entry`: the same text; for a mask
+/// `*.domain:port` a host name under `domain`, not `domain` itself, at that port; for `*:port`
+/// any host name at that port.
+fn admits(rule: &str, entry: &str) -> bool {
+    if rule == entry {
+        return true;
+    }
+    let (Some((pattern, port)), Some((host, asked))) =
+        (rule.rsplit_once(':'), entry.rsplit_once(':'))
+    else {
+        return false;
+    };
+    if port != asked || labels(host).is_none() {
+        return false;
+    }
+    match pattern.strip_prefix('*') {
+        Some("") => true,
+        Some(suffix) => {
+            suffix.starts_with('.')
+                && host.len() > suffix.len()
+                && host
+                    .get(host.len() - suffix.len()..)
+                    .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+        }
+        None => false,
+    }
 }
 
 /// The class of `ip` that a name may resolve to only under the owner's `allow`; an IPv6
@@ -141,7 +187,7 @@ where
         }
         let entry = request.connect;
         let allowed = self.policy.allow.contains(&entry);
-        if !allowed && !self.policy.listed.contains(&entry) {
+        if !allowed && !self.policy.listed.iter().any(|rule| admits(rule, &entry)) {
             return refused(BrokerErrorCode::NotAllowed);
         }
         let addresses = match (self.resolve)(&entry) {
@@ -548,6 +594,81 @@ mod tests {
         assert_eq!(
             line(answerer.answer(request)),
             (r#"{"error":"connect_failed"}"#.to_owned(), false)
+        );
+    }
+
+    #[test]
+    fn a_mask_admits_subdomains_at_its_port_and_exact_entries_stay_exact() {
+        let open = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = open.local_addr().expect("addr").port();
+        let connect = move |_: &SocketAddr| TcpStream::connect((Ipv4Addr::LOCALHOST, port));
+        let masked = Policy {
+            listed: vec![
+                "*.example.com:443".to_owned(),
+                "notes.example.test:443".to_owned(),
+            ],
+            allow: Vec::new(),
+        };
+        let any = Policy {
+            listed: vec!["*:443".to_owned()],
+            allow: Vec::new(),
+        };
+        let public: &'static [&'static str] = &["93.184.216.34:443"];
+        let ok = r#"{"ok":"93.184.216.34:443"}"#;
+        let refused = r#"{"error":"not_allowed"}"#;
+        let table: [(&Policy, &str, &'static [&'static str], &str, bool); 10] = [
+            (&masked, "a.example.com:443", public, ok, true),
+            (&masked, "b.a.example.com:443", public, ok, true),
+            (&masked, "example.com:443", public, refused, false),
+            (&masked, "a.example.com:80", public, refused, false),
+            (&masked, "aexample.com:443", public, refused, false),
+            (
+                &masked,
+                "a.example.com:443",
+                &["10.0.0.5:443"],
+                refused,
+                false,
+            ),
+            (&masked, "notes.example.test:443", public, ok, true),
+            (&masked, "a.notes.example.test:443", public, refused, false),
+            (&any, "any.example.org:443", public, ok, true),
+            (&any, "any.example.org:80", public, refused, false),
+        ];
+        for (policy, entry, resolved, want, passed) in table {
+            let mut answerer = Answerer::new(policy.clone(), resolving(resolved), connect);
+            let request = format!(r#"{{"connect":"{entry}"}}"#);
+            assert_eq!(
+                line(answerer.answer(request.as_bytes())),
+                (want.to_owned(), passed),
+                "{:?} {entry} -> {resolved:?}",
+                policy.listed
+            );
+        }
+    }
+
+    #[test]
+    fn a_mask_gives_at_most_thirty_two_connections() {
+        let open = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = open.local_addr().expect("addr").port();
+        let policy = Policy {
+            listed: vec!["*.example.com:443".to_owned()],
+            allow: Vec::new(),
+        };
+        let mut answerer = Answerer::new(
+            policy,
+            resolving(&["93.184.216.34:443"]),
+            move |_: &SocketAddr| TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
+        );
+        let mut kept = Vec::new();
+        for n in 1..=MAX_CONNECTIONS {
+            let request = format!(r#"{{"connect":"h{n}.example.com:443"}}"#);
+            let (reply, socket) = answerer.answer(request.as_bytes()).expect("reply");
+            assert_eq!(reply.ok.as_deref(), Some("93.184.216.34:443"), "{n}");
+            kept.push(socket.expect("socket"));
+        }
+        assert_eq!(
+            line(answerer.answer(br#"{"connect":"last.example.com:443"}"#)),
+            (r#"{"error":"limit"}"#.to_owned(), false)
         );
     }
 

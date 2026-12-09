@@ -9,6 +9,7 @@ pub mod layer;
 pub mod manifest;
 pub mod mcp;
 pub mod registry;
+mod rights;
 pub mod run;
 pub mod series;
 

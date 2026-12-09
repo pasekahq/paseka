@@ -8,7 +8,8 @@
 //! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
 //! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
 //! offer, counts a used one and pauses after a skipped one. A source plugin (ADR-0151) gets its
-//! run's broker and its declared secrets, never in a relayed call, and its hourly job. The events of one response are written to the outbox in one commit. Activity logs, corrects
+//! run's broker and its declared secrets, never in a relayed call, and its hourly job; a
+//! package's `rights.network` follows the host's grammar at load. The events of one response are written to the outbox in one commit. Activity logs, corrects
 //! and reads weight through the data layer (ADR-0167 section 10); the owner's sleep by hand
 //! joins a watch's night there and shows the owner's interval. The last
 //! test runs `paseka-plugins serve` and speaks MCP and the client socket to it.
@@ -34,6 +35,7 @@ use paseka_contracts::plugin_client::{
 };
 use paseka_core::plugins::host::{date_of_days, now};
 use paseka_core::plugins::layer::{self, Cause, Layer, Query, Select};
+use paseka_core::plugins::manifest::Package;
 use paseka_core::plugins::{Host, Settings, client, mcp};
 use serde_json::{Map, Value, json};
 
@@ -1564,11 +1566,74 @@ fn goals_with_a_write_tool_are_refused() {
         )
         + "\n[goals]\ntool = \"fake_context\"\n";
     fs::write(dir.join("plugin.toml"), toml).unwrap();
-    let error = paseka_core::plugins::manifest::Package::load(&dir).unwrap_err();
+    let error = Package::load(&dir).unwrap_err();
     assert!(
         error.contains("[goals] tool fake_context is not a read tool"),
         "{error}"
     );
+}
+
+/// The package `net` in `scratch` asking for the `rights.network` items `network`, loaded.
+fn load_with_network(scratch: &Scratch, network: &str) -> Result<Package, String> {
+    let dir = scratch.0.join("net");
+    fs::create_dir_all(&dir).unwrap();
+    let toml = FAKE_TOML.replace("name = \"fake\"", "name = \"net\"")
+        + &format!("\n[rights]\nnetwork = [{network}]\n");
+    fs::write(dir.join("plugin.toml"), toml).unwrap();
+    Package::load(&dir)
+}
+
+#[test]
+fn rights_network_takes_host_port_and_subdomain_masks_and_refuses_the_rest() {
+    let scratch = Scratch::new("rights-network");
+    let loaded = load_with_network(
+        &scratch,
+        r#""notes.example.test:443", "*.example.com:443", "*.a.example.org:8443""#,
+    )
+    .unwrap();
+    assert_eq!(
+        loaded.network(),
+        [
+            "notes.example.test:443",
+            "*.example.com:443",
+            "*.a.example.org:8443"
+        ]
+    );
+    let grammar = "is not host:port, *.domain:port with a domain of at least two labels, \
+                   or *:443 for an own plugin";
+    for entry in [
+        "*.com:443",
+        "*:80",
+        "host",
+        "host:0",
+        "host:70000",
+        "a b:443",
+        "*.*.x.y:443",
+    ] {
+        let error = load_with_network(&scratch, &format!("{entry:?}")).unwrap_err();
+        assert!(
+            error.contains(&format!("entry {entry:?} {grammar}")),
+            "{error}"
+        );
+        assert_eq!(error.lines().count(), 1, "{error}");
+    }
+    let error = load_with_network(&scratch, r#""*:443""#).unwrap_err();
+    assert!(
+        error.ends_with(r#"rights.network entry "*:443" is allowed only for an own plugin"#),
+        "{error}"
+    );
+}
+
+#[test]
+fn every_first_party_package_loads() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&root).unwrap() {
+        let dir = entry.unwrap().path();
+        names.push(Package::load(&dir).unwrap().manifest.name);
+    }
+    names.sort();
+    assert_eq!(names, ["activity", "finances", "garmin", "nutrition"]);
 }
 
 #[test]
