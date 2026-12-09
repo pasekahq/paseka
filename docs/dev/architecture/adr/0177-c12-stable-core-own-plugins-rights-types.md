@@ -101,9 +101,11 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
 - The host's rule (replaces ADR-0129 section 1's "another minor while `0.x`"): it accepts a
   manifest of its own major at any minor up to its own, and of the previous major during the one
   release after a break; a later minor than its own, or any other major, is refused with one line
-  naming both versions. The 0.5.0 manifests are that previous version for the release that brings
-  1.0.0. The previous-major window covers only manifests without removed keys: a manifest holding a
-  removed key is refused at `paseka plugin check`, install and enable in every contract version.
+  naming both versions. The release that brings 1.0.0 is the release of 2026-12-12 (v0.1.0), the
+  first stable release (the owner's decision, msg 18294 and 18297); the 0.5.0 manifests are the
+  previous version for v0.1.0, and the next release closes that window. The previous-major window
+  covers only manifests without removed keys: a manifest holding a removed key is refused at
+  `paseka plugin check`, install and enable in every contract version.
 
 ### 3. Secrets: an explicit list of names, for every plugin
 
