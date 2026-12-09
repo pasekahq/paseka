@@ -95,9 +95,14 @@ To add or change a contract fixture:
    bump and an ADR.
 2. Add `contracts/fixtures/<cN>/valid/<Def>.<case>.json` or `.../invalid/...`. Synthetic values
    only.
-3. Run `cargo xtask gen-contracts` (regenerates `crates/contracts/src/generated/` and
-   `crates/contracts/tests/fixtures.rs`; never edit those by hand), then `cargo xtask contracts`
-   and `cargo test -p paseka-contracts`.
+3. Commit only `contracts/` and push it to a `pipeline/**` branch. Workflow `gen.yml` runs
+   `cargo xtask gen-contracts` (`crates/contracts/src/generated/`,
+   `crates/contracts/tests/fixtures.rs`; never edit those by hand) and `cargo xtask module-map`
+   there, and pushes any change to the same branch as the commit "gen: regenerate from
+   contracts" (manual runs take the branch as input `ref`). That push starts no CI: run
+   `git fetch origin && git merge --ff-only origin/<branch>` and add one commit of your own, whose
+   push runs CI, where `cargo xtask contracts` (generated-code drift included) and
+   `cargo xtask module-map --check` prove the result.
 
 ### Fixtures of the crates
 
