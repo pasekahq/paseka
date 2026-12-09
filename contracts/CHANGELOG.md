@@ -5,6 +5,15 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C1 1.11.0
+- `Kind` gains `plugin_notify` (additive, ADR-0177 section 14): a plugin's `notify`, a wake-up of
+  the agent and never an instruction. The plugin host publishes it, signed with the producer key
+  of `inbox.root`, at most 6 per plugin in any 60 minutes; id `plugin:<plugin>:notify:<n>`;
+  payload a JSON object with `source` `plugin`, `plugin`, `text` (at most 280 characters; the host
+  cuts a longer one) and an optional `ref` (at most 200 characters), or, for the one event that
+  folds the notifies over the limit, `folded` (their count) in place of `text` and `ref`; trust
+  `untrusted-source-data`. The core gives it a policy of its own: data, never followed; the agent
+  decides whether the owner needs to know now, else `NO_REPLY_DONE`.
 ## C12 1.0.0
 - Breaking (ADR-0177): announced on 2026-12-09, ships with the release of 2026-12-19; the release
   of 2026-12-12 stays on C12 0.5.0. During the one release after the break the host accepts 0.5.0

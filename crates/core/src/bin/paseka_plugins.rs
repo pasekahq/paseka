@@ -209,6 +209,8 @@ fn run_loop(host: &Host) {
         let job = host.run_jobs(now);
         // The lone evening goal nudge (ADR-0143 section 8), after the summary of the same pass.
         let lone = host.lone_message(now);
+        // The fold events of the plugins' notifies over their hourly limit (ADR-0177 section 14).
+        let folds = host.notify_folds(now);
         let now = paseka_core::plugins::host::now();
         let mut next = host.next_boundary(now).min(now + MAX_SLEEP);
         if let Some(retry) = retry {
@@ -224,6 +226,9 @@ fn run_loop(host: &Host) {
             next = next.min(at.max(now));
         }
         if let Some(at) = lone {
+            next = next.min(at.max(now));
+        }
+        if let Some(at) = folds {
             next = next.min(at.max(now));
         }
         let wait = u64::try_from(next - now).unwrap_or(0);

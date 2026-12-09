@@ -114,7 +114,7 @@ No cargo package and no workspace member; rules: [ADR-0068](adr/0068-python-hive
 
 | Id | Version | Status | Kind | File | Title | Used by |
 |---|---|---|---|---|---|---|
-| C1 | 1.10.1 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-backup`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
+| C1 | 1.11.0 | stable | json-schema | `contracts/c1-event.schema.json` | Event (owner inbox) | `paseka-backup`, `paseka-channels`, `paseka-core`, `paseka-engine`, `paseka-garden`, `paseka-glue`, `paseka-hive`, `paseka-runtime-adapters`, `hive-py` |
 | C2 | 0.11.0 | draft | json-schema | `contracts/c2-mcp-tools.json` | MCP facade of the core | `paseka-core`, `paseka-engine`, `paseka-hive-mcp`, `paseka-runtime-adapters` |
 | C3 | 0.1.2 | draft | json-schema | `contracts/c3-card-head.schema.json` | Card -> head -> report | `paseka-hive` |
 | C4 | 0.4.0 | vendored | openapi | `contracts/c4-qb.openapi.json` | qb /v1 API | `paseka-api`, `paseka-glue` |

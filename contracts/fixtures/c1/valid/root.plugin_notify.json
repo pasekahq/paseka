@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "plugin_notify",
+  "id": "plugin:example:notify:42",
+  "payload": "{\"source\":\"plugin\",\"plugin\":\"example\",\"text\":\"A new review is waiting on the example pull request.\",\"ref\":\"https://example.invalid/pull/7\"}",
+  "source_ts": 1763290000,
+  "trust": "untrusted-source-data",
+  "mac": "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9"
+}

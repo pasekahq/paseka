@@ -1,5 +1,5 @@
 //! Helpers shared by the `paseka-core` integration tests: owner-only scratch roots, hex and
-//! packet signing, the golden fixture paths and the `serve` daemon.
+//! packet signing, the golden fixture paths, the `serve` daemon and an in-process inbox.
 
 // Each test crate compiles this module and uses only a subset of it.
 #![allow(dead_code)]
@@ -7,6 +7,7 @@
 pub(crate) mod checks;
 pub(crate) mod daemon;
 pub(crate) mod http;
+pub(crate) mod inbox;
 
 use std::fmt::Write;
 use std::fs;
