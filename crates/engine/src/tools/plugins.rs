@@ -96,13 +96,19 @@ impl PluginHost {
         }
     }
 
-    /// C12 `plugins`: every installed plugin in the host's language, within `budget`.
+    /// C12 `plugins`: every installed plugin in the host's language that the host does not
+    /// refuse, within `budget`.
     ///
     /// # Errors
     /// [`Error`] when the host is down, late, refuses or answers out of contract.
     pub fn entries(&self, budget: Duration) -> Result<Vec<PluginEntry>, Error> {
         let answer = self.call(&json!({"op": ClientOp::Plugins}), budget)?;
-        serde_json::from_value(answer).map_err(|e| Error::Malformed(e.to_string()))
+        let entries: Vec<PluginEntry> =
+            serde_json::from_value(answer).map_err(|e| Error::Malformed(e.to_string()))?;
+        Ok(entries
+            .into_iter()
+            .filter(|e| e.refused.is_none())
+            .collect())
     }
 
     /// C12 `toggle`: `plugin` on or off, and its entry after.
@@ -279,5 +285,43 @@ impl super::Tool for PluginToggle {
             return Output::error(NOT_OWNER);
         }
         self.call(&Args(input)).unwrap_or_else(Output::error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+
+    use super::*;
+
+    /// A product plugin's entry as the host lists it.
+    fn entry(name: &str) -> Value {
+        json!({"name": name, "version": "0.1.0", "class": "product", "enabled": false,
+               "title": name, "summary": "Keeps a fictional journal.", "has_program": true,
+               "tabs": [], "settings_count": 0, "reads": [], "writes": []})
+    }
+
+    #[test]
+    fn the_entries_skip_a_package_the_host_refuses() {
+        let dir = std::env::temp_dir().join(format!("paseka-plugins-list-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("plugins.sock");
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let host = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let mut refused = entry("old");
+            refused["refused"] = json!("old/plugin.toml: `[budget]` is removed in C12 1.0");
+            let reply = json!({"ok": true, "result": [entry("food"), refused]});
+            stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+        });
+        let entries = PluginHost::new(&socket).entries(LIST_DEADLINE).unwrap();
+        host.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["food"]);
     }
 }

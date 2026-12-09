@@ -90,6 +90,7 @@ mod tests {
             writes: Vec::new(),
             type_hints: None,
             declined: declined.then_some(true),
+            refused: None,
         }
     }
 

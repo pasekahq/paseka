@@ -161,6 +161,10 @@ pub struct PluginEntry {
     /// True when the owner turned it off or declined the offer to turn it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined: Option<bool>,
+    /// The line the package fails to load with; it is then off and the fields but `name` and
+    /// `declined` hold nothing of its manifest. The host's own field, not in C12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// A user type whose name looks like a core type's (ADR-0167 section 9); it never refuses.

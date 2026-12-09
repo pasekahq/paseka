@@ -19,6 +19,8 @@ use super::layer::Schema;
 
 /// The C12 version this host speaks.
 pub const CONTRACT: &str = "0.5.1";
+/// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
+pub const PREVIOUS: Option<(u64, u64)> = None;
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 
@@ -79,18 +81,36 @@ pub fn text_in(text: &Text, lang: &str) -> String {
     }
 }
 
-/// Whether the C12 version `theirs` is compatible with [`CONTRACT`]: the same major, and while
-/// the major is 0 the same minor.
-pub fn compatible(theirs: &str) -> bool {
-    let parts = |v: &str| -> Vec<String> { v.split('.').map(str::to_owned).collect() };
-    let (ours, theirs) = (parts(CONTRACT), parts(theirs));
-    if theirs.len() != 3 || ours.len() != 3 {
-        return false;
-    }
-    if ours[0] == "0" {
-        ours[0] == theirs[0] && ours[1] == theirs[1]
+/// Accepts the C12 version `theirs` against the host's `own`: from major 1 the own major at a
+/// minor up to the own, while the own major is 0 only the own minor, and the `previous`
+/// `(major, minor)` when set.
+///
+/// # Errors
+/// One line naming both versions.
+pub fn compatible(theirs: &str, own: &str, previous: Option<(u64, u64)>) -> Result<(), String> {
+    let major_minor = |v: &str| -> Option<(u64, u64)> {
+        let mut parts = v.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        parts.next()?.parse::<u64>().ok()?;
+        parts.next().is_none().then_some((major, minor))
+    };
+    let accepted = match (major_minor(own), major_minor(theirs)) {
+        (Some((own_major, own_minor)), Some((major, minor))) => {
+            let current = major == own_major
+                && if own_major == 0 {
+                    minor == own_minor
+                } else {
+                    minor <= own_minor
+                };
+            current || previous == Some((major, minor))
+        }
+        _ => false,
+    };
+    if accepted {
+        Ok(())
     } else {
-        ours[0] == theirs[0]
+        Err(format!("contract {theirs} is not supported by C12 {own}"))
     }
 }
 
@@ -357,13 +377,60 @@ fn object_of(entries: &[Entry]) -> Map<String, Value> {
     out
 }
 
+/// Where a key C12 removed sits in a manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place<'a> {
+    /// A table, or a top-level key, of this name.
+    Table(&'a str),
+    /// The key `.1` of a table named `.0`.
+    Key(&'a str, &'a str),
+}
+
+/// The keys C12 removed, each with the line that refuses it in any contract version.
+const REMOVED: &[(Place<'static>, &str)] = &[
+    (
+        Place::Table("budget"),
+        "`[budget]` is removed in C12 1.0; delete it",
+    ),
+    (
+        Place::Table("input"),
+        "`[[input]]` is removed in C12 1.0; describe inputs in the tool descriptions",
+    ),
+    (
+        Place::Key("uses", "events"),
+        "`[[uses]] events` went with `[[on]]`; delete it",
+    ),
+];
+
+/// The line of `place` when it holds a removed key.
+fn removed_line(place: Place<'_>) -> Option<&'static str> {
+    REMOVED
+        .iter()
+        .find(|(removed, _)| *removed == place)
+        .map(|(_, line)| *line)
+}
+
+/// The line of the first removed key of `doc` in the order of the text.
+fn removed_key(doc: &paseka_toml_subset::Document) -> Option<&'static str> {
+    let root = doc.root.iter().map(|e| Place::Table(&e.key));
+    let tables = doc.tables.iter().flat_map(|t| {
+        let keys = t.entries.iter().map(move |e| Place::Key(&t.name, &e.key));
+        std::iter::once(Place::Table(&t.name)).chain(keys)
+    });
+    root.chain(tables).find_map(removed_line)
+}
+
 /// The manifest of a `plugin.toml` text.
 ///
 /// # Errors
-/// The text is outside the subset, or its JSON form is not a C12 `Manifest`; one line.
+/// The text is outside the subset, holds a key C12 removed, or its JSON form is not a C12
+/// `Manifest`; one line.
 pub fn parse(text: &str) -> Result<Manifest, String> {
     let doc =
         paseka_toml_subset::parse(text).map_err(|e| format!("line {}: {}", e.line, e.reason))?;
+    if let Some(line) = removed_key(&doc) {
+        return Err(line.to_owned());
+    }
     let mut root = object_of(&doc.root);
     for table in &doc.tables {
         let value = Value::Object(object_of(&table.entries));
@@ -394,24 +461,32 @@ impl Package {
     /// # Errors
     /// One line naming what is wrong.
     pub fn load(dir: &Path) -> Result<Self, String> {
+        Self::read(dir, true)
+    }
+
+    /// The package in `dir` checked as [`Package::load`] does, except that its name only follows
+    /// the grammar of a plugin name, whatever the directory is named.
+    ///
+    /// # Errors
+    /// One line naming what is wrong.
+    pub fn check(dir: &Path) -> Result<Self, String> {
+        Self::read(dir, false)
+    }
+
+    fn read(dir: &Path, named_as_dir: bool) -> Result<Self, String> {
         let path = dir.join(MANIFEST);
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let manifest = parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        if !is_name(&manifest.name) || manifest.name != dir_name {
+        if !is_name(&manifest.name) || (named_as_dir && manifest.name != dir_name) {
             return Err(format!(
                 "{}: name {:?} is not the directory's name or not a plugin name",
                 path.display(),
                 manifest.name
             ));
         }
-        if !compatible(&manifest.contract) {
-            return Err(format!(
-                "{}: contract {} is not compatible with C12 {CONTRACT}",
-                path.display(),
-                manifest.contract
-            ));
-        }
+        compatible(&manifest.contract, CONTRACT, PREVIOUS)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let tools = manifest.tool.as_deref().unwrap_or_default();
         for (i, tool) in tools.iter().enumerate() {
             if tools[..i].iter().any(|t| t.name == tool.name) {
@@ -693,26 +768,27 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// The packages of `dir` by name, and one line per directory that is not a valid package.
-pub fn discover(dir: &Path) -> (Vec<Package>, Vec<String>) {
+/// The packages of `dir` by name, and the directory name and the one line of each package that
+/// fails to load.
+pub fn discover(dir: &Path) -> (Vec<Package>, Vec<(String, String)>) {
     let mut packages = Vec::new();
-    let mut faults = Vec::new();
+    let mut refused = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
-        return (packages, faults);
+        return (packages, refused);
     };
-    let mut dirs: Vec<PathBuf> = entries
+    let mut dirs: Vec<(String, PathBuf)> = entries
         .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.join(MANIFEST).is_file())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(_, path)| path.join(MANIFEST).is_file())
         .collect();
     dirs.sort();
-    for dir in dirs {
+    for (name, dir) in dirs {
         match Package::load(&dir) {
             Ok(package) => packages.push(package),
-            Err(e) => faults.push(e),
+            Err(line) => refused.push((name, line)),
         }
     }
-    (packages, faults)
+    (packages, refused)
 }
 
 #[cfg(test)]
@@ -831,9 +907,48 @@ guide_links = ["https://example.invalid/keys", ""]
                 && !is_name(&"a".repeat(33))
                 && !is_name("a-b")
         );
-        assert!(compatible("0.5.0") && compatible("0.5.7"));
-        assert!(!compatible("0.4.2") && !compatible("0.6.0") && !compatible("1.5.0"));
-        assert!(!compatible("0.3"));
+        let own = |theirs: &str| compatible(theirs, "0.5.1", None).is_ok();
+        assert!(own("0.5.0") && own("0.5.7"));
+        assert!(!own("0.4.2") && !own("0.6.0") && !own("1.5.0"));
+        assert!(!own("0.3") && !own("0.5.x"));
+    }
+
+    #[test]
+    fn from_major_one_an_older_minor_and_the_previous_version_in_the_window_are_accepted() {
+        assert!(compatible("1.1.0", "1.0.0", None).is_err());
+        assert!(compatible("1.0.4", "1.1.0", None).is_ok());
+        assert!(compatible("1.1.9", "1.1.0", None).is_ok());
+        assert!(compatible("0.5.0", "1.0.0", Some((0, 5))).is_ok());
+        assert!(compatible("0.5.0", "1.0.0", None).is_err());
+        assert!(compatible("0.4.0", "1.0.0", Some((0, 5))).is_err());
+        assert_eq!(
+            compatible("2.0.0", "1.0.0", Some((0, 5))),
+            Err("contract 2.0.0 is not supported by C12 1.0.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_removed_key_is_refused_with_its_line_before_the_manifest_is_read() {
+        let budget = "`[budget]` is removed in C12 1.0; delete it";
+        let input = "`[[input]]` is removed in C12 1.0; describe inputs in the tool descriptions";
+        let events = "`[[uses]] events` went with `[[on]]`; delete it";
+        let uses = "\n[[uses]]\nplugin = \"other\"\nversion = \"^0.1\"\nrequired = false\n";
+        let cases = [
+            ("\n[budget]\nmodel_calls_per_day = 5\n".to_owned(), budget),
+            ("\n[[input]]\nname = \"photo\"\n".to_owned(), input),
+            (format!("{uses}events = [\"other.done\"]\n"), events),
+            (
+                "\n[[input]]\nname = \"photo\"\n\n[budget]\nmodel_calls_per_day = 5\n".to_owned(),
+                input,
+            ),
+        ];
+        for (tail, line) in cases {
+            for contract in ["0.5.0", "9.0.0"] {
+                let text = format!("{TOML}{tail}").replace("\"0.5.0\"", &format!("\"{contract}\""));
+                assert_eq!(parse(&text), Err(line.to_owned()), "{tail}");
+            }
+        }
+        assert!(parse(&format!("{TOML}{uses}")).is_ok());
     }
 
     #[test]

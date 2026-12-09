@@ -60,3 +60,17 @@ pub(crate) fn settings(scratch: &Scratch) -> Settings {
         stash: None,
     }
 }
+
+/// Writes the `paseka.toml` holding the `[plugins]` keys of [`settings`] and answers its path.
+pub(crate) fn config(scratch: &Scratch) -> PathBuf {
+    let settings = settings(scratch);
+    let text = format!(
+        "[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nenv_file = \"{}\"\n",
+        settings.dir.display(),
+        settings.state.display(),
+        settings.socket.display(),
+        settings.env_file.display(),
+    );
+    fs::write(&settings.config, text).expect("paseka.toml");
+    settings.config
+}

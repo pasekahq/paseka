@@ -13,7 +13,9 @@
 //! that is not connected also what it adds and how the owner connects it. The update check asks
 //! the release API with `curl` for the newest release of the channel `deploy/bootstrap.sh`
 //! recorded beside the config (ADR-0153, amended 2026-12-08) and says when it is newer than these
-//! binaries; it is always `ok`, so neither an update nor an offline host fails doctor.
+//! binaries; it is always `ok`, so neither an update nor an offline host fails doctor. Each
+//! package of `plugins.dir` that fails to load gets an `ok plugins` line with its refusal: the
+//! plugin host keeps it off and runs the others.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -34,6 +36,7 @@ use paseka_toml_subset::{Table, Value};
 
 use crate::c6;
 use crate::config::string;
+use crate::plugins::{manifest, packages_dir};
 use crate::status::{gateway_health, gateway_routes, io_text, utc};
 
 /// The oldest kernel release, as (major, minor), the deployment runs on.
@@ -84,8 +87,8 @@ impl Line {
 }
 
 /// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
-/// systemd, units, sockets, qb, hive, bot and update, then one per connector of the registry, in
-/// that order.
+/// systemd, units, sockets, qb, hive, bot and update, one per refused plugin package, then one
+/// per connector of the registry, in that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
@@ -128,12 +131,29 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
         bot(tg_config),
         update_check(tg_config),
     ];
+    if let Ok(config) = &config {
+        match packages_dir(config, &|name| std::env::var_os(name)) {
+            Ok(dir) => lines.extend(plugins(&dir)),
+            Err(reason) => lines.push(Line::fail("plugins", &reason, "fix paseka.toml")),
+        }
+    }
     lines.extend(
         CONNECTORS
             .iter()
             .map(|c| connector(c, &check(c, tg_config))),
     );
     lines
+}
+
+/// One `ok plugins` line per package of `dir` that fails to load, naming it and its line: the
+/// host keeps it off and runs the others, so it fails no check.
+#[must_use]
+pub fn plugins(dir: &Path) -> Vec<Line> {
+    manifest::discover(dir)
+        .1
+        .into_iter()
+        .map(|(name, line)| Line::ok("plugins", &format!("{name} is off, refused: {line}")))
+        .collect()
 }
 
 /// Where `deploy/install.sh` keeps the hive's releases under the data directory (ADR-0158).
