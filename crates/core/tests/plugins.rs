@@ -2,15 +2,14 @@
 //! (ADR-0129): enable migrates, seeds and copies the skills; the agent's and the client's faces
 //! give the same totals; off hides the tools, answers `off` and keeps the data; on again shows it;
 //! off records a declined offer until on (ADR-0129, amendment of 2026-12-06); the day starts at
-//! `engine.day_start`; `core.day_closed` emitted twice reaches the fake's `[[on]]` listener once
-//! per delivery through the outbox; a `Call` outside `[[uses]]` or to a `write` tool is refused.
-//! The evening summary is one inbox event a day with the food block (ADR-0139); enum values carry
+//! `engine.day_start`; a `Call` outside `[[uses]]` or to a `write` tool is refused. The evening
+//! summary is one inbox event a day with nutrition's line of the day (ADR-0139); enum values carry
 //! their labels. The goal nudges (ADR-0143): nutrition's goal state is kept after its writes with
 //! the numbers of `nutrition_day`, the core's settings are checked, and `goals_context` gives one
 //! offer, counts a used one and pauses after a skipped one. A source plugin (ADR-0151) gets its
 //! run's broker and its declared secrets, never in a relayed call, and its hourly job; a
-//! package's `rights.network` follows the host's grammar at load. The events of one response are
-//! written to the outbox in one commit. Activity logs, corrects and reads weight through the data
+//! package's `rights.network` follows the host's grammar at load. The data events of one response
+//! are written to the outbox in one commit. Activity logs, corrects and reads weight through the data
 //! layer (ADR-0167 section 10); the owner's sleep by hand joins a watch's night there and shows the
 //! owner's interval. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
 //! to it. Fictional data only.
@@ -29,7 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
-use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, ViewKind};
+use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, SettingType, ViewKind};
 use paseka_contracts::plugin_client::{
     ClientOp, ClientRequest, GoalsNone, GoalsNudgedOutcome, PluginEntry,
 };
@@ -41,7 +40,7 @@ use serde_json::{Map, Value, json};
 
 const FAKE_TOML: &str = r#"name = "fake"
 version = "0.1.0"
-contract = "0.5.0"
+contract = "1.0.0"
 class = "developer"
 default_enabled = false
 title_en = "Fake"
@@ -66,7 +65,7 @@ input = "schema/tools.json#/any"
 name = "fake_emit"
 kind = "write"
 faces = ["client"]
-description_en = "Answers one event per day asked."
+description_en = "Answers one data.steps_day event per day asked."
 input = "schema/tools.json#/any"
 
 [[tool]]
@@ -75,15 +74,6 @@ kind = "write"
 faces = []
 description_en = "Keeps the event delivered to it."
 input = "schema/tools.json#/any"
-
-[[event]]
-name = "fake.day_changed"
-payload = "schema/events.json#/day_changed"
-description_en = "A day changed."
-
-[[on]]
-event = "core.day_closed"
-tool = "fake_keep"
 
 [[uses]]
 plugin = "nutrition"
@@ -153,11 +143,6 @@ fn install(tag: &str) -> (Scratch, Settings) {
         r#"{"any": {"type": "object"}}"#,
     )
     .unwrap();
-    fs::write(
-        plugins.join("fake/schema/events.json"),
-        r#"{"day_changed": {"type": "object"}}"#,
-    )
-    .unwrap();
     let launcher = PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugins"));
     let settings = Settings {
         dir: plugins,
@@ -216,6 +201,10 @@ fn change_counter(db: &Path) -> u32 {
 #[test]
 fn the_events_of_one_response_are_one_commit() {
     let (scratch, settings) = install("emit-batch");
+    let manifest = settings.dir.join("fake/plugin.toml");
+    let toml = fs::read_to_string(&manifest).unwrap()
+        + "\n[[writes]]\ntype = \"steps_day\"\nreplay = \"fake_keep\"\n";
+    fs::write(&manifest, toml).unwrap();
     let host = Host::open(settings).unwrap();
     host.enable("fake", "en").unwrap();
     let db = scratch.0.join("state/host.sqlite");
@@ -232,7 +221,7 @@ fn the_events_of_one_response_are_one_commit() {
     let conn = rusqlite::Connection::open(&db).unwrap();
     let written: i64 = conn
         .query_row(
-            "SELECT count(*) FROM outbox WHERE name = 'fake.day_changed'",
+            "SELECT count(*) FROM outbox WHERE name = 'data.steps_day'",
             [],
             |r| r.get(0),
         )
@@ -437,62 +426,16 @@ fn the_day_starts_at_engine_day_start() {
 }
 
 #[test]
-fn core_day_closed_emitted_twice_reaches_the_listener_once_per_delivery() {
-    let (_scratch, settings) = install("on");
-    let host = Host::open(settings).unwrap();
-    host.enable("fake", "en").unwrap();
-    let t = now();
-    let mut ids = Vec::new();
-    for _ in 0..2 {
-        let id = host
-            .emit(
-                "core",
-                "core.day_closed",
-                Some("2026-01-13"),
-                &json!({"day": "2026-01-13"}).to_string(),
-                t,
-            )
-            .unwrap();
-        assert_eq!(host.deliver_due(t), 1);
-        assert_eq!(host.deliver_due(t), 0);
-        ids.push(id.to_string());
-    }
-    let kept = fs::read_to_string(host.store_dir("fake").join("kept")).unwrap();
-    let events: Vec<Value> = kept
-        .lines()
-        .map(|l| serde_json::from_str::<Value>(l).unwrap()["event"].clone())
-        .collect();
-    assert_eq!(events.len(), 2, "{kept}");
-    for (event, id) in events.iter().zip(&ids) {
-        assert_eq!(event["id"], json!(id));
-        assert_eq!(event["name"], json!("core.day_closed"));
-        assert_eq!(event["day"], json!("2026-01-13"));
-    }
-}
-
-#[test]
 fn the_evening_summary_is_one_inbox_event_a_day_with_the_food_block() {
     let (scratch, mut settings) = install("evening");
     let (inbox_root, inbox_socket) = serve_inbox(&scratch.0);
     settings.inbox = Some((inbox_root.clone(), inbox_socket));
     let host = Host::open(settings).unwrap();
 
-    // The nutrition plugin has no evening summary of its own any more: no `summary_time`
-    // setting, no `evening-summary` schedule; its block is the `[evening]` of the core's.
+    // The nutrition plugin has no evening summary of its own: no `summary_time` setting; its
+    // block is the notify of its evening schedule's `nutrition_evening`.
     let package = host.package("nutrition").unwrap();
-    assert!(
-        !package
-            .manifest
-            .schedule
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .any(|s| s.id == "evening-summary")
-    );
-    assert_eq!(
-        package.manifest.evening.as_ref().map(|e| e.tool.as_str()),
-        Some("nutrition_day")
-    );
+    assert_eq!(package.evening_tool(), Some("nutrition_evening"));
     let keys: Vec<String> = host
         .settings_of("nutrition", "ru")
         .unwrap()
@@ -575,7 +518,7 @@ fn the_evening_summary_is_one_inbox_event_a_day_with_the_food_block() {
         0
     );
 
-    // At its time: one event of kind `evening_summary` with the food block.
+    // At its time: one event of kind `evening_summary` with nutrition's line of the day.
     let next = host.evening(at + 60).unwrap();
     assert!(next > at + 86_000, "{next} {at}");
     let (packet, n) = inbox_event(&inbox_root, &format!("core:evening:{day}"));
@@ -588,12 +531,10 @@ fn the_evening_summary_is_one_inbox_event_a_day_with_the_food_block() {
     assert_eq!(blocks.len(), 1, "{payload}");
     assert_eq!(blocks[0]["plugin"], json!("nutrition"));
     assert_eq!(blocks[0]["title"], json!("Nutrition and macros"));
-    assert_eq!(
-        blocks[0]["text"],
-        json!("Food today: the totals against your targets.")
-    );
-    assert_eq!(energy(&blocks[0]["result"]), energy(&today));
-    assert_ne!(energy(&today), Value::Null);
+    let kcal = energy(&today).as_f64().unwrap().round();
+    let text = blocks[0]["text"].as_str().unwrap();
+    assert!(text.starts_with(&format!("energy {kcal} kcal")), "{text}");
+    assert!(text.contains(", protein "), "{text}");
 
     // Once a day: later the same day, and after a restart, nothing more is sent.
     host.evening(at + 120);
@@ -609,6 +550,54 @@ fn the_evening_summary_is_one_inbox_event_a_day_with_the_food_block() {
     // Empty turns it off.
     host.set_core_setting("summary_time", "", "en").unwrap();
     assert_eq!(host.evening(at + 240), None);
+}
+
+#[test]
+fn nutritions_reply_and_photo_texts_are_long_text_settings_with_their_defaults() {
+    let (_scratch, settings) = install("prompt-settings");
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    let entries = host.settings_of("nutrition", "en").unwrap();
+    let entry = |key: &str| entries.iter().find(|s| s.key == key).unwrap().clone();
+    let reply = entry("reply_prompt");
+    let photo = entry("photo_prompt");
+    for (setting, label, start) in [
+        (
+            &reply,
+            "How the bot reports a stored meal",
+            "After a meal is stored, answer the owner in two short lines",
+        ),
+        (
+            &photo,
+            "How the bot estimates a meal from a photo",
+            "The owner sent a photo of food.",
+        ),
+    ] {
+        assert_eq!(setting.r#type, SettingType::TextLong);
+        assert_eq!(setting.label, label);
+        assert_eq!(setting.value, setting.default);
+        assert!(setting.default.starts_with(start), "{}", setting.default);
+        assert!(setting.default.contains("\n\n1. "), "{}", setting.default);
+        assert!(!setting.dated);
+    }
+
+    let edited = "Answer in one line.\nKeep every number.";
+    let set = host
+        .set_setting("nutrition", "reply_prompt", edited, None, "en")
+        .unwrap();
+    assert_eq!(set.value, edited);
+    let refused = host
+        .set_setting("nutrition", "photo_prompt", &"x".repeat(4_001), None, "en")
+        .unwrap_err();
+    assert_eq!(refused.code, RefusalCode::Invalid);
+    assert_eq!(
+        refused.message,
+        "photo_prompt must be at most 4000 characters"
+    );
+    let kept = host.settings_of("nutrition", "en").unwrap();
+    let value = |key: &str| kept.iter().find(|s| s.key == key).unwrap().value.clone();
+    assert_eq!(value("reply_prompt"), edited);
+    assert_eq!(value("photo_prompt"), photo.default);
 }
 
 #[test]
@@ -672,7 +661,7 @@ fn calls_between_plugins_are_relayed_only_for_used_read_tools() {
 /// A reader of meals without a tool: it asks the host's `data_query` through `fake_call`.
 const DIARY_TOML: &str = r#"name = "diary"
 version = "0.1.0"
-contract = "0.5.0"
+contract = "1.0.0"
 class = "product"
 default_enabled = false
 title_en = "Diary"
@@ -1087,7 +1076,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.3.2 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.3 on"), "{on}");
 
     let init = post(
         port,
@@ -1171,7 +1160,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.3.2 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.3 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1182,7 +1171,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.3.2 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.3 on")),
         "{listed}"
     );
     assert!(
@@ -2450,7 +2439,7 @@ fn the_daemon_answers_waiting_from_its_kept_list() {
 /// The fake connector `garmin` of weight: `fake_data` sends its events.
 const GARMIN_TOML: &str = r#"name = "garmin"
 version = "0.1.0"
-contract = "0.5.0"
+contract = "1.0.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"

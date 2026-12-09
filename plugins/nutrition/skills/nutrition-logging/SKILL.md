@@ -112,9 +112,9 @@ The host turns the ask time into a daily hive reminder. When it falls due you ge
 with its text; it goes as it is. Unclaimed, the hive sends the text by itself.
 
 The evening summary is the core's, one a day (ADR-0139): at its time you get one
-`evening_summary` event whose blocks hold this plugin's `nutrition_day` result for the day. Send
-the day's totals against the targets from that block, as its policy says; do not call
-`nutrition_day` again for it and never send a second summary.
+`evening_summary` event whose blocks hold this plugin's line of the day, the `text` of
+`nutrition_evening` (energy and protein against that day's targets). Send it as its policy says,
+keeping its numbers; do not call `nutrition_day` for it and never send a second summary.
 
 ## Goal nudges / Подсказки по целям
 

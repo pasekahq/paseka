@@ -11,7 +11,7 @@ use super::Scratch;
 /// The top-level keys of the package `name` of `class` run by the fake.
 pub(crate) fn head(name: &str, class: &str) -> String {
     format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.5.0\"\nclass = \"{class}\"\n\
+        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"1.0.0\"\nclass = \"{class}\"\n\
          default_enabled = false\ntitle_en = \"{name}\"\nsummary_en = \"A test package.\"\n\
          program = \"paseka-plugin-fake\"\n"
     )

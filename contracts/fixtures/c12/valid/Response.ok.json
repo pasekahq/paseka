@@ -7,11 +7,10 @@
   },
   "events": [
     {
-      "name": "example.added",
-      "day": "2026-01-14",
+      "name": "notify",
       "payload": {
-        "entry": 1,
-        "day": "2026-01-14"
+        "text": "Entry 1 added; 3.5 in total today.",
+        "ref": "example:entry:1"
       }
     }
   ]

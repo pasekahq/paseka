@@ -1,1 +1,0 @@
-{"name": "garmin", "title": "Garmin", "capabilities": ["source"], "secret": "GARMIN_API_KEY", "state": "expired", "observed": "connected"}

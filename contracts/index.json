@@ -2,7 +2,7 @@
   "C1": {
     "file": "c1-event.schema.json",
     "kind": "json-schema",
-    "version": "1.11.0",
+    "version": "1.11.1",
     "status": "stable",
     "title": "Event (owner inbox)",
     "source": "hive-py/hive/delivery.py (packet version 1), ADR-0102, ADR-0139, ADR-0143, ADR-0177"
@@ -100,10 +100,10 @@
   "C12": {
     "file": "c12-plugin.schema.json",
     "kind": "json-schema",
-    "version": "0.5.1",
+    "version": "1.0.0",
     "status": "draft",
     "title": "Product plugin",
-    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150, ADR-0151, ADR-0159, ADR-0160, ADR-0165, ADR-0167, ADR-0175"
+    "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150, ADR-0151, ADR-0159, ADR-0160, ADR-0165, ADR-0167, ADR-0175, ADR-0177"
   },
   "C13": {
     "file": "c13-feedback-batch.schema.json",

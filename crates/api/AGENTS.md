@@ -5,7 +5,7 @@ dashboard, its one-time login links and sessions, the core settings it shows, an
 plugin's views and `client` tools, the connectors' live state (`GET /api/connectors`) and an
 OAuth connector's consent (`POST /api/connectors/<name>/authorize`, `GET
 /api/connectors/<name>/callback`) passed through the plugin host's client socket
-(`plugins.socket`, C12 `ClientRequest` / `ClientResponse`).
+(`plugins.socket`, `ClientRequest` / `ClientResponse` of `paseka_contracts::plugin_client`).
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 
@@ -78,7 +78,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `no-cache` without it; JSON answers of 1 KiB or more go compressed to a client that takes gzip.
   Connections stay open (HTTP/1.1 keep-alive, 5 s idle, at most 100 requests) while fewer than
   six are being served.
-- The C12 client types: `host.rs` builds each request as a C12 `ClientRequest` (a value of the
+- The client socket types of `plugin_client`: `host.rs` builds each request as a `ClientRequest` (a value of the
   wrong kind is refused `invalid` before the host is asked) and reads each answer as a
   `ClientResponse`, whose `result` stays a JSON value so it passes through unchanged.
 - Check: `python3 -m ci.broad_check` from the repository root; `node --check` on the JS files.

@@ -1,1 +1,0 @@
-{"name": "github", "title": "GitHub", "capabilities": ["tools"], "secret": "GITHUB_TOKEN", "state": "not_connected", "observed": "not connected", "guide": [{"text": "Make one here:", "links": ["http://example.com/new"]}]}

@@ -1043,7 +1043,7 @@ def run(release: Path, work: Path) -> bool:
     stale_home.mkdir()
     stale_units = stale_home / ".config/systemd/user"
     stale_plugins = stale_home / PLUGINS
-    nutrition = "plugins/nutrition/prompts"
+    sample = "plugins/nutrition/evals/capture"
     # The owner's files in the directories install.sh writes, which no install touches.
     stale_owner = {
         stale_plugins / "nutrition/owner.md": b"synthetic owner note\n",
@@ -1054,7 +1054,7 @@ def run(release: Path, work: Path) -> bool:
     # A file of the package the owner edited, which the next release drops too.
     stale_edited = stale_plugins / "activity/README.md"
     stale_next = derived(release, work / "release-next",
-                         drop=(f"{nutrition}/photo.md", "plugins/activity/README.md"),
+                         drop=(f"{sample}/capture.json", "plugins/activity/README.md"),
                          rename={MIGRATION: RENAMED})
 
     def stale() -> str:
@@ -1067,7 +1067,7 @@ def run(release: Path, work: Path) -> bool:
             path.write_bytes(data)
         done = installer.run(stale_next, stale_home)
         want = sorted(str(stale_home / ".local/share/paseka" / name)
-                      for name in (f"{nutrition}/photo.md", MIGRATION))
+                      for name in (f"{sample}/capture.json", MIGRATION))
         kept = f"kept {stale_edited}: the release no longer ships it, but its bytes changed since " \
                "this script installed it"
         if done.returncode != 0 or removed(done) != want or done.stdout.splitlines().count(kept) != 1:
@@ -1086,7 +1086,7 @@ def run(release: Path, work: Path) -> bool:
     def stale_interrupted() -> str:
         """An install that fails before its removal deletes nothing and leaves the manifest; one
         that fails in its removal leaves the manifest too, and the next run removes the rest."""
-        third = derived(stale_next, work / "release-third", drop=(f"{nutrition}/reply.md", "plugins/garmin"))
+        third = derived(stale_next, work / "release-third", drop=(f"{sample}/scenario.toml", "plugins/garmin"))
         manifest = stale_home / MANIFEST
         kept = manifest.read_bytes(), manifest.stat().st_ino
         dropped = [stale_home / ".local/share/paseka" / name for name in released(stale_next)
@@ -1117,7 +1117,7 @@ def run(release: Path, work: Path) -> bool:
         first = removed(done)
         done = installer.run(third, stale_home)
         expect_installed(third, stale_home, stale_units, done, owner=stale_owner)
-        left = [str(p) for p in (*dropped, stale_plugins / "garmin", stale_plugins / "nutrition/prompts")
+        left = [str(p) for p in (*dropped, stale_plugins / "garmin", stale_plugins / "nutrition/evals/capture")
                 if p.exists()]
         if left:
             raise Failure(f"after the next run {left} remain")
@@ -1162,9 +1162,15 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"exit {done.returncode}, removed {removed(done)}, want the files {files}: "
                           f"{done.stdout[-1500:]} {done.stderr.strip()}")
         garmin = share / "plugins/garmin"
-        if str(garmin / "schema") not in dirs or any(
-                Path(p).exists() or garmin not in Path(p).parents for p in dirs):
-            raise Failure(f"the removed directories {dirs} are not the emptied ones under {garmin}")
+        shipped = released(nxt)
+
+        def emptied(path: Path) -> bool:
+            """Whether ``path`` is a directory under ``share`` the release ships no file under."""
+            rel = path.relative_to(share).as_posix() if path.is_relative_to(share) else None
+            return rel is not None and not any(name.startswith(f"{rel}/") for name in shipped)
+
+        if str(garmin / "schema") not in dirs or any(Path(p).exists() or not emptied(Path(p)) for p in dirs):
+            raise Failure(f"the removed directories {dirs} are not the emptied ones the release no longer ships")
         expect_installed(nxt, other, units, done, owner=owner)
         migrate = migrated(nxt, other, work / "store-alpha9")
         return (f"no manifest: the {len(files)} files of install-alpha9.manifest with its bytes "

@@ -1,7 +1,6 @@
 //! The core data types through the plugin host (ADR-0160 sections 1 to 3, ADR-0167 sections 5,
 //! 6 and 8), with fixture packages run by the scripted `paseka-plugin-fake`: the connector `watch`
-//! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]` and no
-//! `[[on]]`, `rogue` sends `data.workout` without writing it, `kitchen` writes `meal` into the
+//! writes `workout` and `steps_day`, the plugin `moves` reads both with no `[[uses]]`, `rogue` sends `data.workout` without writing it, `kitchen` writes `meal` into the
 //! data layer, `diary` reads it with `data_query` and `coach` with a tool. `scale` writes and
 //! reads `weight` and corrects it with `data_correct`, and `weigher` reads it with a tool.
 //! `garmin` writes sleep, and `activity` writes the owner's sleep by hand, reads it and corrects
@@ -25,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 fn head(name: &str, class: &str) -> String {
     format!(
-        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"0.5.0\"\nclass = \"{class}\"\n\
+        "name = \"{name}\"\nversion = \"0.1.0\"\ncontract = \"1.0.0\"\nclass = \"{class}\"\n\
          default_enabled = false\ntitle_en = \"{name}\"\nsummary_en = \"A test package.\"\n\
          program = \"paseka-plugin-fake\"\n"
     )
@@ -352,8 +351,11 @@ fn the_host_refuses_a_connector_that_breaks_its_class() {
     let scratch = Scratch::new();
     let cases: Vec<(String, &str)> = vec![
         (
-            connector() + &writes("workout", "fake_keep") + "\n[evening]\ntool = \"fake_keep\"\n",
-            "a connector has no [evening]",
+            connector()
+                + &writes("workout", "fake_keep")
+                + "\n[[schedule]]\nid = \"day_line\"\nevening = true\ntool = \"fake_keep\"\n\
+                   quiet_hours = true\n",
+            "schedule day_line: a connector has no evening schedule",
         ),
         (
             connector() + &writes("workout", "fake_keep") + "\n[goals]\ntool = \"fake_keep\"\n",
@@ -439,16 +441,6 @@ fn the_host_refuses_a_package_that_breaks_the_reads_and_writes_rules() {
         (
             product() + "\n[[writes]]\ntype = \"meal\"\nimport = \"fake_keep\"\n",
             "unknown field `import`",
-        ),
-        (
-            product() + "\n[[on]]\nevent = \"data.workout\"\ntool = \"fake_keep\"\n",
-            "[[on]] data.workout: the namespace data is the host's",
-        ),
-        (
-            product()
-                + "\n[[event]]\nname = \"data.weight\"\npayload = \"schema/tools.json#/any\"\n\
-                   description_en = \"A weight.\"\n",
-            "[[event]] data.weight: the namespace data is the host's",
         ),
         (
             connector() + "\n[[provides]]\ntype = \"workout\"\nreplay = \"fake_keep\"\n",

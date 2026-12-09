@@ -25,7 +25,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   plugin host's `connectors` use, and `doctor::grant` runs `paseka-tg connector-grant NAME`
   with an OAuth consent's code on its stdin for the plugin host's `connector_grant`, which keeps
   each consent's `state` in memory, bound to the asking session, for ten minutes and spends it
-  once; its version minimums are the two constants there.
+  once; its version minimums are the two constants there. `doctor::plugins` adds one `ok plugins`
+  line per package of `plugins.dir` that the plugin host refuses, naming it and its line.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
   `paseka-inbox serve`, the one writer of the store.
@@ -92,7 +93,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (an exclusive `flock` of `host.lock`; the console's `list`, `enable` and `disable` go over the
   client socket while the daemon runs, as the agent's `plugin_enable` and `plugin_disable` do). A
   `toggle` off records the owner's no to a plugin under `core_state` `declined:<plugin>`, also for
-  one that is already off, and on removes it; C12 `PluginEntry.declined` shows it, and the agent
+  one that is already off, and on removes it; `PluginEntry.declined` shows it, and the agent
   does not offer a declined plugin (ADR-0129, amendment of 2026-12-06). It runs a plugin's program only through its launcher
   `paseka-plugins exec`, which takes the connectors' `Launch` argv and Landlock rules
   (`connectors::confine`): the store directory writable, the program file executable, the package
@@ -110,10 +111,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   hive reminder series (`plugins/series.rs`: the hive's CLI by argv, a cleared environment, 60 s,
   only `create` and `stop`; the table `series` of the registry; ADR-0129 section 9, amendment of
   2026-11-30). A source plugin (ADR-0151, `plugins/host/jobs.rs`) gets, on every run that is not a
-  relayed call, a broker of its own run for the hosts of its `rights.network` (the connectors'
+  relayed call, a broker of its own run for the entries of its `rights.network` (the connectors'
   `broker::Broker`, its socket `broker.sock` in the plugin's state directory, path in
-  `Request.broker`), the values of its `rights.secrets` read from the stash (`paseka-stash`, a
-  reader only; `stash.dir` or the stash's default) in `Request.secrets`, and its jobs: a
+  `Request.broker`): `host:port`, the mask `*.domain:port` (every subdomain of a domain of at
+  least two labels, not the domain itself, at that port) and `*:443` (any host, only for an own
+  plugin), each checked at load by `plugins/rights.rs`; the values of its `rights.secrets`, each a
+  secret of its own `[connector]` or of a built-in registry entry, read from the stash
+  (`paseka-stash`, a reader only; `stash.dir` or the stash's default) in `Request.secrets`; and its
+  jobs: a
   `[[schedule]]` with `every` and `tool` only is called by the daemon's loop with face `host` once
   per interval (`core_state` `job:<plugin>:<id>`), never as a hive series and never a message to
   the owner. A package that writes a C12 data type (`[[writes]]`, ADR-0160, ADR-0167,
@@ -123,8 +128,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   would refuse too, such as a `sleep` whose `kind` is not `night` or `nap`, whose `end` is not
   after its `start` within 24 hours, with a measure below 0 or a `score` outside 0 to 100) and
   writes the rest to the outbox. A routed type (`steps_day`, `workout`)
-  gets one delivery per enabled package whose `[[reads]]` of the type names a `tool`,
-  never an `[[on]]`, and turning on such a reader, or a writer while one is on, calls the
+  gets one delivery per enabled package whose `[[reads]]` of the type names a `tool`, and
+  turning on such a reader, or a writer while one is on, calls the
   writers' `replay` tools with face `host` and `{type}`. A type the layer keeps (`weight`, `sleep`,
   `meal` and every user type `x.<author>.<type>`) gets one delivery to listener `core`: the delivery loop files it into the layer as one batch, writes the
   change event `data.<type>` from emitter `core` with the changed `DataRecord`s (at most 100 each)
@@ -141,17 +146,22 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   dropped with one audit line, and `data_query` of it answers no records. `manifest::check_data`
   refuses a package that breaks the rules of ADR-0167 sections 5 and 9, `Package::load` one whose
   schema file is missing or not of the flat form, and `enable` one introducing a type another
-  installed package introduces (`manifest::check_introduced`). The client op `plugin_remove`
+  installed package introduces or whose `[connector]` declares a secret another installed
+  package's `[connector]` declares (`manifest::check_introduced`). The client op `plugin_remove`
   (`plugins/host/remove.rs`, ADR-0167 section 9) refuses an enabled package; without `confirm` it
-  answers C12 `PluginRemoval` with the token of the state it counted (`Layer::census`,
+  answers `PluginRemoval` with the token of the state it counted (`Layer::census`,
   `Registry::owned`), and with that token it removes in three steps: the layer's records of the
   types the package introduces and its marks (`Layer::remove`), its registry rows with one audit
   line (`Registry::remove`), then its skills, store and package directory, so `plugin_remove`
   again finishes a removal cut short. `PluginEntry.type_hints` comes
-  from `data::type_hint`; a hint never refuses. Once a logical day at the core setting `summary_time` it publishes one C1
-  `evening_summary` with the `[evening]` block of every enabled plugin, signed with the producer
-  key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
-  (`plugins/host/evening.rs`, ADR-0139). The core's settings, the quiet window and the goal
+  from `data::type_hint`; a hint never refuses. Once a logical day at the core setting `summary_time` it runs the tool
+  of each enabled plugin's `[[schedule]]` with `evening = true` (a `read` tool, no time keys, at
+  most one per plugin, none in a connector: `manifest::check_schedules`) with face `host` and
+  `{day}`, and publishes one C1 `evening_summary` whose blocks are the plugin, its title and the
+  `text` and `ref` of that run's first `notify`, a run with no notify giving no block, signed
+  with the producer key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
+  (`plugins/host/evening.rs`, ADR-0139, ADR-0177 section 1); the evening run's notify is never
+  published alone. The core's settings, the quiet window and the goal
   nudges' among them, are one table (`plugins/host/core_settings.rs`). The open questions of
   Home's "Waiting for you" (`plugins/host/waiting.rs`): the daemon keeps the list per language on its
   thread `waiting`; a run that may change a plugin's questions (any but a read tool and the bare
@@ -178,7 +188,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   C1 `plugin_notify` (`plugin:<plugin>:notify:<n>`, the text cut to 280 characters), signed and
   sent as the summary is, at most 6 per plugin in any 60 minutes; one over that is counted, and
   the daemon's step `notify_folds` publishes one fold event with the count once the window has
-  room. The counters live in the daemon's memory and start empty after a restart. `tests/plugins.rs` runs it with the real
+  room. The counters live in the daemon's memory and start empty after a restart. No plugin run
+  reaches it yet: a `notify` in the response of any run but the evening one is dropped with the
+  audit line `notify delivery comes with the next change`, and a run's event that is neither
+  `notify` nor `data.<type>` is dropped. The host writes no event of its own to the outbox.
+  A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
+  manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
+  events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
+  names a contract other than C12 1.0.x or, in the window `manifest::PREVIOUS`, 0.5.x; a refused
+  package is listed off with its line and the others run. `tests/plugins.rs` runs it with the real
   `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's

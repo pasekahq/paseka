@@ -3,7 +3,8 @@
 //! `on_behalf_of`, broker, secrets and subscribed types, `fake_call`
 //! (`{"tool": ..., "args": {...}}`) by writing one `Call` line and answering the host's
 //! `CallResult` as its result (without `args.tool`, the call of `call.json` in its store, its
-//! `CallResult` added to `answers` there, or none without that file), `fake_connect` (`{"connect": "host:port"}`) with the run's broker's
+//! `CallResult` added to `answers` there, or none without that file), `fake_emit` (`{"days": n}`)
+//! with one `data.steps_day` event of 1000 steps per day, `fake_connect` (`{"connect": "host:port"}`) with the run's broker's
 //! reply line, `fake_touch` by adding a line to `touched` in its store, `fake_keep` by adding the
 //! line `{face, args, event}` to `kept` in its store, `fake_data` with the events of
 //! `args.events` (without them, those of `events.json` in its store, or none without that file),
@@ -54,7 +55,9 @@ fn main() -> ExitCode {
         let events: Vec<Value> = (0..days)
             .map(|i| {
                 let day = format!("2025-{:02}-{:02}", i / 28 + 1, i % 28 + 1);
-                json!({"name": "fake.day_changed", "day": day, "payload": {"day": day}})
+                let record =
+                    json!({"source_ref": format!("fake:steps:{day}"), "day": day, "steps": 1_000});
+                json!({"name": "data.steps_day", "day": day, "payload": {"records": [record]}})
             })
             .collect();
         let response = json!({"type": "response", "ok": true, "result": {}, "events": events});

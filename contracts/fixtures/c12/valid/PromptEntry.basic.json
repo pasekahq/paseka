@@ -1,8 +1,0 @@
-{
-  "plugin": "example",
-  "id": "parse",
-  "title": "parse",
-  "factory_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-  "overridden": true,
-  "made_against_older_factory": false
-}

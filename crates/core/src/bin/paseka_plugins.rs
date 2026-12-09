@@ -1,6 +1,6 @@
 //! `paseka-plugins`: the product plugins' host (ADR-0126, ADR-0129). `serve` is the daemon: the
 //! MCP face on `plugins.listen`, the client socket on `plugins.socket`, the event deliveries,
-//! `core.day_closed`, the one evening summary (ADR-0139) and the lone goal nudge (ADR-0143);
+//! the day's end, the one evening summary (ADR-0139) and the lone goal nudge (ADR-0143);
 //! `list`, `enable NAME` and `disable NAME` are the console's operations, sent to the daemon when
 //! it runs and done here under its lock when it does not; `check DIR` loads a package folder as
 //! the host would, with no config, daemon or install; `exec` is the launcher of one program run.

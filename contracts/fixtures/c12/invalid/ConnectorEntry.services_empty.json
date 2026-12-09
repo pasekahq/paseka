@@ -1,1 +1,0 @@
-{"name": "google", "title": "Google", "capabilities": ["tools"], "secret": "GOOGLE_OAUTH_CLIENT", "state": "not_connected", "observed": "not connected", "services": []}

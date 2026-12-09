@@ -4,8 +4,8 @@
 # JSON form is C12 `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and
 # `<key>_ru` are one text per language.
 name = "garmin"
-version = "0.5.1"
-contract = "0.5.0"
+version = "0.5.2"
+contract = "1.0.0"
 class = "connector"
 default_enabled = false
 title_en = "Garmin"

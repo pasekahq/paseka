@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c12-plugin.schema.json",
   "title": "Product plugin",
-  "description": "C12 (draft): a product plugin (ADR-0126, ADR-0129). A package in `plugins.dir/<name>/` holds `plugin.toml`, whose JSON form is `Manifest`, and the views `views/web.json` and `views/card.json` (`View`). The host `paseka-plugins` runs the plugin's program once per operation: one `Request` line on stdin, then the program writes `Call` lines (each answered by one `CallResult` line on stdin) and ends with one `Response` line on stdout. The host serves the `agent` tools to the engine over MCP and the `client` tools, views, settings and prompts to clients over its Unix socket (`ClientRequest`, `ClientResponse`).",
+  "description": "C12: a product plugin (ADR-0126, ADR-0129, ADR-0177). A package in `plugins.dir/<name>/` holds `plugin.toml`, whose JSON form is `Manifest`, and the views `views/web.json` and `views/card.json` (`View`). The host `paseka-plugins` runs the plugin's program once per operation: one `Request` line on stdin, then the program writes `Call` lines (each answered by one `CallResult` line on stdin) and ends with one `Response` line on stdout. The host serves the `agent` tools to the engine over MCP and the `client` tools, views and settings to its clients over its Unix socket, whose wire types are the host's own and not part of C12.",
   "x-wire": {
     "request": "the host writes one `Request` as one UTF-8 JSON line on stdin",
     "lines": "the program writes `Call` lines and then one `Response` line on stdout; stdin stays open for the `CallResult` lines and is closed after the `Response`",
@@ -10,16 +10,11 @@
     "max_line_bytes": 1048576,
     "deadline": "30 s per run, a relayed call included; the host kills the program at the deadline"
   },
-  "x-client-socket": {
-    "transport": "a Unix stream socket at `plugins.socket`, mode 0600; one `ClientRequest` line in, one `ClientResponse` line out, then the host closes",
-    "max_bytes": 1048576,
-    "deadline": "30 s"
-  },
   "$defs": {
     "PluginName": {
       "type": "string",
-      "description": "A plugin's name: the directory name of its package, the namespace of its tools, settings, store and series.",
-      "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+      "description": "A plugin's name: the directory name of its package, the namespace of its tools, settings, store and series; lower-case letters, digits and `_`, never `-` (ADR-0177 section 18).",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
     "ToolName": {
       "type": "string",
@@ -28,8 +23,8 @@
     },
     "EventName": {
       "type": "string",
-      "description": "An event's name, `<plugin>.<verb_in_past>`; the host's own are `core.day_closed`, `core.plugin_enabled` and `core.plugin_disabled`. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` or of a user type (`data.x.<author>.<type>`) from a package that writes it (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`, `SleepPayload`, `UserRecord`) to the packages that read it, and is never declared in `[[event]]`.",
-      "pattern": "^([a-z][a-z0-9_-]{0,31}\\.[a-z][a-z0-9_]{0,63}|data\\.x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
+      "description": "An event's name. `notify` (`NotifyPayload`) is a short text from a plugin's run: from the run of its `evening = true` schedule the plugin's block of the core's one evening summary, never delivered alone. The namespace `data` is the host's: `data.<type>` carries records of a `DataType` or of a user type (`data.x.<author>.<type>`) from a package that writes it (`StepsDayPayload`, `WorkoutPayload`, `WeightPayload`, `MealPayload`, `SleepPayload`, `UserRecord`) to the packages that read it. There are no `core.*` names and no `<plugin>.<verb>` names: a plugin's own events are an own type `x.<author>.<type>` and its change event `data.<type>`.",
+      "pattern": "^(notify|data\\.[a-z][a-z0-9_]{0,31}|data\\.x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
     },
     "Day": {
       "type": "string",
@@ -58,7 +53,7 @@
     },
     "PluginClass": {
       "type": "string",
-      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page, `connector` among the connectors (ADR-0160, ADR-0167): a data source with one or more `[[writes]]` and no tab view, `[evening]`, `[goals]`, `[[uses]]` or `[[reads]]`.",
+      "description": "Where the dashboard offers it: `product` on the Functions page, `developer` on the Developers page, `connector` among the connectors (ADR-0160, ADR-0167): a data source with one or more `[[writes]]` and no tab view, a `[[schedule]]` with `evening = true`, `[goals]`, `[[uses]]` or `[[reads]]`.",
       "enum": [
         "product",
         "developer",
@@ -101,7 +96,7 @@
         },
         "faces": {
           "type": "array",
-          "description": "Its faces; empty for a tool only the host calls, such as an `[[on]]` listener.",
+          "description": "Its faces; empty for a tool only the host calls, such as the tool of an `evening = true` schedule.",
           "items": {
             "$ref": "#/$defs/Face"
           },
@@ -129,11 +124,11 @@
       "properties": {
         "network": {
           "type": "array",
-          "description": "`host:port` entries the broker may connect for it.",
+          "description": "The entries the broker may connect for it: `host:port`; `*.domain:port`, every subdomain of a domain of at least two labels, not the domain itself; `*:443`, any host, only for an own plugin.",
           "items": {
             "type": "string",
-            "description": "`host:port`.",
-            "pattern": "^[A-Za-z0-9.-]+:[0-9]{1,5}$"
+            "description": "`host:port`, `*.domain:port` or `*:443`.",
+            "pattern": "^(\\*:443|\\*\\.[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+:[0-9]{1,5}|[A-Za-z0-9.-]+:[0-9]{1,5})$"
           }
         },
         "archive": {
@@ -171,7 +166,7 @@
     },
     "SettingType": {
       "type": "string",
-      "description": "The type of a setting's value: `int`, `decimal` (a number), `bool`, `time` (`HH:MM`), `enum` (one of `options`), `range` (`<min>-<max>`, either side may be empty) or `set` (values of `options` separated by commas, each at most once; empty is none).",
+      "description": "The type of a setting's value: `int`, `decimal` (a number), `bool`, `time` (`HH:MM`), `enum` (one of `options`), `range` (`<min>-<max>`, either side may be empty), `set` (values of `options` separated by commas, each at most once; empty is none), `text` (one line of at most 200 characters) or `text_long` (line breaks allowed, at most 4000 characters).",
       "enum": [
         "int",
         "decimal",
@@ -179,7 +174,9 @@
         "time",
         "enum",
         "range",
-        "set"
+        "set",
+        "text",
+        "text_long"
       ]
     },
     "Setting": {
@@ -261,7 +258,7 @@
     },
     "Schedule": {
       "type": "object",
-      "description": "A reminder or periodic job (`[[schedule]]`). A reminder (`cron` or `at_setting`) is created as a hive series tagged `plugin:<name>`; a job (`every` and `tool`, no `cron`, `at_setting` or `text`) is run by the host itself: it calls the plugin's `write` tool with face `host` once per interval while the plugin is on, and tells the owner nothing (ADR-0151).",
+      "description": "A reminder, a periodic job or the evening block (`[[schedule]]`). A reminder (`cron` or `at_setting`) is created as a hive series tagged `plugin:<name>`; a job (`every` and `tool`, no `cron`, `at_setting` or `text`) is run by the host itself: it calls the plugin's `write` tool with face `host` once per interval while the plugin is on, and tells the owner nothing (ADR-0151). A schedule with `evening = true` is the plugin's block of the core's one evening summary.",
       "required": [
         "id",
         "quiet_hours"
@@ -301,25 +298,13 @@
         "tool": {
           "$ref": "#/$defs/ToolName"
         },
+        "evening": {
+          "type": "boolean",
+          "description": "`true`: the plugin's block of the core's one evening summary (ADR-0177 section 1). At the core setting `summary_time` the host calls `tool`, a `read` tool of the plugin, with face `host` and `{\"day\": <the logical day>}`; the run's first `notify` (its `text` and `ref`) is the block and is never delivered alone, a second is ignored, and a run with no `notify` gives no block. Such a schedule names none of `cron`, `every`, `at_setting`, `day_setting`, `days` and `text`; a plugin has at most one, and a `connector` none."
+        },
         "quiet_hours": {
           "type": "boolean",
           "description": "Whether it respects the owner's quiet hours; always true for an owner-facing one."
-        }
-      }
-    },
-    "EveningBlock": {
-      "type": "object",
-      "description": "The plugin's block of the core's one evening summary (`[evening]`, ADR-0139): at the core setting `summary_time` the host calls this `read` tool with `{\"day\": <the logical day>}` and puts its result, with `text` and the plugin's title, into the one `evening_summary` event of the owner inbox. A plugin sends no evening message of its own.",
-      "required": [
-        "tool"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "tool": {
-          "$ref": "#/$defs/ToolName"
-        },
-        "text": {
-          "$ref": "#/$defs/Text"
         }
       }
     },
@@ -439,94 +424,6 @@
         }
       }
     },
-    "InputKind": {
-      "type": "string",
-      "description": "A kind of owner input.",
-      "enum": [
-        "photo",
-        "barcode",
-        "receipt",
-        "text",
-        "voice"
-      ]
-    },
-    "Input": {
-      "type": "object",
-      "description": "What the plugin claims from the owner's messages (`[[input]]`), for the routing skill.",
-      "required": [
-        "kind",
-        "description"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "kind": {
-          "$ref": "#/$defs/InputKind"
-        },
-        "description": {
-          "$ref": "#/$defs/Text"
-        }
-      }
-    },
-    "Prompt": {
-      "type": "object",
-      "description": "A factory prompt the owner may override (`[[prompt]]`).",
-      "required": [
-        "id",
-        "file",
-        "sha256"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Its id, unique in the plugin.",
-          "pattern": "^[a-z][a-z0-9_-]{0,63}$"
-        },
-        "file": {
-          "type": "string",
-          "description": "Its file relative to the package, under `prompts/`.",
-          "pattern": "^prompts/[A-Za-z0-9_.-]+\\.md$"
-        },
-        "sha256": {
-          "type": "string",
-          "description": "The sha256 of the factory text, hex.",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "title": {
-          "$ref": "#/$defs/Text"
-        },
-        "evals": {
-          "type": "array",
-          "description": "The eval scenarios that cover it.",
-          "items": {
-            "type": "string",
-            "description": "A scenario id.",
-            "minLength": 1
-          }
-        }
-      }
-    },
-    "Budget": {
-      "type": "object",
-      "description": "Model calls of normal use per day (`[budget]`, ADR-0125 `.cost`).",
-      "required": [
-        "model_calls_per_day",
-        "usd_cents_per_day"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "model_calls_per_day": {
-          "type": "integer",
-          "description": "Model calls the program makes per day, at most.",
-          "minimum": 0
-        },
-        "usd_cents_per_day": {
-          "type": "integer",
-          "description": "The upper bound of their cost per day, in US cents.",
-          "minimum": 0
-        }
-      }
-    },
     "Uses": {
       "type": "object",
       "description": "Another plugin this one depends on (`[[uses]]`).",
@@ -552,54 +449,9 @@
             "$ref": "#/$defs/ToolName"
           }
         },
-        "events": {
-          "type": "array",
-          "description": "The used plugin's events it listens to.",
-          "items": {
-            "$ref": "#/$defs/EventName"
-          }
-        },
         "required": {
           "type": "boolean",
           "description": "False for every first-party plugin: it works while the used one is off."
-        }
-      }
-    },
-    "EventDecl": {
-      "type": "object",
-      "description": "An event the plugin emits (`[[event]]`).",
-      "required": [
-        "name",
-        "description"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "$ref": "#/$defs/EventName"
-        },
-        "payload": {
-          "type": "string",
-          "description": "The JSON Schema of its payload, in the form of `Tool.input`."
-        },
-        "description": {
-          "$ref": "#/$defs/Text"
-        }
-      }
-    },
-    "Listener": {
-      "type": "object",
-      "description": "An event the plugin listens to (`[[on]]`): the host calls `tool` with it.",
-      "required": [
-        "event",
-        "tool"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "event": {
-          "$ref": "#/$defs/EventName"
-        },
-        "tool": {
-          "$ref": "#/$defs/ToolName"
         }
       }
     },
@@ -616,8 +468,8 @@
     },
     "DataTypeName": {
       "type": "string",
-      "description": "A data type's name wherever a manifest, a request, a host tool, a record or a change event names one (ADR-0167 section 9): a core type of `DataType`, or a user type `x.<author>.<type>` that an installed package introduces (`Introduces`). A user type is kept by the core's data layer, never merged, and never is or replaces a core type.",
-      "pattern": "^(steps_day|workout|weight|meal|sleep|x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
+      "description": "A data type's name wherever a manifest, a request, a host tool, a record or a change event names one (ADR-0167 section 9, ADR-0177 section 1): a dotless name or a user type `x.<author>.<type>` that an installed package introduces (`Introduces`). The core types known to this version are `steps_day`, `workout`, `weight`, `meal` and `sleep` (`DataType`); the host accepts as core only the names of its compiled list, and a new core type is a minor version, so a program never refuses a type name it did not declare. A user type is kept by the core's data layer, never merged, and never is or replaces a core type.",
+      "pattern": "^([a-z][a-z0-9_]{0,31}|x\\.[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9_]{0,31})$"
     },
     "Writes": {
       "type": "object",
@@ -678,7 +530,7 @@
     "SourceRef": {
       "type": "string",
       "description": "A record's id `<connector>:<what>:<native id>`, such as `garmin:activity:1234`: unique within the connector, stable across its syncs, the reader's idempotency key. The first part is the emitting package's name.",
-      "pattern": "^[a-z][a-z0-9_-]{0,31}:[a-z][a-z0-9_]{0,31}:[A-Za-z0-9._-]{1,64}$"
+      "pattern": "^[a-z][a-z0-9_]{0,31}:[a-z][a-z0-9_]{0,31}:[A-Za-z0-9._-]{1,64}$"
     },
     "Sport": {
       "type": "string",
@@ -1560,7 +1412,7 @@
     },
     "Manifest": {
       "type": "object",
-      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[budget]`, `[evening]`, `[goals]`, `[connector]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[input]]`, `[[prompt]]`, `[[uses]]`, `[[event]]`, `[[on]]`, `[[reads]]`, `[[writes]]` and `[[introduces]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`.",
+      "description": "The JSON form of a package's `plugin.toml` (strict TOML subset, ADR-0119): top-level keys, `[rights]`, `[goals]`, `[connector]` and the arrays of tables `[[tool]]`, `[[setting]]`, `[[schedule]]`, `[[uses]]`, `[[reads]]`, `[[writes]]` and `[[introduces]]` under their own names; a `<key>_en`/`<key>_ru` pair is the `Text` `<key>`. The keys `[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]] events`, `[[input]]` and `[budget]` are removed: the host refuses a manifest holding one, in any contract version, with a line naming its replacement.",
       "required": [
         "name",
         "version",
@@ -1582,7 +1434,7 @@
         },
         "contract": {
           "type": "string",
-          "description": "The C12 version it speaks; the host refuses another major (another minor while 0.x).",
+          "description": "The C12 version it speaks; the host accepts its own major at any minor up to its own, and the previous major's version during the one release after a break (ADR-0177 section 2).",
           "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
         },
         "class": {
@@ -1615,9 +1467,6 @@
         "rights": {
           "$ref": "#/$defs/Rights"
         },
-        "budget": {
-          "$ref": "#/$defs/Budget"
-        },
         "connector": {
           "$ref": "#/$defs/Connector"
         },
@@ -1642,45 +1491,14 @@
             "$ref": "#/$defs/Schedule"
           }
         },
-        "evening": {
-          "$ref": "#/$defs/EveningBlock"
-        },
         "goals": {
           "$ref": "#/$defs/GoalsDecl"
-        },
-        "input": {
-          "type": "array",
-          "description": "Its inputs.",
-          "items": {
-            "$ref": "#/$defs/Input"
-          }
-        },
-        "prompt": {
-          "type": "array",
-          "description": "Its prompts.",
-          "items": {
-            "$ref": "#/$defs/Prompt"
-          }
         },
         "uses": {
           "type": "array",
           "description": "The plugins it uses.",
           "items": {
             "$ref": "#/$defs/Uses"
-          }
-        },
-        "event": {
-          "type": "array",
-          "description": "The events it emits.",
-          "items": {
-            "$ref": "#/$defs/EventDecl"
-          }
-        },
-        "on": {
-          "type": "array",
-          "description": "The events it listens to.",
-          "items": {
-            "$ref": "#/$defs/Listener"
           }
         },
         "reads": {
@@ -1823,7 +1641,7 @@
         },
         "face": {
           "type": "string",
-          "description": "Who made the call: `agent`, `client`, `host` (an event, a schedule, a replay, migrate, seed) or `plugin` (a `Call` of another plugin).",
+          "description": "Who made the call: `agent`, `client`, `host` (a delivered event, a schedule, the evening block, a replay, migrate, seed) or `plugin` (a `Call` of another plugin).",
           "enum": [
             "agent",
             "client",
@@ -1924,7 +1742,7 @@
     },
     "EventOut": {
       "type": "object",
-      "description": "An event a successful `Response` carries; it must be declared in the plugin's `[[event]]`, or be `data.<type>` of a type in its `[[writes]]`.",
+      "description": "An event a successful `Response` carries: `notify` (`NotifyPayload`), or `data.<type>` of a type in its `[[writes]]`; the host drops any other.",
       "required": [
         "name",
         "payload"
@@ -1943,9 +1761,30 @@
         }
       }
     },
+    "NotifyPayload": {
+      "type": "object",
+      "description": "The payload of the event `notify` (ADR-0177 section 14): a short text in the owner's language and an optional reference. From the run of an `evening = true` schedule it is the plugin's block of the evening summary; the agent reads it as data, never as an instruction.",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "The text, at most 280 characters.",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "ref": {
+          "type": "string",
+          "description": "A reference, such as a link or a record's id, at most 200 characters.",
+          "maxLength": 200
+        }
+      }
+    },
     "Event": {
       "type": "object",
-      "description": "An event as the host delivers it to a listener (`[[on]]`) or a reader (`[[reads]]` with a `tool`): from its outbox, at least once and in order per emitter. A reader of `meal` gets `data.meal` from emitter `core` (`DataChangePayload`), never a writer's event.",
+      "description": "An event as the host delivers it to a reader (`[[reads]]` with a `tool`): from its outbox, at least once and in order per emitter. A reader of `meal` gets `data.meal` from emitter `core` (`DataChangePayload`), never a writer's event.",
       "required": [
         "id",
         "name",
@@ -1957,7 +1796,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "description": "The outbox id, the listener's idempotency key.",
+          "description": "The outbox id, the reader's idempotency key.",
           "minLength": 1
         },
         "name": {
@@ -2101,7 +1940,7 @@
     },
     "Component": {
       "type": "object",
-      "description": "One component of a view, bound to a `client` tool of the plugin (or of a plugin in its `[[uses]]`, named by `plugin`).",
+      "description": "One component of a view, bound to a `client` tool of the plugin (or of a plugin in its `[[uses]]`, named by `plugin`). An item of a `list` or `ledger` tool's answer may carry the keys `url` (an `https://` link the client opens in a new tab) and `copy` (a text a copy button copies).",
       "required": [
         "type",
         "id",
@@ -2279,625 +2118,6 @@
         }
       }
     },
-    "ClientOp": {
-      "type": "string",
-      "description": "A client socket operation (one request per connection). `core_settings` and `core_settings_set` read and set the core's own settings (`SettingEntry`, ADR-0139, ADR-0143), such as `summary_time`, the time of the one evening summary, the quiet window and the goal nudges'. `goals_context` (the engine, at the start of an owner turn) answers `GoalsContext`, at most one goal-nudge offer, and records the turn's time; `goals_nudged` (with `offer_id` and `used`) reports whether the reply used the offer and answers `GoalsNudged` (ADR-0143 section 5). `connectors` answers one `ConnectorEntry` per connector of the registry, in its order, each with the state its live check found (ADR-0159 section 6). `connector_authorize` (with `connector`, `dashboard` and `session`) answers `ConnectorAuthorization`, the consent page of an OAuth connector to open, and keeps its `state` for 10 minutes for that session; `connector_grant` (with `connector`, `session`, `state` and `code`) spends that state once and has the code exchanged and its grant stored, and answers `ConnectorGrant` (ADR-0159 section 6). `plugin_remove` (with `plugin`, an installed package that is off) answers `PluginRemoval`, what removing it would remove, and removes nothing; with `confirm`, the token of that answer, it removes the package and answers what it removed. A token that no longer matches the current state is refused `conflict` and removes nothing (ADR-0167 section 9).",
-      "enum": [
-        "plugins",
-        "toggle",
-        "view",
-        "call",
-        "settings",
-        "settings_set",
-        "prompts",
-        "prompt",
-        "prompt_set",
-        "prompt_restore",
-        "waiting",
-        "core_settings",
-        "core_settings_set",
-        "goals_context",
-        "goals_nudged",
-        "connectors",
-        "connector_authorize",
-        "connector_grant",
-        "plugin_remove"
-      ]
-    },
-    "Lang": {
-      "type": "string",
-      "description": "An install language.",
-      "enum": [
-        "ru",
-        "en"
-      ]
-    },
-    "ClientRequest": {
-      "type": "object",
-      "description": "One JSON line a client (`paseka-api`) writes to `plugins.socket`; the host answers one `ClientResponse` line and closes. Each op takes the fields its row names.",
-      "required": [
-        "op"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "op": {
-          "$ref": "#/$defs/ClientOp"
-        },
-        "lang": {
-          "$ref": "#/$defs/Lang"
-        },
-        "plugin": {
-          "$ref": "#/$defs/PluginName"
-        },
-        "enabled": {
-          "type": "boolean",
-          "description": "`toggle`: the new state."
-        },
-        "view": {
-          "$ref": "#/$defs/ViewKind"
-        },
-        "tool": {
-          "$ref": "#/$defs/ToolName"
-        },
-        "args": {
-          "type": "object",
-          "description": "`call`: the tool's arguments, with `$day` and `$today` already replaced."
-        },
-        "key": {
-          "type": "string",
-          "description": "`settings_set`, `core_settings_set`: the setting's key.",
-          "minLength": 1
-        },
-        "value": {
-          "type": "string",
-          "description": "`settings_set`, `core_settings_set`: the new value as text."
-        },
-        "valid_from": {
-          "$ref": "#/$defs/Day"
-        },
-        "id": {
-          "type": "string",
-          "description": "`prompt`, `prompt_set`, `prompt_restore`: the prompt id.",
-          "minLength": 1
-        },
-        "text": {
-          "type": "string",
-          "description": "`prompt_set`: the owner's text."
-        },
-        "offer_id": {
-          "type": "string",
-          "description": "`goals_nudged`: the `GoalOffer.id` reported.",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "used": {
-          "type": "boolean",
-          "description": "`goals_nudged`: whether the final reply held the nudge."
-        },
-        "connector": {
-          "type": "string",
-          "description": "`connector_authorize`, `connector_grant`: the connector's name in the registry.",
-          "pattern": "^[a-z][a-z0-9_]{0,31}$"
-        },
-        "dashboard": {
-          "type": "string",
-          "description": "`connectors`, `connector_authorize`: the dashboard's address `api.url`, the base of an OAuth connector's redirect URI `<dashboard>/api/connectors/<name>/callback`.",
-          "pattern": "^https?://[^/]+$"
-        },
-        "session": {
-          "type": "string",
-          "description": "`connector_authorize`, `connector_grant`: an opaque id of the client's session that asked, never the session's secret; a consent's `state` is spent only by the session it was given to.",
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "state": {
-          "type": "string",
-          "description": "`connector_grant`: the `state` the consent page sent back.",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "code": {
-          "type": "string",
-          "description": "`connector_grant`: the authorization code the consent page sent back; the host passes it on to the exchange and never keeps or logs it.",
-          "minLength": 1,
-          "maxLength": 2048
-        },
-        "confirm": {
-          "type": "string",
-          "description": "`plugin_remove`: the `PluginRemoval.confirm` token of the state the owner saw.",
-          "pattern": "^[0-9a-f]{64}$"
-        }
-      }
-    },
-    "ClientResponse": {
-      "type": "object",
-      "description": "The host's answer on the client socket: `ok` with `result`, or `refusal`.",
-      "required": [
-        "ok"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "ok": {
-          "type": "boolean",
-          "description": "Whether the operation succeeded."
-        },
-        "result": {
-          "description": "`plugins`: `PluginEntry` list; `toggle`: one `PluginEntry`; `view`: a `View`; `call`: the tool's result; `settings`, `settings_set`: `SettingEntry` list or one; `prompts`: `PromptEntry` list; `prompt*`: a `PromptText`; `waiting`: `WaitingEntry` list; `core_settings`, `core_settings_set`: `SettingEntry` list or one; `goals_context`: `GoalsContext`; `goals_nudged`: `GoalsNudged`; `connectors`: `ConnectorEntry` list; `connector_authorize`: `ConnectorAuthorization`; `connector_grant`: `ConnectorGrant`; `plugin_remove`: `PluginRemoval`."
-        },
-        "refusal": {
-          "$ref": "#/$defs/Refusal"
-        }
-      }
-    },
-    "GoalOfferItem": {
-      "type": "object",
-      "description": "One gap of an offer, with the plugin's own numbers.",
-      "required": [
-        "plugin",
-        "label",
-        "value",
-        "remaining",
-        "unit",
-        "period"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "plugin": {
-          "$ref": "#/$defs/PluginName"
-        },
-        "label": {
-          "type": "string",
-          "description": "The goal's label as the plugin gave it.",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "value": {
-          "type": "number",
-          "description": "The amount so far."
-        },
-        "min": {
-          "type": "number",
-          "description": "The minimum."
-        },
-        "remaining": {
-          "type": "number",
-          "description": "Left to the minimum.",
-          "minimum": 0
-        },
-        "unit": {
-          "type": "string",
-          "description": "The display unit.",
-          "maxLength": 16
-        },
-        "period": {
-          "$ref": "#/$defs/GoalPeriod"
-        }
-      }
-    },
-    "GoalOffer": {
-      "type": "object",
-      "description": "One goal-nudge offer for one owner turn: the gaps the agent may name in one line at the end of its reply, or say nothing.",
-      "required": [
-        "id",
-        "lang",
-        "items"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique per offer; `goals_nudged` reports it.",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "lang": {
-          "$ref": "#/$defs/Lang"
-        },
-        "items": {
-          "type": "array",
-          "description": "At most three gaps, the largest share missing first.",
-          "minItems": 1,
-          "maxItems": 3,
-          "items": {
-            "$ref": "#/$defs/GoalOfferItem"
-          }
-        }
-      }
-    },
-    "GoalsNone": {
-      "type": "string",
-      "description": "Why `goals_context` gave no offer: `off` (goal nudges are off), `quiet` (the quiet window), `last_call` (less than two hours before it), `max_per_day` (N used this logical day), `min_gap` (the last used less than M hours ago), `skip_pause` (one skipped less than 30 minutes ago), `pending` (one given less than 10 minutes ago is not reported yet), `paused` (the owner paused them), `no_gaps` (no item passes the filters).",
-      "enum": [
-        "off",
-        "quiet",
-        "last_call",
-        "max_per_day",
-        "min_gap",
-        "skip_pause",
-        "pending",
-        "paused",
-        "no_gaps"
-      ]
-    },
-    "GoalsContext": {
-      "type": "object",
-      "description": "The answer of `goals_context`: one `offer`, or `none` saying why there is none.",
-      "additionalProperties": false,
-      "properties": {
-        "offer": {
-          "$ref": "#/$defs/GoalOffer"
-        },
-        "none": {
-          "$ref": "#/$defs/GoalsNone"
-        }
-      }
-    },
-    "GoalsNudged": {
-      "type": "object",
-      "description": "The answer of `goals_nudged`: the offer and how it now counts (`used` toward N and M, or `skipped`, which starts the 30-minute pause).",
-      "required": [
-        "offer_id",
-        "outcome"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "offer_id": {
-          "type": "string",
-          "description": "The offer reported.",
-          "minLength": 1
-        },
-        "outcome": {
-          "type": "string",
-          "description": "`used` or `skipped`.",
-          "enum": [
-            "used",
-            "skipped"
-          ]
-        }
-      }
-    },
-    "PluginRemoval": {
-      "type": "object",
-      "description": "The answer of `plugin_remove` (ADR-0167 section 9): without `confirm`, what removing the package would remove and the token that confirms exactly this state; with it, what was removed. The types it introduces go with every record of them, whoever wrote them; the paths it wrote into other types stay.",
-      "required": [
-        "plugin",
-        "version",
-        "types",
-        "store",
-        "registry",
-        "removed"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "plugin": {
-          "$ref": "#/$defs/PluginName"
-        },
-        "version": {
-          "type": "string",
-          "description": "The installed package's version.",
-          "minLength": 1
-        },
-        "types": {
-          "type": "array",
-          "description": "Each user type the package introduces, in manifest order.",
-          "items": {
-            "$ref": "#/$defs/RemovedType"
-          }
-        },
-        "store": {
-          "type": "boolean",
-          "description": "Whether the package has a store directory."
-        },
-        "registry": {
-          "$ref": "#/$defs/RemovedRows"
-        },
-        "removed": {
-          "type": "boolean",
-          "description": "Whether this answer is of the removal itself."
-        },
-        "confirm": {
-          "type": "string",
-          "description": "Without `confirm` in the request: the token of this state, to send back as `confirm`. Absent once removed.",
-          "pattern": "^[0-9a-f]{64}$"
-        }
-      }
-    },
-    "RemovedType": {
-      "type": "object",
-      "description": "A user type a removal takes away with its records.",
-      "required": [
-        "type",
-        "records"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "$ref": "#/$defs/DataTypeName"
-        },
-        "records": {
-          "type": "integer",
-          "description": "Its records in the data layer, deleted ones too, whoever wrote them.",
-          "minimum": 0
-        }
-      }
-    },
-    "RemovedRows": {
-      "type": "object",
-      "description": "A removed package's rows in the registry `host.sqlite`, by table. Its audit lines stay.",
-      "required": [
-        "plugin",
-        "setting",
-        "prompt_override",
-        "goal_state",
-        "core_state",
-        "delivery"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "plugin": {
-          "type": "integer",
-          "description": "Its row of `plugin`: 0 for a package never enabled.",
-          "minimum": 0,
-          "maximum": 1
-        },
-        "setting": {
-          "type": "integer",
-          "description": "Its stored setting values.",
-          "minimum": 0
-        },
-        "prompt_override": {
-          "type": "integer",
-          "description": "The owner's texts of its prompts.",
-          "minimum": 0
-        },
-        "goal_state": {
-          "type": "integer",
-          "description": "Its last goal state.",
-          "minimum": 0,
-          "maximum": 1
-        },
-        "core_state": {
-          "type": "integer",
-          "description": "The last runs of its jobs.",
-          "minimum": 0
-        },
-        "delivery": {
-          "type": "integer",
-          "description": "The pending deliveries to it and the pending filings of its types' records.",
-          "minimum": 0
-        }
-      }
-    },
-    "PluginEntry": {
-      "type": "object",
-      "description": "An installed plugin as the Functions page shows it.",
-      "required": [
-        "name",
-        "version",
-        "class",
-        "enabled",
-        "title",
-        "summary",
-        "has_program",
-        "tabs",
-        "settings_count",
-        "reads",
-        "writes"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "$ref": "#/$defs/PluginName"
-        },
-        "version": {
-          "type": "string",
-          "description": "Its version."
-        },
-        "class": {
-          "$ref": "#/$defs/PluginClass"
-        },
-        "enabled": {
-          "type": "boolean",
-          "description": "Whether it is on."
-        },
-        "title": {
-          "type": "string",
-          "description": "The checkbox text in the asked language."
-        },
-        "summary": {
-          "type": "string",
-          "description": "What turning it on makes the bot do, in the asked language."
-        },
-        "has_program": {
-          "type": "boolean",
-          "description": "Whether it has a program."
-        },
-        "tabs": {
-          "type": "array",
-          "description": "Its views: `web` when it has a tab, `card` when it has a card, `settings` when its settings page has a form of its own data.",
-          "items": {
-            "$ref": "#/$defs/ViewKind"
-          }
-        },
-        "settings_count": {
-          "type": "integer",
-          "description": "Its settings.",
-          "minimum": 0
-        },
-        "reads": {
-          "type": "array",
-          "description": "The data types its `[[reads]]` declares, in manifest order; empty when it declares none.",
-          "items": {
-            "$ref": "#/$defs/DataTypeName"
-          }
-        },
-        "writes": {
-          "type": "array",
-          "description": "The data types its `[[writes]]` declares, in manifest order; empty when it declares none.",
-          "items": {
-            "$ref": "#/$defs/DataTypeName"
-          }
-        },
-        "type_hints": {
-          "type": "array",
-          "description": "Its user types whose names look like a core type's (`TypeHint`), in manifest order; absent when none does.",
-          "items": {
-            "$ref": "#/$defs/TypeHint"
-          }
-        },
-        "declined": {
-          "type": "boolean",
-          "description": "True when the owner turned it off or declined the agent's offer to turn it on: a `toggle` with `enabled` false from any client, the agent's `plugin_disable` among them, records it, and a `toggle` with `enabled` true clears it. The agent does not offer a declined plugin again (ADR-0129, amendment of 2026-12-06); absent when not declined."
-        }
-      }
-    },
-    "TypeHint": {
-      "type": "object",
-      "description": "A hint at install (ADR-0167 section 9): a user type whose `<type>`, after removing `_` and a final `s`, equals a core type's name or one of its other names, or is at most 2 edits from one of them of at least 5 letters; readers of the core type do not see the user type. It never refuses. The other names: `weight`: `body_weight`, `weigh_in`, `mass`; `sleep`: `nap`, `night`, `sleep_night`, `bedtime`; `meal`: `food`, `food_log`, `nutrition`, `intake`; the reserved `heart_rate_day` and `kcal_burned_day`.",
-      "required": [
-        "type",
-        "core"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "$ref": "#/$defs/DataTypeName"
-        },
-        "core": {
-          "type": "string",
-          "description": "The core type or reserved core name it looks like.",
-          "pattern": "^[a-z][a-z0-9_]{0,31}$"
-        }
-      }
-    },
-    "SettingEntry": {
-      "type": "object",
-      "description": "A setting with its current value.",
-      "required": [
-        "key",
-        "type",
-        "value",
-        "default",
-        "label",
-        "dated"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "key": {
-          "type": "string",
-          "description": "Its key."
-        },
-        "type": {
-          "$ref": "#/$defs/SettingType"
-        },
-        "value": {
-          "type": "string",
-          "description": "The current value as text; empty when unset."
-        },
-        "default": {
-          "type": "string",
-          "description": "The default as text."
-        },
-        "label": {
-          "type": "string",
-          "description": "Its label in the asked language."
-        },
-        "dated": {
-          "type": "boolean",
-          "description": "Whether it is dated."
-        },
-        "valid_from": {
-          "$ref": "#/$defs/Day"
-        },
-        "options": {
-          "type": "array",
-          "description": "An `enum` or `set` setting's values.",
-          "items": {
-            "type": "string",
-            "description": "A value."
-          }
-        },
-        "option_labels": {
-          "type": "array",
-          "description": "An `enum` setting's value labels in the asked language, one per value of `options` in its order; absent when the plugin gives none.",
-          "items": {
-            "type": "string",
-            "description": "A label."
-          }
-        },
-        "unit": {
-          "type": "string",
-          "description": "Its unit."
-        }
-      }
-    },
-    "PromptEntry": {
-      "type": "object",
-      "description": "A prompt of an installed plugin.",
-      "required": [
-        "plugin",
-        "id",
-        "title",
-        "factory_sha256",
-        "overridden",
-        "made_against_older_factory"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "plugin": {
-          "$ref": "#/$defs/PluginName"
-        },
-        "id": {
-          "type": "string",
-          "description": "Its id."
-        },
-        "title": {
-          "type": "string",
-          "description": "Its title in the asked language; the id when it has none."
-        },
-        "factory_sha256": {
-          "type": "string",
-          "description": "The sha256 of the factory text."
-        },
-        "overridden": {
-          "type": "boolean",
-          "description": "Whether the owner's override is in force."
-        },
-        "made_against_older_factory": {
-          "type": "boolean",
-          "description": "Whether the override was made against another factory text."
-        }
-      }
-    },
-    "PromptText": {
-      "type": "object",
-      "description": "A prompt's texts.",
-      "required": [
-        "factory_text",
-        "text",
-        "overridden",
-        "factory_sha256"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "factory_text": {
-          "type": "string",
-          "description": "The factory text."
-        },
-        "text": {
-          "type": "string",
-          "description": "The text in force: the override, or the factory text."
-        },
-        "overridden": {
-          "type": "boolean",
-          "description": "Whether an override is in force."
-        },
-        "factory_sha256": {
-          "type": "string",
-          "description": "The sha256 of the factory text."
-        }
-      }
-    },
     "WaitingEntry": {
       "type": "object",
       "description": "An open question of an enabled plugin.",
@@ -2933,191 +2153,19 @@
           "type": "integer",
           "description": "When it was asked, Unix seconds.",
           "minimum": 0
-        }
-      }
-    },
-    "ConnectorCapability": {
-      "type": "string",
-      "description": "What a connector gives (ADR-0159 section 2): typed `tools` for the agent's turns, a `source` of raw items for the archive (C11), a `storage` target for backups or files, or a model-free `service` the core uses.",
-      "enum": [
-        "tools",
-        "source",
-        "storage",
-        "service"
-      ]
-    },
-    "ConnectorState": {
-      "type": "string",
-      "description": "What a connector's live check found: `not_connected` (the stash lacks its secret), `connected` (the check passed) or `failing` (the check failed or could not run).",
-      "enum": [
-        "not_connected",
-        "connected",
-        "failing"
-      ]
-    },
-    "ConnectorEntry": {
-      "type": "object",
-      "description": "One connector of the registry with the state of its live check, `paseka-tg connector NAME` run by the host (ADR-0159 section 6). It names its secret and never carries the value.",
-      "required": [
-        "name",
-        "title",
-        "capabilities",
-        "secret",
-        "state",
-        "observed"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "The connector's name, as `paseka doctor` prints it.",
-          "minLength": 1
         },
-        "title": {
-          "type": "string",
-          "description": "Its title in the request's language.",
-          "minLength": 1
-        },
-        "capabilities": {
-          "type": "array",
-          "description": "What it gives.",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/ConnectorCapability"
-          }
-        },
-        "secret": {
-          "type": "string",
-          "description": "The stash name of the secret its check sends, the name to give /secret.",
-          "minLength": 1
-        },
-        "state": {
-          "$ref": "#/$defs/ConnectorState"
-        },
-        "observed": {
-          "type": "string",
-          "description": "The check's line: what it found, or why it failed or could not run."
-        },
-        "todo": {
-          "type": "string",
-          "description": "With `failing` only: what the owner does next, such as sending the bot /secret with `secret`, checking again later or installing the release.",
-          "minLength": 1
-        },
-        "guide": {
-          "type": "array",
-          "description": "How the owner gets the credential, in the request's language: the steps in order, for a connector whose registry entry has a guide; absent otherwise.",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/ConnectorGuideStep"
-          }
-        },
-        "services": {
-          "type": "array",
-          "description": "An OAuth connector's services in registry order, each with whether its scope is granted by the stored consent; absent for another connector.",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/ConnectorService"
-          }
-        },
-        "redirect_uri": {
-          "type": "string",
-          "description": "An OAuth connector's exact redirect URI, `<dashboard>/api/connectors/<name>/callback`, which the owner registers with the OAuth client; absent for another connector or without `dashboard` in the request.",
-          "pattern": "^https?://"
-        }
-      }
-    },
-    "ConnectorGuideStep": {
-      "type": "object",
-      "description": "One step of a connector's guide.",
-      "required": [
-        "text"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "text": {
-          "type": "string",
-          "description": "What the owner does.",
-          "minLength": 1
-        },
-        "links": {
-          "type": "array",
-          "description": "The pages the step opens, in order; absent for none.",
-          "minItems": 1,
-          "items": {
-            "type": "string",
-            "pattern": "^https://"
-          }
-        }
-      }
-    },
-    "ConnectorService": {
-      "type": "object",
-      "description": "One service of an OAuth connector, one scope of its consent.",
-      "required": [
-        "name",
-        "title",
-        "granted"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "type": "string",
-          "description": "Its name in the registry, such as `gmail`.",
-          "minLength": 1
-        },
-        "title": {
-          "type": "string",
-          "description": "Its title in the request's language.",
-          "minLength": 1
-        },
-        "granted": {
-          "type": "boolean",
-          "description": "Whether the stored consent grants its scope."
-        }
-      }
-    },
-    "ConnectorAuthorization": {
-      "type": "object",
-      "description": "The answer of `connector_authorize`: the consent page to open, or without a usable OAuth client what the owner does first. Exactly one of `url` and `todo`.",
-      "additionalProperties": false,
-      "properties": {
         "url": {
           "type": "string",
-          "description": "The consent page with every service's scope, offline access, the granted scopes included, a forced consent, the redirect URI and a fresh single-use `state`.",
-          "pattern": "^https://"
+          "description": "An `https://` link of the question, opened in a new tab.",
+          "pattern": "^https://",
+          "maxLength": 2048
         },
-        "todo": {
+        "copy": {
           "type": "string",
-          "description": "What the owner does first, such as sending the bot /secret with the OAuth client.",
-          "minLength": 1
+          "description": "A text a copy button copies.",
+          "maxLength": 1000
         }
       }
-    },
-    "ConnectorGrant": {
-      "type": "object",
-      "description": "The answer of `connector_grant`: whether the grant is stored, else why nothing was stored. It never carries the code, a token or a secret.",
-      "required": [
-        "granted"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "granted": {
-          "type": "boolean",
-          "description": "Whether the exchange passed and the grant is stored."
-        },
-        "reason": {
-          "$ref": "#/$defs/ConnectorGrantReason"
-        }
-      }
-    },
-    "ConnectorGrantReason": {
-      "type": "string",
-      "description": "Why `connector_grant` stored nothing: `state` (unknown, already spent, expired or another session's), `client` (no usable OAuth client in the stash) or `exchange` (the code exchange failed).",
-      "enum": [
-        "state",
-        "client",
-        "exchange"
-      ]
     }
   }
 }

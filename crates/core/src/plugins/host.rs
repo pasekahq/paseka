@@ -1,5 +1,5 @@
 //! The host's operations (ADR-0129): a tool call through a face, the relay of calls between
-//! plugins, the outbox and its deliveries, the core events, turning a plugin on and off, the
+//! plugins, the outbox and its deliveries, turning a plugin on and off, the
 //! owner's settings, the core's settings (`core_settings`) with its one evening summary
 //! (`evening`, ADR-0139), the goal nudges (`goals`, ADR-0143) with their lone
 //! evening message (`lone`, ADR-0143 section 8), a plugin's `notify` into the owner inbox
@@ -46,7 +46,7 @@ use super::series::{self, Wanted};
 use crate::inbox;
 use paseka_civil::{Zone, civil_from_days};
 
-/// The `core_state` key of the last day `core.day_closed` was emitted for.
+/// The `core_state` key of the last logical day whose end the host handled.
 const LAST_CLOSED: &str = "last_closed_day";
 /// The prefix of the `core_state` key `declined:<plugin>`, the time the owner turned the plugin
 /// off or declined the agent's offer of it (ADR-0129, amendment of 2026-12-06).
@@ -58,6 +58,15 @@ pub const SETTINGS_TOOL: &str = "plugin_settings";
 const DELIVERY_LIFETIME: i64 = 86_400;
 /// The longest wait between two attempts of one delivery.
 const MAX_BACKOFF: i64 = 3_600;
+/// The event a plugin's run emits to wake the agent or, from its evening run, to give its block
+/// of the evening summary (ADR-0177 section 14).
+pub const NOTIFY: &str = "notify";
+/// The audit line of a `notify` from any run but the evening one, which is not delivered yet.
+pub const NOTIFY_LATER: &str = "notify delivery comes with the next change";
+/// The most characters of a `text` setting's one line.
+pub const TEXT_MAX: usize = 200;
+/// The most characters of a `text_long` setting.
+pub const TEXT_LONG_MAX: usize = 4_000;
 
 /// The host: its settings, the owner's zone, the registry, the data layer, one lock per plugin,
 /// the OAuth consents waiting for their state and the plugins' notify counters.
@@ -154,6 +163,17 @@ pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
                 && (hi.is_empty() || number(hi))
                 && !(lo.is_empty() && hi.is_empty())
         }),
+        SettingType::Text => value.chars().count() <= TEXT_MAX && !value.contains(['\n', '\r']),
+        SettingType::TextLong => value.chars().count() <= TEXT_LONG_MAX,
+    }
+}
+
+/// The line refusing a value of the setting `key` of `ty` that [`valid_setting`] refuses.
+pub fn setting_line(key: &str, ty: SettingType) -> String {
+    match ty {
+        SettingType::Text => format!("{key} must be one line of at most {TEXT_MAX} characters"),
+        SettingType::TextLong => format!("{key} must be at most {TEXT_LONG_MAX} characters"),
+        _ => format!("{key} must be a {} value", ty.as_str()),
     }
 }
 
@@ -483,6 +503,7 @@ impl Host {
             None,
             lang,
             deadline,
+            false,
         )?;
         self.notify();
         if response.ok && package.is_write_tool(tool) {
@@ -492,8 +513,8 @@ impl Host {
         answer(response)
     }
 
-    /// Delivers `event` to `listener`'s tool `tool` (an `[[on]]` or `[[reads]]` row) and
-    /// answers its result; the listener's tool is idempotent on the event's id.
+    /// Delivers `event` to `listener`'s tool `tool` (a `[[reads]]` row) and answers its result;
+    /// the listener's tool is idempotent on the event's id.
     ///
     /// # Errors
     /// The listener is off or missing, or its run refused.
@@ -512,6 +533,7 @@ impl Host {
             None,
             self.lang(),
             Instant::now() + DEADLINE,
+            false,
         )?;
         if response.ok {
             self.refresh_goals(&package);
@@ -524,7 +546,8 @@ impl Host {
     }
 
     /// One run of `package`'s program: the request, the relay, and the events of a successful
-    /// response into the outbox.
+    /// response into the outbox; `evening` marks the run of its evening schedule, whose `notify`
+    /// the caller reads from the response.
     #[allow(clippy::too_many_arguments)]
     fn invoke(
         &self,
@@ -537,6 +560,7 @@ impl Host {
         on_behalf_of: Option<&str>,
         lang: &str,
         deadline: Instant,
+        evening: bool,
     ) -> Result<Response, Refusal> {
         let name = package.name().to_owned();
         let Some(program_name) = package.manifest.program.clone() else {
@@ -605,7 +629,7 @@ impl Host {
             response?
         };
         if response.ok {
-            self.take_events(package, &response, face, tool, now);
+            self.take_events(package, &response, face, tool, evening, now);
             if may_call {
                 self.first_replays(package, tool, lang);
             }
@@ -740,6 +764,7 @@ impl Host {
             Some(caller.name()),
             lang,
             deadline,
+            false,
         );
         match outcome.and_then(answer) {
             Ok(result) => CallResult {
@@ -753,11 +778,6 @@ impl Host {
         }
     }
 
-    /// The `(listener, tool)` pairs that take event `name` of `emitter` now.
-    fn listeners(&self, emitter: &str, name: &str) -> Vec<(String, String)> {
-        routes(&self.enabled_packages(), emitter, name)
-    }
-
     /// The installed packages that are enabled now: one discovery of the manifests and one
     /// registry read per package, so a caller with many events asks once, not once per event.
     fn enabled_packages(&self) -> Vec<Package> {
@@ -767,50 +787,56 @@ impl Host {
             .collect()
     }
 
-    /// Writes the declared events of a successful response of `package`'s run of `face` running
-    /// `tool`, and its `data.<type>` events with the valid records that run may file, to the
-    /// outbox in one transaction: an answer that files a hundred days is one commit, not a hundred
-    /// (each a few fsyncs).
+    /// Writes the `data.<type>` events of a successful response of `package`'s run of `face`
+    /// running `tool`, with the valid records that run may file, to the outbox in one
+    /// transaction: an answer that files a hundred days is one commit, not a hundred (each a few
+    /// fsyncs). A `notify` of the `evening` run belongs to the evening summary; any other is
+    /// dropped with the audit line [`NOTIFY_LATER`], and an event of another name is dropped.
     fn take_events(
         &self,
         package: &Package,
         response: &Response,
         face: RequestFace,
         tool: Option<&str>,
+        evening: bool,
         now: i64,
     ) {
-        let declared = package.manifest.event.as_deref().unwrap_or_default();
         let mut kept = Vec::new();
         let mut payloads = Vec::new();
         for event in response.events.as_deref().unwrap_or_default() {
-            if data::in_namespace(&event.name) {
-                let Some(payload) = self.data_payload(package, event, face, tool) else {
-                    continue;
-                };
-                payloads.push(payload);
-            } else if declared.iter().any(|d| d.name == event.name) {
-                payloads.push(Value::Object(event.payload.clone()).to_string());
-            } else {
+            if event.name == NOTIFY {
+                if !evening {
+                    self.audit(package.name(), NOTIFY_LATER);
+                }
+                continue;
+            }
+            if !data::in_namespace(&event.name) {
                 eprintln!(
-                    "paseka-plugins: {}: dropped undeclared event {}",
+                    "paseka-plugins: {}: dropped event {}",
                     package.name(),
                     event.name
                 );
                 continue;
             }
+            let Some(payload) = self.data_payload(package, event, face, tool) else {
+                continue;
+            };
+            payloads.push(payload);
             kept.push(event);
         }
         if kept.is_empty() {
             return;
         }
-        // The listeners of each event name once per response: an answer that files a hundred
-        // days read every manifest a hundred times before (seconds under a slow disk).
+        // The readers of each type once per response, not once per event: an answer that files
+        // a hundred days would read every manifest a hundred times (seconds under a slow disk).
         let enabled = self.enabled_packages();
         let mut listeners: HashMap<&str, Vec<(String, String)>> = HashMap::new();
         for e in &kept {
-            listeners
-                .entry(e.name.as_str())
-                .or_insert_with(|| routes(&enabled, package.name(), &e.name));
+            listeners.entry(e.name.as_str()).or_insert_with(|| {
+                data::data_type(&e.name)
+                    .map(|ty| data::routes_among(&enabled, package.name(), ty))
+                    .unwrap_or_default()
+            });
         }
         let events: Vec<Emitted<'_>> = kept
             .iter()
@@ -829,24 +855,6 @@ impl Host {
             Ok(_) => self.notify(),
             Err(e) => eprintln!("paseka-plugins: {e}"),
         }
-    }
-
-    /// Writes one event with its deliveries to the outbox; returns its id.
-    ///
-    /// # Errors
-    /// A registry error.
-    pub fn emit(
-        &self,
-        emitter: &str,
-        name: &str,
-        day: Option<&str>,
-        payload: &str,
-        at: i64,
-    ) -> Result<i64, String> {
-        let listeners = self.listeners(emitter, name);
-        let id = lock(&self.registry).emit(emitter, name, day, payload, at, &listeners)?;
-        self.notify();
-        Ok(id)
     }
 
     /// Runs the deliveries due at `now`; answers how many succeeded.
@@ -913,21 +921,16 @@ impl Host {
         lock(&self.registry).next_due().ok().flatten()
     }
 
-    /// Emits `core.day_closed` for the day that ended before `now` unless it was emitted; on the
-    /// first start only records that day.
+    /// Handles the end of the logical day before `now` once: records that day and refreshes the
+    /// stored goal states.
     ///
     /// # Errors
     /// A registry error.
     pub fn close_days(&self, now: i64) -> Result<(), String> {
         let ended = self.day_of(self.next_boundary(now) - 86_400 - 1);
         let last = lock(&self.registry).state(LAST_CLOSED)?;
-        match last {
-            Some(last) if last.as_str() >= ended.as_str() => return Ok(()),
-            Some(_) => {
-                let payload = json!({ "day": ended }).to_string();
-                self.emit("core", "core.day_closed", Some(&ended), &payload, now)?;
-            }
-            None => {}
+        if last.is_some_and(|last| last.as_str() >= ended.as_str()) {
+            return Ok(());
         }
         lock(&self.registry).set_state(LAST_CLOSED, &ended)?;
         // A new logical day: the stored goal states are of the day that ended (ADR-0143).
@@ -1010,6 +1013,7 @@ impl Host {
                 None,
                 lang,
                 deadline,
+                false,
             )
             .and_then(answer)
             .map_err(|r| {
@@ -1029,6 +1033,7 @@ impl Host {
                     None,
                     lang,
                     deadline,
+                    false,
                 )
                 .and_then(answer)
                 .map_err(|r| refusal(r.code, format!("seed failed: {}", r.message)))?;
@@ -1045,9 +1050,6 @@ impl Host {
         }
         if !was_on {
             self.audit(name, &format!("enabled {version} {sha}"));
-            let payload = json!({ "plugin": name }).to_string();
-            self.emit("core", "core.plugin_enabled", None, &payload, now())
-                .map_err(internal)?;
             self.replay_for(&package, lang);
         }
         self.refresh_goals(&package);
@@ -1078,9 +1080,6 @@ impl Host {
             self.waiting_changed();
             self.refresh_goals(&package);
             self.audit(name, &format!("disabled {}", row.version));
-            let payload = json!({ "plugin": name }).to_string();
-            self.emit("core", "core.plugin_disabled", None, &payload, now())
-                .map_err(internal)?;
         }
         if !self.declined(name) {
             lock(&self.registry)
@@ -1328,7 +1327,7 @@ impl Host {
         if !valid_setting(setting.r#type, &options, value) {
             return Err(refusal(
                 RefusalCode::Invalid,
-                format!("{key} must be a {} value", setting.r#type.as_str()),
+                setting_line(key, setting.r#type),
             ));
         }
         let today = self.day_of(now());
@@ -1409,7 +1408,7 @@ impl Host {
                     if !valid_setting(setting.r#type, &options, &text) {
                         return Err(refusal(
                             RefusalCode::Invalid,
-                            format!("{key} must be a {} value", setting.r#type.as_str()),
+                            setting_line(key, setting.r#type),
                         ));
                     }
                     values.push((key.clone(), text));
@@ -1439,34 +1438,6 @@ fn type_hints(package: &Package) -> Vec<TypeHint> {
             })
         })
         .collect()
-}
-
-/// The `(listener, tool)` pairs among the enabled `packages` that take event `name` of `emitter`:
-/// a `data.<type>` event as [`data::routes_among`] says, any other to its `[[on]]` rows.
-fn routes(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
-    if data::in_namespace(name) {
-        return data::data_type(name)
-            .map(|ty| data::routes_among(packages, emitter, ty))
-            .unwrap_or_default();
-    }
-    listeners_among(packages, emitter, name)
-}
-
-/// The `(listener, tool)` pairs among the enabled `packages` whose `[[on]]` take event `name` of
-/// `emitter`, the core or the listener itself.
-fn listeners_among(packages: &[Package], emitter: &str, name: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for package in packages {
-        if emitter != "core" && emitter != package.name() {
-            continue;
-        }
-        for on in package.manifest.on.as_deref().unwrap_or_default() {
-            if on.event == name {
-                out.push((package.name().to_owned(), on.tool.clone()));
-            }
-        }
-    }
-    out
 }
 
 /// The result of a successful response, the refusal of a failed one.
@@ -1518,6 +1489,34 @@ mod tests {
         assert!(valid_setting(SettingType::Enum, &options, "fixed"));
         assert!(!valid_setting(SettingType::Enum, &options, "expenditure"));
         assert!(valid_setting(SettingType::Int, &none, ""));
+    }
+
+    #[test]
+    fn a_text_is_one_short_line_and_a_long_text_keeps_its_lines_up_to_its_limit() {
+        let none: Vec<String> = Vec::new();
+        let long = |n: usize| "é".repeat(n);
+        assert!(valid_setting(SettingType::Text, &none, &long(TEXT_MAX)));
+        assert!(!valid_setting(
+            SettingType::Text,
+            &none,
+            &long(TEXT_MAX + 1)
+        ));
+        assert!(!valid_setting(SettingType::Text, &none, "one\ntwo"));
+        assert!(valid_setting(SettingType::TextLong, &none, "one\ntwo"));
+        assert!(valid_setting(
+            SettingType::TextLong,
+            &none,
+            &long(TEXT_LONG_MAX)
+        ));
+        assert!(!valid_setting(
+            SettingType::TextLong,
+            &none,
+            &long(TEXT_LONG_MAX + 1)
+        ));
+        assert_eq!(
+            setting_line("reply_prompt", SettingType::TextLong),
+            "reply_prompt must be at most 4000 characters"
+        );
     }
 
     #[test]

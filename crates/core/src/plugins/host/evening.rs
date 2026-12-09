@@ -1,6 +1,7 @@
-//! The core's settings and its one evening summary (ADR-0139): the owner's `summary_time`, kept
-//! in the registry's `core_state`, and once per logical day at that time one `evening_summary`
-//! event in the owner inbox with the block of every enabled plugin that has an `[evening]`.
+//! The core's settings and its one evening summary (ADR-0139, ADR-0177 section 1): the owner's
+//! `summary_time`, kept in the registry's `core_state`, and once per logical day at that time one
+//! `evening_summary` event in the owner inbox with the block of every enabled plugin whose
+//! `evening = true` schedule's run gave a `notify`.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -9,7 +10,8 @@ use paseka_contracts::generated::c1::{EventTrust, Kind};
 use paseka_contracts::generated::c12::{Op, RequestFace};
 use serde_json::{Map, Value, json};
 
-use super::{DEADLINE, Host, answer, lock, parse_hhmm};
+use super::notify::{MAX_REF, MAX_TEXT};
+use super::{DEADLINE, Host, NOTIFY, answer, lock, parse_hhmm};
 use crate::inbox;
 use crate::plugins::manifest::text_in;
 
@@ -93,53 +95,83 @@ impl Host {
         }
     }
 
-    /// The blocks of the evening summary of `day`: one per enabled plugin with an `[evening]`,
-    /// in name order, each its title, its `text` and its read tool's result or the refusal.
+    /// The blocks of the evening summary of `day`: one per enabled plugin with an `evening = true`
+    /// schedule whose run of its tool for `day` gave a `notify`, in name order, each the plugin,
+    /// its title and the first notify's `text` and `ref`. A failed run, with an audit line, or a
+    /// run with no notify gives no block, and a second notify is ignored.
     pub fn evening_blocks(&self, day: &str) -> Vec<Value> {
         let lang = self.lang().to_owned();
         let mut blocks = Vec::new();
         for package in self.packages() {
-            let Some(evening) = package.manifest.evening.clone() else {
+            let Some(tool) = package.evening_tool().map(str::to_owned) else {
                 continue;
             };
             if !self.enabled(package.name()) {
                 continue;
             }
+            let mut args = Map::new();
+            args.insert("day".into(), json!(day));
+            let run = self.invoke(
+                &package,
+                Op::Call,
+                Some(tool.as_str()),
+                args,
+                RequestFace::Host,
+                None,
+                None,
+                &lang,
+                Instant::now() + DEADLINE,
+                true,
+            );
+            let response = match run {
+                Ok(response) if response.ok => response,
+                failed => {
+                    let why = failed.and_then(answer).err().map(|r| r.message);
+                    self.audit(
+                        package.name(),
+                        &format!("evening run of {tool} failed: {}", why.unwrap_or_default()),
+                    );
+                    continue;
+                }
+            };
+            let notify = response
+                .events
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .find(|e| e.name == NOTIFY);
+            let field = |key: &str| {
+                notify
+                    .and_then(|n| n.payload.get(key))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            };
+            let Some(text) = field("text") else {
+                continue;
+            };
             let mut block = Map::new();
             block.insert("plugin".into(), json!(package.name()));
             block.insert(
                 "title".into(),
                 json!(text_in(&package.manifest.title, &lang)),
             );
-            if let Some(text) = &evening.text {
-                block.insert("text".into(), json!(text_in(text, &lang)));
+            block.insert(
+                "text".into(),
+                json!(text.chars().take(MAX_TEXT).collect::<String>()),
+            );
+            if let Some(reference) = field("ref") {
+                block.insert(
+                    "ref".into(),
+                    json!(reference.chars().take(MAX_REF).collect::<String>()),
+                );
             }
-            let mut args = Map::new();
-            args.insert("day".into(), json!(day));
-            let result = self
-                .invoke(
-                    &package,
-                    Op::Call,
-                    Some(evening.tool.as_str()),
-                    args,
-                    RequestFace::Host,
-                    None,
-                    None,
-                    &lang,
-                    Instant::now() + DEADLINE,
-                )
-                .and_then(answer);
-            match result {
-                Ok(value) => block.insert("result".into(), value),
-                Err(refused) => block.insert("unavailable".into(), json!(refused.message)),
-            };
             blocks.push(Value::Object(block));
         }
         blocks
     }
 
-    /// The payload of the evening summary of `day` with `blocks`, each block's result dropped
-    /// (largest first) while the text is over `MAX_PAYLOAD`.
+    /// The payload of the evening summary of `day` with `blocks`, the largest block's text and
+    /// ref dropped while the payload is over `MAX_PAYLOAD`.
     pub fn evening_payload(&self, day: &str, mut blocks: Vec<Value>) -> String {
         loop {
             let payload = json!({
@@ -155,12 +187,13 @@ impl Host {
             }
             let largest = blocks
                 .iter_mut()
-                .filter(|b| b.get("result").is_some())
-                .max_by_key(|b| b["result"].to_string().len());
+                .filter(|b| b.get("text").is_some())
+                .max_by_key(|b| b.to_string().len());
             let Some(Value::Object(block)) = largest else {
                 return payload.chars().take(MAX_PAYLOAD / 4).collect();
             };
-            block.remove("result");
+            block.remove("text");
+            block.remove("ref");
             block.insert("unavailable".into(), json!("too long for the summary"));
         }
     }

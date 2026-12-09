@@ -2,7 +2,7 @@
   "type": "request",
   "id": "r-2",
   "op": "call",
-  "tool": "example_close_day",
+  "tool": "example_steps",
   "args": {},
   "context": {
     "day": "2026-01-14",
@@ -18,12 +18,18 @@
   "face": "host",
   "event": {
     "id": "7",
-    "name": "core.day_closed",
-    "emitter": "core",
+    "name": "data.steps_day",
+    "emitter": "watch",
     "day": "2026-01-13",
     "at": 1768356000,
     "payload": {
-      "day": "2026-01-13"
+      "records": [
+        {
+          "source_ref": "watch:steps:2026-01-13",
+          "day": "2026-01-13",
+          "steps": 8200
+        }
+      ]
     }
   },
   "may_call": true
