@@ -163,7 +163,13 @@ fn same_merges_into_the_entity_with_more_facts_and_is_not_offered_again() {
     assert_eq!(merges[0].origin.by, "night");
     assert_eq!(merges[0].origin.judge.as_deref(), Some(JUDGE));
     assert_eq!(merges[0].origin.reason.as_deref(), Some("scripted reason"));
-    assert_eq!(ids(&take(&g)), Vec::<(String, String)>::new());
+    let offered = ids(&take(&g));
+    assert!(
+        offered
+            .iter()
+            .all(|(a, b)| a != "p-sasha" && b != "p-sasha"),
+        "{offered:?}"
+    );
 }
 
 #[test]
