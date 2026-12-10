@@ -1,0 +1,91 @@
+александр: саша, саня, шура, санек, сашка, alexander, aleksandr, alexandr, alex, sasha, sanya, shura
+алексей: леша, алеша, лешка, alexey, alexei, aleksey, aleksei, lesha, alyosha
+анатолий: толя, толик, anatoly, anatoliy, tolya, tolik
+андрей: андрюша, дрюня, andrey, andrei, andrew, andryusha
+антон: тоша, антоша, anton, tosha
+аркадий: аркаша, arkady, arkadiy, arkasha
+артем: тема, артемка, artem, artyom, tyoma
+борис: боря, borya, boris
+вадим: вадик, vadim, vadik
+валентин: валя, valentin, valya
+валерий: валера, valery, valeriy, valera
+василий: вася, vasily, vasiliy, vasya
+виктор: витя, витек, viktor, victor, vitya
+виталий: виталик, vitaly, vitaliy, vitalik
+владимир: вова, володя, вовка, vladimir, vova, volodya
+владислав: влад, слава, vladislav, vlad, slava
+вячеслав: слава, vyacheslav, slava
+геннадий: гена, gennady, gennadiy, gena
+георгий: гоша, жора, georgy, georgiy, george, gosha, zhora
+григорий: гриша, grigory, grigoriy, grisha
+даниил: даня, данила, daniil, daniel, danya
+денис: дениска, denis
+дмитрий: дима, митя, димка, dmitry, dmitriy, dmitri, dima, mitya
+евгений: женя, евгеша, evgeny, evgeniy, yevgeny, zhenya
+егор: егорка, egor, yegor
+иван: ваня, ванька, ivan, vanya
+игорь: игорек, igor
+илья: илюша, ilya, ilyusha
+кирилл: киря, kirill, kirya
+константин: костя, kostya, konstantin
+лев: лева, lev, leva
+леонид: леня, leonid, lyonya
+максим: макс, максимка, maxim, maksim, max
+матвей: мотя, matvey, matvei
+михаил: миша, мишка, mikhail, michael, misha
+никита: никитка, nikita
+николай: коля, колька, nikolay, nikolai, kolya
+олег: олежка, oleg
+павел: паша, pavel, paul, pasha
+петр: петя, pyotr, petr, peter, petya
+роман: рома, roman, roma
+сергей: сережа, серега, sergey, sergei, serezha
+станислав: стас, слава, stanislav, stas, slava
+степан: степа, stepan, styopa
+тимофей: тима, тимоша, timofey, timofei, tima
+федор: федя, fedor, fyodor, fedya
+юрий: юра, yury, yuriy, yuri, yura
+ярослав: ярик, слава, yaroslav, yarik, slava
+александра: саша, шура, санька, alexandra, aleksandra, sasha, shura
+алена: аленка, alena, alyona
+алина: аля, alina
+алла: аллочка, alla
+анастасия: настя, настена, anastasia, anastasiya, nastya
+ангелина: геля, angelina
+анна: аня, анюта, нюра, anna, anya, annie
+валентина: валя, valentina, valya
+вера: верочка, vera
+вероника: ника, veronika, veronica, nika
+виктория: вика, viktoria, viktoriya, victoria, vika
+галина: галя, galina, galya
+дарья: даша, darya, daria, dasha
+диана: diana
+евгения: женя, evgenia, evgeniya, yevgenia, zhenya
+екатерина: катя, катюша, ekaterina, yekaterina, katerina, katya
+елена: лена, леночка, elena, yelena, helen, lena
+елизавета: лиза, elizaveta, elisaveta, liza
+жанна: жанночка, zhanna
+зоя: зоенька, zoya
+ирина: ира, ирочка, irina, ira
+кира: кирочка, kira
+кристина: кристи, kristina, christina
+ксения: ксюша, kseniya, ksenia, ksyusha
+лариса: лара, larisa, lara
+любовь: люба, lyubov, lubov, lyuba
+людмила: люда, мила, lyudmila, ludmila, lyuda, mila
+маргарита: рита, margarita, rita
+марина: мариша, marina
+мария: маша, машенька, маруся, maria, mariya, masha
+надежда: надя, nadezhda, nadya
+наталья: наташа, таша, natalya, natalia, natasha
+нина: ниночка, nina
+оксана: ксана, oksana
+ольга: оля, olga, olya
+полина: поля, polina, polya
+светлана: света, svetlana, sveta
+софья: соня, софия, sofya, sofia, sophia, sonya
+тамара: тома, tamara, toma
+татьяна: таня, tatyana, tatiana, tanya
+ульяна: уля, ulyana, ulya
+юлия: юля, yulia, yuliya, julia, yulya
+яна: яночка, yana

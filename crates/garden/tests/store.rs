@@ -3,6 +3,8 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod support;
+
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -15,47 +17,11 @@ use paseka_garden::store::{
     ForgetRef, Indexed, ModelChecks, SeedRecord, Store, StoreError, parse_domains, starting_domains,
 };
 use paseka_garden::wire::c7;
+use support::{entity, fact};
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
-
-fn entity(id: &str, kind: EntityKind, name: &str, aliases: &[&str]) -> Entity {
-    Entity {
-        id: EntityId(id.into()),
-        kind,
-        name: name.into(),
-        aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
-        domain: None,
-        attrs: Attrs::None,
-    }
-}
-
-fn fact(id: &str, e: &str, text: &str, valid_from: i64, recorded_at: i64) -> Fact {
-    Fact {
-        id: FactId(id.into()),
-        entity: EntityId(e.into()),
-        text: text.into(),
-        domain: None,
-        attribute: None,
-        ttl: TtlKind::Personal,
-        valid_from,
-        valid_to: None,
-        recorded_at,
-        superseded_at: None,
-        superseded_by: None,
-        provenance: Provenance {
-            kind: SourceKind::Owner,
-            source_ref: format!("msg:{id}"),
-            observed_at: recorded_at,
-            quote: None,
-            proof_count: 1,
-        },
-        expires_at: None,
-        sensitivity: Sensitivity::Public,
-        confidence: 1.0,
-    }
-}
 
 fn address(id: &str, text: &str, valid_from: i64, recorded_at: i64) -> Fact {
     Fact {
