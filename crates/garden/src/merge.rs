@@ -167,11 +167,11 @@ fn of_kind(
         }
     }
     let mut facts: HashMap<usize, usize> = HashMap::new();
-    let mut ranked: Vec<(bool, usize, (usize, usize), Vec<Signal>)> = Vec::new();
+    let mut ranked: Vec<Ranked> = Vec::new();
     for ((i, j), signals) in pairs {
         let (first, second) = (ids[i].clone(), ids[j].clone());
         if opts.exclude.contains(&(first.clone(), second.clone()))
-            || opts.exclude.contains(&(second, first))
+            || opts.exclude.contains(&(second.clone(), first.clone()))
         {
             continue;
         }
@@ -185,26 +185,34 @@ fn of_kind(
                 count
             };
         }
-        let named = signals.iter().any(|s| s.is_name());
-        ranked.push((named, both, (i, j), signals));
+        ranked.push(Ranked {
+            named: signals.iter().any(|s| s.is_name()),
+            facts: both,
+            candidate: Candidate {
+                a: first,
+                b: second,
+                kind,
+                signals,
+            },
+        });
     }
     ranked.sort_by(|left, right| {
         right
-            .0
-            .cmp(&left.0)
-            .then(right.1.cmp(&left.1))
-            .then(left.2.cmp(&right.2))
+            .named
+            .cmp(&left.named)
+            .then(right.facts.cmp(&left.facts))
+            .then_with(|| left.candidate.a.cmp(&right.candidate.a))
+            .then_with(|| left.candidate.b.cmp(&right.candidate.b))
     });
     ranked.truncate(opts.limit);
-    Ok(ranked
-        .into_iter()
-        .map(|(_, _, (i, j), signals)| Candidate {
-            a: ids[i].clone(),
-            b: ids[j].clone(),
-            kind,
-            signals,
-        })
-        .collect())
+    Ok(ranked.into_iter().map(|r| r.candidate).collect())
+}
+
+/// A candidate with its sort keys.
+struct Ranked {
+    named: bool,
+    facts: usize,
+    candidate: Candidate,
 }
 
 /// One name or alias as its tokens.

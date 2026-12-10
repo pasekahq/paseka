@@ -176,10 +176,10 @@ fn close_vectors_without_a_common_name_are_a_dense_pair_only_with_a_model() {
         ("p-1", "p-2")
     );
     assert_eq!(found[0].kind, EntityKind::Person);
-    match found[0].signals[..] {
-        [Signal::Dense { cosine }] => assert!(cosine > 0.99, "{cosine}"),
-        ref other => panic!("{other:?}"),
-    }
+    let [Signal::Dense { cosine }] = found[0].signals[..] else {
+        panic!("{:?}", found[0].signals);
+    };
+    assert!(cosine > 0.99, "{cosine}");
 
     assert!(pairs(&store, &opts()).is_empty());
 }
