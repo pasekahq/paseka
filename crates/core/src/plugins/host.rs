@@ -561,13 +561,12 @@ impl Host {
         evening: bool,
     ) -> Result<Response, Refusal> {
         let name = package.name().to_owned();
-        let Some(program_name) = package.manifest.program.clone() else {
+        let Some(program_path) = package.program_path(&self.settings.bin_dir) else {
             return Err(refusal(
                 RefusalCode::Unavailable,
                 format!("{name} has no program"),
             ));
         };
-        let program_path = self.settings.bin_dir.join(&program_name);
         let store = self.store_dir(&name);
         fs::DirBuilder::new()
             .recursive(true)
