@@ -22,7 +22,7 @@ use paseka_contracts::routes;
 
 use crate::config::{self, Config, Fault, Setting};
 
-pub use stages::{GIVE_UP_AFTER, Options, Stage, Stop, Totals, run};
+pub use stages::{GIVE_UP_AFTER, Options, Pass, PassTotals, Stage, Stop, Totals, merge_pass, run};
 
 /// The C4G route alias of every extraction call.
 pub const ROUTE: Setting = Setting {

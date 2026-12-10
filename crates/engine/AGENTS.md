@@ -82,9 +82,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   undecided) and hands every verdict to `merge_done`, which merges a `same` and records the others.
   It spends from a second budget of `night.judge_max_usd`, apart from stage d's, and also runs after
   stage a or c met their limit; a pair it leaves is offered again on the next night, never twice in
-  one run. Its report lines hold counts only. `--dry-run` calls no model and writes nothing. Its
-  tests are the unit tests in `src/night/`, `tests/night.rs` on the fake gateway as gateway, garden
-  and archive, and `ci/night_run.py` on the released binaries.
+  one run. Its report lines hold counts only. `--dry-run` calls no model and writes nothing.
+  `paseka-engine merge-pass --out PATH [--apply]` runs stage e's walk alone over the garden its
+  config names, by hand on a copy (runbook `night-gardener.md` 6c): it judges every pair, hands the
+  verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to
+  the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/night.rs` on the fake
+  gateway as gateway, garden and archive, and `ci/night_run.py` on the released binaries.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
