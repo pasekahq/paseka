@@ -57,8 +57,8 @@ SESSION_AT = 1_700_000_000
 class FakeGateway:
     """A C4G gateway that answers every turn from the prompt: in stage a one candidate per
     record of a known text, in stage c one candidate from message 1 and a summary, in stage d
-    a duplicate of a dog fact and a contradiction of coffee with tea, in stage e ``same`` for
-    each pair but one holding the namesake. In
+    a duplicate of a dog fact and a contradiction of coffee with tea, in stage e ``same`` for a
+    pair unless it holds the namesake. In
     ``malformed`` mode it answers text that is no JSON. Each turn reports ``input`` tokens."""
 
     def __init__(self, path: Path) -> None:
