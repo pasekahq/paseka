@@ -4,7 +4,8 @@
 //! `run` runs one turn of a journaled session on the qb gateway and prints the answer, and
 //! SIGINT, SIGTERM or SIGHUP interrupts that turn; `serve` runs such turns for the C6 callers
 //! of its socket, and SIGTERM or SIGINT drains it and exits 0 (ADR-0170); `night` runs the
-//! night gardener once (ADR-0078); `turn` is the client of the hive's executor `engine` for a
+//! night gardener once (ADR-0078) and `merge-pass` its stage e alone with a report of every pair
+//! (ADR-0178); `turn` is the client of the hive's executor `engine` for a
 //! detached turn (ADR-0140); `--version` prints the version; anything else is a usage error.
 
 #![forbid(unsafe_code)]
@@ -63,7 +64,7 @@ use paseka_engine::wire::c8::Session;
 use paseka_engine::{archive, events, executor, garden, goals, hive, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N] | paseka-engine merge-pass [--config PATH] --out PATH [--apply] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
 
 /// The zone file of the host's local time.
 const LOCALTIME: &str = "/etc/localtime";
@@ -155,6 +156,13 @@ fn main() -> ExitCode {
         Some(Command::Night(options, config)) => {
             let (code, line) = night(&options, config.as_deref());
             let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
+            return ExitCode::from(code);
+        }
+        Some(Command::MergePass(pass, config)) => {
+            let (code, failure) = merge_pass(&pass, config.as_deref());
+            if let Some(line) = failure {
+                let _ = writeln!(std::io::stderr().lock(), "{}", line.replace('\n', " "));
+            }
             return ExitCode::from(code);
         }
         Some(Command::Turn { config, verb, job }) => {
@@ -252,6 +260,7 @@ enum Command {
     Run(Run, Option<PathBuf>),
     Serve(Option<PathBuf>),
     Night(night::Options, Option<PathBuf>),
+    MergePass(night::Pass, Option<PathBuf>),
     Report {
         config: Option<PathBuf>,
         out: Option<PathBuf>,
@@ -275,6 +284,9 @@ fn parse(args: Vec<OsString>) -> Option<Command> {
     }
     if args.first().is_some_and(|a| a == "night") {
         return parse_night(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "merge-pass") {
+        return parse_merge_pass(&args[1..]);
     }
     if args.first().is_some_and(|a| a == "report") {
         return parse_report(&args[1..]);
@@ -391,6 +403,22 @@ fn parse_night(args: &[OsString]) -> Option<Command> {
     ))
 }
 
+/// `merge-pass [--config PATH] --out PATH [--apply]`, each flag at most once; `None` is a usage
+/// error.
+fn parse_merge_pass(args: &[OsString]) -> Option<Command> {
+    let (mut config, mut out, mut apply) = (None, None, false);
+    let mut args = args.iter();
+    while let Some(flag) = args.next() {
+        match flag.to_str()? {
+            "--apply" if !apply => apply = true,
+            "--config" if config.is_none() => config = Some(PathBuf::from(args.next()?)),
+            "--out" if out.is_none() => out = Some(PathBuf::from(args.next()?)),
+            _ => return None,
+        }
+    }
+    Some(Command::MergePass(night::Pass { out: out?, apply }, config))
+}
+
 /// `report export [--config PATH] [--out PATH]`, each flag at most once; `None` is a usage error.
 fn parse_report(args: &[OsString]) -> Option<Command> {
     let (export, flags) = args.split_first()?;
@@ -457,13 +485,7 @@ fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
             .any(|s| !matches!(s, night::Stage::Forget));
     let mut model = match (needs_model, &settings.gateway) {
         (false, _) => None,
-        (true, Some(socket)) => Some(night::extract::Gateway::new(
-            Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT),
-            settings.route.clone(),
-            settings.max_tokens,
-            settings.timeout,
-            format!("{}-{}", journal::unix_now(), std::process::id()),
-        )),
+        (true, Some(socket)) => Some(night_model(&settings, socket)),
         (true, None) => return refused(&config::Error::Missing(config::QB_SOCKET)),
     };
     let clock = std::time::Instant::now();
@@ -485,6 +507,41 @@ fn night(options: &night::Options, path: Option<&Path>) -> (u8, String) {
         _ => 0,
     };
     (code, line)
+}
+
+/// The night's judge and extraction model on the gateway at `socket`.
+fn night_model(settings: &night::Settings, socket: &Path) -> night::extract::Gateway {
+    night::extract::Gateway::new(
+        Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT),
+        settings.route.clone(),
+        settings.max_tokens,
+        settings.timeout,
+        format!("{}-{}", journal::unix_now(), std::process::id()),
+    )
+}
+
+/// Runs stage e once as a merge pass under the night's settings, its summary line on stdout;
+/// the exit status and the stderr line of a failure: 0 when it ran to its end or to its spend
+/// limit, [`EXIT_CONFIG`] when the config is refused, [`EXIT_USAGE`] when the report cannot be
+/// created, else [`EXIT_FAILURE`].
+fn merge_pass(pass: &night::Pass, path: Option<&Path>) -> (u8, Option<String>) {
+    let failed =
+        |code, e: &dyn std::fmt::Display| (code, Some(format!("paseka-engine merge-pass: {e}")));
+    let settings =
+        match Config::read(path, &env).and_then(|config| night::Settings::read(&config, &env)) {
+            Ok(settings) => settings,
+            Err(e) => return failed(EXIT_CONFIG, &e),
+        };
+    let Some(socket) = &settings.gateway else {
+        return failed(EXIT_CONFIG, &config::Error::Missing(config::QB_SOCKET));
+    };
+    let mut model = night_model(&settings, socket);
+    let mut out = std::io::stdout().lock();
+    match night::merge_pass(&settings, pass, Some(&mut model), &mut out) {
+        Ok((night::Stop::Failed(_), _)) => (EXIT_FAILURE, None),
+        Ok(_) => (0, None),
+        Err(e) => failed(EXIT_USAGE, &e),
+    }
 }
 
 /// Serves C6 on the configured socket until `accept` fails or a signal drains it
@@ -2001,6 +2058,49 @@ mod tests {
             panic!("not a night command: {args:?}");
         };
         options.stages
+    }
+
+    fn pass_args(args: &[&str]) -> Option<(night::Pass, Option<PathBuf>)> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        match parse(args)? {
+            Command::MergePass(pass, config) => Some((pass, config)),
+            _ => panic!("not a merge-pass command"),
+        }
+    }
+
+    #[test]
+    fn merge_pass_needs_out_and_takes_each_flag_at_most_once() {
+        let pass = |out: &str, apply| night::Pass {
+            out: PathBuf::from(out),
+            apply,
+        };
+        assert_eq!(
+            pass_args(&["merge-pass", "--out", "r.jsonl"]),
+            Some((pass("r.jsonl", false), None))
+        );
+        assert_eq!(
+            pass_args(&[
+                "merge-pass",
+                "--apply",
+                "--config",
+                "copy.toml",
+                "--out",
+                "r.jsonl"
+            ]),
+            Some((pass("r.jsonl", true), Some(PathBuf::from("copy.toml"))))
+        );
+        let refused: [&[&str]; 7] = [
+            &["merge-pass"],
+            &["merge-pass", "--apply"],
+            &["merge-pass", "--out"],
+            &["merge-pass", "--out", "a", "--out", "b"],
+            &["merge-pass", "--out", "a", "--apply", "--apply"],
+            &["merge-pass", "--out", "a", "--config", "x", "--config", "y"],
+            &["merge-pass", "--out", "a", "--dry-run"],
+        ];
+        for args in refused {
+            assert_eq!(pass_args(args), None, "{args:?}");
+        }
     }
 
     #[test]

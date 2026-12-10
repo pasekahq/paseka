@@ -3,9 +3,11 @@
 //! session summaries into the forest (ADR-0079), all within the spend limit, stage d judges
 //! the new facts the garden hinted within a spend limit of its own (ADR-0096), and stage e judges
 //! the pairs of entities that may be one within another (ADR-0178); or, with `--dry-run`, the
-//! same walk read only with estimates.
+//! same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
 
 mod merge;
+
+pub use merge::{Pass, PassTotals, merge_pass};
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -199,6 +201,8 @@ pub struct Totals {
     pub merge_dropped: u64,
     /// Of `usd`, what the merge judge spent.
     pub merge_usd: f64,
+    /// Merge judge calls that timed out.
+    pub merge_timeouts: u64,
 }
 
 impl Totals {
@@ -279,6 +283,7 @@ impl Totals {
             "merge_dropped": self.merge_dropped,
             "merge_usd": self.merge_usd,
             "seconds": seconds,
+            "merge_timeouts": self.merge_timeouts,
         })
     }
 }
@@ -377,6 +382,12 @@ struct Night<'a> {
     /// Sessions and parts stage c has tried in this run, for `--limit-sessions`.
     tried: u64,
     out: &'a mut dyn Write,
+    /// The report of a merge pass, with a line per pair; `None` in a night.
+    pass: Option<Report>,
+    /// Whether stage e hands its verdicts to `merge_done`; `false` only in a merge pass's dry run.
+    apply: bool,
+    /// The counts of a merge pass.
+    pass_totals: PassTotals,
 }
 
 fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
@@ -398,23 +409,7 @@ pub fn run<'a>(
     out: &'a mut dyn Write,
 ) -> (Stop, Totals, Option<PathBuf>) {
     let clock = Instant::now();
-    let mut night = Night {
-        settings,
-        options,
-        model,
-        budget: Budget::new(settings.max_usd),
-        judge_budget: Budget::new(settings.judge_max_usd),
-        merge_budget: Budget::new(settings.judge_max_usd),
-        spender: Spender::Extraction,
-        judge_stats: JudgeCounts::default(),
-        judge_model: None,
-        totals: Totals::default(),
-        report: None,
-        state: settings.state.clone(),
-        started: crate::journal::unix_now(),
-        tried: 0,
-        out,
-    };
+    let mut night = Night::new(settings, options, model, out);
     let stop = night.stages();
     let seconds = clock.elapsed().as_secs_f64();
     if let Some(report) = night.report.as_mut() {
@@ -422,6 +417,36 @@ pub fn run<'a>(
     }
     let path = night.report.as_ref().map(|r| r.path().to_owned());
     (stop, night.totals, path)
+}
+
+impl<'a> Night<'a> {
+    fn new(
+        settings: &'a Settings,
+        options: &'a Options,
+        model: Option<&'a mut dyn Model>,
+        out: &'a mut dyn Write,
+    ) -> Self {
+        Self {
+            settings,
+            options,
+            model,
+            budget: Budget::new(settings.max_usd),
+            judge_budget: Budget::new(settings.judge_max_usd),
+            merge_budget: Budget::new(settings.judge_max_usd),
+            spender: Spender::Extraction,
+            judge_stats: JudgeCounts::default(),
+            judge_model: None,
+            totals: Totals::default(),
+            report: None,
+            state: settings.state.clone(),
+            started: crate::journal::unix_now(),
+            tried: 0,
+            out,
+            pass: None,
+            apply: true,
+            pass_totals: PassTotals::default(),
+        }
+    }
 }
 
 impl Night<'_> {
@@ -803,9 +828,13 @@ impl Night<'_> {
                     return Ok((Extracted::Failed("too long for the model"), attempt, usage));
                 }
                 Err(CallError::Timeout(e)) => {
-                    if self.spender == Spender::Judge {
-                        self.totals.judge_timeouts += 1;
-                        self.judge_stats.timeouts += 1;
+                    match self.spender {
+                        Spender::Extraction => {}
+                        Spender::Judge => {
+                            self.totals.judge_timeouts += 1;
+                            self.judge_stats.timeouts += 1;
+                        }
+                        Spender::Merge => self.totals.merge_timeouts += 1,
                     }
                     return Err(e);
                 }
@@ -902,6 +931,7 @@ impl Night<'_> {
     fn judge(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         self.spender = Spender::Judge;
+        self.judge_model = None;
         let stop = self.judge_walk(&garden);
         self.spender = Spender::Extraction;
         let flushed = self.judge_done(&garden, Vec::new()).map(drop);

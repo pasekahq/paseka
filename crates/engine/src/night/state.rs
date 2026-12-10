@@ -348,18 +348,28 @@ impl Report {
             } else {
                 format!("{start}-{pid}-{n}.jsonl")
             };
-            let path = dir.join(RUNS).join(name);
-            match OpenOptions::new()
-                .append(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-            {
-                Ok(file) => return Ok(Self { file, path }),
+            match Self::open(&dir.join(RUNS).join(name)) {
+                Ok(report) => return Ok(report),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// A new report at `path`, mode 0600.
+    ///
+    /// # Errors
+    /// `AlreadyExists` when `path` exists, and any other I/O failure.
+    pub fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+        })
     }
 
     /// The report's file.
