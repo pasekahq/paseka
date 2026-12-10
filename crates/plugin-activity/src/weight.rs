@@ -492,7 +492,7 @@ pub fn report(ctx: &Ctx, host: &mut Calls<'_>, args: &ReportArgs) -> Result<Valu
             let day = time::parse_date(&w.day).unwrap_or(to);
             let mut note = format!(
                 "{} {} · {}",
-                time::short_day(day, ctx.ru),
+                ctx.day_month(day),
                 w.local_at.get(11..16).unwrap_or_default(),
                 shown["detail"].as_str().unwrap_or_default()
             );

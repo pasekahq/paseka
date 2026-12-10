@@ -1073,21 +1073,15 @@ fn the_nutrition_tab_is_drawn_only_by_known_renderers() {
     }
 }
 
+/// The owner, msg:18550: the day is one summary (energy and protein first), then the meals and the Monday-to-Sunday
+/// week; no weight, no catalogue and no 30-day chart on the nutrition tab.
 #[test]
 fn the_nutrition_tab_shows_kbzhu_fat_and_carbs_included() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/nutrition/views/web.json");
     let spec: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     let components = spec["components"].as_array().unwrap();
-    let stats: Vec<&str> = components
-        .iter()
-        .filter(|c| c["type"] == "stat")
-        .filter_map(|c| c["metric"].as_str())
-        .collect();
-    assert_eq!(
-        stats[..4],
-        ["energy_kcal", "protein_g", "fat_g", "carbs_g"],
-        "{stats:?}"
-    );
+    let ids: Vec<&str> = components.iter().filter_map(|c| c["id"].as_str()).collect();
+    assert_eq!(ids, ["day", "meals", "week", "waiting", "settings"]);
     let metrics = |id: &str| -> Vec<String> {
         let component = components.iter().find(|c| c["id"] == id).unwrap();
         component["metrics"]
@@ -1097,12 +1091,18 @@ fn the_nutrition_tab_shows_kbzhu_fat_and_carbs_included() {
             .filter_map(|m| m.as_str().map(str::to_owned))
             .collect()
     };
-    for id in ["week", "month"] {
+    for id in ["day", "week"] {
         let have = metrics(id);
-        for key in ["energy_kcal", "protein_g", "fat_g", "carbs_g"] {
-            assert!(have.iter().any(|m| m == key), "{id} has no {key}: {have:?}");
-        }
+        assert_eq!(
+            have[..4],
+            ["energy_kcal", "protein_g", "fat_g", "carbs_g"],
+            "{id}: {have:?}"
+        );
+        assert!(!have.iter().any(|m| m == "weight"), "{id} shows the weight");
     }
+    let week = components.iter().find(|c| c["id"] == "week").unwrap();
+    assert_eq!(week["args"]["week"], true);
+    assert!(week["args"].get("days").is_none());
 }
 
 /// A hive board that answers `snapshot` with its value, or fails with its text.

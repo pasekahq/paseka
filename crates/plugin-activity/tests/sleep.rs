@@ -496,7 +496,7 @@ fn the_view_pages_the_layer_and_picks_last_night_by_time_not_by_id() {
     assert_eq!(
         view["last"],
         json!({"value": 7.5, "target": null, "state": "unknown", "unit": "h",
-               "note": "01/15 01:30–09:00 · Garmin + by hand · score 82"})
+               "note": "Jan 15 01:30–09:00 · Garmin + by hand · score 82"})
     );
     let ids = |key: &str| -> Vec<Value> {
         view[key]

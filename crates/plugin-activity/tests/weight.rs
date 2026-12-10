@@ -501,7 +501,7 @@ fn the_view_reads_the_layer_page_by_page_and_shows_the_days_last_weigh_in() {
     assert_eq!(view["last"]["value"], json!(78.2));
     assert_eq!(
         view["last"]["note"],
-        json!("15.01 07:30 · Garmin, весы · исправлено · −1,8 кг за 30 дней")
+        json!("15 янв. 07:30 · Garmin, весы · исправлено · −1,8 кг за 30 дней")
     );
 
     // A week: the change looks back before the period, read once from the history.

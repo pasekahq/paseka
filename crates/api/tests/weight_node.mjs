@@ -45,6 +45,8 @@ const routes = {
   'GET /api/plugins': function () { return { body: [ACTIVITY, GARMIN] }; },
   'GET /api/connectors': function () { return { body: [CONNECTED] }; },
   'GET /api/plugins/activity/view/web': function () { return { body: WEB_VIEW }; },
+  'GET /api/plugins/activity/settings': function () { return { body: [] }; },
+  'GET /api/plugins/activity/view/settings': function () { return { body: { view: 'settings', components: [] } }; },
   'POST /api/plugins/activity/calls': function (body) { return { body: { results: body.calls.map(function (c) { return { status: 200, body: ANSWERS[c.tool] || {} }; }) } }; },
   'POST /api/plugins/activity/call/activity_weight': function () { return { body: WEIGHT }; },
   'POST /api/plugins/activity/call/activity_weight_log': function () { return { body: { logged: { ...WEIGHT.records[1], id: null, revision: null }, note: 'The weight is logged.' } }; },
@@ -160,7 +162,11 @@ await settle();
   }
 }
 
-// "Sources" names weigh-ins among what Garmin gives.
+// "Sources" names weigh-ins among what Garmin gives, on the plugin's settings page (the tab has no block).
+check(main.querySelector('p.src-types') === null, 'the tab has no block "Sources"');
+sandbox.location.hash = '#/settings/plugins/activity';
+(listeners.hashchange || []).forEach(function (fn) { fn({}); });
+await settle();
 {
   const types = main.querySelector('p.src-types');
   check(types && types.textContent === 'steps by day, workouts, weigh-ins', 'Sources names weigh-ins, got «' + (types ? types.textContent : '') + '»');
