@@ -255,7 +255,7 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
 }
 
 /// A store of v0.1.0-alpha.9, built from the fixture of its schema, is upgraded at its first
-/// open to the schema of a fresh store, and opens as it is from then on.
+/// open to the schema of a fresh store, keeps its rows, and opens as it is from then on.
 #[test]
 fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
     let dir = TempDir::new("alpha9");
@@ -265,9 +265,22 @@ fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
         let conn = rusqlite::Connection::open(&old).unwrap();
         conn.execute_batch(&alpha9_ddl(alpha9)).unwrap();
         assert_eq!(schema_dump(&conn), alpha9);
+        conn.execute_batch(
+            "INSERT INTO entities (id, kind, name, name_norm)
+             VALUES ('e1', 'person', 'Mira', 'mira')",
+        )
+        .unwrap();
     }
     let upgraded = Store::open(&old).unwrap();
     assert_eq!(upgraded.schema_version().unwrap(), 18);
+    assert_eq!(
+        upgraded
+            .entity(&EntityId("e1".into()))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Mira"
+    );
     drop(upgraded);
     drop(Store::open(&fresh).unwrap());
     let fresh_dump = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
@@ -279,6 +292,25 @@ fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
     assert_eq!(
         schema_dump(&rusqlite::Connection::open(&old).unwrap()),
         fresh_dump
+    );
+}
+
+/// The upgrade is idempotent: a store at version 17 that already holds what version 18 adds
+/// takes the upgrade as it is.
+#[test]
+fn the_upgrade_of_a_store_that_already_has_the_index_changes_nothing_else() {
+    let dir = TempDir::new("has-index");
+    let path = dir.0.join("garden.db");
+    drop(Store::open(&path).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&path).unwrap());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 17")
+        .unwrap();
+    drop(Store::open(&path).unwrap());
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
     );
 }
 

@@ -1013,8 +1013,8 @@ def start_states(ctx: Ctx) -> C.Result:
 
 def upgrade(ctx: Ctx) -> C.Result:
     """The store of v0.1.0-alpha.9 (`fixture`) opened by this daemon and helper on that release's
-    e5-small asset, as an owner's upgrade keeps both (ADR-0173): schema 17 upgraded to 18, the dense side
-    ready, every query answered from the start, every fact and vector kept without an embedding
+    e5-small asset, as an owner's upgrade keeps both (ADR-0173): schema 17 upgraded in place to 18,
+    the dense side ready, every query answered from the start, every fact and vector kept without an embedding
     again, and every vector equal to this helper's bytes."""
     res = C.Result("upgrade")
     src = ctx.fixtures / "store" if ctx.fixtures else None

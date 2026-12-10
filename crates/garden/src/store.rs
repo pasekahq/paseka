@@ -389,14 +389,19 @@ CREATE TABLE reconcile_stats (
 ) STRICT;
 ";
 
-/// The tables schema 18 adds to `SCHEMA`: a fresh store and the upgrade of a store of
-/// [`ALPHA9_VERSION`] run the same text, so both end with one schema.
+/// What schema 18 adds to `SCHEMA`: a fresh store and the upgrade of a store of
+/// [`ALPHA9_VERSION`] run the same text, so both end with one schema. `IF NOT EXISTS` lets a store
+/// of version 17 that already holds some of it take the rest; `sqlite_master` keeps the
+/// statements without that clause.
 const SCHEMA_18: &str = r"
+-- The index `edge::PROOFS` joins by in its recursive step; without it SQLite builds an automatic
+-- index over `facts` on every call.
+CREATE INDEX IF NOT EXISTS facts_superseded_by ON facts(superseded_by);
 -- One row per entity merge with what its unmerge restores: the names of `from_entity` and the
 -- aliases of `into_entity` before it, the entities it re-pointed by `merged_into`, the
 -- entities whose attrs it rewrote with their attrs before and after, and the facts it moved as
 -- pairs of the original and its copy, all as JSON arrays.
-CREATE TABLE merge_journal (
+CREATE TABLE IF NOT EXISTS merge_journal (
     id INTEGER PRIMARY KEY,
     from_entity TEXT NOT NULL REFERENCES entities(id),
     into_entity TEXT NOT NULL REFERENCES entities(id),
@@ -415,7 +420,7 @@ CREATE TABLE merge_journal (
     CHECK (undone_at IS NULL OR undone_at >= at)
 ) STRICT;
 -- Every verdict on a pair of entities, the smaller id first, and the merge that followed it.
-CREATE TABLE merge_verdicts (
+CREATE TABLE IF NOT EXISTS merge_verdicts (
     id INTEGER PRIMARY KEY,
     a TEXT NOT NULL REFERENCES entities(id),
     b TEXT NOT NULL REFERENCES entities(id),
@@ -428,7 +433,7 @@ CREATE TABLE merge_verdicts (
     merge INTEGER REFERENCES merge_journal(id),
     CHECK (a < b)
 ) STRICT;
-CREATE INDEX merge_verdicts_pair ON merge_verdicts(a, b);
+CREATE INDEX IF NOT EXISTS merge_verdicts_pair ON merge_verdicts(a, b);
 ";
 
 /// Failed embeddings after which a passage is skipped: a helper that crashed on or refused the
