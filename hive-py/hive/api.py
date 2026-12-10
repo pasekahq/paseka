@@ -248,8 +248,19 @@ URGENT_HEADROOM = 2
 # SQL: the run of alias r was ended by the overload stop and its card requeued; a reviewer's card takes a new reviewer.
 OVERLOAD_REQUEUED = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.kind='overload_requeue'
     AND json_extract(e.data, '$.run')=r.id)"""
-# SQL: the run of alias r of card alias c holds a head slot: a head's, or a turn card's engine run; never a script's.
-HEAD_SLOT = "(r.vendor IS NOT c.executor OR c.card_class='turn') AND c.script IS NULL"
+# SQL: the card of alias c is final (store.is_final).
+CARD_FINAL = f"(c.state IN ({', '.join(repr(s) for s in store.TERMINAL)}) AND c.wait_reason IS NULL)"
+# SQL: the run of alias r of card alias c holds a head slot: a head's, or the engine run of a turn card that is not
+# final; never a script's. A final card's turn run holds none while its stop is pending (Dispatcher.reap_external).
+HEAD_SLOT = f"(r.vendor IS NOT c.executor OR (c.card_class='turn' AND NOT {CARD_FINAL})) AND c.script IS NULL"
+# The engine client's stderr when its engine holds no turn of the job: `<method>: 404 not_found: <message>` (C6),
+# exit 1. The turn is over: an ended turn the engine dropped, or one lost with its restart.
+TURN_GONE = ' 404 not_found: '
+
+
+def turn_gone(p):
+    """True when the engine client's answer `p` (a CompletedProcess) says its engine holds no turn of the job."""
+    return p.returncode == 1 and TURN_GONE in (p.stderr or '')
 # SQL: the run of alias r was claimed on the urgent lane.
 URGENT_RUN = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.kind='claimed'
     AND json_extract(e.data, '$.run')=r.id AND json_extract(e.data, '$.admission_class')='urgent')"""

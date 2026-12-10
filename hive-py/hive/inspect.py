@@ -720,17 +720,17 @@ def slot_holders(conn):
     """The active head runs (any card, board or not: series runs, reviewers, synthesis, a turn card's engine run), the
     scripts and the other external jobs, each marked `urgent` when claimed on the urgent lane."""
     rows = conn.execute(f"""SELECT r.id AS run_id, r.card_id, r.role, r.vendor, r.model, r.effort, r.unit, r.started_at,
-                                  c.title, c.card_class, c.kind, c.executor, c.script, {api.URGENT_RUN} AS urgent
+                                  c.title, c.card_class, c.kind, c.executor, c.script, {api.URGENT_RUN} AS urgent,
+                                  {api.HEAD_SLOT} AS head_slot
                            FROM runs r JOIN cards c ON c.id=r.card_id
                            WHERE r.status IN ('starting','running') ORDER BY r.started_at""").fetchall()
-    def head(r):
-        return r['vendor'] != r['executor'] or r['card_class'] == api.TURN
-    heads = [dict(r) for r in rows if r['script'] is None and head(r)]
+    heads = [dict(r) for r in rows if r['head_slot']]
     scripts = [dict(r) for r in rows if r['script'] is not None]
-    external = [dict(r) for r in rows if r['script'] is None and not head(r)]
+    external = [dict(r) for r in rows if r['script'] is None and not r['head_slot']]
     for group in (heads, scripts, external):
         for r in group:
             r.pop('script', None)
+            r.pop('head_slot', None)
     return heads, scripts, external
 
 

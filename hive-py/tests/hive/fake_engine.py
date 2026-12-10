@@ -4,7 +4,8 @@
 Every call is appended to STATE/calls.jsonl, a `steer` or `answer` call with the text it read on stdin. `get JOB --json`
 exits 2 until STATE/reply-JOB.json exists, then prints it. `status JOB --json` prints STATE/status.json. `cancel JOB`,
 `rerun JOB`, `steer JOB` and `answer JOB` exit 0. `get`, `cancel`, `rerun`, `steer` and `answer` exit 1 while
-STATE/VERB-mode reads `fail`. Any other verb, `send` among them, exits 1.
+STATE/VERB-mode reads `fail`, and exit 1 with the real client's line of an engine that holds no such turn (C6 404
+not_found) while it reads `gone`. Any other verb, `send` among them, exits 1.
 """
 import json
 import sys
@@ -20,9 +21,16 @@ with (state / 'calls.jsonl').open('a') as f:
     f.write(json.dumps(call, ensure_ascii=False) + '\n')
 
 
-def failing(name):
+def mode(name):
     path = state / f'{name}-mode'
-    return path.exists() and path.read_text().strip() == 'fail'
+    return path.read_text().strip() if path.exists() else None
+
+
+def failing(name):
+    if mode(name) == 'gone':
+        print('paseka-engine turn: detached_turn: 404 not_found: no detached turn has this id', file=sys.stderr)
+        sys.exit(1)
+    return mode(name) == 'fail'
 
 
 if verb == 'get':

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from fake_delivery import FakeAdapter
 from test_hive import Clock, env, hive_cli  # noqa: F401
-from hive import api, delivery, dispatcher, store
+from hive import api, delivery, dispatcher, inspect, store
 
 FAKE_ENGINE = Path(__file__).with_name('fake_engine.py')
 ENGINE_SECTION = """
@@ -174,11 +174,12 @@ def client_calls(cfg, verb):
     return [(c['args'], c.get('stdin')) for c in map(json.loads, path.read_text().splitlines()) if c['cmd'] == verb]
 
 
-def fail_verb(cfg, verb, failing=True):
+def fail_verb(cfg, verb, failing=True, how='fail'):
+    """Make the fake client's `verb` exit 1: `fail` a plain refusal, `gone` the engine's 404 not_found of the turn."""
     engine_state(cfg).mkdir(exist_ok=True)
     mode = engine_state(cfg) / f'{verb}-mode'
     if failing:
-        mode.write_text('fail')
+        mode.write_text(how)
     else:
         mode.unlink()
 
@@ -291,6 +292,90 @@ def test_a_turn_past_its_timeout_is_cancelled_through_the_engine_client_before_i
     d.tick()
     assert len(client_calls(cfg, 'cancel')) == refused + 1
     assert not any(cmd == 'rerun' for cmd, _ in calls(cfg))
+
+
+def head_slot_runs(conn):
+    """The run ids `hive health` lists under slots.heads."""
+    heads, _, _ = inspect.slot_holders(conn)
+    return [h['run_id'] for h in heads]
+
+
+def test_a_cancel_the_engine_answers_with_no_such_turn_ends_the_run_and_frees_its_slot(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    fail_verb(cfg, 'cancel', how='gone')
+    assert d.cancel(cid, 'owner changed plans') is True
+    assert client_calls(cfg, 'cancel') == [(['turn-7'], None)]
+    [run] = worker_runs(conn, cid)
+    assert (run['status'], run['outcome']) == ('interrupted', 'interrupted')
+    assert run['error'] == 'stopped for cancellation; the engine has no turn turn-7'
+    assert kinds_of(conn, cid, 'turn_stop_failed') == []
+    assert d.active_runs('task') == 0 and head_slot_runs(conn) == []
+    d.tick()
+    assert len(client_calls(cfg, 'cancel')) == 1
+
+
+def test_a_get_the_engine_answers_with_no_such_turn_ends_the_run_and_blocks_the_card(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    fail_verb(cfg, 'get', how='gone')
+    clock.offset = 61
+    d.tick()
+    [run] = worker_runs(conn, cid)
+    assert (run['status'], run['outcome']) == ('crashed', 'error')
+    assert run['error'].startswith('engine has no turn turn-7: ') and '404 not_found' in run['error']
+    assert api.card_row(conn, cid)['state'] == 'blocked'
+    assert d.active_runs('task') == 0 and head_slot_runs(conn) == []
+    assert not any(cmd in ('rerun', 'send') for cmd, _ in calls(cfg))
+
+
+def test_the_run_of_a_cancelled_turn_the_engine_does_not_stop_holds_no_slot_and_is_reaped_once_stale(
+        turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cfg['head_wait_nudge']['interval_s'] = 0
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    clock.offset = 61
+    d.tick()  # the poll that sets the run's heartbeat
+    [run] = worker_runs(conn, cid)
+    assert run['heartbeat_at'] is not None and head_slot_runs(conn) == [run['id']]
+    fail_verb(cfg, 'cancel')
+    with pytest.raises(api.CardError, match='retry cancel'):
+        d.cancel(cid, 'owner changed plans')
+    assert api.card_row(conn, cid)['state'] == 'cancelled'
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['running']
+    assert d.active_runs('task') == 0 and head_slot_runs(conn) == []
+    margin = max(120, cfg.get('heartbeat_stale_s', 120))
+    clock.offset = 61 + cfg['executors']['engine']['poll_s'] + margin - 5
+    d.tick()
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['running']
+    clock.offset += 10
+    d.tick()
+    [run] = worker_runs(conn, cid)
+    assert (run['status'], run['outcome']) == ('interrupted', 'interrupted')
+    assert run['error'] == (f'card {cid} is cancelled; the engine did not confirm the stop of turn turn-7')
+    assert [e['run'] for e in kinds_of(conn, cid, 'run_reaped')] == [run['id']]
+    assert not any(cmd == 'get' for cmd, _ in calls(cfg)[1:])
+
+
+def test_a_turn_whose_cancel_the_engine_refuses_is_reaped_past_its_timeout(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cfg['head_wait_nudge']['interval_s'] = 0
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    fail_verb(cfg, 'cancel')
+    timeout = cfg['executors']['engine']['timeout_s']
+    margin = max(120, cfg.get('heartbeat_stale_s', 120))
+    clock.offset = timeout + margin - 5
+    d.tick()
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['running']
+    clock.offset = timeout + margin + 5
+    d.tick()
+    [run] = worker_runs(conn, cid)
+    assert (run['status'], run['outcome']) == ('timeout', 'timeout')
+    assert run['error'] == (f'engine job turn-7 unanswered after {timeout}s; '
+                            'the engine did not confirm the stop of turn turn-7')
+    assert [e['run'] for e in kinds_of(conn, cid, 'run_reaped')] == [run['id']]
+    assert api.card_row(conn, cid)['state'] == 'blocked'
+    assert d.active_runs('task') == 0
 
 
 STOPPED_TEXT = 'The task was stopped before it finished.'
