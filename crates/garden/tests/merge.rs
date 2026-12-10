@@ -14,6 +14,9 @@ use support::{entity, fact};
 const NOW: i64 = 1_800_000_000;
 const MODEL: &str = "fake-model";
 
+/// A returned pair as `(a, b, signals)`.
+type Pair = (String, String, Vec<Signal>);
+
 fn store_of(entities: &[Entity]) -> Store {
     let mut store = Store::open_in_memory().unwrap();
     for e in entities {
@@ -22,8 +25,7 @@ fn store_of(entities: &[Entity]) -> Store {
     store
 }
 
-/// The pairs as `(a, b, signals)`.
-fn pairs(store: &Store, opts: &CandidateOptions) -> Vec<(String, String, Vec<Signal>)> {
+fn pairs(store: &Store, opts: &CandidateOptions) -> Vec<Pair> {
     candidates(store, opts)
         .unwrap()
         .into_iter()
@@ -31,7 +33,7 @@ fn pairs(store: &Store, opts: &CandidateOptions) -> Vec<(String, String, Vec<Sig
         .collect()
 }
 
-fn pair(a: &str, b: &str, signals: &[Signal]) -> (String, String, Vec<Signal>) {
+fn pair(a: &str, b: &str, signals: &[Signal]) -> Pair {
     (a.to_owned(), b.to_owned(), signals.to_vec())
 }
 
@@ -94,7 +96,7 @@ fn a_person_and_a_place_of_one_name_are_not_paired() {
         entity("p-1", EntityKind::Person, "Mira Velde", &[]),
         entity("pl-1", EntityKind::Place, "Mira Velde", &[]),
     ]);
-    assert!(pairs(&store, &opts()).is_empty());
+    assert_eq!(pairs(&store, &opts()), Vec::<Pair>::new());
 }
 
 #[test]
@@ -116,7 +118,7 @@ fn a_merged_entity_and_an_excluded_pair_never_come_back() {
     excluded
         .exclude
         .insert((EntityId("p-2".into()), EntityId("p-1".into())));
-    assert!(pairs(&store, &excluded).is_empty());
+    assert_eq!(pairs(&store, &excluded), Vec::<Pair>::new());
 }
 
 #[test]
@@ -181,5 +183,5 @@ fn close_vectors_without_a_common_name_are_a_dense_pair_only_with_a_model() {
     };
     assert!(cosine > 0.99, "{cosine}");
 
-    assert!(pairs(&store, &opts()).is_empty());
+    assert_eq!(pairs(&store, &opts()), Vec::<Pair>::new());
 }
