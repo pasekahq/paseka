@@ -104,7 +104,7 @@ pub(crate) fn fact(id: &str, e: &str, text: &str, valid_from: i64, recorded_at: 
     }
 }
 
-/// The visit `v-1` of `place` at 1_800_000_000 with `with`, rated 4.
+/// The visit `v-1` of `place` at `1_800_000_000` with `with`, rated 4.
 pub(crate) fn visit_with(place: &str, with: &[&str]) -> Entity {
     Entity {
         attrs: Attrs::Visit(VisitAttrs {

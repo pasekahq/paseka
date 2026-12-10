@@ -123,42 +123,42 @@ fn texts(s: &Store, e: &str) -> Vec<String> {
 
 /// The texts a search for `q` finds at `known_at`, a record's as `seed: <text>`.
 fn found(s: &Store, q: &str, known_at: i64) -> Vec<String> {
-    let mut v: Vec<String> = s
+    let mut hits: Vec<String> = s
         .lexical(q, 20, READ, known_at, false)
         .unwrap()
         .into_iter()
         .map(|(hit, _)| match hit {
-            Indexed::Fact(f) => s.fact(&f).unwrap().unwrap().text,
+            Indexed::Fact(version) => s.fact(&version).unwrap().unwrap().text,
             Indexed::Seed(seq) => format!("seed: {}", s.seed(seq).unwrap().unwrap().candidate.fact),
         })
         .collect();
-    v.sort();
-    v
+    hits.sort();
+    hits
 }
 
 /// Every row of every table outside the lexical index, as text, sorted.
-fn all_rows(s: &Store) -> Vec<String> {
-    let c = s.conn();
-    let tables: Vec<String> = c
+fn all_rows(store: &Store) -> Vec<String> {
+    let conn = store.conn();
+    let tables: Vec<String> = conn
         .prepare(
             "SELECT name FROM sqlite_master
              WHERE type = 'table' AND name NOT LIKE 'fact_fts%'",
         )
         .unwrap()
-        .query_map([], |r| r.get(0))
+        .query_map([], |row| row.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
     let mut rows = Vec::new();
-    for t in tables {
-        let mut st = c.prepare(&format!("SELECT * FROM {t}")).unwrap();
-        let n = st.column_count();
-        let mut q = st.query([]).unwrap();
-        while let Some(r) = q.next().unwrap() {
-            let cells: Vec<String> = (0..n)
-                .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+    for table in tables {
+        let mut select = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = select.column_count();
+        let mut found = select.query([]).unwrap();
+        while let Some(row) = found.next().unwrap() {
+            let cells: Vec<String> = (0..columns)
+                .map(|col| format!("{:?}", row.get_ref(col).unwrap()))
                 .collect();
-            rows.push(format!("{t}: {}", cells.join(" | ")));
+            rows.push(format!("{table}: {}", cells.join(" | ")));
         }
     }
     rows.sort();
