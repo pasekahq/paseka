@@ -8,9 +8,13 @@
 
 pub mod text;
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use paseka_civil::{Zone, civil_from_days};
@@ -108,6 +112,11 @@ const CONNECTION_MARKERS: [&str; 12] = [
 ];
 /// `origin` of a row the compaction wrote.
 const NEW_ROW: usize = usize::MAX;
+/// Tool steps at the end of the tail whose outputs and hive events a compaction keeps verbatim;
+/// older ones in the tail become stubs pointing at their message.
+pub const KEEP_TOOL_STEPS: usize = 3;
+/// The newest visible messages of the session a compaction looks up its pointers among.
+const POINTER_SCAN_LIMIT: usize = 4_000;
 
 /// Where the summary turn goes and what the compaction keeps.
 #[derive(Debug, Clone, PartialEq)]
@@ -132,6 +141,9 @@ pub struct Settings {
     pub threshold_tokens: Option<u64>,
     /// The proactive prune of old tool results between compactions.
     pub prune: Prune,
+    /// The summary keeps the owner's messages verbatim, the anchors and a short narrative per
+    /// compaction instead of retelling the earlier summary (ADR-0179).
+    pub structured_summary: bool,
 }
 
 /// The proactive prune of old tool results, without a model turn ([`Compressor::prune`]).
@@ -224,6 +236,7 @@ impl Settings {
                     DEFAULT_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS,
                 )?,
             },
+            structured_summary: true,
         })
     }
 
@@ -266,6 +279,78 @@ impl Window {
             threshold_tokens,
         }
     }
+}
+
+/// The ids of the current session's live journal messages that the turn's request no longer
+/// carries verbatim since a compaction or a prune of this turn; `session_search` reaches them as
+/// it reaches archived ones (ADR-0179). Shared between the compressor and the tool of a turn.
+#[derive(Debug, Clone, Default)]
+pub struct Superseded(Arc<Mutex<HashSet<u64>>>);
+
+impl Superseded {
+    /// Whether message `n` was replaced in the turn's request.
+    pub fn contains(&self, n: u64) -> bool {
+        self.0.lock().is_ok_and(|ids| ids.contains(&n))
+    }
+
+    fn extend(&self, ids: impl IntoIterator<Item = u64>) {
+        if let Ok(mut set) = self.0.lock() {
+            set.extend(ids);
+        }
+    }
+}
+
+/// The journal ids a compaction points its stubs at: the message holding each tool result by
+/// call id, each message by its content, and the live ones.
+#[derive(Debug, Default)]
+struct Pointers {
+    calls: HashMap<String, u64>,
+    messages: HashMap<u64, u64>,
+    live: Vec<(u64, u64)>,
+}
+
+impl Pointers {
+    /// The pointers of the newest visible messages of `session` in the journal at `path`;
+    /// `None` when it cannot be read.
+    fn read(path: &Path, session: u64) -> Option<Self> {
+        let journal = Journal::open_read_only(path).ok()?;
+        let rows = journal.turn_messages(session, POINTER_SCAN_LIMIT).ok()?;
+        let mut pointers = Self::default();
+        for (n, message, live) in rows {
+            for b in &message.content {
+                if let (BlockType::ToolResult, Some(id)) = (b.r#type, b.id.as_deref()) {
+                    pointers.calls.entry(id.to_owned()).or_insert(n);
+                }
+            }
+            let key = message_key(&message);
+            pointers.messages.entry(key).or_insert(n);
+            if live {
+                pointers.live.push((n, key));
+            }
+        }
+        Some(pointers)
+    }
+
+    /// The message of the tool result `row`.
+    fn tool(&self, row: &Row) -> Option<u64> {
+        (row.kind == Kind::Tool)
+            .then(|| self.calls.get(row.call_id()).copied())
+            .flatten()
+    }
+
+    /// The message `row` is, unchanged.
+    fn message(&self, row: &Row) -> Option<u64> {
+        self.messages.get(&message_key(&row.message())).copied()
+    }
+}
+
+/// The key of `message` by its stored form.
+fn message_key(message: &Message) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    serde_json::to_string(message)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What a turn compacts with.
@@ -377,6 +462,8 @@ pub struct Compressor {
     zone: Zone,
     session: Option<u64>,
     state: State,
+    journal: Option<PathBuf>,
+    superseded: Superseded,
 }
 
 /// What one session carries between compactions.
@@ -509,7 +596,35 @@ impl Compressor {
             zone,
             session: None,
             state: State::default(),
+            journal: None,
+            superseded: Superseded::default(),
         }
+    }
+
+    /// The compressor that points its stubs at the messages of the journal file `journal` and
+    /// records in `superseded` the live messages a compaction or prune replaced (ADR-0179).
+    #[must_use]
+    pub fn with_journal(mut self, journal: PathBuf, superseded: Superseded) -> Self {
+        self.journal = Some(journal);
+        self.superseded = superseded;
+        self
+    }
+
+    /// The pointers of the bound session, when a journal is known and readable.
+    fn pointers(&self) -> Option<Pointers> {
+        Pointers::read(self.journal.as_deref()?, self.session?)
+    }
+
+    /// Records the live messages of `pointers` that `messages` no longer carry as they were.
+    fn supersede(&self, pointers: &Pointers, messages: &[Message]) {
+        let kept: HashSet<u64> = messages.iter().map(message_key).collect();
+        self.superseded.extend(
+            pointers
+                .live
+                .iter()
+                .filter(|(_, key)| !kept.contains(key))
+                .map(|(n, _)| *n),
+        );
     }
 
     /// Makes `session` the one the state belongs to; a switch drops the state of the previous
@@ -585,9 +700,13 @@ impl Compressor {
         let boundary = pruned.len() - protect;
         let calls = tool_calls(&pruned);
         let mut changed = dedup_tool_results(&mut pruned);
-        for row in &mut pruned[..boundary] {
-            changed += usize::from(demote_tool_result(row, &calls, limits.min_result_chars));
+        let mut demoted = Vec::new();
+        for (i, row) in pruned[..boundary].iter_mut().enumerate() {
+            if demote_tool_result(row, &calls, limits.min_result_chars, None) {
+                demoted.push(i);
+            }
         }
+        changed += demoted.len();
         for row in &mut pruned[..boundary] {
             truncate_tool_arguments(row);
         }
@@ -603,7 +722,19 @@ impl Compressor {
             .max(usize::try_from(limits.tokens).unwrap_or(usize::MAX))
             .max(limits.min_reclaim_tokens);
         self.state.prune_rearm = u64::try_from(after.saturating_add(runway)).unwrap_or(u64::MAX);
-        Some(unflatten(pruned))
+        let pointers = self.pointers();
+        if let Some(pointers) = &pointers {
+            for i in demoted {
+                if let Some(n) = pointers.tool(&pruned[i]) {
+                    pruned[i].add_text(&text::pointer(n), false);
+                }
+            }
+        }
+        let pruned = unflatten(pruned);
+        if let Some(pointers) = &pointers {
+            self.supersede(pointers, &pruned);
+        }
+        Some(pruned)
     }
 
     /// The rough tokens of the rows a proactive prune waits for after the last one it kept in
@@ -680,7 +811,8 @@ impl Compressor {
             return Some(Compression::Skipped(Skip::TooFewMessages));
         }
         let tail_budget = self.tail_token_budget(window);
-        self.prune_old_tool_results(&mut rows, tail_budget);
+        let pointers = self.pointers();
+        self.prune_old_tool_results(&mut rows, tail_budget, pointers.as_ref());
         let echoes = blank_echoes_after(&rows, last_user_index(&rows, 0));
         if !echoes.is_empty() {
             rows = rows
@@ -717,7 +849,12 @@ impl Compressor {
         let turns = &window_rows.turns;
 
         let focus = text::auto_focus_topic(self.redactor, &rows);
-        let Some(generated) = self.generate_summary(turns, focus, window, now, interrupt) else {
+        let generated = if self.settings.structured_summary {
+            self.generate_structured(turns, pointers.as_ref(), now, interrupt)
+        } else {
+            self.generate_summary(turns, focus, window, now, interrupt)
+        };
+        let Some(generated) = generated else {
             (
                 self.state.previous_summary,
                 self.state.summary_has_user_turn,
@@ -735,6 +872,20 @@ impl Compressor {
 
         let (summary_text, summary) = match generated {
             Generated::Summary(text) => (text, Summary::Model),
+            Generated::Failed(reason) if self.settings.structured_summary => {
+                let note = match &reason {
+                    Some(reason) => format!("(no narrative: the summarizer failed: {reason})"),
+                    None => {
+                        "(no narrative: the summarizer is cooling down after a failure)".to_owned()
+                    }
+                };
+                let body = self.compose(turns, pointers.as_ref(), &note, now);
+                self.state.previous_summary = Some(body.clone());
+                (
+                    text::with_summary_prefix(&body),
+                    Summary::Fallback { reason },
+                )
+            }
             Generated::Failed(reason) => (
                 text::static_fallback_summary(
                     self.redactor,
@@ -745,6 +896,9 @@ impl Compressor {
                 Summary::Fallback { reason },
             ),
         };
+        if let Some(pointers) = &pointers {
+            stub_tail(&mut rows, end.max(window_rows.tail_start), pointers);
+        }
         let mut compressed = assemble(&rows, start, end, &window_rows, summary_text);
         self.state.compressions += 1;
         self.state.prune_rearm = 0;
@@ -755,10 +909,11 @@ impl Compressor {
             Summary::Fallback { .. } => self.state.fallback_streak + 1,
         };
         sanitize_tool_pairs(&mut compressed);
-        Some(Compression::Compacted {
-            messages: unflatten(compressed),
-            summary,
-        })
+        let messages = unflatten(compressed);
+        if let Some(pointers) = &pointers {
+            self.supersede(pointers, &messages);
+        }
+        Some(Compression::Compacted { messages, summary })
     }
 
     /// The rows to summarize between `start` and `end`, earlier summaries left out and their
@@ -841,7 +996,11 @@ impl Compressor {
 
     /// Replaces old tool results and shrinks old tool arguments in place, protecting a tail
     /// of `budget` tokens and at least a short run of recent messages.
-    fn prune_old_tool_results(&self, rows: &mut [Row], budget: usize) {
+    fn prune_old_tool_results(&self, rows: &mut [Row], budget: usize, pointers: Option<&Pointers>) {
+        let demote = |row: &mut Row, calls: &Calls| {
+            let n = pointers.and_then(|p| p.tool(row));
+            demote_tool_result(row, calls, PRUNE_MIN_CHARS, n)
+        };
         let n = rows.len();
         let min_protect = self
             .settings
@@ -866,7 +1025,7 @@ impl Compressor {
         let calls = tool_calls(rows);
         dedup_tool_results(rows);
         for row in &mut rows[..boundary] {
-            demote_tool_result(row, &calls, PRUNE_MIN_CHARS);
+            demote(row, &calls);
         }
         for row in &mut rows[..boundary] {
             truncate_tool_arguments(row);
@@ -882,7 +1041,7 @@ impl Compressor {
             return;
         }
         for i in boundary..demote_end {
-            demote_tool_result(&mut rows[i], &calls, PRUNE_MIN_CHARS);
+            demote(&mut rows[i], &calls);
             truncate_tool_arguments(&mut rows[i]);
             if region(rows) <= soft {
                 break;
@@ -894,13 +1053,13 @@ impl Compressor {
                 if Some(i) == last_tool {
                     continue;
                 }
-                demote_tool_result(row, &calls, PRUNE_MIN_CHARS);
+                demote(row, &calls);
                 truncate_tool_arguments(row);
             }
             if let Some(last) = last_tool.filter(|l| *l >= boundary)
                 && region(rows) > soft
             {
-                demote_tool_result(&mut rows[last], &calls, PRUNE_MIN_CHARS);
+                demote(&mut rows[last], &calls);
             }
         }
     }
@@ -1003,6 +1162,98 @@ impl Compressor {
             }
             Err(failure) => Generated::Failed(Some(self.record_failure(&failure, now))),
         })
+    }
+
+    /// The structured summary of `turns` (ADR-0179): one tool-less turn writes only the short
+    /// narrative of this compaction, the rest is deterministic. Or why there is none; `None`
+    /// when the interrupt fired.
+    fn generate_structured(
+        &mut self,
+        turns: &[Row],
+        pointers: Option<&Pointers>,
+        now: i64,
+        interrupt: &Interrupt,
+    ) -> Option<Generated> {
+        if now < self.state.cooldown_until {
+            return Some(Generated::Failed(None));
+        }
+        if let Some(previous) = &self.state.previous_summary {
+            self.state.previous_summary = Some(text::redact_compaction(self.redactor, previous));
+        }
+        let content = text::serialize_for_summary(self.redactor, turns);
+        let content = text::bound_summary_input(&content);
+        let has_user_turn = self
+            .state
+            .summary_has_user_turn
+            .unwrap_or_else(|| text::has_real_user_turn(turns));
+        let prompt = text::narrative_prompt(&content, has_user_turn, &self.today(now));
+        let answer = match self.ask(&prompt, interrupt) {
+            Ok(answer) => self
+                .narrative(&answer)
+                .and_then(|narrative| {
+                    let body = self.compose(turns, pointers, &narrative, now);
+                    text::check_user_provenance(&body, has_user_turn).map(|()| body)
+                })
+                .map_err(Failure::other),
+            Err(None) => return None,
+            Err(Some(failure)) => Err(failure),
+        };
+        Some(match answer {
+            Ok(body) => {
+                self.state.previous_summary = Some(body.clone());
+                self.state.cooldown_until = 0;
+                self.state.timeouts = 0;
+                self.state.access_failure = false;
+                self.state.network_failure = false;
+                Generated::Summary(text::with_summary_prefix(&body))
+            }
+            Err(failure) => Generated::Failed(Some(self.record_failure(&failure, now))),
+        })
+    }
+
+    /// The narrative of the turn's `answer`, or why it is unusable.
+    fn narrative(&self, answer: &str) -> Result<String, String> {
+        let stripped = agent::think::strip_blocks(answer);
+        let narrative = py_strip(&stripped);
+        if narrative.is_empty() {
+            return Err(format!(
+                "Context compression LLM returned empty content (provider=qb model={})",
+                self.settings.route
+            ));
+        }
+        Ok(text::redact_compaction(self.redactor, narrative))
+    }
+
+    /// The structured summary body: the earlier one with this compaction of `turns` and its
+    /// `narrative` added at unix time `now`, ids from `pointers`.
+    fn compose(
+        &self,
+        turns: &[Row],
+        pointers: Option<&Pointers>,
+        narrative: &str,
+        now: i64,
+    ) -> String {
+        let mut summary =
+            text::Structured::parse(self.state.previous_summary.as_deref().unwrap_or_default());
+        let tool_id = |id: &str| pointers.and_then(|p| p.calls.get(id).copied());
+        let message_id = |row: &Row| pointers.and_then(|p| p.message(row));
+        let added = text::structured_additions(self.redactor, turns, &tool_id, &message_id);
+        let ids: Vec<u64> = turns
+            .iter()
+            .filter_map(|row| pointers.and_then(|p| p.tool(row).or_else(|| p.message(row))))
+            .collect();
+        let today = self.today(now);
+        let label = match (ids.iter().min(), ids.iter().max()) {
+            (Some(first), Some(last)) => format!("{today}, messages {first}\u{2013}{last}"),
+            _ => today,
+        };
+        summary.add(
+            &label,
+            narrative,
+            added,
+            text::task_snapshot(self.redactor, turns),
+        );
+        text::redact_compaction(self.redactor, &summary.render())
     }
 
     /// Starts the cooldown of `failure` and keeps its access and network flags; the text the
@@ -1620,9 +1871,14 @@ fn dedup_tool_results(rows: &mut [Row]) -> usize {
     replaced
 }
 
-/// Replaces a tool result longer than `min_chars` with the one-line description of its call;
-/// whether it did.
-fn demote_tool_result(row: &mut Row, calls: &Calls, min_chars: usize) -> bool {
+/// Replaces a tool result longer than `min_chars` with the one-line description of its call,
+/// followed by the pointer to message `pointer` when known; whether it did.
+fn demote_tool_result(
+    row: &mut Row,
+    calls: &Calls,
+    min_chars: usize,
+    pointer: Option<u64>,
+) -> bool {
     if row.kind != Kind::Tool {
         return false;
     }
@@ -1641,8 +1897,53 @@ fn demote_tool_result(row: &mut Row, calls: &Calls, min_chars: usize) -> bool {
     let (name, args) = calls
         .get(row.call_id())
         .map_or(("unknown", &empty), |(name, args)| (name.as_str(), args));
-    row.set_text(text::summarize_tool_result(name, args, &content));
+    let mut line = text::summarize_tool_result(name, args, &content);
+    if let Some(n) = pointer {
+        line.push_str(&text::pointer(n));
+    }
+    row.set_text(line);
     true
+}
+
+/// Stubs, in the tail from row `from` up to the last [`KEEP_TOOL_STEPS`] tool steps, each tool
+/// result and hive event longer than 200 characters whose message `pointers` knows, pointing at
+/// it; never the newest user message. How many it stubbed.
+fn stub_tail(rows: &mut [Row], from: usize, pointers: &Pointers) -> usize {
+    let steps: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.kind == Kind::Assistant && row.tool_uses().next().is_some())
+        .map(|(i, _)| i)
+        .collect();
+    let Some(keep_from) = steps.len().checked_sub(KEEP_TOOL_STEPS).map(|at| steps[at]) else {
+        return 0;
+    };
+    let latest_user = last_user_index(rows, 0);
+    let calls = tool_calls(rows);
+    let mut stubbed = 0;
+    for i in from..keep_from.max(from) {
+        let row = &mut rows[i];
+        match row.kind {
+            Kind::Tool => {
+                if let Some(n) = pointers.tool(row) {
+                    stubbed +=
+                        usize::from(demote_tool_result(row, &calls, PRUNE_MIN_CHARS, Some(n)));
+                }
+            }
+            Kind::User if Some(i) != latest_user => {
+                let content = row.text();
+                if text::is_hive_event(&content)
+                    && content.chars().count() > PRUNE_MIN_CHARS
+                    && let Some(n) = pointers.message(row)
+                {
+                    row.set_text(text::event_stub(&content, n));
+                    stubbed += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    stubbed
 }
 
 /// Cuts every string longer than 200 characters in the arguments of a long tool call.

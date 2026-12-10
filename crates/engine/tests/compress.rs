@@ -78,6 +78,7 @@ fn settings(timeout: Duration) -> Settings {
         threshold: 0.3,
         threshold_tokens: Some(300_000),
         prune: Prune::OFF,
+        structured_summary: false,
     }
 }
 
