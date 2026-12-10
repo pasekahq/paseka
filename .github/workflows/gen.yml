@@ -1,15 +1,16 @@
 name: gen
 
-# Regenerates the code derived from contracts/ on a pipeline branch, so that no host outside CI
-# has to build xtask. A push to `pipeline/**` that changes contracts/, or a manual run naming such
-# a branch, runs `cargo xtask gen-contracts` and `cargo xtask module-map` at the branch's head and
+# Regenerates the code and indexes derived from contracts/ and the ADRs on a pipeline branch, so
+# that no host outside CI has to build xtask. A push to `pipeline/**` that changes contracts/ or
+# docs/dev/architecture/adr/, or a manual run naming such a branch, runs `cargo xtask
+# gen-contracts`, `cargo xtask module-map` and `cargo xtask adr-index` at the branch's head and
 # pushes what they change to the same branch as one commit "gen: regenerate from contracts". Any
 # other branch is refused. A push with the workflow token starts no workflow, so the summary tells
 # the worker to fetch the commit and add one of its own, whose push starts CI.
 on:
   push:
     branches: ['pipeline/**']
-    paths: ['contracts/**']
+    paths: ['contracts/**', 'docs/dev/architecture/adr/**']
   workflow_dispatch:
     inputs:
       ref:
@@ -75,6 +76,7 @@ jobs:
           save-if: false # restore main's cache, never save one from a pipeline branch
       - run: cargo xtask gen-contracts
       - run: cargo xtask module-map
+      - run: cargo xtask adr-index
       - name: Commit and push the regenerated files
         env:
           GH_TOKEN: ${{ github.token }}

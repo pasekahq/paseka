@@ -1,0 +1,45 @@
+{
+  "items": [
+    {
+      "a": {
+        "entity": "p-1",
+        "name": "Sasha",
+        "aliases": [],
+        "facts": [
+          {
+            "fact": "Sasha plays the cello.",
+            "entity": "p-1",
+            "valid_from": 1700100000,
+            "source_ref": "msg:12",
+            "score": 0,
+            "fact_id": "f-7",
+            "kind": "person",
+            "source_kind": "owner",
+            "proof_count": 1
+          }
+        ]
+      },
+      "b": {
+        "entity": "p-2",
+        "name": "Alexander Example",
+        "aliases": ["Alex"],
+        "facts": [
+          {
+            "fact": "Alexander Example lives in Sample Town.",
+            "entity": "p-2",
+            "valid_from": 1700000000,
+            "source_ref": "msg:42",
+            "score": 0,
+            "fact_id": "f-2",
+            "kind": "person",
+            "source_kind": "owner",
+            "proof_count": 1
+          }
+        ]
+      },
+      "kind": "person",
+      "signals": ["diminutive", "dense"],
+      "cosine": 0.83
+    }
+  ]
+}

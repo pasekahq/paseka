@@ -1223,27 +1223,18 @@ impl Store {
                 from.0, gone.kind, into.0, kept.kind
             ));
         }
-        let current = format!(
-            "SELECT {FACT_COLS} FROM facts f WHERE f.entity = ?1 AND f.superseded_at IS NULL
-             ORDER BY f.seq"
-        );
-        let moving = query_facts(&tx, &current, [&from.0])?;
-        let staying = query_facts(&tx, &current, [&into.0])?;
-        for f in &moving {
-            let clash = staying
-                .iter()
-                .find(|k| f.attribute.is_some() && k.attribute == f.attribute && overlap(f, k));
-            if let Some(k) = clash {
-                return invalid(format!(
-                    "entities {} and {}: current facts {} and {} set {} over overlapping \
-                     validity; supersede one first",
-                    from.0,
-                    into.0,
-                    f.id.0,
-                    k.id.0,
-                    k.attribute.as_deref().unwrap_or_default()
-                ));
-            }
+        let moving = current_versions(&tx, from)?;
+        let staying = current_versions(&tx, into)?;
+        if let Some((f, k)) = clashes(&moving, &staying).first() {
+            return invalid(format!(
+                "entities {} and {}: current facts {} and {} set {} over overlapping \
+                 validity; supersede one first",
+                from.0,
+                into.0,
+                f.id.0,
+                k.id.0,
+                k.attribute.as_deref().unwrap_or_default()
+            ));
         }
         tx.execute("DELETE FROM entity_aliases WHERE entity = ?1", [&from.0])?;
         write_aliases(&tx, into, &merged_aliases(&kept, &gone))?;
@@ -1293,6 +1284,23 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(Merged { id, copies })
+    }
+
+    /// The pairs of current versions, one of `from` and one of `into`, that set one attribute
+    /// over overlapping validity: what keeps [`Store::merge_entities`] from merging `from` into
+    /// `into`, in the order it reports them.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub fn merge_clashes(
+        &self,
+        from: &EntityId,
+        into: &EntityId,
+    ) -> Result<Vec<(Fact, Fact)>, StoreError> {
+        let moving = current_versions(&self.conn, from)?;
+        let staying = current_versions(&self.conn, into)?;
+        Ok(clashes(&moving, &staying))
     }
 
     /// Reverses the merge `id` of the journal at transaction time `at`: `from` is live again
@@ -1556,8 +1564,9 @@ impl Store {
     }
 
     /// Writes the closed version `id` back as a current copy recorded at `at`, with its valid
-    /// interval, vectors and pin (an undo of the night's judge, ADR-0096 section 4); returns the
-    /// copy's id. The closed version stays as it was, so `as_of` before `at` answers as before.
+    /// interval, vectors and pin (an undo of the night's judge, ADR-0096 section 4), on the
+    /// entity its entity stands for now; returns the copy's id. The closed version stays as it
+    /// was, so `as_of` before `at` answers as before.
     ///
     /// # Errors
     ///
@@ -1574,6 +1583,9 @@ impl Store {
         c.recorded_at = at;
         c.superseded_at = None;
         c.superseded_by = None;
+        if let Standing::Merged(into) = standing(&tx, &f.entity)? {
+            c.entity = EntityId(into);
+        }
         let copy = write_copy(&tx, &f.id, c)?;
         tx.commit()?;
         Ok(copy)
@@ -3396,6 +3408,29 @@ fn restore_refs(
         )?;
     }
     Ok(())
+}
+
+/// The current versions about `e`, in the order they were written.
+fn current_versions(c: &Connection, e: &EntityId) -> Result<Vec<Fact>, StoreError> {
+    let sql = format!(
+        "SELECT {FACT_COLS} FROM facts f WHERE f.entity = ?1 AND f.superseded_at IS NULL
+         ORDER BY f.seq"
+    );
+    query_facts(c, &sql, [&e.0])
+}
+
+/// The pairs of `moving` and `staying` with one attribute over overlapping validity, by
+/// `moving`, then `staying`.
+fn clashes(moving: &[Fact], staying: &[Fact]) -> Vec<(Fact, Fact)> {
+    let mut out = Vec::new();
+    for f in moving.iter().filter(|f| f.attribute.is_some()) {
+        for k in staying {
+            if k.attribute == f.attribute && overlap(f, k) {
+                out.push((f.clone(), k.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// Whether the valid times of `a` and `b` overlap.

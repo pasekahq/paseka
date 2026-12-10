@@ -1,7 +1,8 @@
 //! In-process C7 facade over the store, retrieval and the edge: `garden_search` (active tier),
 //! `garden_pointers` (passive tier), `garden_propose` (the seedbed write), `garden_digest`,
 //! `garden_resolve`, the night stage's `garden_seedbed_take`, `garden_seedbed_done`,
-//! `garden_forget_take` and `garden_forget_done`, the owner's `garden_forget`, the places bed's
+//! `garden_forget_take` and `garden_forget_done`, the night's entity merges `garden_merge_take`
+//! and `garden_merge_done`, the owner's `garden_forget`, the places bed's
 //! search `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict`
 //! and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
@@ -16,6 +17,7 @@ use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind}
 use crate::embed::Embedder;
 use crate::embed::supervisor::Supervisor;
 use crate::judge::{self, Refused};
+use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
 use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime};
 use crate::places::{
@@ -290,6 +292,9 @@ const FORGET_TAKE: usize = 50;
 /// Most items of one `reconcile_take` page and of one `reconcile_done` call.
 pub const MAX_RECONCILE_BATCH: usize = 100;
 const RECONCILE_TAKE: usize = 50;
+/// Most pairs of one `merge_take` page and of one `merge_done` call.
+pub const MAX_MERGE_BATCH: usize = 100;
+const MERGE_TAKE: usize = 20;
 /// Bytes of a `forget` provenance at most.
 const MAX_PROVENANCE: usize = 64;
 /// Places of a `places_write` batch at most.
@@ -316,8 +321,8 @@ pub enum ApiError {
     UnknownRow(u64),
     /// The places bed refused the write, which wrote nothing.
     Refused(Refusal),
-    /// A `reconcile_done` or `reconcile_undo` names a fact or a change the garden does not
-    /// hold for it.
+    /// A `reconcile_done`, `reconcile_undo` or `merge_done` names a fact, a change or an entity
+    /// the garden does not hold for it.
     Unknown(String),
 }
 
@@ -404,6 +409,24 @@ impl ReconcileDone {
                 c7::ReconcileApplied::Merged | c7::ReconcileApplied::Superseded
             )
         })
+    }
+}
+
+/// What `merge_done` applied, in the request's order up to the first failure.
+#[derive(Debug)]
+pub struct MergeDone {
+    /// The outcomes of the pairs applied.
+    pub items: Vec<c7::MergeDoneItem>,
+    /// The failure that left its pair and every later one unapplied.
+    pub failed: Option<EdgeError>,
+}
+
+impl MergeDone {
+    /// Whether this call merged entities or retracted a fact.
+    pub fn changed(&self) -> bool {
+        self.items
+            .iter()
+            .any(|i| i.outcome == c7::MergeOutcome::Merged || !i.superseded.is_empty())
     }
 }
 
@@ -1029,6 +1052,87 @@ impl<R: Retriever> Garden<R> {
         })
     }
 
+    /// Night stage: the first `limit` (default 20, at most 100) pairs of entities that may be
+    /// one at `now` and have no verdict ([`merge::candidates`] outside
+    /// [`Store::judged_pairs`]), with the dense signal of the model of the ready helper, each
+    /// side with its [`merge::side_facts`]. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_merge_take(
+        &self,
+        req: &c7::MergeTakeRequest,
+        now: UnixTime,
+    ) -> Result<c7::MergeTakeResponse, ApiError> {
+        let limit = req
+            .limit
+            .map_or(MERGE_TAKE, |l| {
+                usize::try_from(l).unwrap_or(MAX_MERGE_BATCH)
+            })
+            .clamp(1, MAX_MERGE_BATCH);
+        let mut opts = CandidateOptions::new(limit, now);
+        opts.model = self.retriever.hint_basis().1;
+        opts.exclude = self.store.judged_pairs()?;
+        let conflicts = judge::any_open_conflict(&self.store)?;
+        let mut items = Vec::new();
+        for c in merge::candidates(&self.store, &opts)? {
+            let cosine = c.signals.iter().find_map(|s| match s {
+                Signal::Dense { cosine } => Some(f64::from(*cosine)),
+                _ => None,
+            });
+            items.push(c7::MergeItem {
+                a: self.merge_side(&c.a, now, conflicts)?,
+                b: self.merge_side(&c.b, now, conflicts)?,
+                kind: wire_kind(c.kind),
+                signals: c.signals.iter().map(|s| wire_signal(*s)).collect(),
+                cosine,
+            });
+        }
+        Ok(c7::MergeTakeResponse { items })
+    }
+
+    /// Night stage: applies the judge's verdict on each pair at `now` ([`merge::apply`]), each
+    /// in its own unit of work, in the request's order, until a failure of the store or the edge
+    /// ([`MergeDone::failed`]), which leaves the pairs before it applied.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for no pairs or more than 100, an empty `judge`, a pair of one
+    /// entity, of two kinds or with an empty reason, and [`ApiError::Unknown`] for an unknown
+    /// entity, all before any pair is applied; failures of the store while checking them.
+    pub fn garden_merge_done(
+        &mut self,
+        req: &c7::MergeDoneRequest,
+        now: UnixTime,
+    ) -> Result<MergeDone, ApiError> {
+        if req.items.is_empty() || req.items.len() > MAX_MERGE_BATCH {
+            return Err(ApiError::Invalid(format!(
+                "`items` holds 1 to {MAX_MERGE_BATCH} pairs"
+            )));
+        }
+        if req.judge.trim().is_empty() {
+            return Err(ApiError::Invalid("`judge` is empty".into()));
+        }
+        merge::check(&self.store, &req.items)?;
+        let mut items = Vec::with_capacity(req.items.len());
+        for item in &req.items {
+            match merge::apply(&mut self.store, self.config.edge, item, &req.judge, now) {
+                Ok(done) => items.push(done),
+                Err(e) => {
+                    return Ok(MergeDone {
+                        items,
+                        failed: Some(e),
+                    });
+                }
+            }
+        }
+        Ok(MergeDone {
+            items,
+            failed: None,
+        })
+    }
+
     /// The places of the bed for `req` at `now`, best first ([`places_search::search`]).
     ///
     /// # Errors
@@ -1198,6 +1302,29 @@ impl<R: Retriever> Garden<R> {
                 Profiled::Written => c7::ProfileOutcome::Written,
                 Profiled::Unchanged => c7::ProfileOutcome::Unchanged,
             },
+        })
+    }
+
+    /// One side of a merge candidate: the entity `id` with its [`merge::side_facts`] at `now`.
+    fn merge_side(
+        &self,
+        id: &EntityId,
+        now: UnixTime,
+        conflicts: bool,
+    ) -> Result<c7::MergeSide, ApiError> {
+        let entity = self
+            .store
+            .entity(id)?
+            .ok_or_else(|| ApiError::Store(StoreError::Corrupt(format!("entity {}", id.0))))?;
+        let facts = merge::side_facts(&self.store, id, now)?
+            .into_iter()
+            .map(|f| wire_fact(&self.store, f, 0.0, conflicts))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(c7::MergeSide {
+            entity: entity.id.0,
+            name: entity.name,
+            aliases: entity.aliases,
+            facts,
         })
     }
 
@@ -1458,6 +1585,17 @@ fn is_provenance(p: &str) -> bool {
 fn at(as_of: Option<f64>, now: UnixTime) -> UnixTime {
     #[allow(clippy::cast_possible_truncation)]
     as_of.map_or(now, |t| t.floor() as UnixTime)
+}
+
+fn wire_signal(s: Signal) -> c7::MergeSignal {
+    match s {
+        Signal::SameName => c7::MergeSignal::SameName,
+        Signal::Translit => c7::MergeSignal::Translit,
+        Signal::Inflection => c7::MergeSignal::Inflection,
+        Signal::Diminutive => c7::MergeSignal::Diminutive,
+        Signal::NearName => c7::MergeSignal::NearName,
+        Signal::Dense { .. } => c7::MergeSignal::Dense,
+    }
 }
 
 fn wire_source(k: SourceKind) -> c7::SourceKind {

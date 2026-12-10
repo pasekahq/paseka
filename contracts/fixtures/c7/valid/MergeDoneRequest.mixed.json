@@ -1,0 +1,23 @@
+{
+  "judge": "example-model merge-v1",
+  "items": [
+    {
+      "a": "p-1",
+      "b": "p-2",
+      "decision": "same",
+      "reason": "Sasha is short for Alexander; both play the cello"
+    },
+    {
+      "a": "p-3",
+      "b": "p-4",
+      "decision": "different",
+      "reason": "other surnames and other towns"
+    },
+    {
+      "a": "pl-1",
+      "b": "pl-2",
+      "decision": "unsure",
+      "reason": "no facts tell the two cafes apart"
+    }
+  ]
+}

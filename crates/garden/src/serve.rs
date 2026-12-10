@@ -665,6 +665,8 @@ enum Method {
     ForgetTake,
     ForgetDone,
     Reconcile(ReconcileMethod),
+    MergeTake,
+    MergeDone,
     Places(PlacesMethod),
 }
 
@@ -704,6 +706,8 @@ impl Method {
             "reconcile_done" => Self::Reconcile(ReconcileMethod::Done),
             "reconcile_review" => Self::Reconcile(ReconcileMethod::Review),
             "reconcile_undo" => Self::Reconcile(ReconcileMethod::Undo),
+            "merge_take" => Self::MergeTake,
+            "merge_done" => Self::MergeDone,
             "places_search" => Self::Places(PlacesMethod::Search),
             "places_write" => Self::Places(PlacesMethod::Write),
             "places_verdict" => Self::Places(PlacesMethod::Verdict),
@@ -807,8 +811,9 @@ impl<C: Clock> Server<C> {
     }
 
     /// Runs `method` on the garden at the server's clock; `Err` is a C7 `Error` reply. A failed
-    /// `propose`, `seedbed_done` or `forget_done` item, which the store rolled back, is counted
-    /// for `health` and named on stderr by its class alone.
+    /// `propose`, `seedbed_done`, `forget_done` or `merge_done` item, which the store rolled
+    /// back, is counted for `health` and named on stderr by its class alone. A `merge_done` that
+    /// merged or retracted renders the core profile and wakes the worker.
     fn dispatch(&mut self, method: Method, body: &[u8]) -> Result<Reply, Reply> {
         let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
         let now = self.clock.now();
@@ -876,6 +881,21 @@ impl<C: Clock> Server<C> {
                 serde_json::to_vec(&c7::ForgetDoneResponse { items: done.items })
             }
             Method::Reconcile(m) => return self.reconcile(m, body, now),
+            Method::MergeTake => {
+                let req: c7::MergeTakeRequest = serde_json::from_slice(body).map_err(invalid)?;
+                serde_json::to_vec(&g.garden_merge_take(&req, now).map_err(|e| failure(&e))?)
+            }
+            Method::MergeDone => {
+                let req: c7::MergeDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let done = g.garden_merge_done(&req, now).map_err(|e| failure(&e))?;
+                if done.changed() {
+                    self.closed(now);
+                }
+                if let Some(e) = done.failed {
+                    return Err(self.rolled_back("merge_done", &e.into()));
+                }
+                serde_json::to_vec(&c7::MergeDoneResponse { items: done.items })
+            }
             Method::Places(m) => places(g, m, body, now)?,
             Method::Health => {
                 let c7::HealthRequest {} = serde_json::from_slice(body).map_err(invalid)?;

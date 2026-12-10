@@ -1,0 +1,16 @@
+{
+  "a": {
+    "entity": "p-1",
+    "name": "Sasha",
+    "aliases": [],
+    "facts": []
+  },
+  "b": {
+    "entity": "p-2",
+    "name": "Alexander Example",
+    "aliases": [],
+    "facts": []
+  },
+  "kind": "person",
+  "signals": []
+}

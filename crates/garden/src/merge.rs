@@ -1,15 +1,17 @@
 //! Merge candidates: pairs of entities of one kind that may be one entity, for a judge to
-//! decide. Selection only reads the store.
+//! decide, and the judge's verdicts applied (ADR-0178). Selection only reads the store.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::edge::{MIN_FUZZY_CHARS, one_edit_alike};
+use crate::edge::{Edge, EdgeConfig, EdgeError, MIN_FUZZY_CHARS, one_edit_alike};
 use crate::embed::{dot, l2_normalize};
-use crate::model::{EntityId, EntityKind, UnixTime};
+use crate::judge::{self, Refused};
+use crate::model::{EntityId, EntityKind, Fact, FactId, Sensitivity, UnixTime};
 use crate::morph;
-use crate::store::{Store, StoreError};
+use crate::store::{MergeOrigin, MergeVerdict, Sameness, Store, StoreError};
 use crate::translit;
+use crate::wire::c7;
 
 /// Full given names with their diminutives and Latin spellings, one name per line:
 /// `full: form, form, ...`.
@@ -482,4 +484,211 @@ fn dense(
         }
     }
     Ok(out)
+}
+
+/// Facts of one side of a pair the judge sees at most.
+pub const MAX_SIDE_FACTS: usize = 20;
+
+/// Who asks for the merges and verdicts of [`apply`].
+const BY: &str = "night";
+
+/// The current non-secret facts about `e` at `now`, the newest `valid_from` first, at most
+/// [`MAX_SIDE_FACTS`].
+///
+/// # Errors
+///
+/// SQLite errors or an undecodable row.
+pub fn side_facts(store: &Store, e: &EntityId, now: UnixTime) -> Result<Vec<Fact>, StoreError> {
+    let mut facts: Vec<Fact> = store
+        .facts_of(e, now, now)?
+        .into_iter()
+        .filter(|f| !matches!(f.sensitivity, Sensitivity::Secret { .. }))
+        .collect();
+    facts.reverse();
+    facts.truncate(MAX_SIDE_FACTS);
+    Ok(facts)
+}
+
+/// Checks a `merge_done` request before any pair is applied: both entities of every pair are
+/// stored, they are two, of one kind, and the reason is not empty.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] for an unknown entity, [`Refused::Invalid`] for a broken rule, and
+/// failures of the store.
+pub fn check(store: &Store, items: &[c7::MergeJudged]) -> Result<(), Refused> {
+    let kind = |id: &str| -> Result<EntityKind, Refused> {
+        Ok(store
+            .entity(&EntityId(id.to_owned()))?
+            .ok_or_else(|| Refused::NotFound(format!("no entity {id:?}")))?
+            .kind)
+    };
+    for item in items {
+        let (first, second) = (kind(&item.a)?, kind(&item.b)?);
+        if item.a == item.b {
+            return Err(Refused::Invalid(format!(
+                "the pair names entity {:?} twice",
+                item.a
+            )));
+        }
+        if first != second {
+            return Err(Refused::Invalid(format!(
+                "entities {:?} and {:?} are of two kinds",
+                item.a, item.b
+            )));
+        }
+        if item.reason.trim().is_empty() {
+            return Err(Refused::Invalid(format!(
+                "the pair {:?} and {:?} has an empty reason",
+                item.a, item.b
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Applies the judge `judge`'s verdict on one pair at `now` in one unit of work, after
+/// [`check`] (ADR-0178 section 3). A pair with an entity merged away is `stale` and records
+/// nothing; every other verdict is a row of `merge_verdicts`. `same` merges into the entity
+/// with more current facts, on a tie the smaller id; a refused merge first settles each clash
+/// of current facts by [`judge::supersedes`], the survivor's fact winning a full tie, then is
+/// tried once more, and a second refusal is `refused` with the retractions kept.
+///
+/// # Errors
+///
+/// Failures of the store or the edge tables; the pair then changes nothing.
+pub fn apply(
+    store: &mut Store,
+    config: EdgeConfig,
+    item: &c7::MergeJudged,
+    judge: &str,
+    now: UnixTime,
+) -> Result<c7::MergeDoneItem, EdgeError> {
+    let (first, second) = (EntityId(item.a.clone()), EntityId(item.b.clone()));
+    store.atomically(|store| {
+        let mut done = c7::MergeDoneItem {
+            a: item.a.clone(),
+            b: item.b.clone(),
+            outcome: c7::MergeOutcome::Stale,
+            merge_id: None,
+            into: None,
+            superseded: Vec::new(),
+            why: None,
+        };
+        if !live(store, &first)? || !live(store, &second)? {
+            return Ok(done);
+        }
+        let verdict = |answer: Sameness, merge: Option<i64>| MergeVerdict {
+            a: first.clone(),
+            b: second.clone(),
+            verdict: answer,
+            reason: Some(item.reason.clone()),
+            judge: judge.to_owned(),
+            prompt_version: judge
+                .trim()
+                .rsplit_once(char::is_whitespace)
+                .map(|(_, v)| v.to_owned()),
+            by: BY.to_owned(),
+            at: now,
+            merge,
+        };
+        let sameness = match item.decision {
+            c7::MergeDecision::Same => Sameness::Same,
+            c7::MergeDecision::Different => Sameness::Different,
+            c7::MergeDecision::Unsure => Sameness::Unsure,
+        };
+        if sameness != Sameness::Same {
+            store.record_merge_verdict(&verdict(sameness, None))?;
+            done.outcome = c7::MergeOutcome::Recorded;
+            return Ok(done);
+        }
+        let (from, into) = survivor_last(store, first.clone(), second.clone(), now)?;
+        let origin = MergeOrigin {
+            by: BY.to_owned(),
+            judge: Some(judge.to_owned()),
+            reason: Some(item.reason.clone()),
+        };
+        let merged = match store.merge_entities(&from, &into, &origin, now) {
+            Err(StoreError::Invalid(_)) => {
+                done.superseded = settle(store, config, &from, &into, judge, now)?;
+                store.merge_entities(&from, &into, &origin, now)
+            }
+            other => other,
+        };
+        match merged {
+            Ok(journal) => {
+                store.record_merge_verdict(&verdict(sameness, Some(journal.id)))?;
+                done.outcome = c7::MergeOutcome::Merged;
+                done.merge_id = Some(journal.id.unsigned_abs());
+                done.into = Some(into.0);
+            }
+            Err(e @ StoreError::Invalid(_)) => {
+                store.record_merge_verdict(&verdict(sameness, None))?;
+                done.outcome = c7::MergeOutcome::Refused;
+                done.why = Some(e.to_string());
+            }
+            Err(e) => return Err(e.into()),
+        }
+        Ok(done)
+    })
+}
+
+/// Whether `id` is a stored entity not merged away.
+fn live(store: &Store, id: &EntityId) -> Result<bool, StoreError> {
+    Ok(store.survivor(id)?.is_some_and(|e| e.id == *id))
+}
+
+/// The pair as `(from, into)`: `into` holds more current facts at `now`, on a tie the smaller id.
+fn survivor_last(
+    store: &Store,
+    a: EntityId,
+    b: EntityId,
+    now: UnixTime,
+) -> Result<(EntityId, EntityId), StoreError> {
+    let left = store.count_of(&a, now, now)?;
+    let right = store.count_of(&b, now, now)?;
+    Ok(if left > right || (left == right && a < b) {
+        (b, a)
+    } else {
+        (a, b)
+    })
+}
+
+/// Settles every clash of current facts of `from` and `into` ([`Store::merge_clashes`]) at
+/// `now`: the loser by [`judge::supersedes`], the fact of `into` winning a full tie, is
+/// retracted as a supersede of `judge` ([`judge::supersede_for_merge`]); a pair with a fact an
+/// earlier one retracted is skipped. Returns the retracted ids.
+fn settle(
+    store: &mut Store,
+    config: EdgeConfig,
+    from: &EntityId,
+    into: &EntityId,
+    judge: &str,
+    now: UnixTime,
+) -> Result<Vec<String>, EdgeError> {
+    let clashes = store.merge_clashes(from, into)?;
+    let note = format!("merge of entity {} into {}", from.0, into.0);
+    let mut edge = Edge::new(store, config);
+    let mut retracted = Vec::new();
+    for (moving, staying) in clashes {
+        let (winner, loser) = if judge::supersedes(&staying, &moving) {
+            (staying, moving)
+        } else {
+            (moving, staying)
+        };
+        if !current(&edge, &winner.id)? || !current(&edge, &loser.id)? {
+            continue;
+        }
+        judge::supersede_for_merge(&mut edge, &winner, &loser, judge, &note, now)?;
+        retracted.push(loser.id.0);
+    }
+    Ok(retracted)
+}
+
+/// Whether the fact version `id` is current.
+fn current(edge: &Edge<'_>, id: &FactId) -> Result<bool, StoreError> {
+    Ok(edge
+        .store()
+        .fact(id)?
+        .is_some_and(|f| f.superseded_at.is_none()))
 }
