@@ -29,8 +29,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Facts are never deleted or edited in place: a change closes the old row on the transaction
   axis and writes a new one, so every past answer can be reproduced (`as_of`).
 - `store` owns the SQLite schema (ADR-0044): one `SCHEMA`, created whole in an empty database in
-  one transaction; `SCHEMA_VERSION` 17 is the one v0.1.0-alpha.9 writes, and
-  `tests/fixtures/store-v0.1.0-alpha.9.schema` pins it. An older store is refused at open.
+  one transaction; `SCHEMA_VERSION` 18 is the current one; 17 is the one v0.1.0-alpha.9 writes, and
+  `tests/fixtures/store-v0.1.0-alpha.9.schema` pins it. A store of 17 is upgraded at open
+  (`UPGRADE_17`: the index on `facts(superseded_by)`, which `edge::PROOFS` joins by); an older
+  store is refused.
   Stores of alpha.9 must keep opening: a schema change bumps the version and upgrades a store of
   version 17 to the schema a fresh store gets, in the open transaction. Secret facts never reach
   `fact_fts` or `fact_vectors`.

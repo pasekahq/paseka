@@ -41,17 +41,25 @@ use crate::{morph, translit};
 const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
-/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA`: the one
-/// v0.1.0-alpha.9 writes. An older store predates that release and is refused. Stores of
-/// alpha.9 must keep opening, so a later schema change bumps this version and upgrades a store
-/// of version 17 to the schema a fresh store gets.
-pub const SCHEMA_VERSION: i64 = 17;
+/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA`. Version 17 is the
+/// one v0.1.0-alpha.9 writes; an older store predates that release and is refused. Stores of
+/// alpha.9 must keep opening, so a schema change bumps this version and upgrades a store of
+/// version 17 to the schema a fresh store gets (`UPGRADE_17`), in the open transaction.
+pub const SCHEMA_VERSION: i64 = 18;
 
-/// The schema of a fresh store, created in one transaction. Its text is byte for byte the
-/// `sqlite_master` of a store v0.1.0-alpha.9 made, the columns its migrations added to a table
-/// included (after its column list, before its table constraints), so such a store opens as it
-/// is; `tests/fixtures/store-v0.1.0-alpha.9.schema` holds that release's schema and a test
-/// compares them.
+/// The `user_version` v0.1.0-alpha.9 writes, the only older one that is upgraded.
+const SCHEMA_VERSION_ALPHA_9: i64 = 17;
+
+/// Version 17 to 18: the index on `facts(superseded_by)` that `edge::PROOFS` joins by (its
+/// recursive step), which SQLite otherwise rebuilds as an automatic index on every call.
+/// Idempotent, so a store that already has it takes it as it is.
+const UPGRADE_17: &str = "CREATE INDEX IF NOT EXISTS facts_superseded_by ON facts(superseded_by);";
+
+/// The schema of a fresh store, created in one transaction. Its text is the `sqlite_master` of a
+/// store v0.1.0-alpha.9 made, byte for byte, the columns its migrations added to a table
+/// included (after its column list, before its table constraints), plus what `UPGRADE_17` adds;
+/// `tests/fixtures/store-v0.1.0-alpha.9.schema` holds that release's schema and a test checks
+/// that upgrading it gives a fresh store's.
 const SCHEMA: &str = r"
 CREATE TABLE domains (
     slug TEXT PRIMARY KEY,
@@ -108,6 +116,7 @@ CREATE INDEX facts_entity ON facts(entity, recorded_at);
 CREATE INDEX facts_current_attribute ON facts(entity, attribute) WHERE superseded_at IS NULL;
 CREATE INDEX facts_expiry ON facts(expires_at)
     WHERE superseded_at IS NULL AND expires_at IS NOT NULL;
+CREATE INDEX facts_superseded_by ON facts(superseded_by);
 -- When each vector was computed: a failed content check of the encoder engine's weight file
 -- drops the vectors computed since the last passed one (ADR-0087 open question 15).
 CREATE TABLE fact_vectors (
@@ -2663,7 +2672,8 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
 }
 
 /// Creates [`SCHEMA`] in an empty database (`user_version` 0) in one transaction, so a failed
-/// creation leaves it empty; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
+/// creation leaves it empty; upgrades a store of version 17 in one transaction; opens a store of
+/// [`SCHEMA_VERSION`] as it is and refuses any other.
 fn create(conn: &mut Connection) -> Result<(), StoreError> {
     let have: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if have == SCHEMA_VERSION {
@@ -2674,14 +2684,18 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
             "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
         ));
     }
-    if have != 0 {
+    if have != 0 && have != SCHEMA_VERSION_ALPHA_9 {
         return invalid(format!(
-            "schema version {have} is older than {SCHEMA_VERSION}, the one v0.1.0-alpha.9 writes, \
-             and no build upgrades a store that old: remove the store or reinstall"
+            "schema version {have} is older than {SCHEMA_VERSION_ALPHA_9}, the one v0.1.0-alpha.9 \
+             writes, and no build upgrades a store that old: remove the store or reinstall"
         ));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(SCHEMA)?;
+    if have == 0 {
+        tx.execute_batch(SCHEMA)?;
+    } else {
+        tx.execute_batch(UPGRADE_17)?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
