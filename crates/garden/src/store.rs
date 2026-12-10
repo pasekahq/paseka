@@ -2980,7 +2980,7 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
     }
     // Read again under the write lock: another process may have created or upgraded it.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let have = version(&*tx)?;
+    let have = version(&tx)?;
     if have == SCHEMA_VERSION {
         return Ok(());
     }
