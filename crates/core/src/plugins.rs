@@ -5,6 +5,7 @@
 
 pub mod client;
 pub mod host;
+pub mod install;
 pub mod layer;
 pub mod manifest;
 pub mod mcp;
