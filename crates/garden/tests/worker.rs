@@ -40,7 +40,7 @@ use paseka_garden::rerank::{self, NoReranker};
 use paseka_garden::search::{SearchParams, Searcher};
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{ModelChecks, Store, starting_domains};
+use paseka_garden::store::{MergeOrigin, ModelChecks, Store, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Passes, QUIET, QUIET_CAP, Schedule, SystemClock, Wake, Worker};
 use serde_json::json;
@@ -1635,9 +1635,11 @@ fn the_matrix_is_built_from_the_store_at_start_and_follows_inserts_supersedes_ex
         .merge_entities(
             &EntityId("pl-cafe".into()),
             &EntityId("pl-lumen".into()),
+            &MergeOrigin::new("owner"),
             NOW + 600,
         )
-        .unwrap();
+        .unwrap()
+        .copies;
     drain(&mut worker, &clock);
     let merged = resident_ids(&helper, NOW + 600);
     let moved: Vec<&String> = copies

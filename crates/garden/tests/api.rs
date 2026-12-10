@@ -10,7 +10,7 @@ use paseka_garden::miss::{self, ProducerKey, Queued};
 use paseka_garden::model::{Domain, EntityId};
 use paseka_garden::rerank::{NoReranker, Reranker};
 use paseka_garden::search::{Hit, PointerGate, SearchError};
-use paseka_garden::store::Store;
+use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
 
 fn garden(config: ApiConfig) -> Garden {
@@ -659,6 +659,7 @@ fn the_proof_count_follows_a_fact_to_its_copy_on_the_survivor_of_a_merge() {
         .merge_entities(
             &EntityId("a-sample".into()),
             &EntityId("ada-example".into()),
+            &MergeOrigin::new("owner"),
             300,
         )
         .unwrap();
@@ -1136,7 +1137,12 @@ fn a_waiting_record_is_found_by_its_entitys_new_alias_and_after_a_merge_by_the_s
     assert!(found_ids(&mut g, "Adka", false, 300).contains(&bees.proposal_id));
 
     g.store_mut()
-        .merge_entities(&EntityId("a-sample".into()), &ada, 300)
+        .merge_entities(
+            &EntityId("a-sample".into()),
+            &ada,
+            &MergeOrigin::new("owner"),
+            300,
+        )
         .unwrap();
     assert!(found_ids(&mut g, "Adka", false, 400).contains(&oboe.proposal_id));
 }
@@ -1177,7 +1183,12 @@ fn a_record_pointer_trims_the_written_name_and_after_a_merge_names_the_survivor(
 
     let ada = EntityId("ada-example".into());
     g.store_mut()
-        .merge_entities(&EntityId("a-sample".into()), &ada, 300)
+        .merge_entities(
+            &EntityId("a-sample".into()),
+            &ada,
+            &MergeOrigin::new("owner"),
+            300,
+        )
         .unwrap();
     assert_eq!(
         named(&g, "oboe", 400),
