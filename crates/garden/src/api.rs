@@ -2,7 +2,8 @@
 //! `garden_pointers` (passive tier), `garden_propose` (the seedbed write), `garden_digest`,
 //! `garden_resolve`, the night stage's `garden_seedbed_take`, `garden_seedbed_done`,
 //! `garden_forget_take` and `garden_forget_done`, the night's entity merges `garden_merge_take`
-//! and `garden_merge_done`, the owner's `garden_forget`, the places bed's
+//! and `garden_merge_done` with the owner's `garden_merge_review` and `garden_merge_undo`, the
+//! owner's `garden_forget`, the places bed's
 //! search `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict`
 //! and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
@@ -321,8 +322,8 @@ pub enum ApiError {
     UnknownRow(u64),
     /// The places bed refused the write, which wrote nothing.
     Refused(Refusal),
-    /// A `reconcile_done`, `reconcile_undo` or `merge_done` names a fact, a change or an entity
-    /// the garden does not hold for it.
+    /// A `reconcile_done`, `reconcile_undo`, `merge_done` or `merge_undo` names a fact, a change,
+    /// an entity or a merge the garden does not hold for it.
     Unknown(String),
 }
 
@@ -1130,6 +1131,35 @@ impl<R: Retriever> Garden<R> {
         Ok(MergeDone {
             items,
             failed: None,
+        })
+    }
+
+    /// The entity merges of the journal, newest first ([`merge::review`]). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_merge_review(
+        &self,
+        req: &c7::MergeReviewRequest,
+    ) -> Result<c7::MergeReviewResponse, ApiError> {
+        Ok(merge::review(&self.store, req)?)
+    }
+
+    /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown merge, [`ApiError::Invalid`] for one already undone
+    /// or whose surviving entity was merged away since; failures of the store. Nothing changes
+    /// then.
+    pub fn garden_merge_undo(
+        &mut self,
+        req: &c7::MergeUndoRequest,
+        now: UnixTime,
+    ) -> Result<c7::MergeUndoResponse, ApiError> {
+        Ok(c7::MergeUndoResponse {
+            change: merge::undo(&mut self.store, req.merge_id, now)?,
         })
     }
 

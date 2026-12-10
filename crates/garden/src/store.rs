@@ -1391,6 +1391,15 @@ impl Store {
         Ok(())
     }
 
+    /// The row `id` of the merge journal.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown id; SQLite errors or an undecodable row.
+    pub fn merge(&self, id: i64) -> Result<MergeRecord, StoreError> {
+        load_merge(&self.conn, id).map(|j| j.record)
+    }
+
     /// Rows of the merge journal with ids below `before` (all with `None`), newest first, at
     /// most `limit`.
     ///
