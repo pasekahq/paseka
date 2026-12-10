@@ -194,5 +194,53 @@
   "sleep.none": {
     "en": "no night yet",
     "ru": "ночей ещё нет"
+  },
+  "month.1": {
+    "en": "Jan",
+    "ru": "янв."
+  },
+  "month.2": {
+    "en": "Feb",
+    "ru": "февр."
+  },
+  "month.3": {
+    "en": "Mar",
+    "ru": "мар."
+  },
+  "month.4": {
+    "en": "Apr",
+    "ru": "апр."
+  },
+  "month.5": {
+    "en": "May",
+    "ru": "мая"
+  },
+  "month.6": {
+    "en": "Jun",
+    "ru": "июн."
+  },
+  "month.7": {
+    "en": "Jul",
+    "ru": "июл."
+  },
+  "month.8": {
+    "en": "Aug",
+    "ru": "авг."
+  },
+  "month.9": {
+    "en": "Sep",
+    "ru": "сент."
+  },
+  "month.10": {
+    "en": "Oct",
+    "ru": "окт."
+  },
+  "month.11": {
+    "en": "Nov",
+    "ru": "нояб."
+  },
+  "month.12": {
+    "en": "Dec",
+    "ru": "дек."
   }
 }

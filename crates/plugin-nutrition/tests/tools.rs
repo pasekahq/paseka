@@ -472,6 +472,46 @@ fn the_week_carries_each_days_target_states_as_the_day_judges_them() {
 }
 
 #[test]
+fn the_week_runs_monday_to_sunday_and_ends_at_today_while_it_runs() {
+    let store = Store::new("period-week");
+    // Today is Thursday 2026-01-15: its week is Monday 12 to today.
+    let running = store.ok(
+        "nutrition_period",
+        json!({"week": true, "exclude_today": true}),
+    );
+    let days: Vec<Value> = running["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["day"].clone())
+        .collect();
+    assert_eq!(
+        days,
+        [
+            json!("2026-01-12"),
+            json!("2026-01-13"),
+            json!("2026-01-14"),
+            json!("2026-01-15")
+        ]
+    );
+    assert_eq!(
+        (&running["from"], &running["to"]),
+        (&json!("2026-01-12"), &json!("2026-01-15"))
+    );
+    // A day of a past week shows that whole week, Monday to Sunday, whatever `days` says.
+    let past = store.ok(
+        "nutrition_period",
+        json!({"to": "2026-01-07", "week": true, "days": 3}),
+    );
+    let days = past["days"].as_array().unwrap();
+    assert_eq!(days.len(), 7);
+    assert_eq!(
+        (&days[0]["day"], &days[6]["day"]),
+        (&json!("2026-01-05"), &json!("2026-01-11"))
+    );
+}
+
+#[test]
 fn the_week_averages_the_finished_days_against_their_targets() {
     let mut store = Store::new("period-averages");
     store

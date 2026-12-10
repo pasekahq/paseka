@@ -150,7 +150,7 @@ removal cut short is finished by `plugin_remove` again while the package directo
 The plugin `nutrition` (ADR-0133, [`plugins/nutrition`](../plugins/nutrition/README.md)) is a food
 journal. You tell the assistant what you ate in the chat, and it writes the meals straight into the
 plugin; there is no second place to type them. The program, not the model, computes every number:
-calories, protein, fat and carbs, per meal, per day, for the week and for 30 days, against targets
+calories, protein, fat and carbs, per meal, per day, for the week and for any period, against targets
 you set. It also keeps dishes cooked once and eaten in parts, a catalogue of products with
 versions (the seed catalogue is generic and every value in it an estimate) and the questions it
 waits on, for example when it had to guess an amount. Its tab in the dashboard is "Nutrition and macros"
@@ -195,8 +195,8 @@ got yet is a question, never a kind: it is created only after your yes, in the c
 вас». An amount is never guessed, and the same kind and amount within the hour is taken for a
 duplicate unless you say it was another set. Goals are by day or by week (Monday to Sunday); a day
 without an entry counts as 0. Kinds and goals are also edited in Settings → Plugins → «Спорт и
-движение». Its tab shows one block per goal with what remains, the day's entries, the week by kind
-and 30 days per kind; its block in the evening summary is each goal against the day. Steps and
+движение». Its tab shows one block per goal with what remains, the day's entries and the week by
+kind; its block in the evening summary is each goal against the day. Steps and
 workouts come from any connected data connector (Garmin below) by type; the calorie balance is out
 of scope.
 

@@ -740,6 +740,10 @@
           "maximum": 92,
           "description": "How many days up to to; default 7."
         },
+        "week": {
+          "type": "boolean",
+          "description": "The Monday-to-Sunday week that holds to instead of days, ending at today while it runs; default false."
+        },
         "exclude_today": {
           "type": "boolean",
           "description": "Sums and averages over the finished days only, without today while it runs; default false."

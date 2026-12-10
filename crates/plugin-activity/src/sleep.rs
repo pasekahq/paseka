@@ -509,7 +509,7 @@ fn last_stat(night: Option<&Slept>, ctx: &Ctx) -> Value {
                       "note": ctx.word("sleep.none", "no night yet")});
     };
     let tenths = (n.end - n.start + 180) / 360;
-    let day = time::parse_date(&n.day).map_or_else(String::new, |d| time::short_day(d, ctx.ru));
+    let day = time::parse_date(&n.day).map_or_else(String::new, |d| ctx.day_month(d));
     json!({
         "value": amount::number(tenths * 100),
         "target": null,
