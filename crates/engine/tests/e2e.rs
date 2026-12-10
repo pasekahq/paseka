@@ -365,7 +365,9 @@ fn two_sessions_run_every_ported_feature_through_one_serve_on_fakes() {
         summary_prompt(&sent[0]).contains("Which skill fits, and what is open?"),
         "the turns between the head and the tail are summarised"
     );
-    assert!(summary.contains("## Goal\nKeep the shed notes current."));
+    // The engine's summary keeps the summarizer's answer as one narrative paragraph (ADR-0179).
+    assert!(summary.contains("\n## Narrative\n["), "{summary}");
+    assert!(summary.contains("] ## Goal Keep the shed notes current. ## Completed Actions"));
     assert_eq!(
         prompts(&sent[1]).last().unwrap(),
         "Summarise the shed work."

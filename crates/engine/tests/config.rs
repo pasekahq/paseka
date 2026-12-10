@@ -377,6 +377,7 @@ fn the_compression_section_overrides_the_route_timeout_tail_floor_ratio_and_thre
                 min_result_chars: 8000,
                 min_reclaim_tokens: 4096,
             },
+            structured_summary: true,
         }
     );
     let config = file(

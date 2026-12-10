@@ -1,7 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The `session_search` tool over the journal's visible history in four shapes chosen by its
 //! arguments: discovery, scroll, read and browse. Discovery and scroll leave out the current
-//! session's live messages and find its archived ones.
+//! session's live messages the turn still carries verbatim and find its archived ones and the
+//! live ones a compaction or prune of the turn replaced (ADR-0179).
 
 use std::path::PathBuf;
 
@@ -12,6 +13,7 @@ use super::{
     Args, Context, Output, SESSION_SEARCH, is_py_space, json_array, json_object, json_str,
     object_schema, py_int, py_json, py_strip, record_id, strip_ansi,
 };
+use crate::compress::Superseded;
 use crate::journal::history::{Around, Entry};
 use crate::journal::search::{Hit, MessageRole, Search, Sort};
 use crate::journal::{Error, Journal};
@@ -28,6 +30,14 @@ const HIT_WINDOW: usize = 5;
 /// User and assistant messages at each end of a full discovery result.
 const BOOKEND: usize = 3;
 const MESSAGE_CHARS: usize = 4_000;
+/// Further matches of a fully hydrated discovery result besides its best one (ADR-0179).
+const OTHER_MATCHES: usize = 2;
+/// Characters of each further match, cut around the query terms.
+const OTHER_MATCH_CHARS: usize = 1_500;
+/// Occurrences of one query term the cut around the terms weighs.
+const FOCUS_OCCURRENCES: usize = 200;
+/// FTS5 operators, which are not terms of a query.
+const FTS5_OPERATORS: [&str; 4] = ["AND", "OR", "NOT", "NEAR"];
 const BOOKEND_CHARS: usize = 1_200;
 const READ_HEAD: usize = 20;
 const READ_TAIL: usize = 10;
@@ -67,7 +77,10 @@ const DESCRIPTION: &str = concat!(
     "       - bookend_start/bookend_end: the first/last 3 user+assistant messages ",
     "for full results; empty lists for compact results\n",
     "       - messages: ±5 messages around the FTS5 match for full results; only ",
-    "the flagged anchor message for compact results\n",
+    "the flagged anchor message for compact results. A long matched message is cut ",
+    "to 4000 characters around the query terms (content_offset says where the cut starts)\n",
+    "       - other_matches: up to 2 further matching messages of the same session ",
+    "outside the window, each cut to 1500 characters around the terms, for full results\n",
     "       - match_message_id, messages_before, messages_after\n",
     "     The top result's bookends + window let you reconstruct goal → match → ",
     "resolution immediately. Scroll a compact result when another session looks ",
@@ -76,7 +89,8 @@ const DESCRIPTION: &str = concat!(
     "     session_search(session_id=\"...\", around_message_id=12345, window=10)\n",
     "     Returns a window of ±`window` messages centered on the anchor. No FTS5, ",
     "no bookends \u{2014} just the slice. Use after a discovery call when you need more ",
-    "context than the ±5 default window.\n",
+    "context than the ±5 default window. Without `session_id` the anchor's own session ",
+    "is used: a compacted stub's session_search(around_message_id=N) opens message N.\n",
     "       - To scroll FORWARD: pass messages[-1].id back as around_message_id.\n",
     "       - To scroll BACKWARD: pass messages[0].id back as around_message_id.\n",
     "       - The boundary message appears in both windows \u{2014} orientation marker.\n",
@@ -107,16 +121,36 @@ const DESCRIPTION: &str = concat!(
 const SCROLL_REJECTED: &str =
     "scroll rejected: anchor lives in the current session lineage (already in your active context)";
 
-/// The tool of one turn: the journal it reads and the session the turn runs in.
+/// The tool of one turn: the journal it reads, the session the turn runs in and the live
+/// messages of that session the turn replaced.
 pub struct SessionSearch {
     journal: PathBuf,
     current: u64,
+    superseded: Superseded,
 }
 
 impl SessionSearch {
     /// The tool of a turn of session `current` over the journal file `journal`.
     pub fn new(journal: PathBuf, current: u64) -> Self {
-        Self { journal, current }
+        Self {
+            journal,
+            current,
+            superseded: Superseded::default(),
+        }
+    }
+
+    /// The tool that reaches the live messages of the current session in `superseded`, those
+    /// a compaction or prune of the turn replaced, as it reaches archived ones.
+    #[must_use]
+    pub fn superseding(mut self, superseded: Superseded) -> Self {
+        self.superseded = superseded;
+        self
+    }
+
+    /// Whether message `n` of the current session, live when `live`, is out of the turn's
+    /// request: archived, or replaced by a compaction or prune of the turn.
+    fn reachable(&self, n: u64, live: bool) -> bool {
+        !live || self.superseded.contains(n)
     }
 
     fn call(&self, journal: &Journal, args: &Args<'_>) -> Output {
@@ -128,13 +162,16 @@ impl SessionSearch {
         };
         let session_id = text("session_id");
         let query = text("query");
-        if let Some(session_id) = session_id {
-            if let Some(anchor) = args.present("around_message_id") {
-                return self.scroll(journal, session_id, anchor, args.present("window"));
-            }
-            if query.is_none() {
-                return read(journal, session_id);
-            }
+        if let Some(anchor) = args
+            .present("around_message_id")
+            .filter(|_| session_id.is_some() || query.is_none())
+        {
+            return self.scroll(journal, session_id, anchor, args.present("window"));
+        }
+        if let Some(session_id) = session_id
+            && query.is_none()
+        {
+            return read(journal, session_id);
         }
         let limit = py_int(args.present("limit"))
             .unwrap_or(DEFAULT_LIMIT)
@@ -201,25 +238,32 @@ impl SessionSearch {
                 ("message", json_str("No matching sessions found.")),
             ])));
         }
-        let mut seen: Vec<Hit> = Vec::new();
+        let mut seen: Vec<(Hit, Vec<Hit>)> = Vec::new();
         for hit in hits {
-            if seen.len() >= d.limit {
-                break;
-            }
             if hit.session == self.current {
-                let archived = journal.placement(hit.n)?.is_some_and(|(_, live)| !live);
-                if !archived {
+                let reachable = journal
+                    .placement(hit.n)?
+                    .is_some_and(|(_, live)| self.reachable(hit.n, live));
+                if !reachable {
                     continue;
                 }
             }
-            if !seen.iter().any(|s| s.session == hit.session) {
-                seen.push(hit);
+            let room = seen.len() < d.limit;
+            match seen.iter_mut().find(|(s, _)| s.session == hit.session) {
+                Some((_, more)) => {
+                    if more.len() < OTHER_MATCHES * 4 {
+                        more.push(hit);
+                    }
+                }
+                None if room => seen.push((hit, Vec::new())),
+                None => {}
             }
         }
+        let terms = query_terms(d.query);
         let mut results = Vec::with_capacity(seen.len());
-        for hit in &seen {
+        for (hit, more) in &seen {
             let full = d.full || results.is_empty();
-            results.push(result(journal, hit, full)?);
+            results.push(result(journal, hit, more, full, &terms)?);
         }
         let count = results.len();
         Ok(Output::ok(json_object([
@@ -236,7 +280,7 @@ impl SessionSearch {
     fn scroll(
         &self,
         journal: &Journal,
-        session_id: &str,
+        session_id: Option<&str>,
         anchor: &Value,
         window: Option<&Value>,
     ) -> Output {
@@ -253,48 +297,38 @@ impl SessionSearch {
     fn window(
         &self,
         journal: &Journal,
-        session_id: &str,
+        session_id: Option<&str>,
         anchor: i64,
         window: i64,
     ) -> Result<Output, Error> {
-        let session = record_id(session_id);
         let n = u64::try_from(anchor).ok();
         let placement = n.map(|n| journal.placement(n)).transpose()?.flatten();
+        let session = match session_id {
+            Some(id) => record_id(id),
+            None => placement.map(|(owner, _)| owner),
+        };
         let owner = placement.map(|(owner, _)| owner).or(session);
-        if owner == Some(self.current) && !matches!(placement, Some((_, false))) {
+        let reachable =
+            matches!((placement, n), (Some((_, live)), Some(n)) if self.reachable(n, live));
+        if owner == Some(self.current) && !reachable {
             return Ok(failure(SCROLL_REJECTED));
         }
+        let Some(session_id) = session_id else {
+            return Ok(match session {
+                Some(session) => view(journal, session, n, anchor, window)?,
+                None => failure(format!("around_message_id {anchor} not found")),
+            });
+        };
         let Some(session) = known(journal, session)? else {
             return Ok(failure(format!("session_id not found: {session_id}")));
         };
-        let view = match n {
-            Some(n) => journal.around(session, n, usize::try_from(window).unwrap_or(1))?,
-            None => Around::default(),
-        };
-        if view.window.is_empty() {
+        let out = view(journal, session, n, anchor, window)?;
+        if out.is_error {
             return Ok(failure(format!(
                 "around_message_id {anchor} not in session_id {session_id}"
             )));
         }
-        Ok(Output::ok(json_object([
-            ("success", "true".into()),
-            ("mode", json_str("scroll")),
-            ("session_id", json_str(&session.to_string())),
-            ("around_message_id", anchor.to_string()),
-            ("session_meta", meta(journal, session)?),
-            ("window", window.to_string()),
-            (
-                "messages",
-                json_array(
-                    view.window
-                        .iter()
-                        .map(|m| shape(m, n, None))
-                        .collect::<Result<Vec<_>, _>>()?,
-                ),
-            ),
-            ("messages_before", view.before.to_string()),
-            ("messages_after", view.after.to_string()),
-        ])))
+        Ok(out)
     }
 
     fn browse(&self, journal: &Journal, limit: i64) -> Output {
@@ -415,6 +449,45 @@ struct Discovery<'a> {
     full: bool,
 }
 
+/// The scroll answer of the window of `window` messages around message `n` of `session`,
+/// `anchor` as given; an error when `n` is not one of its visible messages.
+fn view(
+    journal: &Journal,
+    session: u64,
+    n: Option<u64>,
+    anchor: i64,
+    window: i64,
+) -> Result<Output, Error> {
+    let view = match n {
+        Some(n) => journal.around(session, n, usize::try_from(window).unwrap_or(1))?,
+        None => Around::default(),
+    };
+    if view.window.is_empty() {
+        return Ok(failure(format!(
+            "around_message_id {anchor} not in session_id {session}"
+        )));
+    }
+    Ok(Output::ok(json_object([
+        ("success", "true".into()),
+        ("mode", json_str("scroll")),
+        ("session_id", json_str(&session.to_string())),
+        ("around_message_id", anchor.to_string()),
+        ("session_meta", meta(journal, session)?),
+        ("window", window.to_string()),
+        (
+            "messages",
+            json_array(
+                view.window
+                    .iter()
+                    .map(|m| shape(m, n, None, &[]))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        ),
+        ("messages_before", view.before.to_string()),
+        ("messages_after", view.after.to_string()),
+    ])))
+}
+
 /// The read shape: the visible messages of the session, its first and last ones when long.
 fn read(journal: &Journal, session_id: &str) -> Output {
     let loaded = known(journal, record_id(session_id)).and_then(|session| {
@@ -424,7 +497,7 @@ fn read(journal: &Journal, session_id: &str) -> Output {
         let shaped = journal
             .history(session)?
             .iter()
-            .map(|m| shape(m, None, None))
+            .map(|m| shape(m, None, None, &[]))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some((session, shaped, meta(journal, session)?)))
     });
@@ -464,9 +537,17 @@ fn read(journal: &Journal, session_id: &str) -> Output {
     Output::ok(json_object(fields))
 }
 
-/// One discovery result for `hit`: its session and the window around it, with bookends and
-/// every user and assistant message of the window when `full`, only the hit otherwise.
-fn result(journal: &Journal, hit: &Hit, full: bool) -> Result<String, Error> {
+/// One discovery result for `hit`: its session and the window around it, with bookends,
+/// every user and assistant message of the window and up to [`OTHER_MATCHES`] of the further
+/// hits `more` of its session outside the window when `full`, only the hit otherwise; the
+/// matched messages cut around the query `terms`.
+fn result(
+    journal: &Journal,
+    hit: &Hit,
+    more: &[Hit],
+    full: bool,
+    terms: &[String],
+) -> Result<String, Error> {
     let view = journal.around(hit.session, hit.n, HIT_WINDOW)?;
     let messages = view
         .window
@@ -474,8 +555,26 @@ fn result(journal: &Journal, hit: &Hit, full: bool) -> Result<String, Error> {
         .filter(|m| {
             m.n == hit.n || (full && matches!(m.role, MessageRole::User | MessageRole::Assistant))
         })
-        .map(|m| shape(m, Some(hit.n), Some(MESSAGE_CHARS)))
+        .map(|m| {
+            let focus = if m.n == hit.n { terms } else { &[] };
+            shape(m, Some(hit.n), Some(MESSAGE_CHARS), focus)
+        })
         .collect::<Result<Vec<_>, _>>()?;
+    let mut others = Vec::new();
+    if full {
+        for other in more {
+            if others.len() >= OTHER_MATCHES {
+                break;
+            }
+            if view.window.iter().any(|m| m.n == other.n) {
+                continue;
+            }
+            let found = journal.around(other.session, other.n, 0)?;
+            if let Some(m) = found.window.first() {
+                others.push(shape(m, Some(other.n), Some(OTHER_MATCH_CHARS), terms)?);
+            }
+        }
+    }
     let (start, end) = match (full, view.window.first(), view.window.last()) {
         (true, Some(first), Some(last)) => {
             journal.bookends(hit.session, first.n, last.n, BOOKEND)?
@@ -486,7 +585,7 @@ fn result(journal: &Journal, hit: &Hit, full: bool) -> Result<String, Error> {
         Ok(json_array(
             rows.iter()
                 .filter(|m| !is_compaction_summary(&m.content))
-                .map(|m| shape(m, None, Some(BOOKEND_CHARS)))
+                .map(|m| shape(m, None, Some(BOOKEND_CHARS), &[]))
                 .collect::<Result<Vec<_>, _>>()?,
         ))
     };
@@ -506,12 +605,81 @@ fn result(journal: &Journal, hit: &Hit, full: bool) -> Result<String, Error> {
         ("messages_after", view.after.to_string()),
         ("detail", json_str(if full { "full" } else { "compact" })),
     ]);
+    if !others.is_empty() {
+        fields.push(("other_matches", json_array(others)));
+    }
     Ok(json_object(fields))
 }
 
+/// The terms of an FTS5 `query`, lowercase: its runs of letters and digits that are not
+/// operators.
+fn query_terms(query: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for word in query.split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() || FTS5_OPERATORS.contains(&word) {
+            continue;
+        }
+        let term = lower(word).into_iter().collect::<String>();
+        if term.chars().count() >= 2 && !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms
+}
+
+/// `text` lowercased character by character, one character for each.
+fn lower(text: &str) -> Vec<char> {
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
+/// Where a cut of `max` of the characters `content` starts to hold the most of the query
+/// `terms`: a quarter of the cut before the first occurrence of the run that covers the most
+/// distinct terms; 0 when no term occurs.
+fn focus_start(content: &[char], terms: &[String], max: usize) -> usize {
+    let text = lower(&content.iter().collect::<String>());
+    let mut hits: Vec<(usize, usize)> = Vec::new();
+    for (t, term) in terms.iter().enumerate() {
+        let term: Vec<char> = term.chars().collect();
+        let found = text
+            .windows(term.len())
+            .enumerate()
+            .filter(|(_, w)| *w == term.as_slice())
+            .map(|(at, _)| (at, t))
+            .take(FOCUS_OCCURRENCES);
+        hits.extend(found);
+    }
+    hits.sort_unstable();
+    let reach = max * 3 / 4;
+    let mut best: Option<(usize, usize)> = None;
+    for &(at, _) in &hits {
+        let mut covered: Vec<usize> = hits
+            .iter()
+            .filter(|(other, _)| (at..at + reach).contains(other))
+            .map(|(_, t)| *t)
+            .collect();
+        covered.sort_unstable();
+        covered.dedup();
+        if best.is_none_or(|(_, count)| covered.len() > count) {
+            best = Some((at, covered.len()));
+        }
+    }
+    best.map_or(0, |(at, _)| {
+        at.saturating_sub(max / 4)
+            .min(content.len().saturating_sub(max))
+    })
+}
+
 /// A message as the shapes return it, flagged when it is `anchor`, its text cut to `max`
-/// characters followed by `…` when longer.
-fn shape(m: &Entry, anchor: Option<u64>, max: Option<usize>) -> Result<String, Error> {
+/// characters when longer: around the query `terms` when they occur (`…` marks each cut end and
+/// `content_offset` its start), else its head followed by `…`.
+fn shape(
+    m: &Entry,
+    anchor: Option<u64>,
+    max: Option<usize>,
+    terms: &[String],
+) -> Result<String, Error> {
     let content = if m.content.contains('\u{1b}') {
         strip_ansi(&m.content)
     } else {
@@ -520,10 +688,20 @@ fn shape(m: &Entry, anchor: Option<u64>, max: Option<usize>) -> Result<String, E
     let chars = content.chars().count();
     let cut = max.filter(|max| chars > *max);
     let mut fields = vec![("id", m.n.to_string()), ("role", json_str(m.role.as_str()))];
+    let mut offset = 0;
     match cut {
         Some(max) => {
-            let head: String = content.chars().take(max).collect();
-            fields.push(("content", json_str(&format!("{head}…"))));
+            let all: Vec<char> = content.chars().collect();
+            offset = if terms.is_empty() {
+                0
+            } else {
+                focus_start(&all, terms, max)
+            };
+            let end = (offset + max).min(all.len());
+            let body: String = all[offset..end].iter().collect();
+            let before = if offset > 0 { "…" } else { "" };
+            let after = if end < all.len() { "…" } else { "" };
+            fields.push(("content", json_str(&format!("{before}{body}{after}"))));
         }
         None => fields.push(("content", json_str(&content))),
     }
@@ -543,6 +721,9 @@ fn shape(m: &Entry, anchor: Option<u64>, max: Option<usize>) -> Result<String, E
     if cut.is_some() {
         fields.push(("content_truncated", "true".into()));
         fields.push(("original_content_chars", chars.to_string()));
+        if offset > 0 {
+            fields.push(("content_offset", offset.to_string()));
+        }
     }
     Ok(json_object(fields))
 }

@@ -25,7 +25,7 @@ use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
 };
-use paseka_engine::compress::{self, Compaction, Compressor, Window};
+use paseka_engine::compress::{self, Compaction, Compressor, Superseded, Window};
 use paseka_engine::config::{self, Config};
 use paseka_engine::gateway::{self, Client};
 use paseka_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
@@ -1042,9 +1042,10 @@ fn journaled(
         .map_or(&[][..], Detach::background);
     let language = config.language().map_err(|e| fail(&e))?;
     let context = with_background(context, background, language);
+    let superseded = Superseded::default();
     journal_tools(
         &mut tools,
-        &db,
+        (&db, &superseded),
         &socket,
         stores,
         (next, run, &base),
@@ -1065,7 +1066,7 @@ fn journaled(
         .map_err(|e| fail(&e))?
         .unwrap_or(MAX_TOKENS);
     let context_length = context_length(config, &socket, route, pins).map_err(|e| fail(&e))?;
-    let (mut compressor, window) = compressor(
+    let (compressor, window) = compressor(
         config,
         &socket,
         (redactor(config), zone.clone()),
@@ -1073,6 +1074,7 @@ fn journaled(
         (&journal, session.id),
     )
     .map_err(|e| fail(&*e))?;
+    let mut compressor = compressor.with_journal(db.clone(), superseded);
     let mut history = journal.messages(session.id).map_err(|e| fail(&e))?;
     // Its last read: the memory of the connection is free before the turn's requests are built.
     drop(journal);
@@ -1671,7 +1673,8 @@ fn journaled_prompt(run: &Run) -> String {
     }
 }
 
-/// Registers `session_search` over the journal file `db` for turn `turn` of `run`, whose prompt
+/// Registers `session_search` over the journal file `db` for turn `turn` of `run`, reaching
+/// the live messages a compaction of the turn records in `superseded`, whose prompt
 /// has `origin`, then `forget` and `archive_search` over it and `stores` when the garden or the
 /// archive is configured and `archive_read` when the archive is, then `set_model` over the gateway
 /// at `socket` with the run's default route `default`, then `core_prompt_propose` over the prompts
@@ -1681,14 +1684,16 @@ fn journaled_prompt(run: &Run) -> String {
 /// model never meets a tool that can only answer that its store is not configured.
 fn journal_tools(
     tools: &mut Registry,
-    db: &Path,
+    (db, superseded): (&Path, &Superseded),
     socket: &Path,
     stores: Stores,
     (turn, run, default): (journal::Turn, &Run, &String),
     origin: Origin,
     seeds: Vec<Seed>,
 ) -> Result<(), DuplicateTool> {
-    tools.register(Box::new(SessionSearch::new(db.to_path_buf(), turn.session)))?;
+    tools.register(Box::new(
+        SessionSearch::new(db.to_path_buf(), turn.session).superseding(superseded.clone()),
+    ))?;
     if stores.garden.is_some() || stores.archive.is_some() {
         tools.register(Box::new(Forget::new(
             db.to_path_buf(),
