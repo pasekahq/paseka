@@ -1652,4 +1652,28 @@ mod tests {
         assert_eq!(slug(" Ada  Example "), "ada-example");
         assert_eq!(slug("!!"), "entity");
     }
+
+    /// `proof_count` runs `PROOFS` for every hit of a search; without an index on
+    /// `facts(superseded_by)` SQLite builds an automatic one over the whole table on each call
+    /// (issue 730), so the plan must search `facts` by a stored index.
+    #[test]
+    fn proofs_plan_builds_no_automatic_index() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {PROOFS}"))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["f1"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let plan = plan.join("\n");
+        assert!(!plan.contains("AUTOMATIC"), "plan builds an index: {plan}");
+        assert!(
+            plan.contains("USING INDEX facts_superseded_by (superseded_by=?)")
+                || plan.contains("USING COVERING INDEX facts_superseded_by (superseded_by=?)"),
+            "plan does not use facts_superseded_by: {plan}"
+        );
+    }
 }
