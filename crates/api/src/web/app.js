@@ -820,7 +820,8 @@
     }
     const dayBar = h('div.daybar');
     const body = h('div.view');
-    V.append(main, [sourcesBlock(p), dayBar, body]);
+    // The day comes first; a plugin's sources are on its settings page, behind the gear (the owner, msg:18550).
+    V.append(main, [dayBar, body]);
     // A view spec changes only with the plugin's version: kept for this page's life, dropped
     // when a plugin is turned on or off.
     const viewKey = name + '/' + I.lang();

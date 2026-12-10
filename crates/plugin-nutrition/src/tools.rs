@@ -1579,6 +1579,10 @@ fn evening_line(view: &Value, ctx: &Ctx) -> String {
 struct PeriodArgs {
     to: Option<String>,
     days: Option<i64>,
+    /// The ISO week (Monday to Sunday) that holds `to` instead of `days` up to `to`, ending at
+    /// today while the week runs.
+    #[serde(default)]
+    week: bool,
     /// Sums and averages over the finished days only: today, while it runs, is left out of
     /// them (the tables' "average without today").
     #[serde(default)]
@@ -1653,12 +1657,20 @@ impl Mean {
 /// against the mean target of its days (`averages_states`, `averages_goals`); a share's average
 /// is the share of the summed grams in the summed energy, not a mean of the percents.
 fn period(conn: &Connection, ctx: &Ctx, args: &PeriodArgs) -> Result<Value, Fail> {
-    let to = args.to.clone().unwrap_or_else(|| ctx.day.clone());
-    let end = time::parse_date(&to).ok_or_else(|| invalid("to must be YYYY-MM-DD"))?;
-    let count = args.days.unwrap_or(7);
+    let asked = args.to.clone().unwrap_or_else(|| ctx.day.clone());
+    let mut end = time::parse_date(&asked).ok_or_else(|| invalid("to must be YYYY-MM-DD"))?;
+    let mut count = args.days.unwrap_or(7);
     if !(1..=92).contains(&count) {
         return Err(invalid("days must be from 1 to 92"));
     }
+    if args.week {
+        // Monday of the ISO week of `to` (1970-01-01 was a Thursday), up to Sunday or today.
+        let monday = end - (end + 3).rem_euclid(7);
+        let today = time::parse_date(&ctx.day).unwrap_or(end);
+        end = (monday + 6).min(today.max(monday));
+        count = end - monday + 1;
+    }
+    let to = time::date(end);
     let mut rows = Vec::new();
     let mut means: BTreeMap<String, Mean> = BTreeMap::new();
     // The summed grams and energy of each share over the days that know both.

@@ -3,126 +3,24 @@
   "components": [
     {
       "type": "stat",
-      "id": "energy",
+      "id": "day",
       "title": {
-        "en": "Energy",
-        "ru": "Энергия"
+        "en": "The day",
+        "ru": "Итог дня"
       },
       "tool": "nutrition_day",
       "args": {
         "day": "$day"
       },
-      "metric": "energy_kcal",
-      "unit": "kcal"
-    },
-    {
-      "type": "stat",
-      "id": "protein",
-      "title": {
-        "en": "Protein",
-        "ru": "Белок"
-      },
-      "tool": "nutrition_day",
-      "args": {
-        "day": "$day"
-      },
-      "metric": "protein_g",
-      "unit": "g"
-    },
-    {
-      "type": "stat",
-      "id": "fat",
-      "title": {
-        "en": "Fat",
-        "ru": "Жиры"
-      },
-      "tool": "nutrition_day",
-      "args": {
-        "day": "$day"
-      },
-      "metric": "fat_g",
-      "unit": "g"
-    },
-    {
-      "type": "stat",
-      "id": "carbs",
-      "title": {
-        "en": "Carbs",
-        "ru": "Углеводы"
-      },
-      "tool": "nutrition_day",
-      "args": {
-        "day": "$day"
-      },
-      "metric": "carbs_g",
-      "unit": "g"
-    },
-    {
-      "type": "stat",
-      "id": "free-sugar",
-      "title": {
-        "en": "Free sugar, % of energy",
-        "ru": "Свободный сахар, % энергии"
-      },
-      "tool": "nutrition_day",
-      "args": {
-        "day": "$day"
-      },
-      "metric": "free_sugar_share",
-      "unit": "%"
-    },
-    {
-      "type": "stat",
-      "id": "sat-fat",
-      "title": {
-        "en": "Saturated fat, % of energy",
-        "ru": "Насыщенные жиры, % энергии"
-      },
-      "tool": "nutrition_day",
-      "args": {
-        "day": "$day"
-      },
-      "metric": "sat_fat_share",
-      "unit": "%"
-    },
-    {
-      "type": "stat",
-      "id": "fibre",
-      "title": {
-        "en": "Fibre",
-        "ru": "Клетчатка"
-      },
-      "tool": "nutrition_day",
-      "args": {
-        "day": "$day"
-      },
-      "metric": "fibre_g",
-      "unit": "g"
-    },
-    {
-      "type": "stat",
-      "id": "weight",
-      "title": {
-        "en": "Weight",
-        "ru": "Вес"
-      },
-      "tool": "nutrition_day",
-      "args": {
-        "day": "$day"
-      },
-      "metric": "weight",
-      "unit": "kg"
-    },
-    {
-      "type": "waiting",
-      "id": "waiting",
-      "title": {
-        "en": "Waiting for you",
-        "ru": "Ждёт вас"
-      },
-      "tool": "nutrition_waiting",
-      "args": {},
-      "write_tool": "nutrition_waiting"
+      "metrics": [
+        "energy_kcal",
+        "protein_g",
+        "fat_g",
+        "carbs_g",
+        "fibre_g",
+        "free_sugar_share",
+        "sat_fat_share"
+      ]
     },
     {
       "type": "ledger",
@@ -147,7 +45,7 @@
       "tool": "nutrition_period",
       "args": {
         "to": "$day",
-        "days": 7,
+        "week": true,
         "exclude_today": true
       },
       "metrics": [
@@ -162,34 +60,15 @@
       ]
     },
     {
-      "type": "series",
-      "id": "month",
+      "type": "waiting",
+      "id": "waiting",
       "title": {
-        "en": "Energy, protein, fat and carbs, 30 days",
-        "ru": "КБЖУ, 30 дней"
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
       },
-      "tool": "nutrition_period",
-      "args": {
-        "to": "$today",
-        "days": 30
-      },
-      "metrics": [
-        "energy_kcal",
-        "protein_g",
-        "fat_g",
-        "carbs_g"
-      ]
-    },
-    {
-      "type": "catalogue",
-      "id": "catalogue",
-      "title": {
-        "en": "Catalogue",
-        "ru": "Каталог"
-      },
-      "tool": "nutrition_find",
+      "tool": "nutrition_waiting",
       "args": {},
-      "write_tool": "nutrition_product_upsert"
+      "write_tool": "nutrition_waiting"
     },
     {
       "type": "settings",

@@ -43,17 +43,6 @@
       "metric": "last"
     },
     {
-      "type": "waiting",
-      "id": "waiting",
-      "title": {
-        "en": "Waiting for you",
-        "ru": "Ждёт вас"
-      },
-      "tool": "activity_waiting",
-      "args": {},
-      "write_tool": "activity_waiting"
-    },
-    {
       "type": "ledger",
       "id": "entries",
       "title": {
@@ -81,17 +70,15 @@
       }
     },
     {
-      "type": "series",
-      "id": "days",
+      "type": "waiting",
+      "id": "waiting",
       "title": {
-        "en": "30 days by kind",
-        "ru": "30 дней по видам"
+        "en": "Waiting for you",
+        "ru": "Ждёт вас"
       },
-      "tool": "activity_period",
-      "args": {
-        "to": "$day",
-        "days": 30
-      }
+      "tool": "activity_waiting",
+      "args": {},
+      "write_tool": "activity_waiting"
     },
     {
       "type": "form",

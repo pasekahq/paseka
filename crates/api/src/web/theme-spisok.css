@@ -76,6 +76,8 @@ body { line-height: 1.55; }
 .stats .comp { background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 10px 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; }
 .stats .comp-title { font-size: 19px; color: var(--ink); font-weight: 400; margin: 0; }
 .stats .comp-body { text-align: right; }
+.stats .comp-summary { grid-template-columns: minmax(0, 1fr); }
+.stats .comp-summary .comp-body { text-align: left; }
 .stat-value { font-size: 19px; font-weight: 600; }
 .stat-value.is-unknown { font-size: 17px; }
 .stat-bar { display: none; }

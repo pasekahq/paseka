@@ -193,6 +193,16 @@ textarea.json, textarea.prompt-text { font-family: ui-monospace, 'DejaVu Sans Mo
 .stat-bar-fill { display: block; height: 100%; background: var(--muted); }
 .state-met .stat-bar-fill { background: var(--on); }
 .state-over .stat-bar-fill { background: var(--attn); }
+/* The day's summary (a stat with `metrics`): one large line, the rest small; only what is out of its target is red. */
+.stats .comp-summary { grid-column: 1 / -1; }
+.sum-main { font: 600 24px/1.3 var(--font-head); }
+.sum-main .sum-k, .sum-main .sum-u, .sum-sep { font-size: 15px; font-weight: 400; color: var(--muted); }
+.sum-rest { margin-top: 4px; font-size: 13px; color: var(--muted); }
+.sum-rest .sum-v { color: var(--text); }
+.sum-part { white-space: nowrap; }
+.sum-v.is-unknown { color: var(--muted); font-style: italic; }
+.sum-part.is-out, .sum-part.is-out .sum-v, .sum-part.is-out .sum-k, .sum-part.is-out .sum-u { color: var(--attn); }
+.matrix-more { display: block; margin-top: 6px; }
 
 .ledger > .rec { border-top: 1px solid var(--line); }
 .ledger > .rec:first-child { border-top: 0; }
