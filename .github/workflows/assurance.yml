@@ -174,13 +174,22 @@ jobs:
       - run: git diff "$GARDEN_BASE" HEAD -- crates/garden/src crates/garden-embed/src > "$RUNNER_TEMP/garden.diff"
       # The test targets that exercise the embedder path, with the helper's package, whose binary
       # the garden's tests run (ADR-0104); the survivors job runs the whole suite on whatever
-      # survives here.
+      # survives here. cargo-mutants tests its baseline on the mutated packages only, and a shard
+      # whose mutants are all in one package then fails on the other package's test target
+      # (embed_backends is in paseka-garden-embed); so the baseline runs here on both packages,
+      # as every mutant is tested, and cargo-mutants skips its own. The explicit 120 s test
+      # timeout is what the baseline gave before (4 times about 10 s, at least 120 s).
+      - name: Baseline of the unmutated tree
+        run: >-
+          cargo test -p paseka-garden -p paseka-garden-embed --features native --lib --bins
+          --test worker --test embed_native --test embed_pipe --test embed_verify
+          --test embed_convert --test embed_backends --test serve --test store
       - name: Shard ${{ matrix.shard }} of 12
         run: |
           rc=0
           timeout 315m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
             --test-package paseka-garden-embed --features native --in-diff "$RUNNER_TEMP/garden.diff" \
-            --shard "${{ matrix.shard }}/12" --jobs 2 --timeout-multiplier 4 --minimum-test-timeout 120 \
+            --shard "${{ matrix.shard }}/12" --jobs 2 --baseline skip --timeout 120 \
             --output mutants-out -- --lib --bins --test worker --test embed_native --test embed_pipe \
             --test embed_verify --test embed_convert --test embed_backends --test serve --test store || rc=$?
           echo "cargo mutants exit $rc"
