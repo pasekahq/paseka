@@ -237,6 +237,7 @@ fn answer(out: &Output) -> Value {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "one scenario, step by step")]
 fn a_compaction_stubs_old_tail_outputs_and_hive_events_with_pointers_search_opens_in_the_turn() {
     let dir = Scratch::new();
     let path = dir.path("journal.sqlite3");
