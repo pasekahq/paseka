@@ -1,0 +1,11 @@
+{
+  "judge": "j",
+  "items": [
+    {
+      "a": "p-1",
+      "b": "p-2",
+      "decision": "maybe",
+      "reason": "r"
+    }
+  ]
+}

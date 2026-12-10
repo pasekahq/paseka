@@ -33,9 +33,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),
   created whole in an empty database in one transaction; `SCHEMA_VERSION` is 18. A store of
   version 17 is upgraded at open, in one immediate transaction, by the same `SCHEMA_18`, so it
-  ends with the schema a fresh store gets; an older or newer store is refused. Stores of alpha.9 must keep
-  opening: a later schema change bumps the version and upgrades stores of 17 and 18 the same
-  way. Secret facts never reach `fact_fts` or `fact_vectors`.
+  ends with the schema a fresh store gets; an older or newer store is refused. Stores of
+  alpha.9 must keep opening: a later schema change bumps the version and upgrades stores of 17
+  and 18 the same way. Secret facts never reach `fact_fts` or `fact_vectors`.
 - Every `Store::merge_entities` writes a row of `merge_journal` in its unit of work, with what
   `Store::unmerge` needs to reverse it. An unmerge is one unit of work: refused for an unknown,
   undone merge or one whose `into` was merged away since; it makes `from` live with its names,
@@ -285,7 +285,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   answers its stored outcomes. Nothing is pushed: no C1 event, no message. `search` marks a
   fact in an open judged contradiction `disputed` with `conflicts_with` and `conflict_note`
   (`judge::open_conflict`). `reconcile_review` only reads; `reconcile_undo` reverses one change
-  in one unit of work (`Store::restore` writes the retracted fact back as a new current copy;
+  in one unit of work (`Store::restore` writes the retracted fact back as a new current copy, on
+  the entity its entity was merged into since, if any;
   a merge's proof row becomes `undone`; a supersede's kept slices are closed; a contradiction's
   open item is `withdrawn`) and keeps the pair in `reconcile_kept`. `health.reconcile` holds the
   anonymous counters of `reconcile_stats` (no text, no ids) and nothing leaves the host. A
@@ -316,7 +317,19 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   full given name of `src/given_names.txt`, or the edge's one-edit rule), or is among the
   `dense_k` nearest of one by the mean of its current facts' vectors of `model`, for a kind of
   at most `dense_max_entities`. Name pairs come before dense-only ones, then more current facts
-  of both, then ids. Nothing calls it in the daemon.
+  of both, then ids. `merge_take` is its only caller in the daemon.
+- `merge_take` and `merge_done` (ADR-0178) are the garden's side of the night's entity merges;
+  the judge runs in the engine. `merge_take` only reads: `merge::candidates` outside
+  `Store::judged_pairs`, dense with the ready helper's model only, each side with at most
+  `merge::MAX_SIDE_FACTS` current non-secret facts, newest first. `merge_done` checks every pair
+  before it applies any (`merge::check`), then runs `merge::apply` per pair, one unit of work
+  each: a pair with an entity merged away is `stale` and records nothing; every other verdict is
+  a `merge_verdicts` row; `same` merges into the entity with more current facts, on a tie the
+  smaller id. A merge refused for clashing current facts first retracts each loser by
+  `judge::supersedes`, the rule stage d applies, through `judge::supersede_for_merge` (a
+  `reconcile_judgement` row that `reconcile_review` lists and `reconcile_undo` reverses), then
+  is tried once more; a second refusal is `refused` and keeps the retractions. A call that
+  merged or retracted renders the core profile and wakes the worker.
 - The outermost unit of work of the store starts with `BEGIN IMMEDIATE`: a new writing store
   method opens its transaction through the store's unit, never a deferred one.
 - A `search` miss is a row of the miss outbox (`miss`), which holds the query's HMAC under

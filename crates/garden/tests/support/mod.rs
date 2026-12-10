@@ -1,5 +1,5 @@
-//! Helpers the garden's integration tests share: a clock the test sets, a scratch directory and
-//! the entity, fact and seedbed candidate builders.
+//! Helpers the garden's integration tests share: a clock the test sets, a scratch directory, a
+//! lexical garden and the entity, fact and seedbed candidate builders.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -12,10 +12,14 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use paseka_garden::api::{ApiConfig, Garden, Hybrid};
+use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
     TtlKind, VisitAttrs,
 };
+use paseka_garden::rerank::NoReranker;
+use paseka_garden::store::Store;
 use paseka_garden::wire::c7;
 use paseka_garden::worker::Clock;
 
@@ -65,6 +69,24 @@ impl Drop for Scratch {
     }
 }
 
+/// The C7 garden of the people `(id, name)` and `facts`, without an embedder or reranker, so
+/// retrieval and hints are lexical.
+pub(crate) fn lexical_garden(people: &[(&str, &str)], facts: &[Fact]) -> Garden {
+    let mut store = Store::open_in_memory().unwrap();
+    for (id, name) in people {
+        store
+            .upsert_entity(&entity(id, EntityKind::Person, name, &[]))
+            .unwrap();
+    }
+    store.insert_facts(facts).unwrap();
+    Garden::new(
+        store,
+        Hybrid::new(None, Box::new(NoReranker)),
+        ApiConfig::default(),
+        ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
+    )
+}
+
 /// A public entity without a domain or attributes.
 pub(crate) fn entity(id: &str, kind: EntityKind, name: &str, aliases: &[&str]) -> Entity {
     Entity {
@@ -101,6 +123,14 @@ pub(crate) fn fact(id: &str, e: &str, text: &str, valid_from: i64, recorded_at: 
         expires_at: None,
         sensitivity: Sensitivity::Public,
         confidence: 1.0,
+    }
+}
+
+/// `fact` setting the single-valued `attribute`.
+pub(crate) fn attributed(attribute: &str, fact: Fact) -> Fact {
+    Fact {
+        attribute: Some(attribute.into()),
+        ..fact
     }
 }
 

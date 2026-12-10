@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts of its entity nearest to it by the stored vectors (lexical without them); the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055).",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts of its entity nearest to it by the stored vectors (lexical without them); the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055).",
   "x-methods": [
     {
       "name": "search",
@@ -98,6 +98,16 @@
       "name": "reconcile_undo",
       "input": "#/$defs/ReconcileUndoRequest",
       "output": "#/$defs/ReconcileUndoResponse"
+    },
+    {
+      "name": "merge_take",
+      "input": "#/$defs/MergeTakeRequest",
+      "output": "#/$defs/MergeTakeResponse"
+    },
+    {
+      "name": "merge_done",
+      "input": "#/$defs/MergeDoneRequest",
+      "output": "#/$defs/MergeDoneResponse"
     }
   ],
   "x-transport": {
@@ -2329,6 +2339,265 @@
       ],
       "additionalProperties": false
     },
+    "MergeTakeRequest": {
+      "type": "object",
+      "description": "Night stage: the pairs of entities that may be one and have no verdict yet, for the judge (ADR-0178). Reads only.",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "At most this many pairs; default 20.",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "additionalProperties": false
+    },
+    "MergeTakeResponse": {
+      "type": "object",
+      "description": "The candidate pairs, people first, then places, then items; within a kind pairs with a name signal first, then by the current facts of both, more first.",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "Pairs.",
+          "items": {
+            "$ref": "#/$defs/MergeItem"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "MergeItem": {
+      "type": "object",
+      "description": "Two entities of one kind that may be one.",
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/MergeSide"
+        },
+        "b": {
+          "$ref": "#/$defs/MergeSide"
+        },
+        "kind": {
+          "$ref": "#/$defs/EntityKind"
+        },
+        "signals": {
+          "type": "array",
+          "description": "Why they are a pair, name signals first.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/MergeSignal"
+          }
+        },
+        "cosine": {
+          "type": "number",
+          "description": "With the signal `dense`: the cosine of the mean vectors of both entities' current facts.",
+          "minimum": -1,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "kind",
+        "signals"
+      ],
+      "additionalProperties": false
+    },
+    "MergeSide": {
+      "type": "object",
+      "description": "One entity of a candidate pair.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "The entity's other names.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "facts": {
+          "type": "array",
+          "description": "Its current non-secret facts, newest `valid_from` first, at most 20.",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/Fact"
+          }
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "aliases",
+        "facts"
+      ],
+      "additionalProperties": false
+    },
+    "MergeSignal": {
+      "type": "string",
+      "description": "Why two entities are a pair: `same_name` (a name token equal), `translit` (spelt alike after transliteration), `inflection` (Russian tokens of one stem), `diminutive` (forms of one given name), `near_name` (one edit apart after transliteration), `dense` (among the nearest by the mean vector of their current facts).",
+      "enum": [
+        "same_name",
+        "translit",
+        "inflection",
+        "diminutive",
+        "near_name",
+        "dense"
+      ]
+    },
+    "MergeDoneRequest": {
+      "type": "object",
+      "description": "Night stage: apply the judge's verdicts on pairs, each pair in its own unit of work (ADR-0178). A pair judged `same` is merged into the entity with more current facts; current facts of one attribute that keep it from merging are first settled by the supersede rule of `reconcile_done`, then the merge is tried once more. Every verdict is recorded, so the pair is never offered again. An unknown entity fails the call with `not_found`, a pair of one entity, of two kinds or with an empty reason with `invalid_request`, before any item.",
+      "properties": {
+        "judge": {
+          "type": "string",
+          "description": "The judge's model id and prompt version, kept with every verdict.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "items": {
+          "type": "array",
+          "description": "The judged pairs.",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/MergeJudged"
+          }
+        }
+      },
+      "required": [
+        "judge",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "MergeJudged": {
+      "type": "object",
+      "description": "The judge's verdict on one pair.",
+      "properties": {
+        "a": {
+          "type": "string",
+          "description": "One entity's id, as `merge_take` gave it.",
+          "minLength": 1
+        },
+        "b": {
+          "type": "string",
+          "description": "The other entity's id.",
+          "minLength": 1
+        },
+        "decision": {
+          "$ref": "#/$defs/MergeDecision"
+        },
+        "reason": {
+          "type": "string",
+          "description": "The judge's one-line reason, kept with the verdict.",
+          "minLength": 1,
+          "maxLength": 500
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "decision",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "MergeDecision": {
+      "type": "string",
+      "description": "The judge's answer on a pair: `same` (one entity), `different` (two entities), `unsure` (the facts do not tell).",
+      "enum": [
+        "same",
+        "different",
+        "unsure"
+      ]
+    },
+    "MergeDoneResponse": {
+      "type": "object",
+      "description": "The outcomes, one item per pair in the order given.",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "Items.",
+          "items": {
+            "$ref": "#/$defs/MergeDoneItem"
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "MergeDoneItem": {
+      "type": "object",
+      "description": "What `merge_done` did with one pair.",
+      "properties": {
+        "a": {
+          "type": "string",
+          "description": "One entity's id, as given.",
+          "minLength": 1
+        },
+        "b": {
+          "type": "string",
+          "description": "The other entity's id, as given.",
+          "minLength": 1
+        },
+        "outcome": {
+          "$ref": "#/$defs/MergeOutcome"
+        },
+        "merge_id": {
+          "type": "integer",
+          "description": "For `merged`: the merge's row of the journal.",
+          "minimum": 1
+        },
+        "into": {
+          "type": "string",
+          "description": "For `merged`: the entity that stays.",
+          "minLength": 1
+        },
+        "superseded": {
+          "type": "array",
+          "description": "Ids of the facts retracted so that the pair could merge, each a change `reconcile_review` lists and `reconcile_undo` reverses; empty when none was.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "why": {
+          "type": "string",
+          "description": "For `refused`: why the store refused the merge."
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "outcome",
+        "superseded"
+      ],
+      "additionalProperties": false
+    },
+    "MergeOutcome": {
+      "type": "string",
+      "description": "What `merge_done` did with a pair: `merged` (one entity now), `refused` (judged `same` but still not mergeable after the retry; the verdict and any retractions stay), `recorded` (`different` or `unsure`, the verdict kept), `stale` (an entity of the pair was merged away; nothing recorded).",
+      "enum": [
+        "merged",
+        "refused",
+        "recorded",
+        "stale"
+      ]
+    },
     "RelationCounts": {
       "type": "object",
       "description": "A count per kind.",
@@ -2503,7 +2772,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500.",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500.",
       "enum": [
         "invalid_request",
         "forbidden",
