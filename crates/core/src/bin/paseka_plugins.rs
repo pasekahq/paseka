@@ -3,7 +3,9 @@
 //! the day's end, the one evening summary (ADR-0139) and the lone goal nudge (ADR-0143);
 //! `list`, `enable NAME` and `disable NAME` are the console's operations, sent to the daemon when
 //! it runs and done here under its lock when it does not; `check DIR` loads a package folder as
-//! the host would, with no config, daemon or install; `exec` is the launcher of one program run.
+//! the host would, with no config, daemon or install; `install SOURCE` puts an own plugin's
+//! package folder or archive into `plugins.dir` and `remove NAME` takes it away again
+//! (ADR-0177 section 12); `exec` is the launcher of one program run.
 
 #![forbid(unsafe_code)]
 
@@ -20,12 +22,12 @@ use std::thread;
 use std::time::Duration;
 
 use paseka_contracts::config::Config;
-use paseka_contracts::plugin_client::{ClientOp, ClientRequest, PluginEntry};
+use paseka_contracts::plugin_client::{ClientOp, ClientRequest, PluginEntry, PluginRemoval};
 use paseka_core::cli::{flags, version};
 use paseka_core::connectors::Launch;
 use paseka_core::plugins::host::now;
 use paseka_core::plugins::manifest::Package;
-use paseka_core::plugins::{Host, Settings, client, mcp, run};
+use paseka_core::plugins::{Host, Settings, client, install, mcp, run};
 
 const USAGE: &str = "usage: paseka-plugins --version
        paseka-plugins serve [--config PATH]
@@ -33,6 +35,8 @@ const USAGE: &str = "usage: paseka-plugins --version
        paseka-plugins enable NAME [--config PATH]
        paseka-plugins disable NAME [--config PATH]
        paseka-plugins check DIR
+       paseka-plugins install DIR|ARCHIVE [--config PATH]
+       paseka-plugins remove NAME [--yes] [--config PATH]
        paseka-plugins exec NAME STORE PROGRAM --read PACKAGE --direct -- PROGRAM
 ";
 /// Exit status of a usage error or an unusable config.
@@ -61,6 +65,32 @@ fn main() -> ExitCode {
             };
             match flags(args, ["--config"]) {
                 Some([config]) => toggle(config.as_deref(), &name, command == "enable"),
+                None => usage(),
+            }
+        }
+        Some("install") => {
+            let Some(source) = args.next() else {
+                return usage();
+            };
+            match flags(args, ["--config"]) {
+                Some([config]) => install_package(config.as_deref(), Path::new(&source)),
+                None => usage(),
+            }
+        }
+        Some("remove") => {
+            let Some(name) = args.next().and_then(|n| n.into_string().ok()) else {
+                return usage();
+            };
+            let mut yes = false;
+            let rest: Vec<OsString> = args
+                .filter(|a| {
+                    let flag = a == "--yes";
+                    yes |= flag;
+                    !flag
+                })
+                .collect();
+            match flags(rest.into_iter(), ["--config"]) {
+                Some([config]) => remove_package(config.as_deref(), &name, yes),
                 None => usage(),
             }
         }
@@ -350,6 +380,141 @@ fn toggle(flag: Option<&Path>, name: &str, on: bool) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(1),
     }
+}
+
+/// Writes `text` to stdout: 0, else 1.
+fn print(text: &str) -> ExitCode {
+    match io::stdout().lock().write_all(text.as_bytes()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::from(1),
+    }
+}
+
+/// Installs the own plugin of `source` (ADR-0177 section 12) and prints what it did, the rights
+/// the package asks for and how to turn it on; a plugin that was on stays on, and when its
+/// package changed it is turned on again, which runs its migrations.
+fn install_package(flag: Option<&Path>, source: &Path) -> ExitCode {
+    let settings = match settings(flag) {
+        Ok(settings) => settings,
+        Err(e) => return refuse(&e),
+    };
+    let installed = match install::install(&settings, source) {
+        Ok(installed) => installed,
+        Err(e) => return fail(&e),
+    };
+    let package = &installed.package;
+    let name = package.name();
+    let mut text = format!(
+        "{} {} {} sha256 {} in {}\n",
+        if !installed.changed {
+            "unchanged"
+        } else if installed.replaced {
+            "updated"
+        } else {
+            "installed"
+        },
+        name,
+        package.manifest.version,
+        installed.sha256,
+        package.dir.display()
+    );
+    text.push_str("it asks for:\n");
+    for line in install::rights_lines(&package.manifest) {
+        let _ = writeln!(text, "  {line}");
+    }
+    let request = console_request(ClientOp::Plugins, None, None);
+    let on = console(settings.clone(), &request)
+        .and_then(|v| serde_json::from_value::<Vec<PluginEntry>>(v).map_err(|e| e.to_string()))
+        .map(|entries| entries.iter().any(|e| e.name == name && e.enabled));
+    match on {
+        Ok(true) if installed.changed => {
+            let request = console_request(ClientOp::Toggle, Some(name), Some(true));
+            match console(settings, &request) {
+                Ok(_) => text.push_str("it is on and runs this package now\n"),
+                Err(e) => {
+                    let _ = writeln!(
+                        text,
+                        "it was on, and turning it on again failed: {e}; fix the package and \
+                         install it again"
+                    );
+                }
+            }
+        }
+        Ok(true) => text.push_str("it is on\n"),
+        Ok(false) | Err(_) => {
+            let _ = writeln!(
+                text,
+                "it is off; turn it on with: paseka plugin enable {name}"
+            );
+        }
+    }
+    print(&text)
+}
+
+/// The line of a removal's answer.
+fn removal_line(removal: &PluginRemoval) -> String {
+    let types: Vec<String> = removal
+        .types
+        .iter()
+        .map(|t| format!("{} {}", t.records, t.r#type))
+        .collect();
+    format!(
+        "{} {}: records [{}], store {}, registry rows {}",
+        removal.plugin,
+        removal.version,
+        types.join(", "),
+        if removal.store { "yes" } else { "no" },
+        removal.registry.plugin
+            + removal.registry.setting
+            + removal.registry.prompt_override
+            + removal.registry.goal_state
+            + removal.registry.core_state
+            + removal.registry.delivery
+    )
+}
+
+/// Removes the own plugin `name` through the host's `plugin_remove` (ADR-0167 section 9): without
+/// `yes` it prints what would go and removes nothing; with it, it removes the package, its program,
+/// its store and its rows, and forgets the plugin.
+fn remove_package(flag: Option<&Path>, name: &str, yes: bool) -> ExitCode {
+    let settings = match settings(flag) {
+        Ok(settings) => settings,
+        Err(e) => return refuse(&e),
+    };
+    match install::recorded(&settings, name) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return fail(&format!(
+                "{name} is not an own plugin installed with paseka plugin install; a plugin of \
+                 paseka is turned off with paseka plugin disable {name}"
+            ));
+        }
+        Err(e) => return fail(&e),
+    }
+    let mut request = console_request(ClientOp::PluginRemove, Some(name), None);
+    let asked: PluginRemoval = match console(settings.clone(), &request)
+        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+    {
+        Ok(asked) => asked,
+        Err(e) => return fail(&e),
+    };
+    if !yes {
+        return print(&format!(
+            "would remove {}\nnothing removed; run paseka plugin remove {name} --yes to remove it\n",
+            removal_line(&asked)
+        ));
+    }
+    request.confirm = asked.confirm;
+    let removed: PluginRemoval = match console(settings.clone(), &request)
+        .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
+    {
+        Ok(removed) => removed,
+        Err(e) => return fail(&e),
+    };
+    if let Err(e) = install::forget(&settings, name) {
+        return fail(&e);
+    }
+    print(&format!("removed {}\n", removal_line(&removed)))
 }
 
 /// Loads the package folder `dir` as the host does, its name checked only by the grammar:
