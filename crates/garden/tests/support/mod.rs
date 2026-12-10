@@ -1,5 +1,5 @@
 //! Helpers the garden's integration tests share: a clock the test sets, a scratch directory and
-//! the entity and fact builders.
+//! the entity, fact and seedbed candidate builders.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -13,8 +13,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind,
+    TtlKind, VisitAttrs,
 };
+use paseka_garden::wire::c7;
 use paseka_garden::worker::Clock;
 
 /// A clock the test sets, shared by every clone (the request path and the worker).
@@ -99,5 +101,39 @@ pub(crate) fn fact(id: &str, e: &str, text: &str, valid_from: i64, recorded_at: 
         expires_at: None,
         sensitivity: Sensitivity::Public,
         confidence: 1.0,
+    }
+}
+
+/// The visit `v-1` of `place` at `1_800_000_000` with `with`, rated 4.
+pub(crate) fn visit_with(place: &str, with: &[&str]) -> Entity {
+    Entity {
+        attrs: Attrs::Visit(VisitAttrs {
+            place: EntityId(place.into()),
+            at: 1_800_000_000,
+            rating: Some(4),
+            with: with.iter().map(|w| EntityId((*w).into())).collect(),
+        }),
+        ..entity("v-1", EntityKind::Visit, "Lunch at Lumen", &[])
+    }
+}
+
+/// A candidate about the entity named `Mira` from `msg:7`, as `source` said it.
+pub(crate) fn candidate(text: &str, source: c7::SourceKind) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        fact: text.into(),
+        entity: Some("Mira".into()),
+        source_ref: "msg:7".into(),
+        valid_from: None,
+        kind: None,
+        domain: None,
+        attribute: None,
+        valid_to: None,
+        source_kind: Some(source),
+        observed_at: None,
+        confidence: None,
+        ttl_kind: None,
+        secret_ref: None,
+        private: None,
+        pin: None,
     }
 }

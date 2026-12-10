@@ -8,7 +8,7 @@ mod support;
 use paseka_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcome, Rejection};
 use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind};
 use paseka_garden::search::Basis;
-use paseka_garden::store::Store;
+use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
 use support::entity;
 
@@ -697,7 +697,12 @@ fn names_resolve_within_the_candidates_kind_and_two_matches_are_ambiguous() {
         store.upsert_entity(&e).unwrap();
     }
     store
-        .merge_entities(&EntityId("p-ae".into()), &EntityId("p-ada".into()), 50)
+        .merge_entities(
+            &EntityId("p-ae".into()),
+            &EntityId("p-ada".into()),
+            &MergeOrigin::new("owner"),
+            50,
+        )
         .unwrap();
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let place = c7::ProposeRequest {

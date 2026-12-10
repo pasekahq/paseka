@@ -28,14 +28,22 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`Sensitivity::Secret`) and stays out of the index and of search.
 - Facts are never deleted or edited in place: a change closes the old row on the transaction
   axis and writes a new one, so every past answer can be reproduced (`as_of`).
-- `store` owns the SQLite schema (ADR-0044): one `SCHEMA`, created whole in an empty database in
-  one transaction; `SCHEMA_VERSION` 18 is the current one; 17 is the one v0.1.0-alpha.9 writes, and
-  `tests/fixtures/store-v0.1.0-alpha.9.schema` pins it. A store of 17 is upgraded at open
-  (`UPGRADE_17`: the index on `facts(superseded_by)`, which `edge::PROOFS` joins by); an older
-  store is refused.
-  Stores of alpha.9 must keep opening: a schema change bumps the version and upgrades a store of
-  version 17 to the schema a fresh store gets, in the open transaction. Secret facts never reach
-  `fact_fts` or `fact_vectors`.
+- `store` owns the SQLite schema (ADR-0044): `SCHEMA`, the one v0.1.0-alpha.9 writes at version
+  17 (`tests/fixtures/store-v0.1.0-alpha.9.schema` pins it), then `SCHEMA_18` (the index on
+  `facts(superseded_by)`, which `edge::PROOFS` joins by, and the merge journal and verdicts),
+  created whole in an empty database in one transaction; `SCHEMA_VERSION` is 18. A store of
+  version 17 is upgraded at open, in one immediate transaction, by the same `SCHEMA_18`, so it
+  ends with the schema a fresh store gets; an older or newer store is refused. Stores of alpha.9 must keep
+  opening: a later schema change bumps the version and upgrades stores of 17 and 18 the same
+  way. Secret facts never reach `fact_fts` or `fact_vectors`.
+- Every `Store::merge_entities` writes a row of `merge_journal` in its unit of work, with what
+  `Store::unmerge` needs to reverse it. An unmerge is one unit of work: refused for an unknown,
+  undone merge or one whose `into` was merged away since; it makes `from` live with its names,
+  re-points the entities the merge re-pointed, writes each copy still current back on `from` as
+  a new version (a copy closed since and facts added to `into` since stay on `into`), points
+  the attrs the merge rewrote at `from`, reindexes both, sets `undone_at` and records the
+  verdict `different` of the judge `owner` on the pair. `merge_verdicts` keeps every verdict on
+  a pair, never replaced; `Store::judged_pairs` gives `merge::candidates` its `exclude`.
 - A seedbed record (ADR-0055 section 1) is never deleted; its only change is setting
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so
   `Store::lexical` ranks records among facts and filters them by both time axes (written to

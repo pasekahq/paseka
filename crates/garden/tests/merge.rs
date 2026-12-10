@@ -8,7 +8,7 @@ mod support;
 
 use paseka_garden::merge::{CandidateOptions, Signal, candidates};
 use paseka_garden::model::{Entity, EntityId, EntityKind, FactId};
-use paseka_garden::store::Store;
+use paseka_garden::store::{MergeOrigin, Store};
 use support::{entity, fact};
 
 const NOW: i64 = 1_800_000_000;
@@ -107,7 +107,12 @@ fn a_merged_entity_and_an_excluded_pair_never_come_back() {
         entity("p-3", EntityKind::Person, "Шура", &[]),
     ]);
     store
-        .merge_entities(&EntityId("p-3".into()), &EntityId("p-2".into()), NOW)
+        .merge_entities(
+            &EntityId("p-3".into()),
+            &EntityId("p-2".into()),
+            &MergeOrigin::new("night"),
+            NOW,
+        )
         .unwrap();
     assert_eq!(
         pairs(&store, &opts()),
