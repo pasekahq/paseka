@@ -9,19 +9,15 @@ mod support;
 use std::collections::HashSet;
 
 use paseka_garden::api::{ApiError, Garden};
-use paseka_garden::model::{EntityId, EntityKind, Fact, FactId, Sensitivity, SourceKind};
+use paseka_garden::model::{EntityKind, Fact, FactId, Sensitivity, SourceKind};
 use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
-use support::{attributed, entity, fact, lexical_garden};
+use support::{attributed, entity, entity_id, fact, lexical_garden};
 
 const T: i64 = 1_800_000_000;
 const NOW: i64 = T + 1_000;
 const UNDO: i64 = NOW + 100;
 const JUDGE: &str = "scripted merge-v1";
-
-fn id(s: &str) -> EntityId {
-    EntityId(s.into())
-}
 
 fn take(g: &Garden) -> Vec<c7::MergeItem> {
     g.garden_merge_take(&c7::MergeTakeRequest { limit: None }, NOW)
@@ -59,7 +55,7 @@ fn done(g: &mut Garden, items: Vec<c7::MergeJudged>) -> Vec<c7::MergeDoneItem> {
 }
 
 fn live(g: &Garden, key: &str) -> bool {
-    g.store().survivor(&id(key)).unwrap().unwrap().id == id(key)
+    g.store().survivor(&entity_id(key)).unwrap().unwrap().id == entity_id(key)
 }
 
 fn current(g: &Garden, key: &str) -> Option<Fact> {
@@ -100,8 +96,8 @@ fn people() -> Garden {
     );
     g.store_mut()
         .record_merge_verdict(&MergeVerdict {
-            a: id("p-mikhail"),
-            b: id("p-misha"),
+            a: entity_id("p-mikhail"),
+            b: entity_id("p-misha"),
             verdict: Sameness::Different,
             reason: None,
             judge: "owner".into(),
@@ -158,7 +154,7 @@ fn same_merges_into_the_entity_with_more_facts_and_is_not_offered_again() {
     assert_eq!(answer[0].merge_id, Some(merges[0].id.unsigned_abs()));
     assert_eq!(
         (merges[0].from.clone(), merges[0].into.clone()),
-        (id("p-sasha"), id("p-alex"))
+        (entity_id("p-sasha"), entity_id("p-alex"))
     );
     assert_eq!(merges[0].origin.by, "night");
     assert_eq!(merges[0].origin.judge.as_deref(), Some(JUDGE));
@@ -266,7 +262,7 @@ fn a_clashing_fact_is_superseded_by_rank_before_the_merge_and_can_be_undone() {
     assert_eq!(undone.state, c7::ChangeState::Undone);
     let restored = current(&g, &undone.restored.unwrap()).unwrap();
     assert_eq!(restored.text, "Lives at 9 Birch Road.");
-    assert_eq!(restored.entity, id("p-alex"));
+    assert_eq!(restored.entity, entity_id("p-alex"));
 }
 
 #[test]
@@ -328,7 +324,12 @@ fn a_pair_with_an_entity_merged_away_is_stale_and_records_nothing() {
         &[],
     );
     g.store_mut()
-        .merge_entities(&id("p-shura"), &id("p-alex"), &MergeOrigin::new("owner"), T)
+        .merge_entities(
+            &entity_id("p-shura"),
+            &entity_id("p-alex"),
+            &MergeOrigin::new("owner"),
+            T,
+        )
         .unwrap();
     let answer = done(
         &mut g,

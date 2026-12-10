@@ -7,20 +7,15 @@
 mod support;
 
 use paseka_garden::api::{ApiError, Garden};
-use paseka_garden::model::EntityId;
 use paseka_garden::store::MergeOrigin;
 use paseka_garden::wire::c7;
-use support::{fact, lexical_garden, merge_party};
+use support::{entity_id, fact, lexical_garden, merge_party};
 
 const T: i64 = 1_800_000_000;
 const PASS: i64 = T + 100;
 const NIGHT: i64 = T + 1_000;
 const UNDO: i64 = NIGHT + 100;
 const JUDGE: &str = "scripted merge-v1";
-
-fn id(s: &str) -> EntityId {
-    EntityId(s.into())
-}
 
 /// Mikhail Holm merged into Misha Holm by `pass`, then Sasha into Alexander Kern by the night's
 /// judge.
@@ -41,8 +36,8 @@ fn merged() -> Garden {
     );
     g.store_mut()
         .merge_entities(
-            &id("p-mikhail"),
-            &id("p-misha"),
+            &entity_id("p-mikhail"),
+            &entity_id("p-misha"),
             &MergeOrigin::new("pass"),
             PASS,
         )
@@ -138,7 +133,7 @@ fn undo_restores_the_merged_away_entity_and_review_shows_it_undone() {
     assert_eq!(found(&g, "Sasha"), ["p-sasha"]);
     let facts: Vec<String> = g
         .store()
-        .facts_of(&id("p-sasha"), UNDO, UNDO)
+        .facts_of(&entity_id("p-sasha"), UNDO, UNDO)
         .unwrap()
         .into_iter()
         .map(|f| f.text)

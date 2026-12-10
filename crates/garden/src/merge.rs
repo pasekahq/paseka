@@ -683,13 +683,8 @@ pub fn review(
 /// changes then.
 pub fn undo(store: &mut Store, merge_id: u64, now: UnixTime) -> Result<c7::MergeChange, Refused> {
     let id = i64::try_from(merge_id).unwrap_or(i64::MAX);
-    if let Err(e) = store.merge(id) {
-        return Err(match e {
-            StoreError::NotFound(_) => Refused::NotFound(format!("no merge {merge_id}")),
-            e => e.into(),
-        });
-    }
     store.unmerge(id, OWNER, now).map_err(|e| match e {
+        StoreError::NotFound(_) => Refused::NotFound(format!("no merge {merge_id}")),
         StoreError::Invalid(m) => Refused::Invalid(m),
         e => e.into(),
     })?;

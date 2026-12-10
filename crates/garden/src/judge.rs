@@ -48,7 +48,7 @@ pub struct Conflict {
 /// Why `reconcile_done` or `reconcile_undo` refused a request before changing anything.
 #[derive(Debug)]
 pub enum Refused {
-    /// A fact that neither waits with hints nor was judged, or an unknown change.
+    /// A fact that neither waits with hints nor was judged, or an unknown change, entity or merge.
     NotFound(String),
     /// The request breaks a rule; the text says which.
     Invalid(String),

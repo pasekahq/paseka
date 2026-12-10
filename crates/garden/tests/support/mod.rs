@@ -175,3 +175,8 @@ pub(crate) fn merge_party(entity: &str, name: &str) -> c7::MergeParty {
         name: name.into(),
     }
 }
+
+/// The entity id `id`.
+pub(crate) fn entity_id(id: &str) -> EntityId {
+    EntityId(id.into())
+}
