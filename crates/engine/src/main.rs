@@ -1074,7 +1074,7 @@ fn journaled(
         (&journal, session.id),
     )
     .map_err(|e| fail(&*e))?;
-    let mut compressor = compressor.with_journal(db.to_path_buf(), superseded);
+    let mut compressor = compressor.with_journal(db.clone(), superseded);
     let mut history = journal.messages(session.id).map_err(|e| fail(&e))?;
     // Its last read: the memory of the connection is free before the turn's requests are built.
     drop(journal);
