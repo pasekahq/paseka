@@ -74,7 +74,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   hands the verdicts with its own counts to `reconcile_done`; it spends
   from `night.judge_max_usd`, a budget of its own, and runs after stage a or c met their limit;
   facts it leaves wait in the garden. Its report lines hold counts and refs, never fact text.
-  The judge's accuracy is measured outside CI by `ci/judge_eval.py`. `--dry-run` calls no model and writes nothing. Its tests are the
+  The judge's accuracy is measured outside CI by `ci/judge_eval.py`. The "same entity?" judge
+  (`night/merge_judge.rs`, its prompt `night/merge_judge.txt`, `merge_judge::MERGE_PROMPT_VERSION`)
+  renders pairs of entities that may be one and reads `same`, `different` or `unsure` with a
+  reason per pair (a pair named by a defective item or twice stays undecided); no stage calls it. `--dry-run` calls no model and writes nothing. Its tests are the
   unit tests in `src/night/`, `tests/night.rs` on the fake gateway as gateway, garden and archive,
   and `ci/night_run.py` on the released binaries.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a

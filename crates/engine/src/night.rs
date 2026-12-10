@@ -7,6 +7,7 @@
 pub mod client;
 pub mod extract;
 pub mod judge;
+pub mod merge_judge;
 pub mod render;
 pub mod spend;
 pub mod stages;
