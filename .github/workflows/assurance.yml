@@ -120,6 +120,13 @@ jobs:
       # opt-level 1 keeps the overflow checks and cuts the kernels' test time.
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       CARGO_BUILD_JOBS: "2"
+      # Each test binary runs under a 6 GiB address-space cap. A mutant that allocates without end, such
+      # as `self.pos *= end` in `Graphemes::next` (`pos` stays 0, so `collect()` never stops), took
+      # the runner's 16 GB inside its test timeout and the runner died ("received a shutdown
+      # signal", "lost communication"): shard 13 failed so on every full run since 2026-11-28.
+      # Under the cap the test aborts on a failed allocation and the mutant counts as caught.
+      # Cargo applies a runner to test binaries only, not to rustc or build scripts.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=6442450944 --
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
