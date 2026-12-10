@@ -312,6 +312,16 @@ pub struct Estimate {
 /// A failure that ends the run.
 type Fail = String;
 
+/// Appends `value` to `report` when there is one.
+fn append(report: Option<&mut Report>, value: &Value) -> Result<(), Fail> {
+    match report {
+        Some(report) => report
+            .line(value)
+            .map_err(|e| format!("{}: {e}", report.path().display())),
+        None => Ok(()),
+    }
+}
+
 /// The judge's own counts since the last `reconcile_done`, for the garden's local counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct JudgeCounts {
@@ -511,12 +521,7 @@ impl Night<'_> {
     }
 
     fn line(&mut self, value: &Value) -> Result<(), Fail> {
-        match self.report.as_mut() {
-            Some(report) => report
-                .line(value)
-                .map_err(|e| format!("{}: {e}", report.path().display())),
-            None => Ok(()),
-        }
+        append(self.report.as_mut(), value)
     }
 
     fn garden(&self) -> Result<Garden, Fail> {

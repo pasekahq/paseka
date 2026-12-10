@@ -196,8 +196,19 @@ curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"change_id": 42}' \
   http://localhost/v1/reconcile_undo
 ```
 
-An undo writes the retracted fact back as current and keeps the pair from the judge for good. An
-agent reads the same list with its tool `garden_review`. The run report has one `judge` line per
+Stage e's entity merges (section 6b) are listed and reversed the same way:
+
+```sh
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"limit": 20}' \
+  http://localhost/v1/merge_review
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"merge_id": 7}' \
+  http://localhost/v1/merge_undo
+```
+
+An undo writes the retracted fact back as current and keeps the pair from the judge for good;
+a merge undone brings the merged-away entity back with its names and facts, and its pair is not
+offered again. An agent reads both lists with its tool `garden_review`, the merges with `list:
+merges`. The run report has one `judge` line per
 call with counts only, and the totals `judged`, `merged`, `superseded`, `contradictions`,
 `stale`, `judge_failures`, `judge_timeouts`, `judge_dropped` and `judge_usd`; the garden's `health` has the
 anonymous counters under `reconcile` (facts waiting and hinted, verdicts, undos, the judge's
@@ -320,7 +331,11 @@ live store. Nothing runs it on its own.
 
 Copy the store while the garden runs, and write a second config: a copy of `paseka.toml` whose
 `[garden]` has `store` the copy and a `socket` of its own, without `core_file`, so the copy's
-daemon leaves the live core profile alone:
+daemon leaves the live core profile alone, and whose `[inbox]` has `socket` a path in the copy's
+directory that nothing listens on. The garden publishes its misses (searches that found nothing)
+to `inbox.socket`; the key is required, but an inbox that does not answer only keeps them queued
+in the copy's store for a later retry, and the daemon serves as usual. `inbox.socket` is the
+only socket the garden connects to; `producer_key_file` may stay, the daemon only reads it:
 
 ```sh
 c=<STATE_HOME>/paseka/merge-copy
@@ -328,11 +343,12 @@ install -d -m 0700 "$c"
 sqlite3 -readonly <STATE_HOME>/paseka/garden/garden.sqlite3 ".backup $c/garden.sqlite3"
 cp <CONFIG_HOME>/paseka/paseka.toml "$c/paseka.toml"
 chmod 0600 "$c/paseka.toml"
-"${EDITOR:-vi}" "$c/paseka.toml"   # [garden] store = "<c>/garden.sqlite3", socket = "<c>/garden.sock", no core_file
+"${EDITOR:-vi}" "$c/paseka.toml"   # [garden] store = "<c>/garden.sqlite3", socket = "<c>/garden.sock", no core_file; [inbox] socket = "<c>/inbox.sock"
 ~/.local/bin/paseka-garden serve --config "$c/paseka.toml" &
 ```
 
-Expected: the copy's daemon answers on `$c/garden.sock`, and the live garden's socket is unchanged.
+Expected: the copy's daemon answers on `$c/garden.sock`, `$c/inbox.sock` does not exist, and the
+live garden's and inbox's sockets are unchanged.
 
 The dry run, the default, judges the pairs and sends no `merge_done`:
 

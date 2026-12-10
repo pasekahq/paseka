@@ -1,7 +1,7 @@
-//! The garden as the model sees it, on a fake C7 garden: `garden_search` and `garden_propose`
-//! through the registry with their answers and errors, the recall of an owner turn (the text of
-//! its facts, ADR-0156) with a garden that is down or slow, and the core profile block of the
-//! system prompt. One test proposes into the workspace-built `paseka-garden serve` and finds the
+//! The garden as the model sees it, on a fake C7 garden: `garden_search`, `garden_propose` and
+//! `garden_review` through the registry with their answers and errors, the recall of an owner
+//! turn (the text of its facts, ADR-0156) with a garden that is down or slow, and the core
+//! profile block of the system prompt. One test proposes into the workspace-built `paseka-garden serve` and finds the
 //! fact's text with `garden_search` and in the recall of a matching question.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -801,4 +801,68 @@ fn garden_review_lists_the_judges_changes_with_both_facts_and_its_reason() {
         json!({"relation": "same"}),
     );
     assert!(error(&refused).contains("relation must be"), "{refused:?}");
+}
+
+/// `garden_review` with `list: merges` reads C7 `merge_review` with its paging and shows each
+/// merge with both names and entity ids, who made it, the judge's reason and its state.
+#[test]
+fn garden_review_lists_the_entity_merges_with_both_names_and_their_paging() {
+    let body = json!({"merges": [
+        {"merge_id": 7, "at": 1_700_000_000, "kind": "person",
+            "from": {"entity": "e:sasha", "name": "Sasha Kern"},
+            "into": {"entity": "e:alexander", "name": "Alexander Kern"},
+            "by": "night", "judge": "model-a merge-v1", "reason": "a diminutive", "state": "undone",
+            "undone_at": 1_700_000_060},
+        {"merge_id": 5, "at": 1_700_000_000, "kind": "place",
+            "from": {"entity": "e:2", "name": "Shed"}, "into": {"entity": "e:1", "name": "Old shed"},
+            "by": "owner", "state": "applied"}], "next": 5});
+    let fake = garden_answering("POST /v1/merge_review", 200, &body);
+    let out = call(
+        &fake,
+        Origin::TopLevelOwner,
+        "garden_review",
+        json!({"list": "merges", "limit": 0, "before": 9}),
+    );
+    let answer = ok(&out);
+    assert_eq!(
+        answer["merges"][0],
+        json!({"merge": 7, "at": "2023-11-14T22:13:20Z", "kind": "person",
+            "from": "Sasha Kern", "from_ref": "e:sasha",
+            "into": "Alexander Kern", "into_ref": "e:alexander", "by": "night",
+            "judge": "model-a merge-v1", "why": "a diminutive", "state": "undone",
+            "undone_at": "2023-11-14T22:14:20Z"})
+    );
+    assert_eq!(
+        answer["merges"][1],
+        json!({"merge": 5, "at": "2023-11-14T22:13:20Z", "kind": "place", "from": "Shed",
+            "from_ref": "e:2", "into": "Old shed", "into_ref": "e:1", "by": "owner",
+            "state": "applied"})
+    );
+    assert_eq!(answer["next_before"], 5);
+    assert_eq!(bodies(&fake), [json!({"limit": 1, "before": 9})]);
+}
+
+/// The change filters and an unknown list are refused before the garden is asked.
+#[test]
+fn garden_review_refuses_change_filters_with_list_merges() {
+    let fake = garden_answering("POST /v1/merge_review", 200, &json!({"merges": []}));
+    for input in [
+        json!({"list": "merges", "entity": "e:1"}),
+        json!({"list": "merges", "relation": "duplicate"}),
+        json!({"list": "merges", "open": false}),
+    ] {
+        let refused = call(&fake, Origin::TopLevelOwner, "garden_review", input);
+        assert!(
+            error(&refused).contains("filter only list changes"),
+            "{refused:?}"
+        );
+    }
+    let refused = call(
+        &fake,
+        Origin::TopLevelOwner,
+        "garden_review",
+        json!({"list": "facts"}),
+    );
+    assert_eq!(error(&refused), "list must be changes or merges");
+    assert_eq!(bodies(&fake), Vec::<Value>::new());
 }

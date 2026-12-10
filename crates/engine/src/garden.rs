@@ -1,10 +1,11 @@
-//! Client of the garden's C7 `forget`, `pointers`, `propose` and `search`: HTTP/1.1 with JSON
-//! bodies over its Unix socket, one request per connection, every connect, read and write within
-//! 5 s; a `pointers` call and the `search` of an owner turn's recall (ADR-0156) end within the
-//! deadline `garden.pointers_deadline_ms`, by default [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047
-//! section 3b, ADR-0107). A `propose` that times out is sent once more with [`PROPOSE_RETRY_TIMEOUT`]: the garden serves one
-//! connection at a time, so a busy daemon can write the record and answer after the client gave
-//! up, and the seedbed answers the same candidate again with the record it already holds.
+//! Client of the garden's C7 `forget`, `pointers`, `propose`, `search`, `reconcile_review` and
+//! `merge_review`: HTTP/1.1 with JSON bodies over its Unix socket, one request per connection,
+//! every connect, read and write within 5 s; a `pointers` call and the `search` of an owner turn's
+//! recall (ADR-0156) end within the deadline `garden.pointers_deadline_ms`, by default
+//! [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047 section 3b, ADR-0107). A `propose` that times out is
+//! sent once more with [`PROPOSE_RETRY_TIMEOUT`]: the garden serves one connection at a time, so a
+//! busy daemon can write the record and answer after the client gave up, and the seedbed answers
+//! the same candidate again with the record it already holds.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -12,9 +13,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c7::{
-    Error as GardenError, ForgetRequest, ForgetResponse, PointersRequest, PointersResponse,
-    ProposeRequest, ProposeResponse, ReconcileReviewRequest, ReconcileReviewResponse,
-    SearchRequest, SearchResponse,
+    Error as GardenError, ForgetRequest, ForgetResponse, MergeReviewRequest, MergeReviewResponse,
+    PointersRequest, PointersResponse, ProposeRequest, ProposeResponse, ReconcileReviewRequest,
+    ReconcileReviewResponse, SearchRequest, SearchResponse,
 };
 
 use crate::config::{self, Config};
@@ -206,6 +207,17 @@ impl Client {
             .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
         let answer = self.call("POST /v1/reconcile_review", &body)?;
         serde_json::from_slice(&answer).map_err(|_| malformed("not a ReconcileReviewResponse"))
+    }
+
+    /// C7 `merge_review`.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn merge_review(&self, request: &MergeReviewRequest) -> Result<MergeReviewResponse, Error> {
+        let body = serde_json::to_vec(request)
+            .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
+        let answer = self.call("POST /v1/merge_review", &body)?;
+        serde_json::from_slice(&answer).map_err(|_| malformed("not a MergeReviewResponse"))
     }
 
     /// The body of the `200` answer to `line` with `body`.

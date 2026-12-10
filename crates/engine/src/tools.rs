@@ -98,7 +98,8 @@ pub const FORGET: &str = "forget";
 pub const GARDEN_SEARCH: &str = "garden_search";
 /// Name of the tool proposing a fact into the garden's seedbed.
 pub const GARDEN_PROPOSE: &str = "garden_propose";
-/// Name of the tool listing what the garden's night review changed on its own (ADR-0096).
+/// Name of the tool listing what the garden's night review changed and merged on its own
+/// (ADR-0096, ADR-0178).
 pub const GARDEN_REVIEW: &str = "garden_review";
 /// Name of the tool searching the garden, the history and, last, the archive.
 pub const ARCHIVE_SEARCH: &str = "archive_search";
