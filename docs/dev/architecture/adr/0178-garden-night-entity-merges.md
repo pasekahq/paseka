@@ -54,7 +54,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
      naming the merge), so `reconcile_review` lists it and `reconcile_undo` reverses it; an undo
      writes the fact back on the entity its own entity was merged into. The merge is then retried
      once. A second refusal is `refused` with the store's message, and the retractions stay.
-   A `merge_done` that merged or retracted renders the core profile and wakes the worker.
+   A `merge_done` that merged or retracted renders the core profile and wakes the worker. The
+   daemon's binary budget is 2,883,584 B, since these methods link the merge code into it.
 
 4. **The journal and unmerge** (built, schema 18). Every merge is a journal row with what an
    unmerge needs; an unmerge makes `from` live again with its names, facts and references and
