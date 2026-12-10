@@ -61,9 +61,12 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    unmerge needs; an unmerge makes `from` live again with its names, facts and references and
    records the verdict `different` of the judge `owner` on the pair, so it is not offered again.
 
-5. **The owner's review** (to be built). C7 `merge_review` lists the merges, newest first, and
-   `merge_undo` reverses one through `Store::unmerge`; the engine's tool `garden_review` shows
-   them with the judge's changes of ADR-0096.
+5. **The owner's review** (built in the garden). C7 `merge_review` lists the merges, newest first,
+   in pages of at most 50 (`before`, `next`), each a `MergeChange` with both entities' ids and
+   stored names, `by`, the judge, the reason, `state` `applied` or `undone` and `undone_at`;
+   `merge_undo` reverses one through `Store::unmerge` with `by` `owner` and answers it as it now
+   stands. The engine's tool `garden_review` showing them with the judge's changes of ADR-0096
+   is to be built.
 
 6. **The night stage** (to be built). `paseka-engine night` runs a stage after stage d: it takes
    pages of `merge_take`, has the judge decide them and hands the verdicts to `merge_done`, under

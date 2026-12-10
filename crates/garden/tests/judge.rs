@@ -4,26 +4,17 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
 
-use paseka_garden::api::{ApiConfig, ApiError, Garden, Hybrid};
+mod support;
+
+use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
-use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::FactId;
-use paseka_garden::rerank::NoReranker;
-use paseka_garden::store::Store;
 use paseka_garden::wire::c7;
+use support::lexical_garden;
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_800_000_000;
 const JUDGE: &str = "scripted judge-v1";
-
-fn garden() -> Garden {
-    Garden::new(
-        Store::open_in_memory().unwrap(),
-        Hybrid::new(None, Box::new(NoReranker)),
-        ApiConfig::default(),
-        ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
-    )
-}
 
 fn candidate(fact: &str, source: c7::SourceKind, from: i64) -> c7::ProposeRequest {
     c7::ProposeRequest {
@@ -164,7 +155,7 @@ fn repeated(g: &mut Garden) -> (String, String) {
 
 #[test]
 fn take_lists_the_hinted_facts_with_their_hints_in_queue_order() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let (dog, new) = repeated(&mut g);
     let take = |g: &mut Garden, after| {
         g.garden_reconcile_take(
@@ -210,7 +201,7 @@ fn take_lists_the_hinted_facts_with_their_hints_in_queue_order() {
 /// current copy, takes the proof back and keeps the pair from the judge.
 #[test]
 fn a_duplicate_merges_into_the_earlier_fact_and_an_undo_brings_it_back() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let (dog, new) = repeated(&mut g);
     let at = T0 + 2 * DAY;
     let items = done(
@@ -285,7 +276,7 @@ fn a_duplicate_merges_into_the_earlier_fact_and_an_undo_brings_it_back() {
 /// the earlier fact back whole and closes the slice the retraction kept.
 #[test]
 fn a_supersede_the_rank_allows_retracts_the_earlier_fact_and_an_undo_restores_it() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let riga = write(&mut g, "Ada lives in Riga.", c7::SourceKind::Raw, T0);
     let porto = write(&mut g, "Ada moved to Porto.", c7::SourceKind::Raw, T0 + DAY);
     assert_eq!(
@@ -366,7 +357,7 @@ fn an_undo_in_the_second_of_the_verdict_leaves_the_restored_fact_current() {
         c7::ReconcileRelation::Duplicate,
         c7::ReconcileRelation::Contradiction,
     ] {
-        let mut g = garden();
+        let mut g = lexical_garden(&[], &[]);
         let (earlier, new) = if relation == c7::ReconcileRelation::Duplicate {
             repeated(&mut g)
         } else {
@@ -432,7 +423,7 @@ fn an_undo_in_the_second_of_the_verdict_leaves_the_restored_fact_current() {
 /// and which nobody is pushed; an undo withdraws it and keeps the pair.
 #[test]
 fn a_supersede_the_rank_forbids_is_recorded_as_a_contradiction_search_shows() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let tea = write(&mut g, "Ada drinks only tea.", c7::SourceKind::Owner, T0);
     let coffee = write(
         &mut g,
@@ -537,7 +528,7 @@ fn a_supersede_the_rank_forbids_is_recorded_as_a_contradiction_search_shows() {
 /// duplicate is applied, so a new fact is never both merged and disputed.
 #[test]
 fn a_contradiction_takes_precedence_and_the_rest_is_recorded_not_applied() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let a = write(
         &mut g,
         "Ada swims every morning.",
@@ -588,7 +579,7 @@ fn a_contradiction_takes_precedence_and_the_rest_is_recorded_not_applied() {
 /// another fact is refused before any item is applied.
 #[test]
 fn done_twice_changes_nothing_stale_hints_and_refusals() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let (dog, new) = repeated(&mut g);
     let cat = write(&mut g, "Ada has a grey cat.", c7::SourceKind::Owner, T0 + 2);
     let kitten = write(
@@ -665,7 +656,7 @@ fn done_twice_changes_nothing_stale_hints_and_refusals() {
 /// and its fact as they were, waiting for the next night.
 #[test]
 fn a_failed_item_rolls_back_alone() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let (dog, new) = repeated(&mut g);
     let cat = write(&mut g, "Ada has a grey cat.", c7::SourceKind::Owner, T0 + 2);
     let kitten = write(
@@ -721,7 +712,7 @@ fn a_failed_item_rolls_back_alone() {
 /// The counters: no text and no ids, only numbers, the judge's own from `stats` included.
 #[test]
 fn the_counters_count_hints_verdicts_undos_the_judge_and_the_wait() {
-    let mut g = garden();
+    let mut g = lexical_garden(&[], &[]);
     let (dog, new) = repeated(&mut g);
     g.garden_reconcile_done(
         &c7::ReconcileDoneRequest {

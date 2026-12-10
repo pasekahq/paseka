@@ -167,3 +167,11 @@ pub(crate) fn candidate(text: &str, source: c7::SourceKind) -> c7::ProposeReques
         pin: None,
     }
 }
+
+/// One entity of a merge as `merge_review` and `merge_undo` name it.
+pub(crate) fn merge_party(entity: &str, name: &str) -> c7::MergeParty {
+    c7::MergeParty {
+        entity: entity.into(),
+        name: name.into(),
+    }
+}

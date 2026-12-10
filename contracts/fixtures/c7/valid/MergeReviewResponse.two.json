@@ -1,0 +1,38 @@
+{
+  "merges": [
+    {
+      "merge_id": 2,
+      "at": 1700300000,
+      "kind": "person",
+      "from": {
+        "entity": "ada-lovelace",
+        "name": "Ada Lovelace"
+      },
+      "into": {
+        "entity": "ada-example",
+        "name": "Ada Example"
+      },
+      "by": "night",
+      "judge": "example-model judge-v1",
+      "reason": "same person, same dog",
+      "state": "undone",
+      "undone_at": 1700400000
+    },
+    {
+      "merge_id": 1,
+      "at": 1700200000,
+      "kind": "place",
+      "from": {
+        "entity": "sample-cafe-2",
+        "name": "Sample Cafe"
+      },
+      "into": {
+        "entity": "sample-cafe",
+        "name": "Sample Cafe"
+      },
+      "by": "pass",
+      "state": "applied"
+    }
+  ],
+  "next": 1
+}

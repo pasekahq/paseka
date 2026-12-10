@@ -108,6 +108,16 @@
       "name": "merge_done",
       "input": "#/$defs/MergeDoneRequest",
       "output": "#/$defs/MergeDoneResponse"
+    },
+    {
+      "name": "merge_review",
+      "input": "#/$defs/MergeReviewRequest",
+      "output": "#/$defs/MergeReviewResponse"
+    },
+    {
+      "name": "merge_undo",
+      "input": "#/$defs/MergeUndoRequest",
+      "output": "#/$defs/MergeUndoResponse"
     }
   ],
   "x-transport": {
@@ -2772,7 +2782,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500.",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500.",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -2800,6 +2810,159 @@
         "message"
       ],
       "additionalProperties": false
+    },
+    "MergeReviewRequest": {
+      "type": "object",
+      "description": "On demand: the entity merges the garden made, newest first, for the owner (ADR-0178). Reads only.",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "description": "At most this many merges; default 20.",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "before": {
+          "type": "integer",
+          "description": "Only merges whose `merge_id` is smaller; pass the answer's `next`.",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "MergeReviewResponse": {
+      "type": "object",
+      "description": "A page of merges, newest first.",
+      "properties": {
+        "merges": {
+          "type": "array",
+          "description": "Merges.",
+          "items": {
+            "$ref": "#/$defs/MergeChange"
+          }
+        },
+        "next": {
+          "type": "integer",
+          "description": "`before` of the next page; absent on the last.",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "merges"
+      ],
+      "additionalProperties": false
+    },
+    "MergeUndoRequest": {
+      "type": "object",
+      "description": "Reverse one merge: the entity merged away is live again with its names and its facts still current, and the pair gets the verdict `different` of the judge `owner`, so it is never offered again. A merge already undone, or one whose surviving entity was merged away since, is `invalid_request`; an unknown one `not_found`. Nothing changes then.",
+      "properties": {
+        "merge_id": {
+          "type": "integer",
+          "description": "The merge.",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "merge_id"
+      ],
+      "additionalProperties": false
+    },
+    "MergeUndoResponse": {
+      "type": "object",
+      "description": "The merge as it now stands.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/MergeChange"
+        }
+      },
+      "required": [
+        "change"
+      ],
+      "additionalProperties": false
+    },
+    "MergeChange": {
+      "type": "object",
+      "description": "One entity merge, as its journal row records it.",
+      "properties": {
+        "merge_id": {
+          "type": "integer",
+          "description": "The merge's row of the journal.",
+          "minimum": 1
+        },
+        "at": {
+          "type": "number",
+          "description": "When it was made (Unix time).",
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/EntityKind"
+        },
+        "from": {
+          "$ref": "#/$defs/MergeParty"
+        },
+        "into": {
+          "$ref": "#/$defs/MergeParty"
+        },
+        "by": {
+          "type": "string",
+          "description": "Who asked for it: `night`, `pass` or another name.",
+          "minLength": 1
+        },
+        "judge": {
+          "type": "string",
+          "description": "The judge whose verdict it follows."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the entities are one."
+        },
+        "state": {
+          "$ref": "#/$defs/MergeState"
+        },
+        "undone_at": {
+          "type": "number",
+          "description": "When it was undone (Unix time).",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "merge_id",
+        "at",
+        "kind",
+        "from",
+        "into",
+        "by",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "MergeParty": {
+      "type": "object",
+      "description": "One entity of a merge.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's stored name.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "entity",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "MergeState": {
+      "type": "string",
+      "description": "Where a merge stands: `applied` (one entity) or `undone` (reversed by `merge_undo`).",
+      "enum": [
+        "applied",
+        "undone"
+      ]
     }
   }
 }
