@@ -84,7 +84,8 @@ Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` t
 records and the calls they make, `c` the sessions (or parts), messages and calls of the history
 not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
 `c` also counts in `waiting` the sessions among them that failed before and are tried again;
-`d` the hinted facts waiting for the judge and its calls (ADR-0096).
+`d` the hinted facts waiting for the judge and its calls (ADR-0096); `e` the pairs of entities
+one `merge_take` offers and the merge judge's calls over them (ADR-0178).
 Nothing is sent to the model and nothing is written. The sum of `usd` is what a full pass costs at
 `<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only.
 
@@ -283,6 +284,33 @@ recall floors by a few cases only (supersedes 0.806 against 0.75, contradiction 
 against 0.60), so a single run that misses one recall threshold by a case or two is not yet a
 regression: run it again, or on `sonnet`, before acting. A miss of silent damage or duplicate
 precision is not noise.
+
+## 6b. Stage e: entities that are one
+
+Stage e runs after stage d. It takes from the garden the pairs of entities of one kind that may
+be one (`merge_take`, 100 pairs per take), asks the "same entity?" judge in calls of 10 pairs
+(fewer when the prompt would pass `night.max_prompt_tokens`), and hands every verdict with its
+one-line reason to `merge_done`. The garden merges a pair judged `same` into the entity with more
+current facts; when current facts of one attribute keep the pair apart, it first settles them by
+the supersede rule of stage d and tries once more. `different` and `unsure` are only recorded.
+Every verdict handed over is recorded, so the garden never offers that pair again.
+
+A pair the answer leaves out, names twice or names with a defective item stays undecided; an
+answer that decides no pair is malformed, asked once more, then its pairs are left. A left pair
+is offered again on the next night; a run never sends one pair twice, and the stage ends when a
+take brings no pair the run has not sent.
+
+The stage spends from a budget of its own, `night.judge_max_usd` again (default 0.5 USD), apart
+from stage d's and from `night.max_usd`: neither judge can starve the other, and both run after
+stage a or c met their limit. A run with `--stage e` merges only.
+
+The run report has one `merge` line per call with counts only, no names, ids or reasons:
+`pairs`, the garden's outcomes `merged`, `refused` (judged `same` but still not mergeable),
+`recorded` and `stale` (an entity of the pair was merged away), `dropped` (pairs left
+undecided), `superseded` (facts retracted so that a pair could merge), `attempts`, `tokens_in`,
+`tokens_out` and `usd`; a call malformed twice reads `outcome` `left` with `why`. The totals add
+`merge_judged`, `merged_entities`, `merge_refused`, `merge_failures`, `merge_dropped` and
+`merge_usd`.
 
 ## 7. The first full pass over an imported history
 
