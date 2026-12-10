@@ -14,17 +14,13 @@ use paseka_garden::store::{
     Indexed, MergeOrigin, MergeVerdict, Merged, Sameness, Store, StoreError,
 };
 use paseka_garden::wire::c7;
-use support::{candidate, entity, fact, visit_with};
+use support::{candidate, entity, entity_id, fact, visit_with};
 
 const T: i64 = 1_800_000_000;
 const MERGED: i64 = T + 100;
 const LATER: i64 = T + 150;
 const UNMERGED: i64 = T + 200;
 const READ: i64 = T + 300;
-
-fn id(s: &str) -> EntityId {
-    EntityId(s.into())
-}
 
 /// Tarn Holm (`p-tarn`, two aliases) with a cello fact that has a vector, an address and the
 /// bike fact of Holmie (`p-holmie`), merged into him earlier; Oskar Brun (`p-oskar`) with his
@@ -63,15 +59,15 @@ fn garden() -> Store {
     s.put_vector(&FactId("f-cello".into()), "m", &[1.0, 0.0], T)
         .unwrap();
     s.merge_entities(
-        &id("p-holmie"),
-        &id("p-tarn"),
+        &entity_id("p-holmie"),
+        &entity_id("p-tarn"),
         &MergeOrigin::new("night"),
         T + 50,
     )
     .unwrap();
     s.write_seed(
         &candidate("Tarn bakes rye bread.", c7::SourceKind::Owner),
-        Some(&id("p-tarn")),
+        Some(&entity_id("p-tarn")),
         None,
         T + 60,
     )
@@ -82,8 +78,8 @@ fn garden() -> Store {
 /// Tarn merged into Oskar at `MERGED`.
 fn merge(s: &mut Store) -> Merged {
     s.merge_entities(
-        &id("p-tarn"),
-        &id("p-oskar"),
+        &entity_id("p-tarn"),
+        &entity_id("p-oskar"),
         &MergeOrigin::new("night"),
         MERGED,
     )
@@ -96,7 +92,7 @@ type Seen = (String, Option<String>, i64, Option<i64>, bool);
 
 /// Name, aliases and current facts of `e` at `known_at`.
 fn person(s: &Store, e: &str, known_at: i64) -> (String, Vec<String>, Vec<Seen>) {
-    let e = id(e);
+    let e = entity_id(e);
     let stored = s.entity(&e).unwrap().unwrap();
     let vectors: HashSet<FactId> = s
         .vectors_of(&e, "m", READ, known_at)
@@ -171,7 +167,7 @@ fn an_unmerge_brings_back_both_people_their_facts_references_records_and_search(
     let before = (person(&s, "p-tarn", T + 70), person(&s, "p-oskar", T + 70));
     assert_eq!(before.0.1, ["Tarnie", "T. Holm", "Holmie"]);
     assert!(before.0.2.iter().any(|f| f.4), "{before:?}");
-    let visit = s.entity(&id("v-1")).unwrap().unwrap().attrs;
+    let visit = s.entity(&entity_id("v-1")).unwrap().unwrap().attrs;
     let search = found(&s, "Tarn Holm", T + 70);
     assert_eq!(search.len(), 4, "{search:?}");
 
@@ -181,14 +177,14 @@ fn an_unmerge_brings_back_both_people_their_facts_references_records_and_search(
         reason: Some("one man under two names".into()),
     };
     let merged = s
-        .merge_entities(&id("p-tarn"), &id("p-oskar"), &origin, MERGED)
+        .merge_entities(&entity_id("p-tarn"), &entity_id("p-oskar"), &origin, MERGED)
         .unwrap();
     assert_eq!(merged.copies.len(), 3);
     assert_eq!(
-        s.survivor(&id("p-holmie")).unwrap().unwrap().id,
-        id("p-oskar")
+        s.survivor(&entity_id("p-holmie")).unwrap().unwrap().id,
+        entity_id("p-oskar")
     );
-    assert_ne!(s.entity(&id("v-1")).unwrap().unwrap().attrs, visit);
+    assert_ne!(s.entity(&entity_id("v-1")).unwrap().unwrap().attrs, visit);
 
     s.unmerge(merged.id, "owner", UNMERGED).unwrap();
     assert_eq!(
@@ -196,10 +192,10 @@ fn an_unmerge_brings_back_both_people_their_facts_references_records_and_search(
         before
     );
     assert_eq!(
-        s.survivor(&id("p-holmie")).unwrap().unwrap().id,
-        id("p-tarn")
+        s.survivor(&entity_id("p-holmie")).unwrap().unwrap().id,
+        entity_id("p-tarn")
     );
-    assert_eq!(s.entity(&id("v-1")).unwrap().unwrap().attrs, visit);
+    assert_eq!(s.entity(&entity_id("v-1")).unwrap().unwrap().attrs, visit);
     assert_eq!(found(&s, "Tarn Holm", READ), search);
     let named: Vec<EntityId> = s
         .find_entities("Tarn Holm")
@@ -207,7 +203,7 @@ fn an_unmerge_brings_back_both_people_their_facts_references_records_and_search(
         .into_iter()
         .map(|e| e.id)
         .collect();
-    assert_eq!(named, [id("p-tarn")]);
+    assert_eq!(named, [entity_id("p-tarn")]);
 
     let journal = s.merges(None, 10).unwrap();
     assert_eq!(journal.len(), 2);
@@ -221,7 +217,7 @@ fn an_unmerge_brings_back_both_people_their_facts_references_records_and_search(
     assert!(
         s.judged_pairs()
             .unwrap()
-            .contains(&(id("p-oskar"), id("p-tarn")))
+            .contains(&(entity_id("p-oskar"), entity_id("p-tarn")))
     );
 }
 
@@ -242,7 +238,7 @@ fn a_copy_superseded_on_into_since_stays_in_its_history() {
     );
     assert!(texts(&s, "p-oskar").contains(&"Lives at 9 Mill Road.".to_owned()));
     let home: Vec<Fact> = s
-        .history(&id("p-oskar"))
+        .history(&entity_id("p-oskar"))
         .unwrap()
         .into_iter()
         .filter(|f| f.text == "Lives at 3 Linden Lane.")
@@ -290,8 +286,8 @@ fn an_unmerge_twice_of_an_unknown_merge_or_after_into_merged_away_is_refused_and
 
     let again = s
         .merge_entities(
-            &id("p-tarn"),
-            &id("p-oskar"),
+            &entity_id("p-tarn"),
+            &entity_id("p-oskar"),
             &MergeOrigin::new("owner"),
             READ,
         )
@@ -299,8 +295,8 @@ fn an_unmerge_twice_of_an_unknown_merge_or_after_into_merged_away_is_refused_and
     s.upsert_entity(&entity("p-ana", EntityKind::Person, "Ana Lind", &[]))
         .unwrap();
     s.merge_entities(
-        &id("p-oskar"),
-        &id("p-ana"),
+        &entity_id("p-oskar"),
+        &entity_id("p-ana"),
         &MergeOrigin::new("owner"),
         READ + 10,
     )
@@ -324,8 +320,8 @@ fn a_judged_pair_is_listed_and_not_offered_as_a_candidate_again() {
     assert_eq!(candidates(&s, &opts).unwrap().len(), 1);
 
     s.record_merge_verdict(&MergeVerdict {
-        a: id("p-2"),
-        b: id("p-1"),
+        a: entity_id("p-2"),
+        b: entity_id("p-1"),
         verdict: Sameness::Unsure,
         reason: Some("one letter apart".into()),
         judge: "judge-model".into(),
@@ -336,7 +332,10 @@ fn a_judged_pair_is_listed_and_not_offered_as_a_candidate_again() {
     })
     .unwrap();
     let judged = s.judged_pairs().unwrap();
-    assert_eq!(judged, HashSet::from([(id("p-1"), id("p-2"))]));
+    assert_eq!(
+        judged,
+        HashSet::from([(entity_id("p-1"), entity_id("p-2"))])
+    );
     let excluded = CandidateOptions {
         exclude: judged,
         ..opts

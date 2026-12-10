@@ -330,6 +330,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `reconcile_judgement` row that `reconcile_review` lists and `reconcile_undo` reverses), then
   is tried once more; a second refusal is `refused` and keeps the retractions. A call that
   merged or retracted renders the core profile and wakes the worker.
+- `merge_review` and `merge_undo` (ADR-0178 section 5) are the owner's view of the merge
+  journal: `merge::review` pages `Store::merges` newest first with both entities' stored names
+  and only reads; `merge::undo` runs `Store::unmerge` with `by` `owner`, maps the store's refusal
+  to `invalid_request` and an unknown merge to `not_found`, and, like `reconcile_undo`, renders
+  the core profile and wakes the worker.
 - The outermost unit of work of the store starts with `BEGIN IMMEDIATE`: a new writing store
   method opens its transaction through the store's unit, never a deferred one.
 - A `search` miss is a row of the miss outbox (`miss`), which holds the query's HMAC under

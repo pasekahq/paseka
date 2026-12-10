@@ -5,6 +5,17 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.16.0
+- The owner lists and reverses the garden's entity merges (additive, ADR-0178 section 5).
+  `x-methods` gains `merge_review` (`MergeReviewRequest` with `limit` 1 to 50, default 20, and
+  `before`, answered by `MergeReviewResponse` of `MergeChange`s newest first and `next`, the
+  `before` of the following page) and `merge_undo` (`MergeUndoRequest` with `merge_id`, answered
+  by `MergeUndoResponse` with the `MergeChange` as it now stands). A `MergeChange` holds
+  `merge_id`, `at`, `kind`, both `MergeParty`s with `entity` and the stored `name`, `by`, the
+  optional `judge` and `reason`, `state` `MergeState` `applied` or `undone`, and `undone_at`.
+  `ErrorCode` `not_found` covers an unknown merge, `invalid_request` one already undone or whose
+  surviving entity was merged away since. No existing field changes meaning.
+
 ## C7 0.15.0
 - The night's merges of entities that are one (additive, ADR-0178). `x-methods` gains
   `merge_take` (`MergeTakeRequest` with `limit` 1 to 100, default 20, answered by

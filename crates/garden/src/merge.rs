@@ -1,15 +1,16 @@
 //! Merge candidates: pairs of entities of one kind that may be one entity, for a judge to
-//! decide, and the judge's verdicts applied (ADR-0178). Selection only reads the store.
+//! decide, the judge's verdicts applied, and the owner's review and undo of the merges
+//! (ADR-0178). Selection and review only read the store.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
-use crate::edge::{Edge, EdgeConfig, EdgeError, MIN_FUZZY_CHARS, one_edit_alike};
+use crate::edge::{Edge, EdgeConfig, EdgeError, MIN_FUZZY_CHARS, one_edit_alike, wire_kind};
 use crate::embed::{dot, l2_normalize};
 use crate::judge::{self, Refused};
 use crate::model::{EntityId, EntityKind, Fact, FactId, Sensitivity, UnixTime};
 use crate::morph;
-use crate::store::{MergeOrigin, MergeVerdict, Sameness, Store, StoreError};
+use crate::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness, Store, StoreError};
 use crate::translit;
 use crate::wire::c7;
 
@@ -630,6 +631,95 @@ pub fn apply(
             Err(e) => return Err(e.into()),
         }
         Ok(done)
+    })
+}
+
+/// Default merges of one `merge_review` page.
+pub const REVIEW_PAGE: usize = 20;
+/// Most merges of one `merge_review` page.
+pub const MAX_REVIEW_PAGE: usize = 50;
+
+/// Who asks for the unmerges of [`undo`].
+const OWNER: &str = "owner";
+
+/// The merges of the journal, newest first, paged by `req`. Reads only.
+///
+/// # Errors
+///
+/// Failures of the store.
+pub fn review(
+    store: &Store,
+    req: &c7::MergeReviewRequest,
+) -> Result<c7::MergeReviewResponse, StoreError> {
+    let limit = req
+        .limit
+        .map_or(REVIEW_PAGE, |l| {
+            usize::try_from(l).unwrap_or(MAX_REVIEW_PAGE)
+        })
+        .clamp(1, MAX_REVIEW_PAGE);
+    let before = req.before.map(|b| i64::try_from(b).unwrap_or(i64::MAX));
+    let mut records = store.merges(before, limit + 1)?;
+    let more = records.len() > limit;
+    records.truncate(limit);
+    let merges = records
+        .into_iter()
+        .map(|r| change(store, r))
+        .collect::<Result<Vec<_>, _>>()?;
+    let next = if more {
+        merges.last().map(|m| m.merge_id)
+    } else {
+        None
+    };
+    Ok(c7::MergeReviewResponse { merges, next })
+}
+
+/// Reverses the merge `merge_id` at `now` for the owner ([`Store::unmerge`]); returns the merge
+/// as it now stands.
+///
+/// # Errors
+///
+/// [`Refused::NotFound`] for an unknown merge; [`Refused::Invalid`] with the store's message for
+/// one already undone or whose `into` was merged away since; failures of the store. Nothing
+/// changes then.
+pub fn undo(store: &mut Store, merge_id: u64, now: UnixTime) -> Result<c7::MergeChange, Refused> {
+    let id = i64::try_from(merge_id).unwrap_or(i64::MAX);
+    store.unmerge(id, OWNER, now).map_err(|e| match e {
+        StoreError::NotFound(_) => Refused::NotFound(format!("no merge {merge_id}")),
+        StoreError::Invalid(m) => Refused::Invalid(m),
+        e => e.into(),
+    })?;
+    let record = store.merge(id)?;
+    Ok(change(store, record)?)
+}
+
+/// The journal row `r` on the wire, both entities with their stored names.
+fn change(store: &Store, r: MergeRecord) -> Result<c7::MergeChange, StoreError> {
+    #[allow(clippy::cast_precision_loss)]
+    let time = |t: UnixTime| t as f64;
+    let party = |id: EntityId| -> Result<c7::MergeParty, StoreError> {
+        let e = store
+            .entity(&id)?
+            .ok_or_else(|| StoreError::Corrupt(format!("merge {}: entity {}", r.id, id.0)))?;
+        Ok(c7::MergeParty {
+            entity: id.0,
+            name: e.name,
+        })
+    };
+    Ok(c7::MergeChange {
+        merge_id: r.id.unsigned_abs(),
+        at: time(r.at),
+        kind: wire_kind(r.kind),
+        from: party(r.from)?,
+        into: party(r.into)?,
+        by: r.origin.by,
+        judge: r.origin.judge,
+        reason: r.origin.reason,
+        state: if r.undone_at.is_some() {
+            c7::MergeState::Undone
+        } else {
+            c7::MergeState::Applied
+        },
+        undone_at: r.undone_at.map(time),
     })
 }
 

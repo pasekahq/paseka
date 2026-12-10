@@ -1,0 +1,20 @@
+{
+  "change": {
+    "merge_id": 2,
+    "at": 1700300000,
+    "kind": "person",
+    "from": {
+      "entity": "ada-lovelace",
+      "name": "Ada Lovelace"
+    },
+    "into": {
+      "entity": "ada-example",
+      "name": "Ada Example"
+    },
+    "by": "night",
+    "judge": "example-model judge-v1",
+    "reason": "same person, same dog",
+    "state": "undone",
+    "undone_at": 1700400000
+  }
+}

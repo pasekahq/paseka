@@ -1,0 +1,15 @@
+{
+  "merge_id": 1,
+  "at": 1700200000,
+  "kind": "place",
+  "from": {
+    "entity": "sample-cafe-2",
+    "name": "Sample Cafe"
+  },
+  "into": {
+    "entity": "sample-cafe",
+    "name": "Sample Cafe"
+  },
+  "by": "pass",
+  "state": "reverted"
+}
