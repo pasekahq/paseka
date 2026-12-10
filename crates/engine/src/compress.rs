@@ -870,32 +870,7 @@ impl Compressor {
             });
         }
 
-        let (summary_text, summary) = match generated {
-            Generated::Summary(text) => (text, Summary::Model),
-            Generated::Failed(reason) if self.settings.structured_summary => {
-                let note = match &reason {
-                    Some(reason) => format!("(no narrative: the summarizer failed: {reason})"),
-                    None => {
-                        "(no narrative: the summarizer is cooling down after a failure)".to_owned()
-                    }
-                };
-                let body = self.compose(turns, pointers.as_ref(), &note, now);
-                self.state.previous_summary = Some(body.clone());
-                (
-                    text::with_summary_prefix(&body),
-                    Summary::Fallback { reason },
-                )
-            }
-            Generated::Failed(reason) => (
-                text::static_fallback_summary(
-                    self.redactor,
-                    turns,
-                    self.state.previous_summary.as_deref(),
-                    reason.as_deref(),
-                ),
-                Summary::Fallback { reason },
-            ),
-        };
+        let (summary_text, summary) = self.summary_text(generated, turns, pointers.as_ref(), now);
         if let Some(pointers) = &pointers {
             stub_tail(&mut rows, end.max(window_rows.tail_start), pointers);
         }
@@ -914,6 +889,43 @@ impl Compressor {
             self.supersede(pointers, &messages);
         }
         Some(Compression::Compacted { messages, summary })
+    }
+
+    /// The summary text of a compaction of `turns` at unix time `now` and how it was made:
+    /// the generated one, or a fallback when the summary turn failed.
+    fn summary_text(
+        &mut self,
+        generated: Generated,
+        turns: &[Row],
+        pointers: Option<&Pointers>,
+        now: i64,
+    ) -> (String, Summary) {
+        match generated {
+            Generated::Summary(text) => (text, Summary::Model),
+            Generated::Failed(reason) if self.settings.structured_summary => {
+                let note = match &reason {
+                    Some(reason) => format!("(no narrative: the summarizer failed: {reason})"),
+                    None => {
+                        "(no narrative: the summarizer is cooling down after a failure)".to_owned()
+                    }
+                };
+                let body = self.compose(turns, pointers, &note, now);
+                self.state.previous_summary = Some(body.clone());
+                (
+                    text::with_summary_prefix(&body),
+                    Summary::Fallback { reason },
+                )
+            }
+            Generated::Failed(reason) => (
+                text::static_fallback_summary(
+                    self.redactor,
+                    turns,
+                    self.state.previous_summary.as_deref(),
+                    reason.as_deref(),
+                ),
+                Summary::Fallback { reason },
+            ),
+        }
     }
 
     /// The rows to summarize between `start` and `end`, earlier summaries left out and their
@@ -1921,8 +1933,7 @@ fn stub_tail(rows: &mut [Row], from: usize, pointers: &Pointers) -> usize {
     let latest_user = last_user_index(rows, 0);
     let calls = tool_calls(rows);
     let mut stubbed = 0;
-    for i in from..keep_from.max(from) {
-        let row = &mut rows[i];
+    for (i, row) in rows.iter_mut().enumerate().take(keep_from).skip(from) {
         match row.kind {
             Kind::Tool => {
                 if let Some(n) = pointers.tool(row) {

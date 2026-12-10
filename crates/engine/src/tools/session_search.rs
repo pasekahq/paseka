@@ -315,60 +315,20 @@ impl SessionSearch {
         }
         let Some(session_id) = session_id else {
             return Ok(match session {
-                Some(session) => self.view(journal, session, n, anchor, window)?,
+                Some(session) => view(journal, session, n, anchor, window)?,
                 None => failure(format!("around_message_id {anchor} not found")),
             });
         };
         let Some(session) = known(journal, session)? else {
             return Ok(failure(format!("session_id not found: {session_id}")));
         };
-        let out = self.view(journal, session, n, anchor, window)?;
+        let out = view(journal, session, n, anchor, window)?;
         if out.is_error {
             return Ok(failure(format!(
                 "around_message_id {anchor} not in session_id {session_id}"
             )));
         }
         Ok(out)
-    }
-
-    /// The scroll answer of the window of `window` messages around message `n` of `session`,
-    /// `anchor` as given; an error when `n` is not one of its visible messages.
-    fn view(
-        &self,
-        journal: &Journal,
-        session: u64,
-        n: Option<u64>,
-        anchor: i64,
-        window: i64,
-    ) -> Result<Output, Error> {
-        let view = match n {
-            Some(n) => journal.around(session, n, usize::try_from(window).unwrap_or(1))?,
-            None => Around::default(),
-        };
-        if view.window.is_empty() {
-            return Ok(failure(format!(
-                "around_message_id {anchor} not in session_id {session}"
-            )));
-        }
-        Ok(Output::ok(json_object([
-            ("success", "true".into()),
-            ("mode", json_str("scroll")),
-            ("session_id", json_str(&session.to_string())),
-            ("around_message_id", anchor.to_string()),
-            ("session_meta", meta(journal, session)?),
-            ("window", window.to_string()),
-            (
-                "messages",
-                json_array(
-                    view.window
-                        .iter()
-                        .map(|m| shape(m, n, None, &[]))
-                        .collect::<Result<Vec<_>, _>>()?,
-                ),
-            ),
-            ("messages_before", view.before.to_string()),
-            ("messages_after", view.after.to_string()),
-        ])))
     }
 
     fn browse(&self, journal: &Journal, limit: i64) -> Output {
@@ -487,6 +447,45 @@ struct Discovery<'a> {
     sort: Sort,
     limit: usize,
     full: bool,
+}
+
+/// The scroll answer of the window of `window` messages around message `n` of `session`,
+/// `anchor` as given; an error when `n` is not one of its visible messages.
+fn view(
+    journal: &Journal,
+    session: u64,
+    n: Option<u64>,
+    anchor: i64,
+    window: i64,
+) -> Result<Output, Error> {
+    let view = match n {
+        Some(n) => journal.around(session, n, usize::try_from(window).unwrap_or(1))?,
+        None => Around::default(),
+    };
+    if view.window.is_empty() {
+        return Ok(failure(format!(
+            "around_message_id {anchor} not in session_id {session}"
+        )));
+    }
+    Ok(Output::ok(json_object([
+        ("success", "true".into()),
+        ("mode", json_str("scroll")),
+        ("session_id", json_str(&session.to_string())),
+        ("around_message_id", anchor.to_string()),
+        ("session_meta", meta(journal, session)?),
+        ("window", window.to_string()),
+        (
+            "messages",
+            json_array(
+                view.window
+                    .iter()
+                    .map(|m| shape(m, n, None, &[]))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+        ),
+        ("messages_before", view.before.to_string()),
+        ("messages_after", view.after.to_string()),
+    ])))
 }
 
 /// The read shape: the visible messages of the session, its first and last ones when long.

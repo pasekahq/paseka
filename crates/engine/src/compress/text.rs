@@ -1094,7 +1094,7 @@ impl Structured {
         if section == NARRATIVE_HEADING {
             parsed.narratives_omitted |= flush(&mut paragraph, &mut parsed.narratives);
         }
-        parsed.snapshot = py_strip(&snapshot.join("\n")).to_owned();
+        py_strip(&snapshot.join("\n")).clone_into(&mut parsed.snapshot);
         parsed
     }
 
@@ -1130,6 +1130,7 @@ impl Structured {
                 self.owner.push(line);
             }
         }
+        by_id(&mut self.owner);
         let mut total = 0;
         let mut kept = self.owner.len();
         for (i, line) in self.owner.iter().enumerate().rev() {
@@ -1148,6 +1149,7 @@ impl Structured {
                 old.retain(|o| *o != item);
                 old.push(item);
             }
+            by_id(old);
             let over = old.len().saturating_sub(limit);
             old.drain(..over);
         };
@@ -1196,6 +1198,19 @@ impl Structured {
             list(&self.blockers),
             list(&self.actions),
         )
+    }
+}
+
+/// `items` in the order of their message ids when each starts with one (`[#N] `), else as they
+/// are: a message a later compaction summarizes may be older than the earlier ones.
+fn by_id(items: &mut [String]) {
+    let id = |item: &String| {
+        item.strip_prefix("[#")
+            .and_then(|rest| rest.split_once("] "))
+            .and_then(|(n, _)| n.parse::<u64>().ok())
+    };
+    if items.iter().all(|item| id(item).is_some()) {
+        items.sort_by_key(|item| id(item).unwrap_or_default());
     }
 }
 

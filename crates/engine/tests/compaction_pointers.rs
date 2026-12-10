@@ -470,8 +470,10 @@ fn the_structured_summary_keeps_owner_messages_anchors_and_narratives_across_com
     assert!(narratives.contains("[2027-01-15, messages "));
     assert!(narratives.contains("] The build steps ran one by one; each finished. Nothing is open.\n\n[2027-01-16, messages "));
     assert!(narratives.ends_with("] Second batch of steps ran and finished.\n\n"));
-    assert!(second.contains(&format!("[#{rule}] {RULE}")));
-    assert!(second.contains(&format!("[#{one}] Please run step 1.")));
+    // Oldest first by message id, though step 1 left the head only in the second compaction.
+    assert!(second.contains(&format!(
+        "\n## Owner Messages (verbatim, oldest first)\n[#{one}] Please run step 1.\n[#{rule}] {RULE}\n[#{three}] Please run step 3.\n"
+    )), "{second}");
     assert_eq!(second.matches("## Lookup").count(), 1);
 }
 
