@@ -17,11 +17,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; C7 `pointers` at the start of an owner turn into its ephemeral
   context, within `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when
-  unset; ADR-0107), a failure one stderr line and never a
-  failed or delayed turn; and the tools `garden_search` and `garden_propose`, registered only
-  when the socket is set, with `garden_review` (C7 `reconcile_review`, what the night's judge
-  changed on its own; it never reports changes unasked). `tests/garden.rs` runs them on the fake
-  and once on a real `paseka-garden serve`.
+  unset; ADR-0107), a failure one stderr line and never a failed or delayed turn; and the tools
+  `garden_search` and `garden_propose`, registered only when the socket is set, with
+  `garden_review` (C7 `reconcile_review`, what the night's judge changed on its own, and with
+  `list: merges` C7 `merge_review`, the entities the garden merged; it never reports them
+  unasked). `tests/garden.rs` runs them on the fake and once on a real `paseka-garden serve`.
 - The one test of a real gateway is `tests/qb_contract.rs`: qb built at the pin, on fake vendors,
   ignored in the ordinary run and run by the CI job `qb-contract` (ADR-0038 section 6).
 - MCP servers are reached only on loopback over the `gateway.rs` reader (ADR-0015, ADR-0026);

@@ -1,7 +1,8 @@
 //! The `garden_search`, `garden_propose` and `garden_review` tools (ADR-0047 section 3c,
 //! ADR-0077, ADR-0096): the garden's C7 `search` with full facts and their provenance, C7
 //! `propose`, which writes the model's candidate into the seedbed as an unprocessed record for
-//! the night to decide, and C7 `reconcile_review`, what the night's judge changed on its own.
+//! the night to decide, and C7 `reconcile_review` and `merge_review`, what the night's judges
+//! changed and merged on their own.
 
 use paseka_contracts::generated::{c4g, c7};
 use serde_json::{Map, Value, json};
@@ -237,14 +238,17 @@ impl super::Tool for GardenPropose {
 }
 
 const REVIEW_DESCRIPTION: &str = "List what the garden's night review changed on its own, \
-    newest first: new facts merged into an earlier fact that says the same (merged), earlier \
-    facts replaced by a newer one (superseded), and pairs of facts recorded as contradicting \
-    each other (contradiction, open until the owner settles it). Each change carries both \
-    facts, the reviewer's one-line reason and its state. Use it when the owner asks what the \
-    garden changed or why a fact is gone or disputed. Do not report these changes on your own; \
-    the owner can have one reversed.";
+    newest first. With list changes (the default): new facts merged into an earlier fact that \
+    says the same (merged), earlier facts replaced by a newer one (superseded), and pairs of \
+    facts recorded as contradicting each other (contradiction, open until the owner settles \
+    it); each change carries both facts, the reviewer's one-line reason and its state. With \
+    list merges: entities the garden merged into one (a person under a short name and a full \
+    name), each with both names and entity ids, who merged them, the judge's reason and its \
+    state. Use it when the owner asks what the garden changed or merged, or why a fact or a \
+    person is gone or disputed. Do not report these on your own; the owner can have one \
+    reversed.";
 
-/// Most changes of a review.
+/// Most changes or merges of a review.
 const MAX_REVIEW: i64 = 50;
 
 /// `garden_review` over the garden of `garden`.
@@ -259,6 +263,31 @@ impl GardenReview {
     }
 
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
+        let limit = args
+            .opt_i64("limit")?
+            .map(|k| k.clamp(1, MAX_REVIEW).cast_unsigned());
+        let before = args.opt_i64("before")?.map(|b| b.max(1).cast_unsigned());
+        match args.opt_str("list")? {
+            None | Some("changes") => self.changes(args, limit, before),
+            Some("merges") => {
+                if ["entity", "relation", "open"]
+                    .iter()
+                    .any(|name| args.present(name).is_some())
+                {
+                    return Err("entity, relation and open filter only list changes".into());
+                }
+                self.merges(limit, before)
+            }
+            Some(_) => Err("list must be changes or merges".into()),
+        }
+    }
+
+    fn changes(
+        &self,
+        args: &Args<'_>,
+        limit: Option<u64>,
+        before: Option<u64>,
+    ) -> Result<Output, String> {
         let relation = match args.opt_str("relation")? {
             None => None,
             Some("duplicate") => Some(c7::ReconcileRelation::Duplicate),
@@ -267,10 +296,8 @@ impl GardenReview {
             Some(_) => return Err("relation must be duplicate, supersedes or contradiction".into()),
         };
         let request = c7::ReconcileReviewRequest {
-            limit: args
-                .opt_i64("limit")?
-                .map(|k| k.clamp(1, MAX_REVIEW).cast_unsigned()),
-            before: args.opt_i64("before")?.map(|b| b.max(1).cast_unsigned()),
+            limit,
+            before,
             entity: args.opt_str("entity")?.map(str::to_owned),
             relation,
             open: args.opt_bool("open")?,
@@ -279,7 +306,6 @@ impl GardenReview {
             .garden
             .reconcile_review(&request)
             .map_err(|e| format!("the garden was not read: {}", garden_failure(&e)))?;
-        let time = |at: f64| json_str(&rfc3339(to_u64(at)));
         let change = |c: &c7::ReconcileChange| {
             let mut fields = vec![
                 ("change", c.change_id.to_string()),
@@ -301,15 +327,61 @@ impl GardenReview {
             }
             json_object(fields)
         };
-        let mut fields = vec![
-            ("success", "true".to_owned()),
-            ("changes", json_array(found.changes.iter().map(change))),
-        ];
-        if let Some(next) = found.next {
-            fields.push(("next_before", next.to_string()));
-        }
-        Ok(Output::ok(json_object(fields)))
+        Ok(page(
+            "changes",
+            json_array(found.changes.iter().map(change)),
+            found.next,
+        ))
     }
+
+    fn merges(&self, limit: Option<u64>, before: Option<u64>) -> Result<Output, String> {
+        let found = self
+            .garden
+            .merge_review(&c7::MergeReviewRequest { limit, before })
+            .map_err(|e| format!("the garden was not read: {}", garden_failure(&e)))?;
+        let merge = |m: &c7::MergeChange| {
+            let mut fields = vec![
+                ("merge", m.merge_id.to_string()),
+                ("at", time(m.at)),
+                ("kind", json_str(m.kind.as_str())),
+                ("from", json_str(&m.from.name)),
+                ("from_ref", json_str(&m.from.entity)),
+                ("into", json_str(&m.into.name)),
+                ("into_ref", json_str(&m.into.entity)),
+                ("by", json_str(&m.by)),
+            ];
+            if let Some(judge) = &m.judge {
+                fields.push(("judge", json_str(judge)));
+            }
+            if let Some(reason) = &m.reason {
+                fields.push(("why", json_str(reason)));
+            }
+            fields.push(("state", json_str(m.state.as_str())));
+            if let Some(at) = m.undone_at {
+                fields.push(("undone_at", time(at)));
+            }
+            json_object(fields)
+        };
+        Ok(page(
+            "merges",
+            json_array(found.merges.iter().map(merge)),
+            found.next,
+        ))
+    }
+}
+
+/// A review's answer: `items` under `name`, and `next_before` when there is a next page.
+fn page(name: &'static str, items: String, next: Option<u64>) -> Output {
+    let mut fields = vec![("success", "true".to_owned()), (name, items)];
+    if let Some(next) = next {
+        fields.push(("next_before", next.to_string()));
+    }
+    Output::ok(json_object(fields))
+}
+
+/// A Unix time as RFC 3339, JSON-quoted.
+fn time(at: f64) -> String {
+    json_str(&rfc3339(to_u64(at)))
 }
 
 impl super::Tool for GardenReview {
@@ -319,6 +391,11 @@ impl super::Tool for GardenReview {
             description: REVIEW_DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
+                    "list": {
+                        "type": "string",
+                        "enum": ["changes", "merges"],
+                        "description": "What to list: the reviewer's changes to facts (default) or the entity merges."
+                    },
                     "entity": {
                         "type": "string",
                         "description": "Only changes about this entity, by its id (the entity of a garden fact)."
@@ -336,12 +413,12 @@ impl super::Tool for GardenReview {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": MAX_REVIEW,
-                        "description": "Most changes to return (default 20)."
+                        "description": "Most changes or merges to return (default 20)."
                     },
                     "before": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "Only changes older than this change number (next_before of the last answer)."
+                        "description": "Only changes or merges older than this number (next_before of the last answer)."
                     }
                 }),
                 &[],
@@ -385,7 +462,6 @@ fn unix(at: i64) -> f64 {
 
 /// A garden fact or seedbed record with its provenance as the answer shows it.
 fn fact(fact: &c7::Fact) -> String {
-    let time = |at: f64| json_str(&rfc3339(to_u64(at)));
     let flag = |on: Option<bool>| on == Some(true);
     let mut fields = Vec::new();
     if let Some(id) = &fact.fact_id {

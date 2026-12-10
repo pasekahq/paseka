@@ -61,20 +61,23 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    unmerge needs; an unmerge makes `from` live again with its names, facts and references and
    records the verdict `different` of the judge `owner` on the pair, so it is not offered again.
 
-5. **The owner's review** (built in the garden). C7 `merge_review` lists the merges, newest first,
-   in pages of at most 50 (`before`, `next`), each a `MergeChange` with both entities' ids and
-   stored names, `by`, the judge, the reason, `state` `applied` or `undone` and `undone_at`;
-   `merge_undo` reverses one through `Store::unmerge` with `by` `owner` and answers it as it now
-   stands. The engine's tool `garden_review` showing them with the judge's changes of ADR-0096
-   is to be built.
+5. **The owner's review** (built). C7 `merge_review` lists the merges, newest first, in pages of
+   at most 50 (`before`, `next`), each a `MergeChange` with both entities' ids and stored names,
+   `by`, the judge, the reason, `state` `applied` or `undone` and `undone_at`; `merge_undo`
+   reverses one through `Store::unmerge` with `by` `owner` and answers it as it now stands. An
+   agent reads the list with the engine's tool `garden_review` and `list: merges`, beside the
+   judge's changes of ADR-0096 (`list: changes`, the default), only when the owner asks; no
+   agent tool undoes a merge.
 
-6. **The night stage** (to be built). `paseka-engine night` runs a stage after stage d: it takes
-   pages of `merge_take`, has the judge decide them and hands the verdicts to `merge_done`, under
-   its own budget of calls and tokens, as stage d has its own.
+6. **The night stage** (built, stage e, `crates/engine/src/night/stages/merge.rs`).
+   `paseka-engine night` runs it after stage d: it takes pages of `merge_take`, has the judge
+   decide them in calls of at most 10 pairs and hands every verdict to `merge_done`. It spends up
+   to `night.judge_max_usd` of its own, counted apart from stage d's and from `night.max_usd`.
 
-7. **A one-off pass** (to be built). A command runs the same candidates, judge and apply over a
-   copy of the garden, with a dry run that writes nothing and lists what would merge, and an
-   apply.
+7. **A one-off pass** (built, `paseka-engine merge-pass`). It runs stage e's walk once against
+   the garden its config names, meant for a copy of the store, with a report of every pair: a
+   dry run, the default, judges and sends no `merge_done`; `--apply` also applies the verdicts.
+   It spends up to `night.judge_max_usd`, counted apart.
 
 8. **Nothing is pushed to the owner.** No C1 event and no message: merges are listed only on the
    owner's request. The counters a later card adds to `health` are anonymous: no names, no texts,

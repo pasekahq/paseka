@@ -809,7 +809,7 @@
         },
         "judge_max_usd": {
           "type": ["integer", "string"],
-          "description": "Most USD the judge of stage d spends in one run, a decimal, a budget of its own beside `max_usd` under the same prices, so the extraction stages cannot starve it; facts left when it is spent wait for the next run (ADR-0096); default `\"0.5\"`."
+          "description": "Most USD each judge spends in one run, a decimal, under the same prices as `max_usd`: stage d's judge of new facts (ADR-0096), and separately stage e's and `merge-pass`'s judge of entity merges (ADR-0178), each a budget of its own counted apart from the other and from `max_usd`, so no stage can starve another; facts or pairs left when it is spent wait for the next run; default `\"0.5\"`."
         },
         "judge_batch": {
           "type": "integer",

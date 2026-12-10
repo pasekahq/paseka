@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Estimate, Extracted, Fail, Night, Options, Spender, Stage, Stop, daemon};
+use super::{Estimate, Extracted, Fail, Night, Options, Spender, Stage, Stop, append, daemon};
 use crate::night::Settings;
 use crate::night::client::Garden;
 use crate::night::extract::Model;
@@ -137,7 +137,7 @@ pub fn merge_pass<'a>(
     let mut stop = night.merge().unwrap_or_else(Stop::Failed);
     night.pass_totals.usd = night.totals.merge_usd;
     let totals = night.pass_totals.clone();
-    if let Err(e) = night.pass_line(&totals.json(&stop)) {
+    if let Err(e) = append(night.pass.as_mut(), &totals.json(&stop)) {
         stop = Stop::Failed(e);
     }
     if let Err(e) = writeln!(night.out, "{}", totals.line(&stop, &pass.out)) {
@@ -305,16 +305,6 @@ impl Night<'_> {
         Ok(None)
     }
 
-    /// Appends `value` to a merge pass's report; nothing in a night.
-    fn pass_line(&mut self, value: &Value) -> Result<(), Fail> {
-        match self.pass.as_mut() {
-            Some(report) => report
-                .line(value)
-                .map_err(|e| format!("{}: {e}", report.path().display())),
-            None => Ok(()),
-        }
-    }
-
     /// A merge pass's line per pair of `batch`, a pair of `page`: both entities, its kind and
     /// signals, its verdict among `verdicts` or `left` with `why`, and the garden's outcome among
     /// `done`. Nothing in a night.
@@ -374,7 +364,7 @@ impl Night<'_> {
                 line["superseded"] = json!(outcome.superseded);
                 line["why"] = json!(outcome.why);
             }
-            self.pass_line(&line)?;
+            append(self.pass.as_mut(), &line)?;
         }
         Ok(())
     }

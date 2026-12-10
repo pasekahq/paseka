@@ -20,7 +20,12 @@ there, and ``paseka-engine night`` of RELEASE_DIR against them, and checks:
 - stage d (ADR-0096): facts without an attribute get lexical hints from the garden's worker, the
   judge's verdicts merge a duplicate into the earlier fact silently and record a contradiction
   with its reason for the digest, `reconcile_review` lists both, `reconcile_undo` brings the
-  merged fact back, and `health` counts it all.
+  merged fact back, and `health` counts it all;
+- stage e and ``merge-pass`` (ADR-0178): ``merge_take`` offers a diminutive pair and a
+  transliterated pair of synthetic people, never a namesake with another surname; a dry
+  ``merge-pass --out`` reports both pairs with the judge's decisions and merges nothing, stage e
+  merges both into the side with more facts, ``merge_review`` lists them with judge and reason,
+  the namesake keeps its own entity, and ``merge_undo`` brings the merged-away person back.
 
 Its passed checks fold into one notice; a failed check is an error annotation of its own.
 Synthetic data only.
@@ -52,7 +57,8 @@ SESSION_AT = 1_700_000_000
 class FakeGateway:
     """A C4G gateway that answers every turn from the prompt: in stage a one candidate per
     record of a known text, in stage c one candidate from message 1 and a summary, in stage d
-    a duplicate of a dog fact and a contradiction of coffee with tea. In
+    a duplicate of a dog fact and a contradiction of coffee with tea, in stage e ``same`` for a
+    pair unless it holds the namesake. In
     ``malformed`` mode it answers text that is no JSON. Each turn reports ``input`` tokens."""
 
     def __init__(self, path: Path) -> None:
@@ -104,6 +110,8 @@ class FakeGateway:
             text = json.dumps(seed_answer(prompt))
         elif request["system"].startswith("You check new facts"):
             text = json.dumps(judge_answer(prompt))
+        elif request["system"].startswith("You check whether two entities"):
+            text = json.dumps(merge_answer(prompt))
         else:
             text = json.dumps(history_answer(prompt))
         events = [
@@ -128,6 +136,21 @@ class FakeGateway:
         self.listener.close()
 
 
+# The Cyrillic spelling of "Yulia Ivanova". Its transliteration is two edits from the Latin
+# name, so the edge keeps them apart and only stage e can join them.
+YULIA_RU = "\u042e\u043b\u0438\u044f \u0418\u0432\u0430\u043d\u043e\u0432\u0430"
+NAMESAKE = "Alexander Tamm"
+# Stage e's people, each pair's full-name side with more facts so that it survives the merge.
+PEOPLE = (
+    ("Alexander Kern", "Alexander Kern plays the cello."),
+    ("Alexander Kern", "Alexander Kern sails on Birch Lake."),
+    ("Sasha Kern", "Sasha Kern rides a green bicycle."),
+    ("Yulia Ivanova", "Yulia Ivanova teaches chemistry."),
+    ("Yulia Ivanova", "Yulia Ivanova grows tomatoes."),
+    (YULIA_RU, f"{YULIA_RU} keeps a grey cat."),
+    (NAMESAKE, "Alexander Tamm repairs wooden boats."),
+)
+
 # What the scripted model makes of a seedbed text: entity, kind, attribute, confidence.
 KNOWN = {
     "Ada Example lives at 9 Sample Road.": ("Ada Example", "person", "address", 0.9),
@@ -137,6 +160,7 @@ KNOWN = {
     "Wren Hollis keeps a dog named Biscuit.": ("Wren Hollis", "person", None, 0.9),
     "Wren Hollis drinks only tea.": ("Wren Hollis", "person", None, 0.9),
     "Wren Hollis drinks coffee every morning.": ("Wren Hollis", "person", None, 0.9),
+    **{fact: (name, "person", None, 0.9) for name, fact in PEOPLE},
 }
 
 
@@ -174,6 +198,28 @@ def judge_answer(prompt: str) -> dict:
                     verdicts.append({"hint": hint, "relation": "contradiction",
                                      "note": "coffee every morning vs only tea"})
             items.append({"ref": new["ref"], "verdicts": verdicts})
+    return {"items": items}
+
+
+def merge_answer(prompt: str) -> dict:
+    """Stage e: ``different`` for a pair holding the namesake, ``same`` for any other."""
+    names: dict[str, list[str]] = {}
+    pair = ""
+    for line in prompt.splitlines():
+        row = json.loads(line)
+        if "pair" in row:
+            pair = row["pair"]["id"]
+            names[pair] = []
+        else:
+            names[pair].append(next(iter(row.values()))["name"])
+    items = []
+    for pair, (a, b) in names.items():
+        if NAMESAKE in (a, b):
+            items.append({"pair": pair, "decision": "different",
+                          "reason": f"{a} and {b} have other surnames"})
+        else:
+            items.append({"pair": pair, "decision": "same",
+                          "reason": f"{a} and {b} name one person"})
     return {"items": items}
 
 
@@ -249,6 +295,18 @@ class Bed:
         report = done.stderr.strip().rsplit("; report ", 1)[-1]
         total = json.loads(Path(report).read_text(encoding="utf-8").splitlines()[-1])
         return done.stdout, total
+
+    def merge_pass(self, out: Path) -> tuple[str, list[dict]]:
+        """Runs a dry `paseka-engine merge-pass`; its stdout and the lines of its report."""
+        environment = {k: v for k, v in os.environ.items() if not k.startswith("PASEKA_")}
+        done = subprocess.run(
+            [str(self.engine), "merge-pass", "--config", str(self.config), "--out", str(out)],
+            capture_output=True, text=True, timeout=RUN_TIMEOUT, env=environment, check=False,
+        )
+        if done.returncode != 0:
+            raise Failure(f"merge-pass: exit {done.returncode}: {done.stderr.strip()}")
+        lines = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+        return done.stdout.strip(), lines
 
     def garden(self, method: str, body: dict) -> dict:
         return call(self.garden_path, method, body)[0]
@@ -460,6 +518,71 @@ def judge(bed: Bed) -> str:
             f"{total['tokens_out']}")
 
 
+def entity_of(bed: Bed, query: str, fact: str) -> str:
+    """The entity id of the current fact `fact`, found by `search` for `query`."""
+    found = [f for f in bed.facts(query) if f["fact"] == fact]
+    if len(found) != 1:
+        raise Failure(f"search {query!r} for {fact!r}: {bed.facts(query)}")
+    return found[0]["entity"]
+
+
+def merges(bed: Bed) -> str:
+    for n, (_, text) in enumerate(PEOPLE, start=301):
+        bed.propose(text, f"c8:{n}")
+    _, total = bed.night("--stage", "a")
+    if total["accepted"] != len(PEOPLE):
+        raise Failure(f"stage a before the merges: {total}")
+    kern = entity_of(bed, "Alexander Kern cello", "Alexander Kern plays the cello.")
+    sasha = entity_of(bed, "Sasha Kern bicycle", "Sasha Kern rides a green bicycle.")
+    yulia = entity_of(bed, "Yulia Ivanova chemistry", "Yulia Ivanova teaches chemistry.")
+    yulia_ru = entity_of(bed, f"{YULIA_RU} grey cat", f"{YULIA_RU} keeps a grey cat.")
+    tamm = entity_of(bed, "Alexander Tamm boats", "Alexander Tamm repairs wooden boats.")
+    if len({kern, sasha, yulia, yulia_ru, tamm}) != 5:
+        raise Failure(f"the edge joined people: {[kern, sasha, yulia, yulia_ru, tamm]}")
+    want = {frozenset((kern, sasha)), frozenset((yulia, yulia_ru))}
+
+    before = bed.gateway.count()
+    out, lines = bed.merge_pass(bed.root / "merge-dry.jsonl")
+    pairs = [line for line in lines if line["type"] == "pair"]
+    if ({frozenset((p["a"]["entity"], p["b"]["entity"])) for p in pairs} != want
+            or len(pairs) != 2 or any(p["decision"] != "same" or "outcome" in p for p in pairs)
+            or lines[-1]["type"] != "total" or lines[-1]["merged"] != 0):
+        raise Failure(f"merge-pass dry run: {out}: {lines}")
+    if bed.gateway.count() - before != 1 or bed.garden("merge_review", {})["merges"]:
+        raise Failure(f"the dry run merged: {bed.garden('merge_review', {})}")
+
+    before = bed.gateway.count()
+    _, total = bed.night("--stage", "e")
+    if (bed.gateway.count() - before, total["merge_judged"], total["merged_entities"]) != (1, 2, 2):
+        raise Failure(f"stage e: {bed.gateway.count() - before} calls, {total}")
+    review = bed.garden("merge_review", {})["merges"]
+    joined = {(m["from"]["entity"], m["into"]["entity"]) for m in review}
+    if (joined != {(sasha, kern), (yulia_ru, yulia)}
+            or any(m["state"] != "applied" or m["by"] != "night"
+                   or not m.get("judge", "").endswith("merge-v1")
+                   or not m.get("reason", "").endswith("name one person") for m in review)):
+        raise Failure(f"merge_review: {review}")
+    if (entity_of(bed, "Sasha Kern bicycle", "Sasha Kern rides a green bicycle.") != kern
+            or entity_of(bed, f"{YULIA_RU} grey cat", f"{YULIA_RU} keeps a grey cat.") != yulia):
+        raise Failure("a merged person's facts did not move to the survivor")
+    if entity_of(bed, "Alexander Tamm boats", "Alexander Tamm repairs wooden boats.") != tamm:
+        raise Failure("the namesake lost its own entity")
+
+    merge = next(m for m in review if m["from"]["entity"] == sasha)
+    undone = bed.garden("merge_undo", {"merge_id": merge["merge_id"]})["change"]
+    if undone["state"] != "undone" or "undone_at" not in undone:
+        raise Failure(f"merge_undo: {undone}")
+    if entity_of(bed, "Sasha Kern bicycle", "Sasha Kern rides a green bicycle.") != sasha:
+        raise Failure("the undone merge did not bring Sasha Kern back")
+    states = {m["merge_id"]: m["state"] for m in bed.garden("merge_review", {})["merges"]}
+    if states.get(merge["merge_id"]) != "undone" or sorted(states.values()) != ["applied",
+                                                                              "undone"]:
+        raise Failure(f"merge_review after the undo: {states}")
+    return (f"stage e: merge-pass dry run judged 2 pairs and merged nothing; stage e merged a "
+            f"diminutive and a transliterated pair, kept the namesake apart, and one merge was "
+            f"undone; usd {total['merge_usd']:.4f}")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("usage: night_run.py RELEASE_DIR WORKDIR", file=sys.stderr)
@@ -475,7 +598,7 @@ def main(argv: list[str]) -> int:
         for title, probe in (
             ("dry run", dry_run), ("stage a", seedbed), ("malformed answer", malformed),
             ("stage b", forget), ("stage c", history), ("spend limit", spend),
-            ("stage d", judge),
+            ("stage d", judge), ("stage e", merges),
         ):
             ok = notices.check(FOLD, f"night {title}", lambda probe=probe: probe(bed))
             passed &= ok

@@ -5,6 +5,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.32.2
+- Description of `night.judge_max_usd`: it bounds stage d's judge, and separately stage e's and
+  `merge-pass`'s judge of entity merges (ADR-0178), each counted apart. Description only: the
+  key, its type and its default are unchanged.
+
 ## C7 0.16.0
 - The owner lists and reverses the garden's entity merges (additive, ADR-0178 section 5).
   `x-methods` gains `merge_review` (`MergeReviewRequest` with `limit` 1 to 50, default 20, and

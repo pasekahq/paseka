@@ -257,7 +257,8 @@ max_prompt_tokens = 60000
 max_tokens = 8192
 timeout = 600
 seed_batch = 20
-# Stage d, the judge of new facts against their hints (ADR-0096): a budget of its own.
+# Stage d, the judge of new facts against their hints (ADR-0096), and separately stage e and
+# merge-pass, the judge of entity merges (ADR-0178): each spends up to this, counted apart.
 judge_max_usd = "0.5"
 judge_batch = 25
 sources = "dialogue,old-runtime"
