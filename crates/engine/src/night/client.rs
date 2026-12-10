@@ -208,6 +208,30 @@ impl Garden {
         let answer = self.0.call("reconcile_done", serde_json::to_vec(request))?;
         serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a ReconcileDoneResponse"))
     }
+
+    /// C7 `merge_take`: the pairs of entities that may be one, for the merge judge.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn merge_take(
+        &self,
+        request: &c7::MergeTakeRequest,
+    ) -> Result<c7::MergeTakeResponse, Error> {
+        let answer = self.0.call("merge_take", serde_json::to_vec(request))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a MergeTakeResponse"))
+    }
+
+    /// C7 `merge_done`: the merge judge's verdicts.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn merge_done(
+        &self,
+        request: &c7::MergeDoneRequest,
+    ) -> Result<c7::MergeDoneResponse, Error> {
+        let answer = self.0.call("merge_done", serde_json::to_vec(request))?;
+        serde_json::from_slice(&answer).map_err(|_| self.0.malformed("not a MergeDoneResponse"))
+    }
 }
 
 /// The archive's C10 `list` and the forest's `forest_put`.
