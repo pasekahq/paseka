@@ -299,6 +299,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   stemmer, without a dictionary. The bm25 column weights and the default of
   `garden.api.pointer_min_lexical` are set together on the synthetic eval: a change of one
   retunes the other (ADR-0047 sections 4 and 8).
+- `merge::candidates` only reads: the pairs of entities not merged away and of one kind that
+  may be one entity, at most `limit`, kinds in the given order (people, places, items by
+  default), outside `exclude`. A pair matches every token of the shorter of two of their names
+  or aliases to a distinct token of the other (equal, equal `translit`, equal Russian stem, one
+  full given name of `src/given_names.txt`, or the edge's one-edit rule), or is among the
+  `dense_k` nearest of one by the mean of its current facts' vectors of `model`, for a kind of
+  at most `dense_max_entities`. Name pairs come before dense-only ones, then more current facts
+  of both, then ids. Nothing calls it in the daemon.
 - The outermost unit of work of the store starts with `BEGIN IMMEDIATE`: a new writing store
   method opens its transaction through the store's unit, never a deferred one.
 - A `search` miss is a row of the miss outbox (`miss`), which holds the query's HMAC under

@@ -50,10 +50,12 @@ input  crates/engine/tests/night.rs
 input  crates/feedback/src/guard.rs
 input  crates/feedback/tests/feedback.rs
 input  crates/garden-embed/tests/embed_backends.rs
+input  crates/garden/src/given_names.txt
 input  crates/garden/src/search.rs
 input  crates/garden/tests/api.rs
 input  crates/garden/tests/edge.rs
 input  crates/garden/tests/garden_eval.rs
+input  crates/garden/tests/merge.rs
 input  crates/garden/tests/places.rs
 input  crates/garden/tests/places_cli.rs
 input  crates/garden/tests/places_dedup.rs

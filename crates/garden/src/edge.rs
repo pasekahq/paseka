@@ -21,7 +21,7 @@ use crate::translit;
 use crate::wire::c7;
 
 /// Transliterated names shorter than this resolve only when equal, never one edit apart.
-const MIN_FUZZY_CHARS: usize = 5;
+pub(crate) const MIN_FUZZY_CHARS: usize = 5;
 
 /// [`proof_count`] of the fact `?1`, transitively over merges: a merge's copy is the only
 /// version that replaces one on another entity.
