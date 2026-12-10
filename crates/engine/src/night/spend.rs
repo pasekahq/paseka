@@ -47,15 +47,23 @@ fn tokens(n: u64) -> f64 {
     n as f64
 }
 
+/// Units of [`weight`] per estimated token.
+pub const WEIGHT_PER_TOKEN: u64 = 14;
+
+/// The size of `text` in units of [`WEIGHT_PER_TOKEN`] per token: an ASCII character weighs 4,
+/// any other 7. Weights of texts add up to the weight of the texts joined.
+#[must_use]
+pub fn weight(text: &str) -> u64 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 4_u64 } else { 7 })
+        .sum()
+}
+
 /// Estimated tokens of `text`: ASCII characters at 3.5 per token, any other at 2, since
 /// Cyrillic text takes about two characters per token where English takes about four.
 #[must_use]
 pub fn estimate_tokens(text: &str) -> u64 {
-    let (ascii, other) = text.chars().fold((0u64, 0u64), |(a, o), c| {
-        if c.is_ascii() { (a + 1, o) } else { (a, o + 1) }
-    });
-    // ceil(ascii / 3.5 + other / 2) = ceil((4 * ascii + 7 * other) / 14)
-    (4 * ascii + 7 * other).div_ceil(14)
+    weight(text).div_ceil(WEIGHT_PER_TOKEN)
 }
 
 /// Estimated output tokens of a call with `input` estimated input tokens: a quarter of the

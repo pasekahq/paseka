@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::night::extract::{Malformed, only};
 use crate::night::judge::{MAX_NOTE_CHARS, answer_object, cut, date, object_of, text};
-use crate::night::spend::estimate_tokens;
+use crate::night::spend::{WEIGHT_PER_TOKEN, weight};
 use crate::sort;
 
 /// The system prompt of the merge judge.
@@ -14,6 +14,9 @@ pub const MERGE_SYSTEM: &str = include_str!("merge_judge.txt");
 
 /// The version of [`MERGE_SYSTEM`], kept with every verdict.
 pub const MERGE_PROMPT_VERSION: &str = "merge-v1";
+
+/// Pairs per call of stage e.
+pub const MERGE_BATCH: usize = 10;
 
 /// Facts of one side shown at most, the newest.
 pub const MAX_FACTS_PER_SIDE: usize = 20;
@@ -102,17 +105,19 @@ pub fn render(batch: &[&Pair]) -> String {
 pub fn batches(pairs: &[Pair], per_call: usize, budget: u64) -> Vec<Vec<&Pair>> {
     let per_call = per_call.max(1);
     let mut calls: Vec<Vec<&Pair>> = Vec::new();
+    let mut used = 0;
     for pair in pairs {
+        let size = weight(&render(&[pair]));
         if let Some(last) = calls.last_mut()
             && last.len() < per_call
+            && (used + size).div_ceil(WEIGHT_PER_TOKEN) <= budget
         {
             last.push(pair);
-            if estimate_tokens(&render(last.as_slice())) <= budget {
-                continue;
-            }
-            last.pop();
+            used += size;
+            continue;
         }
         calls.push(vec![pair]);
+        used = size;
     }
     calls
 }
@@ -226,6 +231,7 @@ pub fn parse(text: &str, batch: &[&Pair]) -> Result<MergeAnswer, Malformed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::night::spend::estimate_tokens;
 
     const DAY: f64 = 86_400.0;
     const START: f64 = 1_764_115_200.0;

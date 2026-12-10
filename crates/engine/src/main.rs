@@ -63,7 +63,7 @@ use paseka_engine::wire::c8::Session;
 use paseka_engine::{archive, events, executor, garden, goals, hive, night, window};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
-const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
+const USAGE: &str = "usage: paseka-engine --version | paseka-engine run --session S --route ALIAS --prompt TEXT [--new] [--channel NAME] [--event] [--config PATH] | paseka-engine serve [--config PATH] | paseka-engine night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N] | paseka-engine report export [--config PATH] [--out PATH] | paseka-engine turn [--config PATH] get|status|cancel|rerun|steer|answer JOB [--json]\n";
 
 /// The zone file of the host's local time.
 const LOCALTIME: &str = "/etc/localtime";
@@ -347,7 +347,7 @@ fn parse_turn(args: &[OsString]) -> Option<Command> {
     })
 }
 
-/// `night [--config PATH] [--dry-run] [--stage a|b|c|d[,...]] [--limit-sessions N]`, each flag at
+/// `night [--config PATH] [--dry-run] [--stage a|b|c|d|e[,...]] [--limit-sessions N]`, each flag at
 /// most once; `None` is a usage error.
 fn parse_night(args: &[OsString]) -> Option<Command> {
     let (mut config, mut dry_run, mut stages, mut limit) = (None, false, None, None);
@@ -378,6 +378,7 @@ fn parse_night(args: &[OsString]) -> Option<Command> {
             night::Stage::Seedbed,
             night::Stage::History,
             night::Stage::Judge,
+            night::Stage::Merge,
         ]
     });
     Some(Command::Night(
@@ -1988,4 +1989,36 @@ fn zone(timezone: Option<&str>) -> Result<Zone, Box<dyn std::error::Error>> {
 
 fn env(name: &str) -> Option<OsString> {
     std::env::var_os(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stages(args: &[&str]) -> Vec<night::Stage> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let Some(Command::Night(options, _)) = parse_night(&args) else {
+            panic!("not a night command: {args:?}");
+        };
+        options.stages
+    }
+
+    #[test]
+    fn night_runs_every_stage_by_default_and_stage_e_alone_on_request() {
+        assert_eq!(
+            stages(&[]),
+            [
+                night::Stage::Forget,
+                night::Stage::Seedbed,
+                night::Stage::History,
+                night::Stage::Judge,
+                night::Stage::Merge,
+            ]
+        );
+        assert_eq!(stages(&["--stage", "e"]), [night::Stage::Merge]);
+        assert_eq!(
+            stages(&["--dry-run", "--stage", "d,e"]),
+            [night::Stage::Judge, night::Stage::Merge]
+        );
+    }
 }
