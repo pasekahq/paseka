@@ -32,6 +32,9 @@ fn report(inputs: &Path, out: &Path) -> Output {
     turn_tokens(&[Path::new("--inputs"), inputs, Path::new("--out"), out])
 }
 
+/// The parts of an entry in the order the report writes them.
+const PARTS: [&str; 5] = ["system", "tools", "memory", "history", "message"];
+
 fn part(entry: &Value, name: &str) -> u64 {
     entry["parts"][name].as_u64().unwrap()
 }
@@ -65,8 +68,15 @@ fn the_committed_inputs_report_parts_that_add_up_and_a_second_run_prints_the_sam
     assert_eq!(ids, ["history-en", "memory-ru", "short-en", "short-ru"]);
     for entry in entries {
         let parts = entry["parts"].as_object().unwrap();
-        let names: Vec<&str> = parts.keys().map(String::as_str).collect();
-        assert_eq!(names, ["history", "memory", "message", "system", "tools"]);
+        assert_eq!(parts.len(), PARTS.len(), "{entry}");
+        let layout = PARTS
+            .map(|name| format!("\"{name}\": {}", part(entry, name)))
+            .join(", ");
+        let written = format!(
+            "{{\"id\": {}, \"tokens\": {}, \"parts\": {{{layout}}}}}",
+            entry["id"], entry["tokens"]
+        );
+        assert!(text.contains(&written), "{written} in {text}");
         let sum: u64 = parts.values().map(|v| v.as_u64().unwrap()).sum();
         assert_eq!(entry["tokens"].as_u64(), Some(sum), "{entry}");
         for name in ["system", "tools", "message"] {
