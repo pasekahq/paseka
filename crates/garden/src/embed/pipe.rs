@@ -1266,4 +1266,140 @@ mod tests {
         let lines = headers(&output, 4);
         assert_eq!(lines.len(), 2, "the ready line and the first answer only");
     }
+
+    /// Input that fails one read with `kind` where the bytes at `at` begin, then goes on.
+    struct FailingOnce {
+        data: Vec<u8>,
+        pos: usize,
+        at: usize,
+        kind: Option<io::ErrorKind>,
+    }
+
+    impl Read for FailingOnce {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.fill_buf()?.read(buf)?;
+            self.consume(n);
+            Ok(n)
+        }
+    }
+
+    impl BufRead for FailingOnce {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.pos == self.at
+                && let Some(kind) = self.kind.take()
+            {
+                return Err(io::Error::from(kind));
+            }
+            // Pieces of 64 KiB, as a pipe gives them; none crosses `at`.
+            let end = if self.pos < self.at {
+                self.at
+            } else {
+                self.data.len()
+            };
+            Ok(&self.data[self.pos..end.min(self.pos + 64 * 1024)])
+        }
+
+        fn consume(&mut self, amount: usize) {
+            self.pos += amount;
+        }
+    }
+
+    /// Skipping an over-long request line, a read interrupted by a signal is read again, and the
+    /// next line is read in step; any other error of that read ends the input.
+    #[test]
+    fn skipping_a_long_line_reads_again_after_an_interrupt_and_stops_on_an_error() {
+        let mut data = query_line(MAX_REQUEST + 100);
+        data.extend(query_line(64));
+        let input = |kind| FailingOnce {
+            data: data.clone(),
+            pos: 0,
+            at: MAX_REQUEST,
+            kind: Some(kind),
+        };
+        let mut line = String::new();
+
+        let mut interrupted = input(io::ErrorKind::Interrupted);
+        let skipped = read_request(&mut interrupted, &mut line).unwrap();
+        assert!(matches!(skipped, Request::TooLong));
+        let next = read_request(&mut interrupted, &mut line).unwrap();
+        assert!(matches!(next, Request::Line));
+        assert_eq!(line.as_bytes(), &query_line(64)[..]);
+        assert!(matches!(
+            read_request(&mut interrupted, &mut line).unwrap(),
+            Request::End
+        ));
+
+        let mut broken = input(io::ErrorKind::BrokenPipe);
+        let Err(e) = read_request(&mut broken, &mut line) else {
+            panic!("the error of the skipping read is not returned");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// The fake embedder that records the thread each text was embedded on.
+    struct Threads {
+        inner: crate::embed::HashEmbedder,
+        seen: Mutex<Vec<(String, Option<String>)>>,
+    }
+
+    impl Threads {
+        fn record(&self, text: &str) {
+            let thread = thread::current().name().map(str::to_owned);
+            lock(&self.seen).push((text.to_owned(), thread));
+        }
+    }
+
+    impl Embedder for Threads {
+        fn model_id(&self) -> &str {
+            self.inner.model_id()
+        }
+
+        fn dim(&self) -> usize {
+            self.inner.dim()
+        }
+
+        fn embed_query(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+            self.record(text);
+            self.inner.embed_query(text)
+        }
+
+        fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
+            texts.iter().for_each(|t| self.record(t));
+            self.inner.embed_passages(texts)
+        }
+    }
+
+    /// With lanes, a passage with an id is embedded on the indexing lane's thread; a query with
+    /// an id and a passage without one are answered on the reading thread.
+    #[test]
+    fn serve_lanes_embeds_only_passages_with_an_id_on_the_indexing_lane() {
+        let (inner, identity) = fake_identity();
+        let embedder = Threads {
+            inner,
+            seen: Mutex::new(Vec::new()),
+        };
+        let input = [
+            json!({"kind": "passage", "texts": ["passage with id"], "id": 1}),
+            json!({"kind": "query", "texts": ["query with id"], "id": 2}),
+            json!({"kind": "passage", "texts": ["passage without id"]}),
+        ]
+        .iter()
+        .map(|r| format!("{r}\n"))
+        .collect::<String>();
+        let reader = thread::current().name().map(str::to_owned);
+        let mut output = Vec::new();
+        serve_lanes(&embedder, &identity, input.as_bytes(), &mut output, || {}).unwrap();
+        let mut seen = lock(&embedder.seen).clone();
+        seen.sort();
+        let index = Some("garden-embed-index".to_owned());
+        assert_eq!(
+            seen,
+            [
+                ("passage with id".to_owned(), index),
+                ("passage without id".to_owned(), reader.clone()),
+                ("query with id".to_owned(), reader),
+            ]
+        );
+        assert_eq!(headers(&output, 4).len(), 4, "the ready line and 3 answers");
+    }
 }

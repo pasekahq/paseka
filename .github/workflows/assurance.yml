@@ -166,6 +166,11 @@ jobs:
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       CARGO_BUILD_JOBS: "2"
+      # The 6 GiB address-space cap of mutants-infer, for the same reason: shard 4 of #742's run
+      # died with the runner ("received a shutdown signal") as mutants-infer (13) did before the
+      # cap. A test binary, and the helper it spawns (the limit is inherited), aborts on a failed
+      # allocation instead, and the mutant counts as caught. Test binaries only, not rustc.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=6442450944 --
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

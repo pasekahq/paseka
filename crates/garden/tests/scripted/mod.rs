@@ -9,6 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
 use paseka_garden::embed::pipe::{Helper, StartError};
@@ -166,5 +168,36 @@ pub(crate) fn kill_idle(pid: u32) {
     while fs::read_to_string(&stat).is_ok_and(|s| !s.contains(") Z ")) {
         assert!(since.elapsed() < Duration::from_secs(3), "{pid} still runs");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// How long a test waits for the answer of a call it made on a thread of its own: past every
+/// deadline the tests give a call that is meant to end, and far below the 120 s after which
+/// cargo-mutants gives up on the whole test run. A call that never ends (a mutant that loses a
+/// failure, for one) fails its own test by name instead of hanging the binary.
+pub(crate) const ANSWER_WAIT: Duration = Duration::from_secs(10);
+
+/// A call on a thread of its own, whose result [`Call::answer`] waits for at most
+/// [`ANSWER_WAIT`].
+pub(crate) struct Call<T>(mpsc::Receiver<T>);
+
+/// Runs `call` on a thread of its own.
+pub(crate) fn call<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> Call<T> {
+    let (done, answer) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = done.send(call());
+    });
+    Call(answer)
+}
+
+impl<T> Call<T> {
+    /// The call's result; panics, naming `what`, when it has none within [`ANSWER_WAIT`] or
+    /// the call panicked. A call still running is left behind on its thread.
+    pub(crate) fn answer(self, what: &str) -> T {
+        match self.0.recv_timeout(ANSWER_WAIT) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => panic!("{what}: no answer within {ANSWER_WAIT:?}"),
+            Err(RecvTimeoutError::Disconnected) => panic!("{what}: the call panicked"),
+        }
     }
 }

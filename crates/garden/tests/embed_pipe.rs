@@ -161,15 +161,15 @@ fn a_waiting_query_takes_the_pipe_before_a_waiting_passage() {
     );
     let passage = |text: &'static str| {
         let helper = Arc::clone(&helper);
-        thread::spawn(move || helper.embed_passages(&[text]).unwrap())
+        scripted::call(move || helper.embed_passages(&[text]).unwrap())
     };
     let first = passage("first passage");
     thread::sleep(Duration::from_millis(100));
     let second = passage("second passage");
     thread::sleep(Duration::from_millis(100));
     assert_eq!(helper.embed_query("the query").unwrap(), [1.0]);
-    first.join().unwrap();
-    second.join().unwrap();
+    first.answer("the first passage");
+    second.answer("the second passage");
     let texts: Vec<String> = scripted::log(&dir.0, "slow")
         .iter()
         .map(|line| {
@@ -207,7 +207,7 @@ fn with_lanes_a_query_is_answered_while_a_long_passage_is_in_flight() {
     let started = Instant::now();
     let passage = {
         let helper = Arc::clone(&helper);
-        thread::spawn(move || {
+        scripted::call(move || {
             let v = helper.embed_passages(&["a long passage"]).unwrap();
             (v, started.elapsed())
         })
@@ -223,7 +223,7 @@ fn with_lanes_a_query_is_answered_while_a_long_passage_is_in_flight() {
         );
     }
     let queried = started.elapsed();
-    let (vectors, passage_took) = passage.join().unwrap();
+    let (vectors, passage_took) = passage.answer("the long passage");
     assert_eq!(vectors, [[1.0]]);
     assert!(queried < Duration::from_millis(1000), "{queried:?}");
     assert!(
@@ -300,7 +300,7 @@ fn a_helper_with_lanes_that_dies_mid_flight_fails_both_callers_and_starts_again(
     let pid = scripted::pid(&dir.0, "dies");
     let call = |query: bool| {
         let helper = Arc::clone(&helper);
-        thread::spawn(move || {
+        scripted::call(move || {
             if query {
                 helper.embed_query("the query").map(|_| ())
             } else {
@@ -329,7 +329,7 @@ fn a_helper_with_lanes_that_dies_mid_flight_fails_both_callers_and_starts_again(
         .unwrap();
     assert!(killed.success());
     for (lane, call) in [("passage", passage), ("query", query)] {
-        let e = call.join().unwrap().unwrap_err();
+        let e = call.answer(lane).unwrap_err();
         assert!(
             e.to_string().ends_with("helper pipe: the helper closed it"),
             "{lane}: {e}"
@@ -670,12 +670,12 @@ fn a_late_answer_of_a_timed_out_call_never_reaches_the_next_caller() {
     let helper = Arc::new(scripted::start(&path, Duration::from_millis(200)).unwrap());
     assert!(!helper.has_lanes());
     let h = Arc::clone(&helper);
-    let query = thread::spawn(move || h.embed_query("slow query text"));
+    let query = scripted::call(move || h.embed_query("slow query text"));
     thread::sleep(Duration::from_millis(50));
     let h = Arc::clone(&helper);
-    let passage = thread::spawn(move || h.embed_passages(&["fact text"]));
-    let query = query.join().unwrap();
-    let passage = passage.join().unwrap();
+    let passage = scripted::call(move || h.embed_passages(&["fact text"]));
+    let query = query.answer("the slow query");
+    let passage = passage.answer("the passage");
     assert!(query.is_err(), "{query:?}");
     match passage {
         Err(_) => {}
@@ -701,11 +701,11 @@ fn with_lanes_a_late_answer_of_a_timed_out_query_never_reaches_the_next_query() 
     assert!(helper.has_lanes());
     let started = Instant::now();
     let h = Arc::clone(&helper);
-    let first = thread::spawn(move || h.embed_query("slow query text"));
+    let first = scripted::call(move || h.embed_query("slow query text"));
     // After the late answer came in (250 ms), before the grace after the deadline ends (400 ms).
     thread::sleep(Duration::from_millis(320).saturating_sub(started.elapsed()));
     let second = helper.embed_query("other query");
-    let first = first.join().unwrap();
+    let first = first.answer("the slow query");
     assert!(first.is_err(), "{first:?}");
     match second {
         Err(_) => {}
@@ -730,7 +730,7 @@ fn with_lanes_a_crash_while_a_query_is_in_flight_too_is_not_charged_to_the_passa
             .with_passage_deadline(Duration::from_secs(300)),
     );
     let h = Arc::clone(&helper);
-    let passage = thread::spawn(move || h.embed_passages(&["innocent fact"]));
+    let passage = scripted::call(move || h.embed_passages(&["innocent fact"]));
     let since = Instant::now();
     while scripted::log(&dir.0, "query-crash").is_empty() {
         assert!(
@@ -740,7 +740,7 @@ fn with_lanes_a_crash_while_a_query_is_in_flight_too_is_not_charged_to_the_passa
         thread::sleep(Duration::from_millis(10));
     }
     let query = helper.embed_query("query that crashes");
-    let passage = passage.join().unwrap();
+    let passage = passage.answer("the passage, its deadline 300 s");
     assert!(query.is_err(), "{query:?}");
     assert!(matches!(passage, Err(EmbedError::Down(_))), "{passage:?}");
 
