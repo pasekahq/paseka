@@ -145,7 +145,7 @@ fn quote_end(body: &str) -> Option<usize> {
 /// The header and one line per fact of `facts` that fits the caps in the fenced memory-context
 /// block: `- <text> [<fact id>, from <date>]`, with `(unprocessed)` or `(disputed)` after it;
 /// `None` when no fact fits. A fact whose text repeats an earlier one is left out.
-fn render_recall(facts: &[Fact]) -> Option<String> {
+pub fn render_recall(facts: &[Fact]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     let mut chars = 0;

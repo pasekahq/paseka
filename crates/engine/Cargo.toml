@@ -18,6 +18,16 @@ name = "paseka-web"
 path = "src/bin/paseka-web.rs"
 required-features = ["web"]
 
+# A dev tool, not a release binary (`docs/dev/testing.md`).
+[[bin]]
+name = "turn-tokens"
+path = "src/bin/turn-tokens.rs"
+required-features = ["turn-tokens"]
+
+[[test]]
+name = "turn_tokens"
+required-features = ["turn-tokens"]
+
 [[test]]
 name = "web"
 required-features = ["web-loopback-http"]
@@ -35,6 +45,8 @@ required-features = ["web-loopback-http"]
 web = ["dep:ureq", "dep:ring"]
 # Test switch: `paseka-web` also takes an `http://` Exa base URL on a loopback address.
 web-loopback-http = ["web"]
+# Builds the dev tool `turn-tokens`.
+turn-tokens = []
 
 [dependencies]
 paseka-civil = { path = "../civil" }
