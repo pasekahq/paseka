@@ -405,6 +405,7 @@
   }
 
   let boardTimer = null;
+  let boardShown = null;
 
   // ---------- one card of the board, read only ----------
 
@@ -572,7 +573,8 @@
       if (route()[0] !== 'board' || route()[1]) return;
       api('GET', '/api/board').then(function (board) {
         V.clear(grid);
-        status.textContent = t('board_updated', { t: V.timeOf(board.updated_local || board.now_local) });
+        // How old the snapshot on screen is, in words: a clock time looks current however old it is.
+        status.textContent = t(board.refreshing ? 'board_updating' : 'board_updated', { d: duration(board.age_s) });
         // The server answered with its last snapshot and is reading a newer one: ask again soon.
         if (board.refreshing && !again) again = window.setTimeout(function () { again = null; draw(); }, 2000);
         (board.columns || []).forEach(function (col) {
@@ -595,6 +597,14 @@
       if (route()[0] !== 'board' || route()[1]) { window.clearInterval(boardTimer); boardTimer = null; return; }
       if (!document.hidden) draw();
     }, 30000);
+    // A tab that comes back to the front asks for the board at once, not at the next 30 s tick.
+    if (boardShown) { document.removeEventListener('visibilitychange', boardShown); window.removeEventListener('focus', boardShown); }
+    boardShown = function () {
+      if (!grid.isConnected) { document.removeEventListener('visibilitychange', boardShown); window.removeEventListener('focus', boardShown); boardShown = null; return; }
+      if (!document.hidden) draw();
+    };
+    document.addEventListener('visibilitychange', boardShown);
+    window.addEventListener('focus', boardShown);
   }
 
   let homeShown = null;
