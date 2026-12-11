@@ -1364,7 +1364,9 @@ mod tests {
         }
 
         fn embed_passages(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>, EmbedError> {
-            texts.iter().for_each(|t| self.record(t));
+            for text in texts {
+                self.record(text);
+            }
             self.inner.embed_passages(texts)
         }
     }
@@ -1378,14 +1380,15 @@ mod tests {
             inner,
             seen: Mutex::new(Vec::new()),
         };
-        let input = [
+        let mut input = String::new();
+        for request in [
             json!({"kind": "passage", "texts": ["passage with id"], "id": 1}),
             json!({"kind": "query", "texts": ["query with id"], "id": 2}),
             json!({"kind": "passage", "texts": ["passage without id"]}),
-        ]
-        .iter()
-        .map(|r| format!("{r}\n"))
-        .collect::<String>();
+        ] {
+            input.push_str(&request.to_string());
+            input.push('\n');
+        }
         let reader = thread::current().name().map(str::to_owned);
         let mut output = Vec::new();
         serve_lanes(&embedder, &identity, input.as_bytes(), &mut output, || {}).unwrap();
