@@ -200,4 +200,9 @@ impl<T> Call<T> {
             Err(RecvTimeoutError::Disconnected) => panic!("{what}: the call panicked"),
         }
     }
+
+    /// The call's result within `wait`; `None` when it has none by then or it panicked.
+    pub(crate) fn within(self, wait: Duration) -> Option<T> {
+        self.0.recv_timeout(wait).ok()
+    }
 }
