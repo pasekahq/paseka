@@ -2993,29 +2993,39 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// The tables of [`SCHEMA_18`]. A build of main between #731 and #735 wrote version 18 with only
+/// the index on `facts(superseded_by)`; a store it left lacks these and takes [`SCHEMA_18`] again.
+const SCHEMA_18_TABLES: &str = "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+     AND name IN ('merge_journal', 'merge_verdicts')";
+
 /// Creates [`SCHEMA`] and [`SCHEMA_18`] in an empty database (`user_version` 0) and adds
 /// [`SCHEMA_18`] to a store of [`ALPHA9_VERSION`], each in one immediate transaction, so a failed
-/// change leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses
-/// any other.
+/// change leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is when it holds
+/// the tables of [`SCHEMA_18`], completes it with [`SCHEMA_18`] when it does not, and refuses any
+/// other.
 fn create(conn: &mut Connection) -> Result<(), StoreError> {
     let version = |c: &Connection| -> Result<i64, StoreError> {
         Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     };
-    if version(&*conn)? == SCHEMA_VERSION {
+    let current = |c: &Connection| -> Result<bool, StoreError> {
+        Ok(version(c)? == SCHEMA_VERSION
+            && c.query_row(SCHEMA_18_TABLES, [], |r| r.get::<_, i64>(0))? == 2)
+    };
+    if current(&*conn)? {
         return Ok(());
     }
     // Read again under the write lock: another process may have created or upgraded it.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let have = version(&tx)?;
-    if have == SCHEMA_VERSION {
+    if current(&tx)? {
         return Ok(());
     }
+    let have = version(&tx)?;
     if have > SCHEMA_VERSION {
         return invalid(format!(
             "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
         ));
     }
-    if have != 0 && have != ALPHA9_VERSION {
+    if have != 0 && have != ALPHA9_VERSION && have != SCHEMA_VERSION {
         return invalid(format!(
             "schema version {have} is older than {ALPHA9_VERSION}, the one v0.1.0-alpha.9 \
              writes, and no build upgrades a store that old: remove the store or reinstall"
