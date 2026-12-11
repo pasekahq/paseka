@@ -250,6 +250,43 @@ jobs:
           jq -c . "$BUNDLE" > "$out"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$out"
 
+  # ADR-0125 (eval profiles in CI): the eval metrics table against the previous release appended to
+  # the notes, and the release metrics file as one more asset, by ci/release_metrics.py with the
+  # paseka-evals runner at ci/paseka-evals.pin. After `publish`, so a failure leaves the release
+  # and its notes as they are.
+  metrics:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        run: |
+          read -r sha < ci/paseka-evals.pin
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=release metrics::ci/paseka-evals.pin holds no 40-character commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/paseka-evals
+          ref: ${{ steps.pin.outputs.sha }}
+          path: paseka-evals
+          persist-credentials: false
+      - name: Eval metrics table in the notes, release metrics file as an asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: >-
+          python3 -m ci.release_metrics --repo "$GITHUB_REPOSITORY" --tag "$TAG"
+          --commit "$GITHUB_SHA" --evals paseka-evals --work "$RUNNER_TEMP/metrics"
+
   # ADR-0153 section 6 (amendment of 2026-12-08): the published release installed clean on a fresh
   # runner VM by the README's command, the tag's bootstrap.sh piped into sudo sh without --tag,
   # profile full with the hive and qb signed in, its units active and `paseka doctor` passing
