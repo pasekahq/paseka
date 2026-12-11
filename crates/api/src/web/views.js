@@ -99,7 +99,9 @@ window.PasekaViews = (function () {
   function dayLabel(day, short) {
     const date = new Date(day + 'T12:00:00Z');
     if (Number.isNaN(date.getTime())) return String(day);
-    const opts = short ? { weekday: 'short', day: 'numeric' } : { weekday: 'long', day: 'numeric', month: 'long' };
+    // Every date names its month (the owner, msg:18550: a weekday and a day alone said nothing): `Tue, Dec 1` short,
+    // `Tuesday, December 1` long.
+    const opts = short ? { weekday: 'short', day: 'numeric', month: 'short' } : { weekday: 'long', day: 'numeric', month: 'long' };
     opts.timeZone = 'UTC';
     return new Intl.DateTimeFormat(I.lang(), opts).format(date);
   }
@@ -261,8 +263,46 @@ window.PasekaViews = (function () {
     section.parentNode.removeChild(section);
   }
 
+  // A stat out of its target: over always, under only once its day is over (today can still reach it). Only these
+  // are coloured in a summary; a met target or one not judged stays plain (the owner, msg:18550).
+  function outOfTarget(stat, running) {
+    if (!stat) return false;
+    return stat.state === 'over' || (stat.state === 'under' && !running);
+  }
+
+  // One metric of a summary: its value, unit and label, red when out of its target, the target in its title.
+  function summaryPart(stat, metric, big, running) {
+    const m = metricLabel(metric);
+    const unit = unitText(stat && stat.unit) || m.unit;
+    const known = stat && stat.value !== null && stat.value !== undefined;
+    const value = known ? num(stat.value, STAT_DIGITS[stat.unit || '']) : '—';
+    const label = big ? m.label.toLowerCase() : m.label;
+    const title = stat ? targetText(stat.target, unit) + (outOfTarget(stat, running) ? ' · ' + t('state_' + stat.state) : '') : '';
+    return h('span.sum-part' + (outOfTarget(stat, running) ? '.is-out' : ''), { title: title },
+      big && KEY_ORDER[0] === metric ? null : h('span.sum-k', { text: label + ' ' }),
+      h('span.sum-v' + (known ? '' : '.is-unknown'), { text: value }),
+      unit ? h('span.sum-u', { text: ' ' + unit }) : null);
+  }
+
+  // A stat with `metrics` and no `metric` is the day's summary in one block: the first two metrics on one large line
+  // (`900 kcal · protein 41 g`), the others small under it, coloured only when out of their target.
+  function drawSummary(result, comp, ctx, box) {
+    const running = ctx.day === ctx.today;
+    const parts = comp.metrics.map(function (metric, i) { return summaryPart(pickStat(result, metric), metric, i < 2, running); });
+    const sep = function (list) {
+      const out = [];
+      list.forEach(function (node, i) { if (i) out.push(h('span.sum-sep', { text: ' · ' })); out.push(node); });
+      return out;
+    };
+    append(box, [h('p.sum-main', null, sep(parts.slice(0, 2))), parts.length > 2 ? h('p.sum-rest', null, sep(parts.slice(2))) : null]);
+  }
+
   RENDERERS.stat = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
+      if (!comp.metric && Array.isArray(comp.metrics) && comp.metrics.length) {
+        drawSummary(result, comp, ctx, box);
+        return;
+      }
       if (!comp.metric && result && Array.isArray(result.stats)) {
         drawStats(result.stats, comp, box, result.stats_empty);
         return;
@@ -427,32 +467,86 @@ window.PasekaViews = (function () {
     return foot;
   }
 
+  // The columns a table shows until the owner asks for the rest ("In detail", the owner, msg:18550): the first two
+  // keys of the view's own `metrics` (energy and protein); without them the first two columns that hold a number
+  // other than 0, and the last column when it is the total of the others in every row (a money table's total). So a
+  // table fits a phone's width without a sideways scroll.
+  const MAIN_COLUMNS = 2;
+  function mainColumns(comp, metrics, days, result) {
+    if (metrics.length <= MAIN_COLUMNS + 1) return metrics;
+    if (Array.isArray(comp.metrics) && comp.metrics.length) return metrics.slice(0, MAIN_COLUMNS);
+    const sums = result && result.sums && typeof result.sums === 'object' ? result.sums : null;
+    const filled = function (m) {
+      if (sums && Number(cellValue(sums, m))) return true;
+      return days.some(function (row) { const v = Number(cellValue(row, m)); return Number.isFinite(v) && v !== 0; });
+    };
+    const last = metrics[metrics.length - 1];
+    const sumOf = function (row) {
+      let sum = 0;
+      metrics.forEach(function (m) { if (m !== last) sum += Number(cellValue(row, m)) || 0; });
+      return sum;
+    };
+    const total = !(Array.isArray(comp.metrics) && comp.metrics.length) && days.every(function (row) {
+      return Math.abs((Number(cellValue(row, last)) || 0) - sumOf(row)) < 0.5;
+    }) ? last : null;
+    const main = metrics.filter(function (m) { return m !== total && filled(m); }).slice(0, MAIN_COLUMNS);
+    if (!main.length) main.push(metrics[0]);
+    if (total) main.push(total);
+    return metrics.filter(function (m) { return main.indexOf(m) >= 0; });
+  }
+
+  // Whether a table's rows are months (a row's `month` is `YYYY-MM`): its first column is "Month", not "Day".
+  function rowsAreMonths(days) {
+    return days.every(function (row) { return /^\d{4}-\d{2}$/.test(String(row.month || '')); });
+  }
+
   RENDERERS.matrix = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
       const days = dayRows(result);
       if (!days.length) { box.appendChild(h('p.empty', { text: t('series_none') })); return; }
-      const metrics = metricsOf(comp, days, result);
+      const all = metricsOf(comp, days, result);
+      const main = mainColumns(comp, all, days, result);
       const holdsToday = days.some(function (row) { return row.day === ctx.today; });
-      const head = h('tr', null, h('th', { scope: 'col', text: t('matrix_day') }), metrics.map(function (m) {
-        const l = metricLabel(m);
-        return h('th', { scope: 'col' }, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null);
-      }));
-      const body = h('tbody');
-      days.forEach(function (row) {
-        const today = row.day === ctx.today;
-        const picked = !!ctx.selectDay && row.day === ctx.day;
-        // A day of the table is a way to the day: the page's other blocks show it (the day bar's day).
-        const label = ctx.selectDay && /^\d{4}-\d{2}-\d{2}$/.test(String(row.day))
-          ? h('button.linkish.matrix-pick', { type: 'button', 'aria-pressed': picked ? 'true' : 'false', title: t('matrix_pick_day', { d: dayLabel(row.day) }), onclick: function () { ctx.selectDay(row.day); } }, dayLabel(row.day, true))
-          : dayLabel(row.day, true);
-        body.appendChild(h('tr', { class: (today ? 'is-today' : '') + (picked ? ' is-picked' : '') },
-          h('th', { scope: 'row' }, label, today ? h('span.today-mark', { text: ' ' + t('today_mark') }) : null),
-          metrics.map(function (m) { return h('td', goalCell(row.states, m, today), valueNode(cellValue(row, m))); })));
-      });
-      const foot = matrixFoot(result, metrics, holdsToday);
-      box.appendChild(h('div.table-wrap', null, h('table.matrix', null, h('thead', null, head), body, foot)));
+      const wrap = h('div.table-wrap');
+      const draw = function (metrics) {
+        clear(wrap);
+        wrap.appendChild(matrixTable(ctx, result, days, metrics, holdsToday));
+      };
+      draw(main);
+      box.appendChild(wrap);
+      if (main.length < all.length) {
+        const more = h('button.linkish.fold.matrix-more', { type: 'button', 'aria-expanded': 'false', text: t('matrix_more') });
+        more.addEventListener('click', function () {
+          const open = more.getAttribute('aria-expanded') !== 'true';
+          more.setAttribute('aria-expanded', open ? 'true' : 'false');
+          more.textContent = open ? t('matrix_less') : t('matrix_more');
+          draw(open ? all : main);
+        });
+        box.appendChild(more);
+      }
     });
   };
+
+  function matrixTable(ctx, result, days, metrics, holdsToday) {
+    const head = h('tr', null, h('th', { scope: 'col', text: t(rowsAreMonths(days) ? 'matrix_month' : 'matrix_day') }), metrics.map(function (m) {
+      const l = metricLabel(m);
+      return h('th', { scope: 'col' }, l.label, l.unit ? h('span.unit', { text: ' ' + l.unit }) : null);
+    }));
+    const body = h('tbody');
+    days.forEach(function (row) {
+      const today = row.day === ctx.today;
+      const picked = !!ctx.selectDay && row.day === ctx.day;
+      // A day of the table is a way to the day: the page's other blocks show it (the day bar's day).
+      const label = ctx.selectDay && /^\d{4}-\d{2}-\d{2}$/.test(String(row.day))
+        ? h('button.linkish.matrix-pick', { type: 'button', 'aria-pressed': picked ? 'true' : 'false', title: t('matrix_pick_day', { d: dayLabel(row.day) }), onclick: function () { ctx.selectDay(row.day); } }, dayLabel(row.day, true))
+        : dayLabel(row.day, true);
+      body.appendChild(h('tr', { class: (today ? 'is-today' : '') + (picked ? ' is-picked' : '') },
+        h('th', { scope: 'row' }, label, today ? h('span.today-mark', { text: ' ' + t('today_mark') }) : null),
+        metrics.map(function (m) { return h('td', goalCell(row.states, m, today), valueNode(cellValue(row, m))); })));
+    });
+    const foot = matrixFoot(result, metrics, holdsToday);
+    return h('table.matrix', null, h('thead', null, head), body, foot);
+  }
 
   RENDERERS.series = function (comp, ctx, box) {
     return ctx.call(comp).then(function (result) {
@@ -848,13 +942,14 @@ window.PasekaViews = (function () {
     const section = h('section.comp.comp-' + (known ? comp.type : 'unknown'), { id: 'c-' + comp.id, 'aria-labelledby': 'c-' + comp.id + '-t' }, title, box);
     if (comp.type === 'stat') {
       title.textContent = I.text(comp.title);
+      if (!comp.metric && Array.isArray(comp.metrics) && comp.metrics.length) section.classList.add('comp-summary');
     } else {
       // Every block but a stat folds under its title; forms start folded.
       const key = 'paseka.fold.' + (comp.plugin || ctx.plugin) + '.' + comp.id;
       let saved = null;
       try { saved = window.localStorage.getItem(key); } catch (e) { saved = null; }
       // A settings page's form is open (ADR-0147 section 9); a tab's below-the-day blocks start folded.
-      const open = saved ? saved === 'open' : ctx.listOnOpen || FOLDED.indexOf(comp.type) < 0;
+      const open = saved ? saved === 'open' : ctx.listOnOpen || !folded(comp);
       box.id = 'c-' + comp.id + '-b';
       const toggle = h('button.comp-toggle', { type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': box.id, text: I.text(comp.title) });
       box.hidden = !open;
@@ -889,13 +984,20 @@ window.PasekaViews = (function () {
     return section;
   }
 
-  // Draws `spec` into `root`. The components a tab lays out in its first column; the rest go to the second. Stats stand
-  // in one row above both, so a tab uses the screen's width and fits one screen.
-  const FIRST_COLUMN = ['waiting', 'ledger', 'list', 'form'];
   // The components shown folded until the owner opens them (each remembered in this browser): the ones below the
-  // day's own numbers, so a tab fits one 1440×900 screen (ADR-0130 §8).
+  // day's own numbers, so a tab fits one 1440×900 screen (ADR-0130 §8). Besides forms, charts and catalogues, a
+  // ledger or list of a period (`days` or `months` in its args, such as the weigh-ins of 90 days) and a table of
+  // months; the week's table, asked with `week`, stays open.
   const FOLDED = ['form', 'series', 'catalogue'];
+  function folded(comp) {
+    if (FOLDED.indexOf(comp.type) >= 0) return true;
+    const args = comp.args || {};
+    return ['ledger', 'list', 'matrix'].indexOf(comp.type) >= 0 && (args.days !== undefined || args.months !== undefined);
+  }
 
+  // Draws `spec` into `root`, one order on every tab (the owner, msg:18550): the stats (the day's summary) in a row,
+  // then the open blocks in the view's order (the day's records, its week, the rest) in the first column and the
+  // folded ones in the second; on a narrow screen the second column follows the first.
   function renderView(root, spec, ctx) {
     clear(root);
     const stats = h('div.stats');
@@ -905,7 +1007,7 @@ window.PasekaViews = (function () {
       if (comp.type === 'settings' && (comp.plugin || ctx.plugin) === ctx.plugin) return;
       const node = renderComponent(comp, ctx);
       if (comp.type === 'stat') stats.appendChild(node);
-      else (FIRST_COLUMN.indexOf(comp.type) >= 0 ? first : second).appendChild(node);
+      else (folded(comp) && !ctx.listOnOpen ? second : first).appendChild(node);
     });
     append(root, [
       stats.childNodes.length ? stats : null,

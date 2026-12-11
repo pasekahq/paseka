@@ -1,8 +1,13 @@
 //! One night run (ADR-0078 sections 2 to 6): stage b clears the forget queue, stage a sorts the
 //! seedbed, stage c sorts the history of the configured archive sources into the garden and its
-//! session summaries into the forest (ADR-0079), all within the spend limit, and stage d judges
-//! the new facts the garden hinted within a spend limit of its own (ADR-0096); or, with
-//! `--dry-run`, the same walk read only with estimates.
+//! session summaries into the forest (ADR-0079), all within the spend limit, stage d judges
+//! the new facts the garden hinted within a spend limit of its own (ADR-0096), and stage e judges
+//! the pairs of entities that may be one within another (ADR-0178); or, with `--dry-run`, the
+//! same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
+
+mod merge;
+
+pub use merge::{Pass, PassTotals, merge_pass};
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -52,6 +57,8 @@ pub enum Stage {
     History,
     /// `d`: the judge of the new facts the garden hinted (ADR-0096).
     Judge,
+    /// `e`: the judge of the pairs of entities that may be one (ADR-0178).
+    Merge,
 }
 
 impl Stage {
@@ -63,6 +70,7 @@ impl Stage {
             "b" => Some(Self::Forget),
             "c" => Some(Self::History),
             "d" => Some(Self::Judge),
+            "e" => Some(Self::Merge),
             _ => None,
         }
     }
@@ -75,6 +83,7 @@ impl Stage {
             Self::Forget => "b",
             Self::History => "c",
             Self::Judge => "d",
+            Self::Merge => "e",
         }
     }
 }
@@ -84,7 +93,7 @@ impl Stage {
 pub struct Options {
     /// Call no model and write nothing; print the estimates.
     pub dry_run: bool,
-    /// The stages to run; they run in the order b, a, c, d whatever the order given.
+    /// The stages to run; they run in the order b, a, c, d, e whatever the order given.
     pub stages: Vec<Stage>,
     /// Most sessions or parts stage c sends.
     pub limit_sessions: Option<u64>,
@@ -180,6 +189,20 @@ pub struct Totals {
     pub judge_timeouts: u64,
     /// Of `usd`, what the judge spent.
     pub judge_usd: f64,
+    /// Pairs of entities the merge judge decided and handed to `merge_done`.
+    pub merge_judged: u64,
+    /// Of them, pairs the garden merged into one entity.
+    pub merged_entities: u64,
+    /// Of them, pairs judged `same` the garden still refused to merge.
+    pub merge_refused: u64,
+    /// Merge judge calls whose answer was malformed twice or too long; their pairs wait.
+    pub merge_failures: u64,
+    /// Pairs a merge judge answer otherwise read left undecided; they wait.
+    pub merge_dropped: u64,
+    /// Of `usd`, what the merge judge spent.
+    pub merge_usd: f64,
+    /// Merge judge calls that timed out.
+    pub merge_timeouts: u64,
 }
 
 impl Totals {
@@ -253,7 +276,14 @@ impl Totals {
             "judge_dropped": self.judge_dropped,
             "judge_timeouts": self.judge_timeouts,
             "judge_usd": self.judge_usd,
+            "merge_judged": self.merge_judged,
+            "merged_entities": self.merged_entities,
+            "merge_refused": self.merge_refused,
+            "merge_failures": self.merge_failures,
+            "merge_dropped": self.merge_dropped,
+            "merge_usd": self.merge_usd,
             "seconds": seconds,
+            "merge_timeouts": self.merge_timeouts,
         })
     }
 }
@@ -281,6 +311,16 @@ pub struct Estimate {
 
 /// A failure that ends the run.
 type Fail = String;
+
+/// Appends `value` to `report` when there is one.
+fn append(report: Option<&mut Report>, value: &Value) -> Result<(), Fail> {
+    match report {
+        Some(report) => report
+            .line(value)
+            .map_err(|e| format!("{}: {e}", report.path().display())),
+        None => Ok(()),
+    }
+}
 
 /// The judge's own counts since the last `reconcile_done`, for the garden's local counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -318,6 +358,17 @@ enum Extracted<T> {
     OverBudget,
 }
 
+/// The budget a model call spends from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spender {
+    /// Stages a and c: `budget`.
+    Extraction,
+    /// Stage d: `judge_budget`, counted into `judge_stats`.
+    Judge,
+    /// Stage e: `merge_budget`.
+    Merge,
+}
+
 /// One run's state.
 struct Night<'a> {
     settings: &'a Settings,
@@ -326,11 +377,13 @@ struct Night<'a> {
     budget: Budget,
     /// The judge's own spend limit (ADR-0096 section 3).
     judge_budget: Budget,
-    /// Stage d runs: calls spend from `judge_budget` and count into `judge_stats`.
-    judging: bool,
+    /// The merge judge's own spend limit (ADR-0178 section 6).
+    merge_budget: Budget,
+    /// The budget the running stage's calls spend from.
+    spender: Spender,
     /// The judge's counts not yet handed to the garden.
     judge_stats: JudgeCounts,
-    /// The vendor model that last answered the judge, from the gateway's route event.
+    /// The vendor model that last answered a judge, from the gateway's route event.
     judge_model: Option<String>,
     totals: Totals,
     report: Option<Report>,
@@ -339,6 +392,12 @@ struct Night<'a> {
     /// Sessions and parts stage c has tried in this run, for `--limit-sessions`.
     tried: u64,
     out: &'a mut dyn Write,
+    /// The report of a merge pass, with a line per pair; `None` in a night.
+    pass: Option<Report>,
+    /// Whether stage e hands its verdicts to `merge_done`; `false` only in a merge pass's dry run.
+    apply: bool,
+    /// The counts of a merge pass.
+    pass_totals: PassTotals,
 }
 
 fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
@@ -360,22 +419,7 @@ pub fn run<'a>(
     out: &'a mut dyn Write,
 ) -> (Stop, Totals, Option<PathBuf>) {
     let clock = Instant::now();
-    let mut night = Night {
-        settings,
-        options,
-        model,
-        budget: Budget::new(settings.max_usd),
-        judge_budget: Budget::new(settings.judge_max_usd),
-        judging: false,
-        judge_stats: JudgeCounts::default(),
-        judge_model: None,
-        totals: Totals::default(),
-        report: None,
-        state: settings.state.clone(),
-        started: crate::journal::unix_now(),
-        tried: 0,
-        out,
-    };
+    let mut night = Night::new(settings, options, model, out);
     let stop = night.stages();
     let seconds = clock.elapsed().as_secs_f64();
     if let Some(report) = night.report.as_mut() {
@@ -383,6 +427,36 @@ pub fn run<'a>(
     }
     let path = night.report.as_ref().map(|r| r.path().to_owned());
     (stop, night.totals, path)
+}
+
+impl<'a> Night<'a> {
+    fn new(
+        settings: &'a Settings,
+        options: &'a Options,
+        model: Option<&'a mut dyn Model>,
+        out: &'a mut dyn Write,
+    ) -> Self {
+        Self {
+            settings,
+            options,
+            model,
+            budget: Budget::new(settings.max_usd),
+            judge_budget: Budget::new(settings.judge_max_usd),
+            merge_budget: Budget::new(settings.judge_max_usd),
+            spender: Spender::Extraction,
+            judge_stats: JudgeCounts::default(),
+            judge_model: None,
+            totals: Totals::default(),
+            report: None,
+            state: settings.state.clone(),
+            started: crate::journal::unix_now(),
+            tried: 0,
+            out,
+            pass: None,
+            apply: true,
+            pass_totals: PassTotals::default(),
+        }
+    }
 }
 
 impl Night<'_> {
@@ -400,12 +474,18 @@ impl Night<'_> {
             }
         }
         let mut failures = false;
-        // A limit of stage a or c ends the extraction, not the judge, which spends from a
-        // budget of its own: a history import cannot starve it (ADR-0096 section 3).
+        // A limit of stage a or c ends the extraction, not the judges, which spend from budgets
+        // of their own: a history import cannot starve them (ADR-0096 section 3).
         let mut limited = None;
-        for stage in [Stage::Forget, Stage::Seedbed, Stage::History, Stage::Judge] {
-            if !self.options.stages.contains(&stage) || (limited.is_some() && stage != Stage::Judge)
-            {
+        for stage in [
+            Stage::Forget,
+            Stage::Seedbed,
+            Stage::History,
+            Stage::Judge,
+            Stage::Merge,
+        ] {
+            let judge = matches!(stage, Stage::Judge | Stage::Merge);
+            if !self.options.stages.contains(&stage) || (limited.is_some() && !judge) {
                 continue;
             }
             let result = match (stage, self.options.dry_run) {
@@ -417,6 +497,8 @@ impl Night<'_> {
                 (Stage::History, true) => self.dry_history(),
                 (Stage::Judge, false) => self.judge(),
                 (Stage::Judge, true) => self.dry_judge(),
+                (Stage::Merge, false) => self.merge(),
+                (Stage::Merge, true) => self.dry_merge(),
             };
             match result {
                 Ok(Stop::Done) => {}
@@ -439,12 +521,7 @@ impl Night<'_> {
     }
 
     fn line(&mut self, value: &Value) -> Result<(), Fail> {
-        match self.report.as_mut() {
-            Some(report) => report
-                .line(value)
-                .map_err(|e| format!("{}: {e}", report.path().display())),
-            None => Ok(()),
-        }
+        append(self.report.as_mut(), value)
     }
 
     fn garden(&self) -> Result<Garden, Fail> {
@@ -741,12 +818,7 @@ impl Night<'_> {
         let mut why = "";
         for attempt in 1..=2 {
             let cost = self.settings.prices.input_cost(estimate);
-            let allowed = if self.judging {
-                self.judge_budget.allows(cost)
-            } else {
-                self.budget.allows(cost)
-            };
-            if !allowed {
+            if !self.spending().allows(cost) {
                 if attempt == 1 {
                     return Ok((Extracted::OverBudget, 0, usage));
                 }
@@ -761,16 +833,20 @@ impl Night<'_> {
                     return Ok((Extracted::Failed("too long for the model"), attempt, usage));
                 }
                 Err(CallError::Timeout(e)) => {
-                    if self.judging {
-                        self.totals.judge_timeouts += 1;
-                        self.judge_stats.timeouts += 1;
+                    match self.spender {
+                        Spender::Extraction => {}
+                        Spender::Judge => {
+                            self.totals.judge_timeouts += 1;
+                            self.judge_stats.timeouts += 1;
+                        }
+                        Spender::Merge => self.totals.merge_timeouts += 1,
                     }
                     return Err(e);
                 }
                 Err(CallError::Gateway(e)) => return Err(e),
             };
             let (tokens_in, tokens_out, usd) = self.charge(&reply, estimate);
-            if self.judging && reply.model.is_some() {
+            if self.spender != Spender::Extraction && reply.model.is_some() {
                 self.judge_model.clone_from(&reply.model);
             }
             usage = (usage.0 + tokens_in, usage.1 + tokens_out, usage.2 + usd);
@@ -793,6 +869,24 @@ impl Night<'_> {
         Ok((Extracted::Failed(why), 2, usage))
     }
 
+    /// The budget of the running stage.
+    fn spending(&mut self) -> &mut Budget {
+        match self.spender {
+            Spender::Extraction => &mut self.budget,
+            Spender::Judge => &mut self.judge_budget,
+            Spender::Merge => &mut self.merge_budget,
+        }
+    }
+
+    /// The label a judge's verdicts carry: the model that answered it, else the route, and the
+    /// prompt's `version`.
+    fn judge_label(&self, version: &str) -> String {
+        format!(
+            "{} {version}",
+            self.judge_model.as_deref().unwrap_or(&self.settings.route)
+        )
+    }
+
     /// Counts the tokens and cost of `reply`, priced from its usage, else from the estimates.
     fn charge(&mut self, reply: &Reply, estimate: u64) -> (u64, u64, f64) {
         let prices = self.settings.prices;
@@ -812,15 +906,17 @@ impl Night<'_> {
             };
             (estimate, output, prices.cost(&usage))
         };
-        if self.judging {
-            self.judge_budget.charge(usd);
-            self.totals.judge_usd += usd;
-            let s = &mut self.judge_stats;
-            s.calls += 1;
-            s.tokens_in += tokens_in;
-            s.tokens_out += tokens_out;
-        } else {
-            self.budget.charge(usd);
+        self.spending().charge(usd);
+        match self.spender {
+            Spender::Extraction => {}
+            Spender::Judge => {
+                self.totals.judge_usd += usd;
+                let s = &mut self.judge_stats;
+                s.calls += 1;
+                s.tokens_in += tokens_in;
+                s.tokens_out += tokens_out;
+            }
+            Spender::Merge => self.totals.merge_usd += usd,
         }
         self.totals.calls += 1;
         self.totals.tokens_in += tokens_in;
@@ -839,9 +935,10 @@ impl Night<'_> {
     /// last one carries what is left when the stage ends.
     fn judge(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
-        self.judging = true;
+        self.spender = Spender::Judge;
+        self.judge_model = None;
         let stop = self.judge_walk(&garden);
-        self.judging = false;
+        self.spender = Spender::Extraction;
         let flushed = self.judge_done(&garden, Vec::new()).map(drop);
         let stop = stop?;
         flushed?;
@@ -956,10 +1053,7 @@ impl Night<'_> {
         if items.is_empty() && stats.is_none() {
             return Ok(Vec::new());
         }
-        let label = format!(
-            "{} {PROMPT_VERSION}",
-            self.judge_model.as_deref().unwrap_or(&self.settings.route)
-        );
+        let label = self.judge_label(PROMPT_VERSION);
         let answer = garden
             .reconcile_done(&ReconcileDoneRequest {
                 judge: label,

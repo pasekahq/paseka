@@ -3,11 +3,14 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::cast_precision_loss)]
 
+mod support;
+
 use paseka_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcome, Rejection};
-use paseka_garden::model::{Attrs, Entity, EntityId, EntityKind, FactId, Sensitivity, SourceKind};
+use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind};
 use paseka_garden::search::Basis;
-use paseka_garden::store::Store;
+use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
+use support::entity;
 
 fn cand(entity: &str, fact: &str) -> c7::ProposeRequest {
     c7::ProposeRequest {
@@ -686,14 +689,6 @@ fn malformed_candidates_are_invalid() {
 #[test]
 fn names_resolve_within_the_candidates_kind_and_two_matches_are_ambiguous() {
     let mut store = Store::open_in_memory().unwrap();
-    let entity = |id: &str, kind, name: &str, aliases: &[&str]| Entity {
-        id: EntityId(id.into()),
-        kind,
-        name: name.into(),
-        aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
-        domain: None,
-        attrs: Attrs::None,
-    };
     for e in [
         entity("p-ada", EntityKind::Person, "Ada Example", &["Ada"]),
         entity("pl-ada", EntityKind::Place, "Ada", &[]),
@@ -702,7 +697,12 @@ fn names_resolve_within_the_candidates_kind_and_two_matches_are_ambiguous() {
         store.upsert_entity(&e).unwrap();
     }
     store
-        .merge_entities(&EntityId("p-ae".into()), &EntityId("p-ada".into()), 50)
+        .merge_entities(
+            &EntityId("p-ae".into()),
+            &EntityId("p-ada".into()),
+            &MergeOrigin::new("owner"),
+            50,
+        )
         .unwrap();
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let place = c7::ProposeRequest {
@@ -739,23 +739,12 @@ fn names_resolve_within_the_candidates_kind_and_two_matches_are_ambiguous() {
     );
 }
 
-fn entity(id: &str, kind: EntityKind, name: &str) -> Entity {
-    Entity {
-        id: EntityId(id.into()),
-        kind,
-        name: name.into(),
-        aliases: Vec::new(),
-        domain: None,
-        attrs: Attrs::None,
-    }
-}
-
 /// A store holding the people `(id, name)`.
 fn people(names: &[(&str, &str)]) -> Store {
     let mut store = Store::open_in_memory().unwrap();
     for (id, name) in names {
         store
-            .upsert_entity(&entity(id, EntityKind::Person, name))
+            .upsert_entity(&entity(id, EntityKind::Person, name, &[]))
             .unwrap();
     }
     store

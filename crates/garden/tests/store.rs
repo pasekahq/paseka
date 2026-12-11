@@ -3,6 +3,8 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod support;
+
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -12,50 +14,15 @@ use paseka_garden::model::{
     VisitAttrs, WikidataQid,
 };
 use paseka_garden::store::{
-    ForgetRef, Indexed, ModelChecks, SeedRecord, Store, StoreError, parse_domains, starting_domains,
+    ForgetRef, Indexed, MergeOrigin, ModelChecks, SeedRecord, Store, StoreError, parse_domains,
+    starting_domains,
 };
 use paseka_garden::wire::c7;
+use support::{candidate, entity, fact, visit_with};
 
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_800_000_000;
-
-fn entity(id: &str, kind: EntityKind, name: &str, aliases: &[&str]) -> Entity {
-    Entity {
-        id: EntityId(id.into()),
-        kind,
-        name: name.into(),
-        aliases: aliases.iter().map(|a| (*a).to_owned()).collect(),
-        domain: None,
-        attrs: Attrs::None,
-    }
-}
-
-fn fact(id: &str, e: &str, text: &str, valid_from: i64, recorded_at: i64) -> Fact {
-    Fact {
-        id: FactId(id.into()),
-        entity: EntityId(e.into()),
-        text: text.into(),
-        domain: None,
-        attribute: None,
-        ttl: TtlKind::Personal,
-        valid_from,
-        valid_to: None,
-        recorded_at,
-        superseded_at: None,
-        superseded_by: None,
-        provenance: Provenance {
-            kind: SourceKind::Owner,
-            source_ref: format!("msg:{id}"),
-            observed_at: recorded_at,
-            quote: None,
-            proof_count: 1,
-        },
-        expires_at: None,
-        sensitivity: Sensitivity::Public,
-        confidence: 1.0,
-    }
-}
 
 fn address(id: &str, text: &str, valid_from: i64, recorded_at: i64) -> Fact {
     Fact {
@@ -145,7 +112,7 @@ fn file_store_is_created_once_and_reopens() {
     let path = dir.0.join("garden.db");
     {
         let mut s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 17);
+        assert_eq!(s.schema_version().unwrap(), 18);
         s.upsert_entity(&entity("p-mira", EntityKind::Person, "Mira Velde", &[]))
             .unwrap();
         s.insert_fact(&fact("f1", "p-mira", "Mira plays the cello.", 0, NOW))
@@ -162,7 +129,7 @@ fn file_store_is_created_once_and_reopens() {
         assert_eq!(fk, 1);
     }
     let s = Store::open(&path).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 17);
+    assert_eq!(s.schema_version().unwrap(), 18);
     assert_eq!(
         s.fact(&FactId("f1".into())).unwrap().unwrap().text,
         "Mira plays the cello."
@@ -274,8 +241,8 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
              upgrades a store that old: remove the store or reinstall",
         ),
         (
-            99,
-            "schema version 99 is newer than 17: run the build that wrote it",
+            19,
+            "schema version 19 is newer than 18: run the build that wrote it",
         ),
     ] {
         rusqlite::Connection::open(&path)
@@ -287,23 +254,120 @@ fn a_store_of_another_schema_version_is_refused_and_keeps_its_version() {
     }
 }
 
-/// A fresh store has the schema of a store v0.1.0-alpha.9 made, byte for byte: the fixture was
-/// recorded by running that release's own migrations. So a store of alpha.9 opens as it is, and
-/// a schema change that fails here must upgrade such a store instead (see `SCHEMA_VERSION`).
+/// A store of v0.1.0-alpha.9, built from the fixture of its schema, is upgraded at its first
+/// open to the schema of a fresh store, keeps its rows, and opens as it is from then on.
 #[test]
-fn a_fresh_store_has_the_schema_of_v0_1_0_alpha_9_so_its_stores_open_as_they_are() {
+fn a_store_of_v0_1_0_alpha_9_is_upgraded_to_the_schema_of_a_fresh_store() {
     let dir = TempDir::new("alpha9");
+    let (old, fresh) = (dir.0.join("old.db"), dir.0.join("fresh.db"));
+    let alpha9 = include_str!("fixtures/store-v0.1.0-alpha.9.schema");
+    {
+        let conn = rusqlite::Connection::open(&old).unwrap();
+        conn.execute_batch(&alpha9_ddl(alpha9)).unwrap();
+        assert_eq!(schema_dump(&conn), alpha9);
+        conn.execute_batch(
+            "INSERT INTO entities (id, kind, name, name_norm)
+             VALUES ('e1', 'person', 'Mira', 'mira')",
+        )
+        .unwrap();
+    }
+    let upgraded = Store::open(&old).unwrap();
+    assert_eq!(upgraded.schema_version().unwrap(), 18);
+    assert_eq!(
+        upgraded
+            .entity(&EntityId("e1".into()))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Mira"
+    );
+    drop(upgraded);
+    drop(Store::open(&fresh).unwrap());
+    let fresh_dump = schema_dump(&rusqlite::Connection::open(&fresh).unwrap());
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&old).unwrap()),
+        fresh_dump
+    );
+    drop(Store::open(&old).unwrap());
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&old).unwrap()),
+        fresh_dump
+    );
+}
+
+/// The upgrade is idempotent: a store at version 17 that already holds what version 18 adds
+/// takes the upgrade as it is.
+#[test]
+fn the_upgrade_of_a_store_that_already_has_the_index_changes_nothing_else() {
+    let dir = TempDir::new("has-index");
     let path = dir.0.join("garden.db");
     drop(Store::open(&path).unwrap());
-    let dump = schema_dump(&rusqlite::Connection::open(&path).unwrap());
-    assert_eq!(dump, include_str!("fixtures/store-v0.1.0-alpha.9.schema"));
-    let reopened = Store::open(&path).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 17);
-    drop(reopened);
+    let fresh = schema_dump(&rusqlite::Connection::open(&path).unwrap());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 17")
+        .unwrap();
+    drop(Store::open(&path).unwrap());
     assert_eq!(
         schema_dump(&rusqlite::Connection::open(&path).unwrap()),
-        dump
+        fresh
     );
+}
+
+/// The statements that make the schema a dump of [`schema_dump`] records: its tables first,
+/// then its indexes, the rows of `attr_policy` and its `user_version`. The automatic indexes,
+/// `sqlite_sequence` and the shadow tables of `fact_fts` are made by the statements they
+/// belong to.
+fn alpha9_ddl(dump: &str) -> String {
+    use std::fmt::Write as _;
+    let mut blocks: Vec<(&str, &str, String)> = Vec::new();
+    let mut rows = Vec::new();
+    let mut version = "";
+    for line in dump.lines() {
+        if let Some(v) = line.strip_prefix("user_version ") {
+            version = v;
+        } else if let Some(row) = line.strip_prefix("-- attr_policy ") {
+            let cells: Vec<String> = row
+                .split(" | ")
+                .map(|c| {
+                    if c == "NULL" || c.parse::<i64>().is_ok() {
+                        c.to_owned()
+                    } else {
+                        format!("'{c}'")
+                    }
+                })
+                .collect();
+            rows.push(format!(
+                "INSERT INTO attr_policy VALUES ({});",
+                cells.join(", ")
+            ));
+        } else if let Some(head) = line.strip_prefix("-- ") {
+            let mut words = head.split(' ');
+            let kind = words.next().unwrap();
+            let name = words.next().unwrap();
+            blocks.push((kind, name, String::new()));
+        } else {
+            let (_, _, sql) = blocks.last_mut().unwrap();
+            sql.push_str(line);
+            sql.push('\n');
+        }
+    }
+    let made_by_others = |name: &str, sql: &str| {
+        sql == "(automatic)\n" || name == "sqlite_sequence" || name.starts_with("fact_fts_")
+    };
+    let mut ddl = String::new();
+    for want in ["table", "index"] {
+        for &(kind, name, ref sql) in &blocks {
+            if kind == want && !made_by_others(name, sql.as_str()) {
+                ddl.push_str(sql);
+            }
+        }
+    }
+    for row in rows {
+        ddl.push_str(&row);
+    }
+    write!(ddl, "PRAGMA user_version = {version};").unwrap();
+    ddl
 }
 
 /// The schema of the database at `conn` as the fixture of a release records it: `user_version`,
@@ -1331,18 +1395,6 @@ fn a_new_entity_named_like_a_stored_one_of_its_kind_resolves_to_it() {
     );
 }
 
-fn visit_with(place: &str, with: &[&str]) -> Entity {
-    Entity {
-        attrs: Attrs::Visit(VisitAttrs {
-            place: EntityId(place.into()),
-            at: NOW,
-            rating: Some(4),
-            with: with.iter().map(|w| EntityId((*w).into())).collect(),
-        }),
-        ..entity("v-1", EntityKind::Visit, "Lunch at Lumen", &[])
-    }
-}
-
 fn preference(holder: &str, object: &str, weight: f32) -> Entity {
     Entity {
         attrs: Attrs::Preference(PreferenceAttrs {
@@ -1471,7 +1523,10 @@ fn store_with_a_double() -> Store {
 fn merge_moves_names_facts_and_references_and_the_past_answers_as_before() {
     let mut s = store_with_a_double();
     let (mira, mv) = (EntityId("p-mira".into()), EntityId("p-mv".into()));
-    let copies = s.merge_entities(&mv, &mira, 100).unwrap();
+    let copies = s
+        .merge_entities(&mv, &mira, &MergeOrigin::new("owner"), 100)
+        .unwrap()
+        .copies;
     assert_eq!(copies.len(), 2);
 
     for name in ["M. Velde", "velde", "Mirka"] {
@@ -1549,24 +1604,38 @@ fn merge_moves_names_facts_and_references_and_the_past_answers_as_before() {
         invalid(s.upsert_entity(&entity("p-mv", EntityKind::Person, "M. V.", &[])))
             .contains("merged")
     );
-    assert!(invalid(s.merge_entities(&mv, &mira, 200)).contains("merged"));
+    assert!(
+        invalid(s.merge_entities(&mv, &mira, &MergeOrigin::new("owner"), 200)).contains("merged")
+    );
 }
 
 #[test]
 fn merge_of_one_entity_two_kinds_or_clashing_attributes_is_refused() {
     let mut s = store_with_a_double();
     let (mira, mv) = (EntityId("p-mira".into()), EntityId("p-mv".into()));
-    assert!(invalid(s.merge_entities(&mira, &mira, 100)).contains("itself"));
+    assert!(
+        invalid(s.merge_entities(&mira, &mira, &MergeOrigin::new("owner"), 100)).contains("itself")
+    );
     let cafe = EntityId("pl-cafe".into());
-    assert!(invalid(s.merge_entities(&cafe, &mira, 100)).contains("only one kind merges"));
+    assert!(
+        invalid(s.merge_entities(&cafe, &mira, &MergeOrigin::new("owner"), 100))
+            .contains("only one kind merges")
+    );
     assert!(matches!(
-        s.merge_entities(&EntityId("p-ghost".into()), &mira, 100),
+        s.merge_entities(
+            &EntityId("p-ghost".into()),
+            &mira,
+            &MergeOrigin::new("owner"),
+            100
+        ),
         Err(StoreError::NotFound(_))
     ));
-    assert!(invalid(s.merge_entities(&mv, &mira, 5)).contains("precedes"));
+    assert!(
+        invalid(s.merge_entities(&mv, &mira, &MergeOrigin::new("owner"), 5)).contains("precedes")
+    );
     s.insert_fact(&address("a-mira", "Mira lives at 8 Harbour Road.", 50, 60))
         .unwrap();
-    let got = invalid(s.merge_entities(&mv, &mira, 100));
+    let got = invalid(s.merge_entities(&mv, &mira, &MergeOrigin::new("owner"), 100));
     assert!(got.contains("f-home") && got.contains("a-mira"), "{got}");
     assert_eq!(
         s.find_entities("Velde").unwrap()[0].id,
@@ -1717,26 +1786,6 @@ fn a_second_writer_waits_for_a_unit_in_progress_and_both_commit() {
     request.join().unwrap().unwrap();
     assert_eq!(expired.unwrap(), [FactId("f-w".into())]);
     assert!(b.fact(&FactId("f-a".into())).unwrap().is_some());
-}
-
-fn candidate(text: &str, source: c7::SourceKind) -> c7::ProposeRequest {
-    c7::ProposeRequest {
-        fact: text.into(),
-        entity: Some("Mira".into()),
-        source_ref: "msg:7".into(),
-        valid_from: None,
-        kind: None,
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: Some(source),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
-    }
 }
 
 #[allow(clippy::cast_precision_loss)]

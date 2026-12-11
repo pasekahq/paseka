@@ -49,9 +49,10 @@ fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_func
     node("connectors_node.mjs");
 }
 
-/// "Sources" on the tab and settings page of a plugin that reads data types: each connector package that gives
-/// one of them with its live state or "Off", "Connect" to its page, "Disconnect" confirmed and sent once, a connectors
-/// failure inside the block only, one line to Settings → Connectors without any, and no block without `reads`.
+/// "Sources" on the settings page of a plugin that reads data types, never on its tab: each connector package that
+/// gives one of them with its live state or "Off", "Connect" to its page, "Disconnect" confirmed and sent once, a
+/// connectors failure inside the block only, one line to Settings → Connectors without any, and no block without
+/// `reads`.
 #[test]
 fn a_reader_plugin_shows_its_sources_with_their_live_state() {
     node("sources_node.mjs");
@@ -112,4 +113,12 @@ fn an_items_https_url_is_a_link_and_its_copy_text_a_copy_button() {
 #[test]
 fn text_settings_are_a_line_and_a_multiline_field_saved_as_typed() {
     node("text_settings_node.mjs");
+}
+
+/// One order on a tab: the day's summary on one line (red only out of its target), the day's records, the Monday to
+/// Sunday week, no catalogue or 30-day chart on the nutrition tab; a table's main columns until "In detail", dates
+/// with their month, a table of months headed "Month".
+#[test]
+fn a_tab_is_the_days_summary_records_and_week_with_brief_tables() {
+    node("tab_order_node.mjs");
 }

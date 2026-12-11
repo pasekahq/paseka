@@ -22,7 +22,7 @@ pub const PROMPT_VERSION: &str = "judge-v2";
 pub const MAX_NOTE_CHARS: usize = 500;
 
 /// The date of a Unix time, `YYYY-MM-DD`.
-fn date(at: f64) -> String {
+pub(crate) fn date(at: f64) -> String {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let at = zone::rfc3339(at.max(0.0) as u64);
     at[..10].to_owned()
@@ -31,7 +31,7 @@ fn date(at: f64) -> String {
 /// A JSON object with its keys in the order given, whatever order `serde_json`'s map keeps
 /// (a workspace build may turn on `preserve_order`): the prompt is the same in every build and
 /// in `ci/judge_eval.py`, which writes the keys sorted.
-fn object_of(pairs: &[(&str, String)]) -> String {
+pub(crate) fn object_of(pairs: &[(&str, String)]) -> String {
     let fields: Vec<String> = pairs
         .iter()
         .map(|(k, v)| format!("{}:{v}", Value::from(*k)))
@@ -39,7 +39,7 @@ fn object_of(pairs: &[(&str, String)]) -> String {
     format!("{{{}}}", fields.join(","))
 }
 
-fn text(s: &str) -> String {
+pub(crate) fn text(s: &str) -> String {
     Value::from(s).to_string()
 }
 
@@ -143,7 +143,7 @@ pub struct Answer {
 
 /// The JSON object of an answer: the whole text, a code fence around it, else the span from its
 /// first `{` to its last `}` (prose or a fence around the object).
-fn answer_object(text: &str) -> Result<Map<String, Value>, Malformed> {
+pub(crate) fn answer_object(text: &str) -> Result<Map<String, Value>, Malformed> {
     object(text).or_else(|why| {
         let (Some(from), Some(to)) = (text.find('{'), text.rfind('}')) else {
             return Err(why);
@@ -253,7 +253,7 @@ pub fn parse(text: &str, batch: &[&ReconcileItem]) -> Result<Answer, Malformed> 
     })
 }
 
-fn cut(s: &str, max: usize) -> String {
+pub(crate) fn cut(s: &str, max: usize) -> String {
     match s.char_indices().nth(max) {
         Some((at, _)) => s[..at].to_owned(),
         None => s.to_owned(),

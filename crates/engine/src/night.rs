@@ -1,12 +1,14 @@
 //! The night gardener, `paseka-engine night` (ADR-0078): once per run it clears the facts the
 //! garden's forget queue reaches (stage b), sorts the seedbed through the extraction model into
 //! the garden's edge (stage a), sorts the history of the configured archive sources session
-//! by session (stage c), and judges the new facts the garden hinted against their earlier ones
-//! (stage d, ADR-0096). It is an owner-designed addition, not a port.
+//! by session (stage c), judges the new facts the garden hinted against their earlier ones
+//! (stage d, ADR-0096) and the pairs of entities that may be one (stage e, ADR-0178). It is an
+//! owner-designed addition, not a port.
 
 pub mod client;
 pub mod extract;
 pub mod judge;
+pub mod merge_judge;
 pub mod render;
 pub mod spend;
 pub mod stages;
@@ -20,7 +22,7 @@ use paseka_contracts::routes;
 
 use crate::config::{self, Config, Fault, Setting};
 
-pub use stages::{GIVE_UP_AFTER, Options, Stage, Stop, Totals, run};
+pub use stages::{GIVE_UP_AFTER, Options, Pass, PassTotals, Stage, Stop, Totals, merge_pass, run};
 
 /// The C4G route alias of every extraction call.
 pub const ROUTE: Setting = Setting {
@@ -77,7 +79,7 @@ pub const SEED_BATCH: Setting = Setting {
     key: "night.seed_batch",
     env: "PASEKA_NIGHT_SEED_BATCH",
 };
-/// Most USD the judge of stage d spends in one run, a budget of its own.
+/// Most USD each judge, of stage d and of stage e, spends in one run, a budget of its own.
 pub const JUDGE_MAX_USD: Setting = Setting {
     key: "night.judge_max_usd",
     env: "PASEKA_NIGHT_JUDGE_MAX_USD",

@@ -107,6 +107,34 @@ impl Ctx {
             .unwrap_or(en)
     }
 
+    /// A day with its month as the dashboard writes it (`Jan 15`, in Russian the day first): the month's short
+    /// name from `locale.json` (`month.1` to `month.12`).
+    pub fn day_month(&self, days: i64) -> String {
+        let text = time::date(days);
+        let (m, d) = (&text[5..7], text[8..10].trim_start_matches('0'));
+        let en = match m {
+            "01" => "Jan",
+            "02" => "Feb",
+            "03" => "Mar",
+            "04" => "Apr",
+            "05" => "May",
+            "06" => "Jun",
+            "07" => "Jul",
+            "08" => "Aug",
+            "09" => "Sep",
+            "10" => "Oct",
+            "11" => "Nov",
+            _ => "Dec",
+        };
+        let key = format!("month.{}", m.trim_start_matches('0'));
+        let month = self.word(&key, en);
+        if self.ru {
+            format!("{d} {month}")
+        } else {
+            format!("{month} {d}")
+        }
+    }
+
     /// The day count of `day` when given, else of today.
     ///
     /// # Errors

@@ -94,8 +94,13 @@ they open above the `/secret` line or what to do, while it is not connected or f
 A plugin package of class `connector` (garmin) is not on Functions or in Settings → Plugins: its
 switch and its own settings are on its page, Settings → Connectors → its name.
 
+A plugin's tab has one order: the day bar, the day's summary (on Nutrition one line of calories and
+protein, the other values small under it, red only when out of their target), the day's records,
+the week Monday to Sunday, then the rest folded. A table shows its main columns (on Nutrition the
+day, calories and protein) until "In detail"; every date names its month.
+
 A plugin that reads data types (Sport and movement reads steps, workouts and weight) has a block
-"Sources" at the top of its tab and of its settings page: one line per installed connector package
+"Sources" at the top of its settings page: one line per installed connector package
 that writes one of those types, with the same state words as Connectors, or "Off" while its switch is
 off. "Connect" opens the connector's page; "Disconnect" asks first, then turns the package off and
 keeps its key in the stash.

@@ -120,6 +120,13 @@ jobs:
       # opt-level 1 keeps the overflow checks and cuts the kernels' test time.
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       CARGO_BUILD_JOBS: "2"
+      # Each test binary runs under a 6 GiB address-space cap. A mutant that allocates without end, such
+      # as `self.pos *= end` in `Graphemes::next` (`pos` stays 0, so `collect()` never stops), took
+      # the runner's 16 GB inside its test timeout and the runner died ("received a shutdown
+      # signal", "lost communication"): shard 13 failed so on every full run since 2026-11-28.
+      # Under the cap the test aborts on a failed allocation and the mutant counts as caught.
+      # Cargo applies a runner to test binaries only, not to rustc or build scripts.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=6442450944 --
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -174,13 +181,22 @@ jobs:
       - run: git diff "$GARDEN_BASE" HEAD -- crates/garden/src crates/garden-embed/src > "$RUNNER_TEMP/garden.diff"
       # The test targets that exercise the embedder path, with the helper's package, whose binary
       # the garden's tests run (ADR-0104); the survivors job runs the whole suite on whatever
-      # survives here.
+      # survives here. cargo-mutants tests its baseline on the mutated packages only, and a shard
+      # whose mutants are all in one package then fails on the other package's test target
+      # (embed_backends is in paseka-garden-embed); so the baseline runs here on both packages,
+      # as every mutant is tested, and cargo-mutants skips its own. The explicit 120 s test
+      # timeout is what the baseline gave before (4 times about 10 s, at least 120 s).
+      - name: Baseline of the unmutated tree
+        run: >-
+          cargo test -p paseka-garden -p paseka-garden-embed --features native --lib --bins
+          --test worker --test embed_native --test embed_pipe --test embed_verify
+          --test embed_convert --test embed_backends --test serve --test store
       - name: Shard ${{ matrix.shard }} of 12
         run: |
           rc=0
           timeout 315m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
             --test-package paseka-garden-embed --features native --in-diff "$RUNNER_TEMP/garden.diff" \
-            --shard "${{ matrix.shard }}/12" --jobs 2 --timeout-multiplier 4 --minimum-test-timeout 120 \
+            --shard "${{ matrix.shard }}/12" --jobs 2 --baseline skip --timeout 120 \
             --output mutants-out -- --lib --bins --test worker --test embed_native --test embed_pipe \
             --test embed_verify --test embed_convert --test embed_backends --test serve --test store || rc=$?
           echo "cargo mutants exit $rc"

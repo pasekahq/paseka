@@ -23,6 +23,8 @@ pub const CONTRACT: &str = "1.0.0";
 pub const PREVIOUS: Option<(u64, u64)> = Some((0, 5));
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
+/// The directory of a package that holds its own program (ADR-0177 section 12).
+pub const PROGRAM_DIR: &str = "bin";
 
 /// The shortest interval of a job (ADR-0151): a source is not polled more often.
 pub const MIN_JOB_SECONDS: i64 = 900;
@@ -695,6 +697,19 @@ impl Package {
         &self.manifest.name
     }
 
+    /// The file of its program, none without one: `bin/<program>` in the package when that file
+    /// is there, as an own plugin installed with `paseka plugin install` has it (ADR-0177 section
+    /// 12), else `<program>` in `bin_dir`, the host's own directory (ADR-0129 section 5).
+    pub fn program_path(&self, bin_dir: &Path) -> Option<PathBuf> {
+        let program = self.manifest.program.as_deref()?;
+        let own = self.dir.join(PROGRAM_DIR).join(program);
+        Some(if own.is_file() {
+            own
+        } else {
+            bin_dir.join(program)
+        })
+    }
+
     /// Its tools.
     pub fn tools(&self) -> &[Tool] {
         self.manifest.tool.as_deref().unwrap_or_default()
@@ -817,7 +832,8 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 /// The packages of `dir` by name, and the directory name and the one line of each package that
-/// fails to load.
+/// fails to load. A directory whose name starts with a dot is not a package: `paseka plugin
+/// install` stages a package there before it renames it into place.
 pub fn discover(dir: &Path) -> (Vec<Package>, Vec<(String, String)>) {
     let mut packages = Vec::new();
     let mut refused = Vec::new();
@@ -827,7 +843,7 @@ pub fn discover(dir: &Path) -> (Vec<Package>, Vec<(String, String)>) {
     let mut dirs: Vec<(String, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
-        .filter(|(_, path)| path.join(MANIFEST).is_file())
+        .filter(|(name, path)| !name.starts_with('.') && path.join(MANIFEST).is_file())
         .collect();
     dirs.sort();
     for (name, dir) in dirs {

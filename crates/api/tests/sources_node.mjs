@@ -1,6 +1,6 @@
 // "Sources" of a plugin that reads data types under Node: the dashboard's own `i18n.js`, `views.js` and `app.js`
-// on the stand-in DOM of `dom.mjs`, with `fetch` answering fixtures. Activity's tab and settings page draw the block
-// first with the connector package garmin connected, not connected, failing and off; "Connect" opens the connector's
+// on the stand-in DOM of `dom.mjs`, with `fetch` answering fixtures. Activity's tab has no block; its settings page
+// draws it with the connector package garmin connected, not connected, failing and off; "Connect" opens the connector's
 // page, "Disconnect" confirms and turns the package off once; a connectors failure stays inside the block while the
 // tab renders; no connector package gives one line to Settings → Connectors; a plugin with no `reads` has no block.
 // usage: node sources_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
@@ -112,14 +112,17 @@ const dir = process.argv[2];
 for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 
-// Activity's tab, connected: the block above the day bar and the view, with "Disconnect".
+// Activity's tab starts with its day: the block lives only on the plugin's settings page (the owner, msg:18550).
+check(sources() === null, 'tab: no block "Sources"');
+check(withAttr(main, 'id', 'c-today')[0].textContent.indexOf('Walked 5 km') >= 0, 'tab: the view renders');
+
+// Activity's settings page, connected: the block with "Disconnect".
+await go('#/settings/plugins/activity');
 {
-  check(main.children[1] === sources(), 'tab: the block comes first under the page head');
   const r = sourcesLine('tab connected', 'connected', 'Connected');
   check(r && r.querySelector('a.src-connect') === null, 'tab connected: no "Connect"');
   const off = r && r.querySelector('button.src-disconnect');
   check(off && off.textContent === 'Disconnect', 'tab connected: "Disconnect"');
-  check(withAttr(main, 'id', 'c-today')[0].textContent.indexOf('Walked 5 km') >= 0, 'tab connected: the view renders');
   // Declined: nothing is sent. Confirmed: the package is turned off once and its line reads "Off".
   off.click();
   await settle();
@@ -137,10 +140,10 @@ await settle();
 // Not connected, failing, and a package that is off whatever its check says.
 plugins = [ACTIVITY, NOTES, GARMIN];
 connectors = [NOT_CONNECTED];
-await go('#/tab/activity');
+await go('#/settings/plugins/activity');
 { const r = sourcesLine('not connected', 'not_connected', 'Not connected'); if (r) connects('not connected', r); }
 connectors = [FAILING];
-await go('#/tab/activity');
+await go('#/settings/plugins/activity');
 {
   const r = sourcesLine('failing', 'failing', 'Failing');
   if (r) {
@@ -150,10 +153,10 @@ await go('#/tab/activity');
 }
 plugins = [ACTIVITY, NOTES, Object.assign({}, GARMIN, { enabled: false })];
 connectors = [CONNECTED];
-await go('#/tab/activity');
+await go('#/settings/plugins/activity');
 { const r = sourcesLine('off', 'off', 'Off'); if (r) connects('off', r); }
 
-// The settings page draws the same block above the plugin's settings.
+// The block sits above the plugin's settings.
 plugins = [ACTIVITY, NOTES, GARMIN];
 await go('#/settings/plugins/activity');
 {
@@ -169,20 +172,20 @@ await go('#/settings/plugins/activity');
 
 // A connectors failure shows inside the block; the rest of the tab renders.
 routes['GET /api/connectors'] = function () { return { status: 503, body: { refusal: { code: 'unavailable', message: 'the host is busy' } } }; };
-await go('#/tab/activity');
+await go('#/settings/plugins/activity');
 {
   const b = sources();
   const error = b && b.querySelector('p.src-error');
   check(error && error.textContent === 'Error: the host is busy', 'a connectors failure shows in the block, got «' + (error ? error.textContent : '') + '»');
   check(main.querySelectorAll('p.notice').length === 1, 'a connectors failure shows nowhere else');
-  check(withAttr(main, 'id', 'c-today')[0].textContent.indexOf('Walked 5 km') >= 0, 'a connectors failure leaves the view drawn');
+  check(main.querySelector('div.plugin-settings-body') !== null, 'a connectors failure leaves the settings drawn');
 }
 routes['GET /api/connectors'] = function () { return { body: connectors }; };
 
 // No connector package: one line to Settings → Connectors, and the host's checks are not asked.
 plugins = [ACTIVITY, NOTES];
 const before = asked('GET /api/connectors').length;
-await go('#/tab/activity');
+await go('#/settings/plugins/activity');
 {
   const b = sources();
   const none = b && b.querySelector('p.src-none');

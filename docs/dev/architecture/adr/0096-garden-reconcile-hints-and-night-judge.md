@@ -77,10 +77,11 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   - **contradiction**: an `edge_proposal` row `queued` / `contradiction` with `fact_id` the new
     fact, `conflicts_with` the hint and the judge's reason as `note`. It is **recorded, not
     pushed** (section 4).
-  - **supersedes**: the rank rule of ADR-0046 section 2 decides. When the new fact may replace
-    the hint (a higher source rank, or an equal one and a start not before the hint's), the hint
-    is retracted in favour of the new fact and stays believed outside its valid interval, as
-    `resolve accept` does; otherwise the verdict is applied as a contradiction.
+  - **supersedes**: the rank rule of ADR-0046 section 2 decides, in the order `judge::supersedes`
+    applies: the higher source rank wins, then the later `valid_from`, then the later
+    `recorded_at`, and a full tie goes to the new fact. When the new fact wins, the hint is
+    retracted in favour of it and stays believed outside its valid interval, as `resolve accept`
+    does; otherwise the verdict is applied as a contradiction.
   - **duplicate**: the new fact is retracted in favour of the hint, **the earlier wording is
     kept**, and the hint's `proof_count` rises by one through a `duplicate` proposal row with
     the new fact's `source_ref`, as for an intake duplicate.

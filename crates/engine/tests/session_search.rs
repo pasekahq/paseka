@@ -638,3 +638,86 @@ fn queries_with_fts5_syntax_characters_find_without_error() {
     }
     assert_eq!(h.ok(json!({"query": "NOT"}))["count"], 0);
 }
+
+#[test]
+fn discovery_cuts_a_long_match_around_the_query_terms_not_at_its_head() {
+    let mut h = History::new();
+    let notes = h.session("notes");
+    let long = format!(
+        "{}zircon crystal grows here{}",
+        "a".repeat(7_000),
+        "b".repeat(3_000)
+    );
+    h.turn(notes, "Where is it?", &long, AT);
+
+    let top = &h.ok(json!({"query": "crystal", "role_filter": "assistant"}))["results"][0];
+    assert_eq!(top["match_message_id"], 2);
+    let anchor = top["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == 2)
+        .unwrap();
+    assert_eq!(
+        anchor["content"],
+        format!("…{}…", &long[6_007..10_007]).as_str()
+    );
+    assert!(
+        anchor["content"]
+            .as_str()
+            .unwrap()
+            .contains("zircon crystal grows here")
+    );
+    assert_eq!(anchor["content_offset"], 6_007);
+    assert_eq!(anchor["content_truncated"], true);
+    assert_eq!(anchor["original_content_chars"], 10_025);
+}
+
+#[test]
+fn the_top_discovery_result_adds_up_to_two_further_matches_of_its_session() {
+    let mut h = History::new();
+    let notes = h.session("notes");
+    let other = h.session("other");
+    for turn in 1..=22 {
+        let prompt = if [1, 8, 15, 22].contains(&turn) {
+            format!("Zircon note {turn}.")
+        } else {
+            format!("Filler {turn}.")
+        };
+        h.turn(notes, &prompt, "Fine.", AT + turn);
+    }
+    h.turn(other, "Zircon elsewhere.", "Fine.", AT + 100);
+    h.turn(other, "Zircon again elsewhere.", "Fine.", AT + 200);
+
+    let answer = h.ok(json!({"query": "zircon", "role_filter": "user", "sort": "oldest"}));
+    let top = &answer["results"][0];
+    assert_eq!(top["match_message_id"], 1);
+    assert_eq!(
+        top["other_matches"],
+        json!([
+            anchored(15, "user", "Zircon note 8.", AT + 8),
+            anchored(29, "user", "Zircon note 15.", AT + 15),
+        ])
+    );
+    let compact = &answer["results"][1];
+    assert_eq!(compact["detail"], "compact");
+    assert!(compact.get("other_matches").is_none());
+}
+
+#[test]
+fn scroll_without_a_session_id_opens_the_anchor_in_its_own_session() {
+    let (h, side) = current_with_archive();
+    let archived = h.ok(json!({"around_message_id": 2, "window": 1}));
+    assert_eq!(archived["session_id"], h.current.to_string());
+    assert_eq!(ids(&archived["messages"]), [1, 2, 4]);
+    let elsewhere = h.ok(json!({"around_message_id": 6, "window": 1}));
+    assert_eq!(elsewhere["session_id"], side.to_string());
+    assert_eq!(
+        h.error(json!({"around_message_id": 4})),
+        "scroll rejected: anchor lives in the current session lineage (already in your active context)"
+    );
+    assert_eq!(
+        h.error(json!({"around_message_id": 99})),
+        "around_message_id 99 not found"
+    );
+}

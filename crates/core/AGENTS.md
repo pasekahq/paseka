@@ -201,7 +201,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
   names a contract other than C12 1.0.x or, in the window `manifest::PREVIOUS`, 0.5.x; a refused
-  package is listed off with its line and the others run. `tests/plugins.rs` runs it with the real
+  package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
+  `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed
+  with the system's `tar` first; only plain files and directories under relative paths) into
+  `plugins.dir/<name>` and records its sha256 in `<plugins.state>/own/<name>`; it never replaces
+  a package without that record, and `remove` takes only one with it, through `plugin_remove`. A
+  package's program is `bin/<program>` in the package when that file exists, else beside the
+  host's binary (`Package::program_path`); `manifest::discover` skips directories whose name
+  starts with a dot, where an install stages. `tests/plugin_install.rs` covers it, an upgrade
+  that replaces the host's directory included. `tests/plugins.rs` runs it with the real
   `paseka-plugin-nutrition`, `paseka-plugin-finances` and `paseka-plugin-activity` and the
   scripted `paseka-plugin-fake` (a test binary of this crate, never released).
 - The data layer `plugins::layer` (ADR-0167) owns `<plugins.state>/data.sqlite` (the registry's

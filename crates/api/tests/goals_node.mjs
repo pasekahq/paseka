@@ -96,9 +96,17 @@ function block(id) { return main.all().find(function (e) { return e.getAttribute
 for (const name of ['i18n.js', 'views.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
 await settle();
 
+// The table shows its main columns first (the push-ups and steps, the columns with a number); "In detail" shows all.
 function weekCells() {
   const b = block('week');
   if (!b) return null;
+  const more = b.querySelector('button.matrix-more');
+  if (more && more.getAttribute('aria-expanded') !== 'true') {
+    const head = b.querySelector('table.matrix').querySelector('thead');
+    const n = head ? head.querySelectorAll('th').length : 0;
+    check(n === 3, 'the brief table is the day and two columns, got ' + n);
+    more.click();
+  }
   const table = b.querySelector('table.matrix');
   if (!table) return null;
   const rowsOf = function (part) { const p = table.querySelector(part); return p ? p.querySelectorAll('tr').map(function (tr) { return tr.querySelectorAll('td'); }) : []; };

@@ -11,6 +11,8 @@ paseka plugin list
 paseka plugin enable nutrition     # its tools reach the bot at its next turn
 paseka plugin disable nutrition    # the data is kept
 paseka plugin check ./mypackage    # checks a package folder; needs no config and no daemon
+paseka plugin install ./mypackage  # installs your own plugin from a folder or archive; it stays off
+paseka plugin remove myplugin      # what removing it takes away; --yes removes it
 ```
 
 The same switch is on the dashboard, in Settings → Plugins, where each plugin also has its own page
@@ -30,6 +32,36 @@ minor or another major is refused). A refused package stays installed: `paseka
 plugin list` and `paseka doctor` show it as off with its line, the dashboard lists it as off,
 `paseka plugin enable` refuses it with the same line, it serves no tools even when it was on, and
 the other packages run. Fixed, it comes back on or off as it was.
+
+## Your own plugin
+
+A plugin built outside this repository, your own or someone else's, is installed from its
+package folder or from a tar archive (`.tar`, `.tar.gz`, `.tgz`) whose root or one top
+directory holds `plugin.toml` (ADR-0177 section 12):
+
+```sh
+paseka plugin install ./side_gigs-0.1.0.tar.gz
+paseka plugin enable side_gigs
+```
+
+The package carries its program as `bin/<program>`, the `program` of its manifest. The host
+runs a package's program from there, and the programs of the plugins that come with paseka
+from beside its own binary. `install` checks the package as `paseka plugin check` does,
+copies it into `plugins.dir/<name>` (files `0644`, those of `bin/` `0755`; a name that starts
+with a dot is left out, and a symlink refuses the package), records its sha256 in
+`plugins.state/own/<name>` and prints the version, the sha256 and the rights the manifest asks
+for: network, secrets, archive, garden, hive series, and the data types it reads, writes and
+introduces. The plugin stays off until you turn it on. Installing the same package again changes
+nothing; a changed package replaces the old one, keeps its data and, when the plugin is on, turns
+it on again, which runs its migrations. An archive is listed before it is unpacked with the
+system's `tar`. One whose member is not a plain file or directory, or whose path leaves the
+archive, is refused. A name that one of paseka's own plugins has is refused as well.
+
+An upgrade of paseka replaces only the files its install put in place, so an own plugin and its
+program stay as they are. `paseka plugin remove NAME` shows what removing it would take away.
+With `--yes` it removes the plugin, which must be off, as [Removing a package](#removing-a-package) describes: its records,
+its registry rows, its skills, its store and its package with the program. Then it forgets the
+record. It removes only an own plugin; one of paseka's own is turned off instead.
 
 ## Settings, the evening block and notify
 
@@ -150,7 +182,7 @@ removal cut short is finished by `plugin_remove` again while the package directo
 The plugin `nutrition` (ADR-0133, [`plugins/nutrition`](../plugins/nutrition/README.md)) is a food
 journal. You tell the assistant what you ate in the chat, and it writes the meals straight into the
 plugin; there is no second place to type them. The program, not the model, computes every number:
-calories, protein, fat and carbs, per meal, per day, for the week and for 30 days, against targets
+calories, protein, fat and carbs, per meal, per day, for the week and for any period, against targets
 you set. It also keeps dishes cooked once and eaten in parts, a catalogue of products with
 versions (the seed catalogue is generic and every value in it an estimate) and the questions it
 waits on, for example when it had to guess an amount. Its tab in the dashboard is "Nutrition and macros"
@@ -195,8 +227,8 @@ got yet is a question, never a kind: it is created only after your yes, in the c
 вас». An amount is never guessed, and the same kind and amount within the hour is taken for a
 duplicate unless you say it was another set. Goals are by day or by week (Monday to Sunday); a day
 without an entry counts as 0. Kinds and goals are also edited in Settings → Plugins → «Спорт и
-движение». Its tab shows one block per goal with what remains, the day's entries, the week by kind
-and 30 days per kind; its block in the evening summary is each goal against the day. Steps and
+движение». Its tab shows one block per goal with what remains, the day's entries and the week by
+kind; its block in the evening summary is each goal against the day. Steps and
 workouts come from any connected data connector (Garmin below) by type; the calorie balance is out
 of scope.
 

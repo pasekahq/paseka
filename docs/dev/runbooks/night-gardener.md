@@ -84,7 +84,8 @@ Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` t
 records and the calls they make, `c` the sessions (or parts), messages and calls of the history
 not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
 `c` also counts in `waiting` the sessions among them that failed before and are tried again;
-`d` the hinted facts waiting for the judge and its calls (ADR-0096).
+`d` the hinted facts waiting for the judge and its calls (ADR-0096); `e` the pairs of entities
+one `merge_take` offers and the merge judge's calls over them (ADR-0178).
 Nothing is sent to the model and nothing is written. The sum of `usd` is what a full pass costs at
 `<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only.
 
@@ -195,8 +196,19 @@ curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"change_id": 42}' \
   http://localhost/v1/reconcile_undo
 ```
 
-An undo writes the retracted fact back as current and keeps the pair from the judge for good. An
-agent reads the same list with its tool `garden_review`. The run report has one `judge` line per
+Stage e's entity merges (section 6b) are listed and reversed the same way:
+
+```sh
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"limit": 20}' \
+  http://localhost/v1/merge_review
+curl -sS --unix-socket <RUNTIME_DIR>/paseka/garden.sock -d '{"merge_id": 7}' \
+  http://localhost/v1/merge_undo
+```
+
+An undo writes the retracted fact back as current and keeps the pair from the judge for good;
+a merge undone brings the merged-away entity back with its names and facts, and its pair is not
+offered again. An agent reads both lists with its tool `garden_review`, the merges with `list:
+merges`. The run report has one `judge` line per
 call with counts only, and the totals `judged`, `merged`, `superseded`, `contradictions`,
 `stale`, `judge_failures`, `judge_timeouts`, `judge_dropped` and `judge_usd`; the garden's `health` has the
 anonymous counters under `reconcile` (facts waiting and hinted, verdicts, undos, the judge's
@@ -283,6 +295,91 @@ recall floors by a few cases only (supersedes 0.806 against 0.75, contradiction 
 against 0.60), so a single run that misses one recall threshold by a case or two is not yet a
 regression: run it again, or on `sonnet`, before acting. A miss of silent damage or duplicate
 precision is not noise.
+
+## 6b. Stage e: entities that are one
+
+Stage e runs after stage d. It takes from the garden the pairs of entities of one kind that may
+be one (`merge_take`, 100 pairs per take), asks the "same entity?" judge in calls of 10 pairs
+(fewer when the prompt would pass `night.max_prompt_tokens`), and hands every verdict with its
+one-line reason to `merge_done`. The garden merges a pair judged `same` into the entity with more
+current facts; when current facts of one attribute keep the pair apart, it first settles them by
+the supersede rule of stage d and tries once more. `different` and `unsure` are only recorded.
+Every verdict handed over is recorded, so the garden never offers that pair again.
+
+A pair the answer leaves out, names twice or names with a defective item stays undecided; an
+answer that decides no pair is malformed, asked once more, then its pairs are left. A left pair
+is offered again on the next night; a run never sends one pair twice, and the stage ends when a
+take brings no pair the run has not sent.
+
+The stage spends from a budget of its own, `night.judge_max_usd` again (default 0.5 USD), apart
+from stage d's and from `night.max_usd`: neither judge can starve the other, and both run after
+stage a or c met their limit. A run with `--stage e` merges only.
+
+The run report has one `merge` line per call with counts only, no names, ids or reasons:
+`pairs`, the garden's outcomes `merged`, `refused` (judged `same` but still not mergeable),
+`recorded` and `stale` (an entity of the pair was merged away), `dropped` (pairs left
+undecided), `superseded` (facts retracted so that a pair could merge), `attempts`, `tokens_in`,
+`tokens_out` and `usd`; a call malformed twice reads `outcome` `left` with `why`. The totals add
+`merge_judged`, `merged_entities`, `merge_refused`, `merge_failures`, `merge_dropped` and
+`merge_usd`, and `merge_timeouts` counts the merge judge's calls that timed out.
+
+## 6c. One-off merge pass over a garden copy
+
+`paseka-engine merge-pass` runs stage e's walk once against the garden its config names, with a
+report of every pair. Run it against a copy of the store first; nothing in this section touches the
+live store. Nothing runs it on its own.
+
+Copy the store while the garden runs, and write a second config: a copy of `paseka.toml` whose
+`[garden]` has `store` the copy and a `socket` of its own, without `core_file`, so the copy's
+daemon leaves the live core profile alone, and whose `[inbox]` has `socket` a path in the copy's
+directory that nothing listens on. The garden publishes its misses (searches that found nothing)
+to `inbox.socket`; the key is required, but an inbox that does not answer only keeps them queued
+in the copy's store for a later retry, and the daemon serves as usual. `inbox.socket` is the
+only socket the garden connects to; `producer_key_file` may stay, the daemon only reads it:
+
+```sh
+c=<STATE_HOME>/paseka/merge-copy
+install -d -m 0700 "$c"
+sqlite3 -readonly <STATE_HOME>/paseka/garden/garden.sqlite3 ".backup $c/garden.sqlite3"
+cp <CONFIG_HOME>/paseka/paseka.toml "$c/paseka.toml"
+chmod 0600 "$c/paseka.toml"
+"${EDITOR:-vi}" "$c/paseka.toml"   # [garden] store = "<c>/garden.sqlite3", socket = "<c>/garden.sock", no core_file; [inbox] socket = "<c>/inbox.sock"
+~/.local/bin/paseka-garden serve --config "$c/paseka.toml" &
+```
+
+Expected: the copy's daemon answers on `$c/garden.sock`, `$c/inbox.sock` does not exist, and the
+live garden's and inbox's sockets are unchanged.
+
+The dry run, the default, judges the pairs and sends no `merge_done`:
+
+```sh
+~/.local/bin/paseka-engine merge-pass --config "$c/paseka.toml" --out "$c/dry.jsonl"
+```
+
+Expected: exit 0 and one stdout line `paseka-engine merge-pass: <stop> pairs <n> same <n> different
+<n> unsure <n> left <n> merged <n> refused <n> recorded <n> stale <n> usd <x>; report <file>`.
+Without `merge_done` the garden offers the same pairs again, so a dry run judges the pairs of its
+first take, 100 at most, each once. The pass spends from `night.judge_max_usd` of that config; a
+spent budget ends it with `spend_limit`, exit 0. A failed daemon or gateway exits 1, a refused
+config 2, and an `--out` that exists is refused with exit 2 before anything is sent.
+
+The report, mode 0600, has one line per judged pair: `a` and `b` (`entity` and `name`), `kind`,
+`signals`, `decision` (`same`, `different`, `unsure`, or `left` when the answer did not decide the
+pair) and `reason`; then a `total` line with `pairs`, `same`, `different`, `unsure`, `left`,
+`merged`, `refused`, `recorded`, `stale`, `usd` and `stop`. It holds names and reasons: keep it
+with the copy and delete it with it. Read the `same` lines before going further.
+
+To see what the garden does with the verdicts, apply them to the copy:
+
+```sh
+~/.local/bin/paseka-engine merge-pass --config "$c/paseka.toml" --out "$c/apply.jsonl" --apply
+```
+
+Expected: as the dry run, each line also carries the garden's `outcome` (`merged`, `refused`,
+`recorded`, `stale`) with `into`, `merge_id`, `superseded` and `why`. Every pair handed over is
+recorded in the copy, so a second `--apply` judges only the pairs left.
+
+Roll back: stop the copy's daemon (`kill %1`, or its pid) and remove `$c`.
 
 ## 7. The first full pass over an imported history
 

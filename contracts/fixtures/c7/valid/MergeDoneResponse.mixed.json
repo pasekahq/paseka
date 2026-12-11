@@ -1,0 +1,31 @@
+{
+  "items": [
+    {
+      "a": "p-1",
+      "b": "p-2",
+      "outcome": "merged",
+      "merge_id": 4,
+      "into": "p-2",
+      "superseded": ["f-2"]
+    },
+    {
+      "a": "p-3",
+      "b": "p-4",
+      "outcome": "recorded",
+      "superseded": []
+    },
+    {
+      "a": "p-5",
+      "b": "p-6",
+      "outcome": "refused",
+      "superseded": ["f-11"],
+      "why": "invalid: entities p-5 and p-6: current facts f-12 and f-13 set address over overlapping validity; supersede one first"
+    },
+    {
+      "a": "pl-1",
+      "b": "pl-2",
+      "outcome": "stale",
+      "superseded": []
+    }
+  ]
+}

@@ -249,8 +249,14 @@ failed round, gate or judge blocks the card instead of a retry. The overload sto
 end the turn with the client's `cancel JOB` (`turn_stop_failed` while it does not answer exit
 0; the overload stop asks again each tick); a card the overload stop requeued runs again
 through the client's `rerun JOB`, with a new run of the same round and job, as soon as the
-urgent lane has room. A run past the executor's `timeout_s` ends as a `timeout` only once the
-client's `cancel JOB` stopped the turn, asked again each tick. `inspect` shows `turn`: the
+urgent lane has room. A run past the executor's `timeout_s` ends as a `timeout` once the
+client's `cancel JOB` stopped the turn, asked again each tick. The client's `404 not_found` on
+`get` or `cancel` (`api.turn_gone`: the engine holds no such turn) means the turn is over: a
+`get` ends the run as `crashed` (outcome `error`, so the card blocks), a `cancel` ends it as if
+it stopped. A run of a final card holds no slot (`api.HEAD_SLOT`), and the dispatcher reaps it
+(`Dispatcher.reap_external`): with the client's `cancel JOB`, or, while that does not answer,
+once its last poll is `heartbeat_stale_s` (at least 120 s) older than `poll_s` or it ran that
+long past `timeout_s`, as `run_reaped`; a run past `timeout_s` is reaped the same way. `inspect` shows `turn`: the
 client's `status JOB --json` (`state`, `step`, `elapsed_s`, `last_tool`) or its error. A steer
 and a wait nudge reach the running turn through the client's `steer JOB`, the text on stdin
 (`hive/LIVE_STEER.md`, Turn cards); a turn card that is not running refuses a steer. The owner's

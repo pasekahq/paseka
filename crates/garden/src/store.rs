@@ -18,6 +18,9 @@
 //! `seed_marks` is not lifted, and the marks are never deleted; the facts a forgotten ref
 //! reaches wait in `forget_queue` until the night closes them with no new version and marks
 //! the row taken (ADR-0051 section 5).
+//!
+//! Each entity merge is a row of `merge_journal` that [`Store::unmerge`] reverses, and every
+//! verdict on a pair of entities a row of `merge_verdicts`.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -41,17 +44,16 @@ use crate::{morph, translit};
 const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
-/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA`: the one
-/// v0.1.0-alpha.9 writes. An older store predates that release and is refused. Stores of
-/// alpha.9 must keep opening, so a later schema change bumps this version and upgrades a store
-/// of version 17 to the schema a fresh store gets.
-pub const SCHEMA_VERSION: i64 = 17;
+/// `PRAGMA user_version` of the schema this code creates and reads, `SCHEMA` then `SCHEMA_18`.
+/// A store of [`ALPHA9_VERSION`] is upgraded to it at open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 18;
 
-/// The schema of a fresh store, created in one transaction. Its text is byte for byte the
-/// `sqlite_master` of a store v0.1.0-alpha.9 made, the columns its migrations added to a table
-/// included (after its column list, before its table constraints), so such a store opens as it
-/// is; `tests/fixtures/store-v0.1.0-alpha.9.schema` holds that release's schema and a test
-/// compares them.
+/// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
+pub const ALPHA9_VERSION: i64 = 17;
+
+/// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
+/// its migrations added to a table included (after its column list, before its table
+/// constraints); `tests/fixtures/store-v0.1.0-alpha.9.schema` holds that release's schema.
 const SCHEMA: &str = r"
 CREATE TABLE domains (
     slug TEXT PRIMARY KEY,
@@ -387,6 +389,53 @@ CREATE TABLE reconcile_stats (
 ) STRICT;
 ";
 
+/// What schema 18 adds to `SCHEMA`: a fresh store and the upgrade of a store of
+/// [`ALPHA9_VERSION`] run the same text, so both end with one schema. `IF NOT EXISTS` lets a store
+/// of version 17 that already holds some of it take the rest; `sqlite_master` keeps the
+/// statements without that clause.
+const SCHEMA_18: &str = r"
+-- The index `edge::PROOFS` joins by in its recursive step; without it SQLite builds an automatic
+-- index over `facts` on every call.
+CREATE INDEX IF NOT EXISTS facts_superseded_by ON facts(superseded_by);
+-- One row per entity merge with what its unmerge restores: the names of `from_entity` and the
+-- aliases of `into_entity` before it, the entities it re-pointed by `merged_into`, the
+-- entities whose attrs it rewrote with their attrs before and after, and the facts it moved as
+-- pairs of the original and its copy, all as JSON arrays.
+CREATE TABLE IF NOT EXISTS merge_journal (
+    id INTEGER PRIMARY KEY,
+    from_entity TEXT NOT NULL REFERENCES entities(id),
+    into_entity TEXT NOT NULL REFERENCES entities(id),
+    kind TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    asked_by TEXT NOT NULL,
+    judge TEXT,
+    reason TEXT,
+    from_name TEXT NOT NULL,
+    from_aliases TEXT NOT NULL,
+    into_aliases TEXT NOT NULL,
+    repointed TEXT NOT NULL,
+    rewritten TEXT NOT NULL,
+    copies TEXT NOT NULL,
+    undone_at INTEGER,
+    CHECK (undone_at IS NULL OR undone_at >= at)
+) STRICT;
+-- Every verdict on a pair of entities, the smaller id first, and the merge that followed it.
+CREATE TABLE IF NOT EXISTS merge_verdicts (
+    id INTEGER PRIMARY KEY,
+    a TEXT NOT NULL REFERENCES entities(id),
+    b TEXT NOT NULL REFERENCES entities(id),
+    verdict TEXT NOT NULL CHECK (verdict IN ('same', 'different', 'unsure')),
+    reason TEXT,
+    judge TEXT NOT NULL,
+    prompt_version TEXT,
+    asked_by TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    merge INTEGER REFERENCES merge_journal(id),
+    CHECK (a < b)
+) STRICT;
+CREATE INDEX IF NOT EXISTS merge_verdicts_pair ON merge_verdicts(a, b);
+";
+
 /// Failed embeddings after which a passage is skipped: a helper that crashed on or refused the
 /// same text this often will do it again, and each crash costs a restart.
 pub const PASSAGE_TRIES: i64 = 3;
@@ -676,6 +725,101 @@ pub struct ForgetQueued {
     pub queued_at: UnixTime,
     /// When the night took it.
     pub taken_at: Option<UnixTime>,
+}
+
+/// Who asked for a merge and why, as its journal row records it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeOrigin {
+    /// Who asked: free text such as `night`, `pass` or `owner`.
+    pub by: String,
+    /// The judge whose verdict the merge follows.
+    pub judge: Option<String>,
+    /// Why the entities are one.
+    pub reason: Option<String>,
+}
+
+impl MergeOrigin {
+    /// A merge `by` asked for, with no judge and no reason.
+    pub fn new(by: impl Into<String>) -> Self {
+        Self {
+            by: by.into(),
+            judge: None,
+            reason: None,
+        }
+    }
+}
+
+/// What [`Store::merge_entities`] wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    /// The merge's row of the journal.
+    pub id: i64,
+    /// The copies of the current facts of `from` written on `into`.
+    pub copies: Vec<FactId>,
+}
+
+/// A row of the merge journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeRecord {
+    /// Its key from 1.
+    pub id: i64,
+    /// The entity merged away.
+    pub from: EntityId,
+    /// The entity it was merged into.
+    pub into: EntityId,
+    /// Their kind.
+    pub kind: EntityKind,
+    /// The transaction time of the merge.
+    pub at: UnixTime,
+    /// Who asked for it and why.
+    pub origin: MergeOrigin,
+    /// When it was unmerged.
+    pub undone_at: Option<UnixTime>,
+}
+
+/// A judge's answer on whether two entities are one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sameness {
+    /// One entity.
+    Same,
+    /// Two entities.
+    Different,
+    /// The judge cannot tell.
+    Unsure,
+}
+
+impl Sameness {
+    /// The stored name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Same => "same",
+            Self::Different => "different",
+            Self::Unsure => "unsure",
+        }
+    }
+}
+
+/// A verdict on a pair of entities, for [`Store::record_merge_verdict`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MergeVerdict {
+    /// One entity of the pair.
+    pub a: EntityId,
+    /// The other one.
+    pub b: EntityId,
+    /// The answer.
+    pub verdict: Sameness,
+    /// Why.
+    pub reason: Option<String>,
+    /// The judge: a model, or `owner`.
+    pub judge: String,
+    /// The version of the judge's prompt.
+    pub prompt_version: Option<String>,
+    /// Who asked for the verdict.
+    pub by: String,
+    /// When it was given.
+    pub at: UnixTime,
+    /// The merge that followed it.
+    pub merge: Option<i64>,
 }
 
 impl Store {
@@ -1053,7 +1197,8 @@ impl Store {
     /// closed at `at` and rewritten on `into` (vectors included) with `superseded_by` naming
     /// the copy, attributes that name `from` name `into`, and the unprocessed records resolved
     /// to `from` are indexed under the names of `into`. `from` keeps its row and its history but
-    /// is no longer found by name. Returns the ids of the copies.
+    /// is no longer found by name. The merge gets a row of the journal, which
+    /// [`Store::unmerge`] reverses; returns its id and the ids of the copies.
     ///
     /// # Errors
     ///
@@ -1064,8 +1209,9 @@ impl Store {
         &mut self,
         from: &EntityId,
         into: &EntityId,
+        origin: &MergeOrigin,
         at: UnixTime,
-    ) -> Result<Vec<FactId>, StoreError> {
+    ) -> Result<Merged, StoreError> {
         if from == into {
             return invalid(format!("entity {}: cannot merge into itself", from.0));
         }
@@ -1077,46 +1223,30 @@ impl Store {
                 from.0, gone.kind, into.0, kept.kind
             ));
         }
-        let current = format!(
-            "SELECT {FACT_COLS} FROM facts f WHERE f.entity = ?1 AND f.superseded_at IS NULL
-             ORDER BY f.seq"
-        );
-        let moving = query_facts(&tx, &current, [&from.0])?;
-        let staying = query_facts(&tx, &current, [&into.0])?;
-        for f in &moving {
-            let clash = staying
-                .iter()
-                .find(|k| f.attribute.is_some() && k.attribute == f.attribute && overlap(f, k));
-            if let Some(k) = clash {
-                return invalid(format!(
-                    "entities {} and {}: current facts {} and {} set {} over overlapping \
-                     validity; supersede one first",
-                    from.0,
-                    into.0,
-                    f.id.0,
-                    k.id.0,
-                    k.attribute.as_deref().unwrap_or_default()
-                ));
-            }
-        }
-        let mut taken: Vec<String> = std::iter::once(&kept.name)
-            .chain(&kept.aliases)
-            .map(|n| norm(n))
-            .collect();
-        let mut aliases = kept.aliases.clone();
-        for n in std::iter::once(&gone.name).chain(&gone.aliases) {
-            if !taken.contains(&norm(n)) {
-                taken.push(norm(n));
-                aliases.push(n.clone());
-            }
+        let moving = current_versions(&tx, from)?;
+        let staying = current_versions(&tx, into)?;
+        if let Some((f, k)) = clashes(&moving, &staying).first() {
+            return invalid(format!(
+                "entities {} and {}: current facts {} and {} set {} over overlapping \
+                 validity; supersede one first",
+                from.0,
+                into.0,
+                f.id.0,
+                k.id.0,
+                k.attribute.as_deref().unwrap_or_default()
+            ));
         }
         tx.execute("DELETE FROM entity_aliases WHERE entity = ?1", [&from.0])?;
-        write_aliases(&tx, into, &aliases)?;
+        write_aliases(&tx, into, &merged_aliases(&kept, &gone))?;
+        let repointed: Vec<String> = tx
+            .prepare("SELECT id FROM entities WHERE merged_into = ?1 ORDER BY id")?
+            .query_map([&from.0], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
         tx.execute(
             "UPDATE entities SET merged_into = ?2 WHERE id = ?1 OR merged_into = ?1",
             params![from.0, into.0],
         )?;
-        redirect_refs(&tx, from, into)?;
+        let rewritten = redirect_refs(&tx, from, into)?;
         let mut copies = Vec::with_capacity(moving.len());
         for f in &moving {
             let mut c = f.clone();
@@ -1128,8 +1258,205 @@ impl Store {
         }
         reindex_entity(&tx, into)?;
         reindex_seeds(&tx, from, into)?;
+        let id = write_journal(
+            &tx,
+            &Journal {
+                record: MergeRecord {
+                    id: 0,
+                    from: from.clone(),
+                    into: into.clone(),
+                    kind: gone.kind,
+                    at,
+                    origin: origin.clone(),
+                    undone_at: None,
+                },
+                from_name: gone.name,
+                from_aliases: gone.aliases,
+                into_aliases: kept.aliases,
+                repointed,
+                rewritten,
+                copies: moving
+                    .into_iter()
+                    .map(|f| f.id)
+                    .zip(copies.clone())
+                    .collect(),
+            },
+        )?;
         tx.commit()?;
-        Ok(copies)
+        Ok(Merged { id, copies })
+    }
+
+    /// The pairs of current versions, one of `from` and one of `into`, that set one attribute
+    /// over overlapping validity: what keeps [`Store::merge_entities`] from merging `from` into
+    /// `into`, in the order it reports them.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub fn merge_clashes(
+        &self,
+        from: &EntityId,
+        into: &EntityId,
+    ) -> Result<Vec<(Fact, Fact)>, StoreError> {
+        let moving = current_versions(&self.conn, from)?;
+        let staying = current_versions(&self.conn, into)?;
+        Ok(clashes(&moving, &staying))
+    }
+
+    /// Reverses the merge `id` of the journal at transaction time `at`: `from` is live again
+    /// with its aliases before the merge, and the entities the merge re-pointed point to it.
+    /// `into` keeps its aliases before the merge and those added since that are not names of
+    /// `from`. Each copy the merge wrote that is still current is closed at `at` and written
+    /// back on `from` (vectors included); a copy closed since stays in the history of `into`,
+    /// and facts added to `into` since stay there. The attrs the merge rewrote name `from`
+    /// again: as before the merge when unchanged since. The pair gets the verdict `different`
+    /// of the judge `owner`, asked `by`, so it is not offered again.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown id; [`StoreError::Invalid`] for a merge already
+    /// undone, one whose `into` was merged away since, or `at` before the merge.
+    pub fn unmerge(&mut self, id: i64, by: &str, at: UnixTime) -> Result<(), StoreError> {
+        let tx = Unit::begin(&self.conn)?;
+        let j = load_merge(&tx, id)?;
+        if let Some(t) = j.record.undone_at {
+            return invalid(format!("merge {id}: undone at {t}"));
+        }
+        let (from, into) = (&j.record.from, &j.record.into);
+        if let Standing::Merged(next) = standing(&tx, into)? {
+            return invalid(format!(
+                "merge {id}: entity {} was merged into {next} since; unmerge that first",
+                into.0
+            ));
+        }
+        if standing(&tx, from)? != Standing::Merged(into.0.clone()) {
+            return Err(StoreError::Corrupt(format!(
+                "merge {id}: entity {} is not merged into {}",
+                from.0, into.0
+            )));
+        }
+        if at < j.record.at {
+            return invalid(format!(
+                "merge {id}: transaction time {at} precedes the merge at {}",
+                j.record.at
+            ));
+        }
+        tx.execute(
+            "UPDATE entities SET merged_into = NULL WHERE id = ?1",
+            [&from.0],
+        )?;
+        for e in &j.repointed {
+            tx.execute(
+                "UPDATE entities SET merged_into = ?2 WHERE id = ?1 AND merged_into = ?3",
+                params![e, from.0, into.0],
+            )?;
+        }
+        write_aliases(&tx, from, &j.from_aliases)?;
+        write_aliases(&tx, into, &unmerged_aliases(&tx, &j)?)?;
+        restore_refs(&tx, &j.rewritten, into, from)?;
+        for (original, copy) in &j.copies {
+            let c = load_fact(&tx, copy)?
+                .ok_or_else(|| StoreError::Corrupt(format!("merge {id}: copy {}", copy.0)))?;
+            if c.superseded_at.is_some() {
+                continue;
+            }
+            let mut back = c.clone();
+            back.id = copy_id(&tx, original, at)?;
+            back.entity = from.clone();
+            back.recorded_at = at;
+            close(&tx, &c, at, Some(&back.id))?;
+            write_copy(&tx, &c.id, back)?;
+        }
+        reindex_entity(&tx, from)?;
+        reindex_entity(&tx, into)?;
+        tx.execute(
+            "UPDATE merge_journal SET undone_at = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        insert_verdict(
+            &tx,
+            &MergeVerdict {
+                a: from.clone(),
+                b: into.clone(),
+                verdict: Sameness::Different,
+                reason: None,
+                judge: "owner".into(),
+                prompt_version: None,
+                by: by.into(),
+                at,
+                merge: Some(id),
+            },
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The row `id` of the merge journal.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown id; SQLite errors or an undecodable row.
+    pub fn merge(&self, id: i64) -> Result<MergeRecord, StoreError> {
+        load_merge(&self.conn, id).map(|j| j.record)
+    }
+
+    /// Rows of the merge journal with ids below `before` (all with `None`), newest first, at
+    /// most `limit`.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub fn merges(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<MergeRecord>, StoreError> {
+        let ids: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT id FROM merge_journal WHERE ?1 IS NULL OR id < ?1
+                 ORDER BY id DESC LIMIT ?2",
+            )?
+            .query_map(
+                params![before, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |r| r.get(0),
+            )?
+            .collect::<Result<_, _>>()?;
+        ids.into_iter()
+            .map(|id| load_merge(&self.conn, id).map(|j| j.record))
+            .collect()
+    }
+
+    /// Writes one verdict on the pair `v.a`, `v.b`; returns its row's id. Verdicts are never
+    /// replaced: a later one adds a row.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] for an unknown entity or merge; [`StoreError::Invalid`] for a
+    /// pair of one entity.
+    pub fn record_merge_verdict(&mut self, v: &MergeVerdict) -> Result<i64, StoreError> {
+        let tx = Unit::begin(&self.conn)?;
+        let id = insert_verdict(&tx, v)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Every pair of entities with a verdict, the smaller id first, as
+    /// [`crate::merge::CandidateOptions::exclude`] takes them.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn judged_pairs(&self) -> Result<HashSet<(EntityId, EntityId)>, StoreError> {
+        let rows: Vec<(String, String)> = self
+            .conn
+            .prepare("SELECT DISTINCT a, b FROM merge_verdicts")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(a, b)| (EntityId(a), EntityId(b)))
+            .collect())
     }
 
     /// Records a new current version (`superseded_at` must be `None`). A missing `expires_at`
@@ -1246,8 +1573,9 @@ impl Store {
     }
 
     /// Writes the closed version `id` back as a current copy recorded at `at`, with its valid
-    /// interval, vectors and pin (an undo of the night's judge, ADR-0096 section 4); returns the
-    /// copy's id. The closed version stays as it was, so `as_of` before `at` answers as before.
+    /// interval, vectors and pin (an undo of the night's judge, ADR-0096 section 4), on the
+    /// entity its entity stands for now; returns the copy's id. The closed version stays as it
+    /// was, so `as_of` before `at` answers as before.
     ///
     /// # Errors
     ///
@@ -1264,6 +1592,9 @@ impl Store {
         c.recorded_at = at;
         c.superseded_at = None;
         c.superseded_by = None;
+        if let Standing::Merged(into) = standing(&tx, &f.entity)? {
+            c.entity = EntityId(into);
+        }
         let copy = write_copy(&tx, &f.id, c)?;
         tx.commit()?;
         Ok(copy)
@@ -2662,10 +2993,20 @@ fn check_hierarchy(ds: &[Domain]) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Creates [`SCHEMA`] in an empty database (`user_version` 0) in one transaction, so a failed
-/// creation leaves it empty; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
+/// Creates [`SCHEMA`] and [`SCHEMA_18`] in an empty database (`user_version` 0) and adds
+/// [`SCHEMA_18`] to a store of [`ALPHA9_VERSION`], each in one immediate transaction, so a failed
+/// change leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses
+/// any other.
 fn create(conn: &mut Connection) -> Result<(), StoreError> {
-    let have: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let version = |c: &Connection| -> Result<i64, StoreError> {
+        Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+    };
+    if version(&*conn)? == SCHEMA_VERSION {
+        return Ok(());
+    }
+    // Read again under the write lock: another process may have created or upgraded it.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let have = version(&tx)?;
     if have == SCHEMA_VERSION {
         return Ok(());
     }
@@ -2674,14 +3015,16 @@ fn create(conn: &mut Connection) -> Result<(), StoreError> {
             "schema version {have} is newer than {SCHEMA_VERSION}: run the build that wrote it"
         ));
     }
-    if have != 0 {
+    if have != 0 && have != ALPHA9_VERSION {
         return invalid(format!(
-            "schema version {have} is older than {SCHEMA_VERSION}, the one v0.1.0-alpha.9 writes, \
-             and no build upgrades a store that old: remove the store or reinstall"
+            "schema version {have} is older than {ALPHA9_VERSION}, the one v0.1.0-alpha.9 \
+             writes, and no build upgrades a store that old: remove the store or reinstall"
         ));
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(SCHEMA)?;
+    if have == 0 {
+        tx.execute_batch(SCHEMA)?;
+    }
+    tx.execute_batch(SCHEMA_18)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
@@ -2806,12 +3149,35 @@ fn check_refs(c: &Connection, e: &Entity) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Rewrites every attribute that names `from` to name `into`.
-fn redirect_refs(tx: &Connection, from: &EntityId, into: &EntityId) -> Result<(), StoreError> {
+/// Rewrites every attribute that names `from` to name `into`; returns what it rewrote.
+fn redirect_refs(
+    tx: &Connection,
+    from: &EntityId,
+    into: &EntityId,
+) -> Result<Vec<Rewrite>, StoreError> {
     let rows: Vec<(String, String)> = tx
-        .prepare("SELECT id, attrs FROM entities WHERE attrs IS NOT NULL")?
+        .prepare("SELECT id, attrs FROM entities WHERE attrs IS NOT NULL ORDER BY id")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
+    let mut rewritten = Vec::new();
+    for (id, raw) in rows {
+        let mut attrs =
+            decode_attrs(&raw).ok_or_else(|| StoreError::Corrupt(format!("entity {id}: attrs")))?;
+        if swap_refs(&mut attrs, from, into) {
+            let after = encode_attrs(&attrs);
+            tx.execute(
+                "UPDATE entities SET attrs = ?2 WHERE id = ?1",
+                params![id, after],
+            )?;
+            rewritten.push((id, raw, after));
+        }
+    }
+    Ok(rewritten)
+}
+
+/// Makes every reference of `attrs` to `from` name `into`, a visit's `with` naming each entity
+/// once; returns whether one did.
+fn swap_refs(attrs: &mut Attrs, from: &EntityId, into: &EntityId) -> bool {
     let swap = |e: &mut EntityId| {
         let hit = e == from;
         if hit {
@@ -2819,34 +3185,261 @@ fn redirect_refs(tx: &Connection, from: &EntityId, into: &EntityId) -> Result<()
         }
         hit
     };
-    for (id, raw) in rows {
-        let mut attrs =
-            decode_attrs(&raw).ok_or_else(|| StoreError::Corrupt(format!("entity {id}: attrs")))?;
-        let changed = match &mut attrs {
-            Attrs::None | Attrs::Place(_) => false,
-            Attrs::Preference(p) => swap(&mut p.holder) | swap(&mut p.object),
-            Attrs::Visit(v) => {
-                let mut hit = swap(&mut v.place);
-                for w in &mut v.with {
-                    hit |= swap(w);
-                }
-                let mut seen = Vec::new();
-                v.with.retain(|w| {
-                    let fresh = !seen.contains(w);
-                    seen.push(w.clone());
-                    fresh
-                });
-                hit
+    match attrs {
+        Attrs::None | Attrs::Place(_) => false,
+        Attrs::Preference(p) => swap(&mut p.holder) | swap(&mut p.object),
+        Attrs::Visit(v) => {
+            let mut hit = swap(&mut v.place);
+            for w in &mut v.with {
+                hit |= swap(w);
             }
-        };
-        if changed {
-            tx.execute(
-                "UPDATE entities SET attrs = ?2 WHERE id = ?1",
-                params![id, encode_attrs(&attrs)],
-            )?;
+            let mut seen = Vec::new();
+            v.with.retain(|w| {
+                let fresh = !seen.contains(w);
+                seen.push(w.clone());
+                fresh
+            });
+            hit
         }
     }
+}
+
+/// The aliases of `kept` after `gone` merges into it: its own, then each name of `gone` that
+/// none of its names already is.
+fn merged_aliases(kept: &Entity, gone: &Entity) -> Vec<String> {
+    let mut taken: Vec<String> = std::iter::once(&kept.name)
+        .chain(&kept.aliases)
+        .map(|n| norm(n))
+        .collect();
+    let mut aliases = kept.aliases.clone();
+    for n in std::iter::once(&gone.name).chain(&gone.aliases) {
+        if !taken.contains(&norm(n)) {
+            taken.push(norm(n));
+            aliases.push(n.clone());
+        }
+    }
+    aliases
+}
+
+/// The aliases of `into` after the merge `j` is reversed: those before the merge, then those
+/// added since that are not names of `from`.
+fn unmerged_aliases(c: &Connection, j: &Journal) -> Result<Vec<String>, StoreError> {
+    let into = &j.record.into;
+    let now =
+        load_entity(c, into)?.ok_or_else(|| StoreError::NotFound(format!("entity {}", into.0)))?;
+    let skip: Vec<String> = std::iter::once(&j.from_name)
+        .chain(&j.from_aliases)
+        .chain(&j.into_aliases)
+        .map(|n| norm(n))
+        .collect();
+    let mut aliases = j.into_aliases.clone();
+    aliases.extend(now.aliases.into_iter().filter(|a| !skip.contains(&norm(a))));
+    Ok(aliases)
+}
+
+/// An entity whose attrs a merge rewrote: its id and its attrs before and after the merge.
+type Rewrite = (String, String, Option<String>);
+
+/// A row of the merge journal with what an unmerge restores.
+struct Journal {
+    record: MergeRecord,
+    from_name: String,
+    from_aliases: Vec<String>,
+    into_aliases: Vec<String>,
+    repointed: Vec<String>,
+    rewritten: Vec<Rewrite>,
+    /// Each fact the merge closed and the copy it wrote on `into`.
+    copies: Vec<(FactId, FactId)>,
+}
+
+/// Writes `j` as a new row of the merge journal, ignoring its `id` and `undone_at`; returns the
+/// row's id.
+fn write_journal(tx: &Connection, j: &Journal) -> Result<i64, StoreError> {
+    let r = &j.record;
+    let copies: Vec<(&str, &str)> = j
+        .copies
+        .iter()
+        .map(|(f, c)| (f.0.as_str(), c.0.as_str()))
+        .collect();
+    tx.execute(
+        "INSERT INTO merge_journal (from_entity, into_entity, kind, at, asked_by, judge, reason,
+             from_name, from_aliases, into_aliases, repointed, rewritten, copies)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            r.from.0,
+            r.into.0,
+            r.kind.as_str(),
+            r.at,
+            r.origin.by,
+            r.origin.judge,
+            r.origin.reason,
+            j.from_name,
+            json!(j.from_aliases).to_string(),
+            json!(j.into_aliases).to_string(),
+            json!(j.repointed).to_string(),
+            json!(j.rewritten).to_string(),
+            json!(copies).to_string()
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// The row `id` of the merge journal.
+fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
+    type Raw = (
+        String,
+        String,
+        String,
+        UnixTime,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        [String; 5],
+        Option<UnixTime>,
+    );
+    let row: Option<Raw> = c
+        .query_row(
+            "SELECT from_entity, into_entity, kind, at, asked_by, judge, reason, from_name,
+                 from_aliases, into_aliases, repointed, rewritten, copies, undone_at
+             FROM merge_journal WHERE id = ?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    [r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?],
+                    r.get(13)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((from, into, kind, at, by, judge, reason, from_name, lists, undone_at)) = row else {
+        return Err(StoreError::NotFound(format!("merge {id}")));
+    };
+    let bad = |what: &str| StoreError::Corrupt(format!("merge {id}: {what}"));
+    let [from_aliases, into_aliases, repointed, rewritten, copies] = lists;
+    let copies: Vec<(String, String)> = serde_json::from_str(&copies).map_err(|_| bad("copies"))?;
+    Ok(Journal {
+        record: MergeRecord {
+            id,
+            from: EntityId(from),
+            into: EntityId(into),
+            kind: EntityKind::parse(&kind).ok_or_else(|| bad("kind"))?,
+            at,
+            origin: MergeOrigin { by, judge, reason },
+            undone_at,
+        },
+        from_name,
+        from_aliases: serde_json::from_str(&from_aliases).map_err(|_| bad("from_aliases"))?,
+        into_aliases: serde_json::from_str(&into_aliases).map_err(|_| bad("into_aliases"))?,
+        repointed: serde_json::from_str(&repointed).map_err(|_| bad("repointed"))?,
+        rewritten: serde_json::from_str(&rewritten).map_err(|_| bad("rewritten"))?,
+        copies: copies
+            .into_iter()
+            .map(|(f, c)| (FactId(f), FactId(c)))
+            .collect(),
+    })
+}
+
+/// Writes one row of `merge_verdicts` for `v`, the smaller id first; returns its id.
+fn insert_verdict(tx: &Connection, v: &MergeVerdict) -> Result<i64, StoreError> {
+    let (a, b) = match v.a.0.cmp(&v.b.0) {
+        std::cmp::Ordering::Less => (&v.a, &v.b),
+        std::cmp::Ordering::Greater => (&v.b, &v.a),
+        std::cmp::Ordering::Equal => {
+            return invalid(format!("entity {}: a verdict needs two entities", v.a.0));
+        }
+    };
+    for e in [a, b] {
+        if standing(tx, e)? == Standing::Unknown {
+            return Err(StoreError::NotFound(format!("entity {}", e.0)));
+        }
+    }
+    if let Some(m) = v.merge {
+        let found = tx
+            .query_row("SELECT 1 FROM merge_journal WHERE id = ?1", [m], |_| Ok(()))
+            .optional()?;
+        found.ok_or_else(|| StoreError::NotFound(format!("merge {m}")))?;
+    }
+    tx.execute(
+        "INSERT INTO merge_verdicts (a, b, verdict, reason, judge, prompt_version, asked_by, at,
+             merge)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            a.0,
+            b.0,
+            v.verdict.as_str(),
+            v.reason,
+            v.judge,
+            v.prompt_version,
+            v.by,
+            v.at,
+            v.merge
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// Points the attrs a merge rewrote from `from` to `into` back at `from`: as they were before
+/// the merge when unchanged since, else by naming `from` where they name `into`.
+fn restore_refs(
+    tx: &Connection,
+    rewritten: &[Rewrite],
+    into: &EntityId,
+    from: &EntityId,
+) -> Result<(), StoreError> {
+    for (id, before, after) in rewritten {
+        let now: Option<String> =
+            tx.query_row("SELECT attrs FROM entities WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })?;
+        let restored = if now == *after {
+            Some(before.clone())
+        } else {
+            let Some(raw) = now else { continue };
+            let mut attrs = decode_attrs(&raw)
+                .ok_or_else(|| StoreError::Corrupt(format!("entity {id}: attrs")))?;
+            if !swap_refs(&mut attrs, into, from) {
+                continue;
+            }
+            encode_attrs(&attrs)
+        };
+        tx.execute(
+            "UPDATE entities SET attrs = ?2 WHERE id = ?1",
+            params![id, restored],
+        )?;
+    }
     Ok(())
+}
+
+/// The current versions about `e`, in the order they were written.
+fn current_versions(c: &Connection, e: &EntityId) -> Result<Vec<Fact>, StoreError> {
+    let sql = format!(
+        "SELECT {FACT_COLS} FROM facts f WHERE f.entity = ?1 AND f.superseded_at IS NULL
+         ORDER BY f.seq"
+    );
+    query_facts(c, &sql, [&e.0])
+}
+
+/// The pairs of `moving` and `staying` with one attribute over overlapping validity, by
+/// `moving`, then `staying`.
+fn clashes(moving: &[Fact], staying: &[Fact]) -> Vec<(Fact, Fact)> {
+    let mut out = Vec::new();
+    for f in moving.iter().filter(|f| f.attribute.is_some()) {
+        for k in staying {
+            if k.attribute == f.attribute && overlap(f, k) {
+                out.push((f.clone(), k.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// Whether the valid times of `a` and `b` overlap.

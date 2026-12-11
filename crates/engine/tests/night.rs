@@ -7,13 +7,19 @@
 //! retried on later runs until given up, the
 //! spend limit stopping a run that the next run resumes, a dry run sending and writing
 //! nothing, and the judge of stage d (ADR-0096): hinted facts in calls of whole entities into
-//! `reconcile_done` with its counts, a malformed answer leaving its facts, and its own budget.
+//! `reconcile_done` with its counts, a malformed answer leaving its facts, and its own budget;
+//! and the merge judge of stage e (ADR-0178): pairs of entities from `merge_take` in calls of
+//! `MERGE_BATCH` into `merge_done`, the garden's outcomes counted, a malformed answer leaving its
+//! pairs, a budget of its own, its own model label and timeouts, and its dry run; and the merge
+//! pass over stage e's walk with its report of every pair, judging only or applying.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_gateway;
 
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +30,7 @@ use fake_gateway::{
 use paseka_engine::gateway::Client;
 use paseka_engine::night::extract::Gateway;
 use paseka_engine::night::spend::Prices;
-use paseka_engine::night::{self, GIVE_UP_AFTER, Options, Settings, Stage, Stop};
+use paseka_engine::night::{self, GIVE_UP_AFTER, Options, Pass, PassTotals, Settings, Stage, Stop};
 use paseka_engine::wire::c4g::StopReason;
 use paseka_engine::wire::{c7, c10};
 use serde_json::{Value, json};
@@ -50,6 +56,13 @@ struct GardenState {
     hinted: Vec<c7::ReconcileItem>,
     /// Every `reconcile_done` request.
     judged: Vec<c7::ReconcileDoneRequest>,
+    /// The pairs of entities `merge_take` offers until judged.
+    pairs: Vec<c7::MergeItem>,
+    /// The outcomes `merge_done` gives its items in turn; past them, `merged` for `same` and
+    /// `recorded` otherwise.
+    merge_outcomes: VecDeque<&'static str>,
+    /// Every `merge_done` request.
+    merges: Vec<c7::MergeDoneRequest>,
 }
 
 fn candidate(fact: &str, source_ref: &str) -> c7::ProposeRequest {
@@ -190,6 +203,7 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
             json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
         }),
     );
+    merge_responders(&fake, state);
     let s = Arc::clone(state);
     fake.respond(
         "POST /v1/forget_take",
@@ -229,6 +243,57 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
         }),
     );
     fake
+}
+
+/// `merge_take` offering the pairs not yet judged, and `merge_done` recording its request and
+/// answering each item from the script of outcomes.
+fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
+    let s = Arc::clone(state);
+    fake.respond(
+        "POST /v1/merge_take",
+        Box::new(move |request| {
+            let take: c7::MergeTakeRequest = serde_json::from_slice(&request.body).unwrap();
+            let state = s.lock().unwrap();
+            let limit = usize::try_from(take.limit.unwrap_or(20)).unwrap();
+            let items: Vec<&c7::MergeItem> = state.pairs.iter().take(limit).collect();
+            json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
+        }),
+    );
+    let s = Arc::clone(state);
+    fake.respond(
+        "POST /v1/merge_done",
+        Box::new(move |request| {
+            let done: c7::MergeDoneRequest = serde_json::from_slice(&request.body).unwrap();
+            let mut state = s.lock().unwrap();
+            let mut items = Vec::new();
+            for item in &done.items {
+                state
+                    .pairs
+                    .retain(|p| p.a.entity != item.a || p.b.entity != item.b);
+                let outcome = state.merge_outcomes.pop_front().unwrap_or(
+                    if item.decision == c7::MergeDecision::Same {
+                        "merged"
+                    } else {
+                        "recorded"
+                    },
+                );
+                let mut answer = json!({"a": item.a, "b": item.b, "outcome": outcome,
+                    "superseded": []});
+                match outcome {
+                    "merged" => {
+                        answer["merge_id"] = 1.into();
+                        answer["into"] = item.a.clone().into();
+                        answer["superseded"] = json!(["f-old"]);
+                    }
+                    "refused" => answer["why"] = "two birthdays".into(),
+                    _ => {}
+                }
+                items.push(answer);
+            }
+            state.merges.push(done);
+            json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
+        }),
+    );
 }
 
 /// An archive serving `entries` of the source `old-runtime` by `seq`, whose forest keeps every
@@ -379,7 +444,13 @@ impl Rig {
             stages: stages.to_vec(),
             limit_sessions: limit,
         };
-        let mut model = Gateway::new(
+        let mut model = self.model(settings);
+        let mut out = Vec::new();
+        night::run(settings, &options, Some(&mut model), &mut out)
+    }
+
+    fn model(&self, settings: &Settings) -> Gateway {
+        Gateway::new(
             Client::new(
                 self.gateway.socket(),
                 Duration::from_secs(5),
@@ -389,9 +460,24 @@ impl Rig {
             settings.max_tokens,
             settings.timeout,
             "test".to_owned(),
-        );
-        let mut out = Vec::new();
-        night::run(settings, &options, Some(&mut model), &mut out)
+        )
+    }
+
+    /// A merge pass writing its report to `out`, with what it printed.
+    fn pass(
+        &self,
+        settings: &Settings,
+        out: &Path,
+        apply: bool,
+    ) -> (Result<(Stop, PassTotals), String>, String) {
+        let pass = Pass {
+            out: out.to_owned(),
+            apply,
+        };
+        let mut model = self.model(settings);
+        let mut printed = Vec::new();
+        let result = night::merge_pass(settings, &pass, Some(&mut model), &mut printed);
+        (result, String::from_utf8(printed).unwrap())
     }
 
     fn turns(&self) -> usize {
@@ -1371,4 +1457,470 @@ fn the_judge_prompt_matches_the_eval_runners_golden_file() {
     .unwrap();
     let batch: Vec<&c7::ReconcileItem> = items.iter().collect();
     assert_eq!(night::judge::render(&batch), golden);
+}
+
+/// One side of a pair: a synthetic person with one fact.
+fn merge_side(entity: &str, name: &str, fact: &str) -> Value {
+    json!({"entity": entity, "name": name, "aliases": [],
+        "facts": [{"fact": fact, "entity": entity, "valid_from": 1_764_115_200,
+            "source_ref": "msg:1", "score": 0}]})
+}
+
+/// Queues `n` pairs of synthetic people for `merge_take`.
+fn pairs(state: &Arc<Mutex<GardenState>>, n: usize) {
+    let mut state = state.lock().unwrap();
+    for k in 0..n {
+        let item = json!({"kind": "person", "signals": ["same_name"],
+            "a": merge_side(&format!("pa{k}"), "Ada Example", "Ada Example keeps a dog."),
+            "b": merge_side(&format!("pb{k}"), "Ada Exampel", "Ada Exampel walks a dog.")});
+        state.pairs.push(serde_json::from_value(item).unwrap());
+    }
+}
+
+/// An answer deciding the pairs `ids` of a call as `decision`.
+fn merge_answer(ids: std::ops::Range<usize>, decision: &str) -> String {
+    let items: Vec<Value> = ids
+        .map(|id| json!({"pair": id.to_string(), "decision": decision, "reason": "one dog"}))
+        .collect();
+    json!({"items": items}).to_string()
+}
+
+/// The `pair` lines of each model call's prompt.
+fn pairs_per_call(gateway: &FakeGateway) -> Vec<usize> {
+    gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| {
+            let turn: Value = serde_json::from_slice(&r.body).unwrap();
+            let prompt = turn["messages"][0]["content"][0]["text"].as_str().unwrap();
+            prompt
+                .lines()
+                .filter(|l| l.starts_with(r#"{"pair""#))
+                .count()
+        })
+        .collect()
+}
+
+#[test]
+fn stage_e_sends_pairs_in_calls_of_the_batch_and_hands_every_verdict_to_merge_done() {
+    let batch = night::merge_judge::MERGE_BATCH;
+    let rig = Rig::new(
+        vec![
+            turn(&merge_answer(0..batch, "same"), 1_200, 90),
+            turn(&merge_answer(batch..batch + 2, "different"), 300, 40),
+        ],
+        Vec::new(),
+    );
+    pairs(&rig.state, batch + 2);
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Merge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(pairs_per_call(&rig.gateway), [batch, 2]);
+    let turn: Value = serde_json::from_slice(&rig.gateway.requests()[0].body).unwrap();
+    assert_eq!(turn["system"], night::merge_judge::MERGE_SYSTEM);
+    let targets: Vec<String> = rig.garden.requests().iter().map(Request::target).collect();
+    assert!(
+        targets
+            .iter()
+            .all(|t| t == "POST /v1/merge_take" || t == "POST /v1/merge_done"),
+        "stage e alone runs no other stage: {targets:?}"
+    );
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.pairs.len(), 0);
+    let sent: Vec<(usize, &str)> = state
+        .merges
+        .iter()
+        .map(|m| (m.items.len(), m.judge.as_str()))
+        .collect();
+    assert_eq!(sent, [(batch, "model-a merge-v1"), (2, "model-a merge-v1")]);
+    let first = &state.merges[0].items[0];
+    assert_eq!(
+        (first.a.as_str(), first.b.as_str(), first.decision),
+        ("pa0", "pb0", c7::MergeDecision::Same)
+    );
+    assert_eq!(first.reason, "one dog");
+    assert_eq!(
+        state.merges[1].items[1].decision,
+        c7::MergeDecision::Different
+    );
+    assert_eq!(
+        (
+            totals.merge_judged,
+            totals.merged_entities,
+            totals.merge_refused
+        ),
+        (12, 10, 0)
+    );
+    assert!(totals.merge_usd > 0.0);
+    assert!((totals.merge_usd - totals.usd).abs() < 1e-12);
+    assert!(totals.judge_usd.abs() < 1e-12);
+    let lines = report(path.as_ref().unwrap());
+    let merges: Vec<&Value> = lines.iter().filter(|l| l["type"] == "merge").collect();
+    let counts: Vec<(u64, u64, u64)> = merges
+        .iter()
+        .map(|l| {
+            (
+                l["pairs"].as_u64().unwrap(),
+                l["merged"].as_u64().unwrap(),
+                l["recorded"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(counts, [(10, 10, 0), (2, 0, 2)]);
+    assert_eq!(merges[0]["tokens_in"], 1_200);
+    let total = lines.iter().find(|l| l["type"] == "total").unwrap();
+    assert_eq!(
+        (
+            total["merge_judged"].as_u64(),
+            total["merged_entities"].as_u64()
+        ),
+        (Some(12), Some(10))
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.to_string().contains("Ada") || l.to_string().contains("pa0")),
+        "the report holds counts, no names or ids"
+    );
+}
+
+#[test]
+fn stage_e_counts_each_outcome_of_the_garden() {
+    let rig = Rig::new(vec![turn(&merge_answer(0..4, "same"), 500, 50)], Vec::new());
+    pairs(&rig.state, 4);
+    rig.state
+        .lock()
+        .unwrap()
+        .merge_outcomes
+        .extend(["merged", "refused", "recorded", "stale"]);
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Merge], None);
+    assert_eq!(stop, Stop::Done);
+    let lines = report(path.as_ref().unwrap());
+    let merge = lines.iter().find(|l| l["type"] == "merge").unwrap();
+    let field = |key: &str| merge[key].as_u64().unwrap();
+    assert_eq!(
+        [
+            field("merged"),
+            field("refused"),
+            field("recorded"),
+            field("stale"),
+            field("superseded"),
+            field("dropped"),
+        ],
+        [1, 1, 1, 1, 1, 0]
+    );
+    assert_eq!(
+        (
+            totals.merge_judged,
+            totals.merged_entities,
+            totals.merge_refused
+        ),
+        (4, 1, 1)
+    );
+}
+
+#[test]
+fn a_malformed_merge_answer_twice_leaves_its_pairs_and_the_stage_ends() {
+    let rig = Rig::new(
+        vec![turn("no json", 100, 10), turn(r#"{"items": []}"#, 100, 10)],
+        Vec::new(),
+    );
+    pairs(&rig.state, 2);
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Merge], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 2, "asked once more, then left");
+    assert_eq!((totals.merge_judged, totals.merge_failures), (0, 1));
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.merges.len(), 0, "no merge_done for undecided pairs");
+    assert_eq!(state.pairs.len(), 2, "the pairs wait for the next night");
+    let lines = report(path.as_ref().unwrap());
+    let merge = lines.iter().find(|l| l["type"] == "merge").unwrap();
+    assert_eq!(merge["outcome"], "left");
+    let total = lines.iter().find(|l| l["type"] == "total").unwrap();
+    assert_eq!(total["merge_failures"], 1);
+}
+
+/// Stages d and e each spend from a budget of `night.judge_max_usd`: stage d spending all of
+/// its own leaves stage e running, and stage e spending all of its own stops it with
+/// `spend_limit` while stage d's spend stays its own.
+#[test]
+fn stage_e_has_a_budget_apart_from_stage_d() {
+    const LIMIT: f64 = 0.01;
+    let rig = Rig::new(
+        vec![
+            turn(&judge_answer(), 20_000, 90),
+            turn(&merge_answer(0..2, "same"), 500, 50),
+        ],
+        Vec::new(),
+    );
+    three_hinted(&rig);
+    pairs(&rig.state, 2);
+    let settings = Settings {
+        judge_max_usd: LIMIT,
+        ..rig.settings()
+    };
+    let (stop, totals, _) = rig.run(&settings, &[Stage::Judge, Stage::Merge], None);
+    assert_eq!(stop, Stop::SpendLimit, "stage d spent its budget");
+    assert!(totals.judge_usd >= LIMIT);
+    assert_eq!((totals.judged, totals.merge_judged), (3, 2));
+
+    let batch = night::merge_judge::MERGE_BATCH;
+    let rig = Rig::new(
+        vec![
+            turn(&judge_answer(), 1_200, 90),
+            turn(&merge_answer(0..batch, "same"), 20_000, 90),
+        ],
+        Vec::new(),
+    );
+    three_hinted(&rig);
+    pairs(&rig.state, batch + 2);
+    let settings = Settings {
+        judge_max_usd: LIMIT,
+        ..rig.settings()
+    };
+    let (stop, totals, _) = rig.run(&settings, &[Stage::Judge, Stage::Merge], None);
+    assert_eq!(stop, Stop::SpendLimit, "stage e spent its budget");
+    assert_eq!(rig.turns(), 2, "the second merge call waits");
+    assert_eq!((totals.judged, totals.merge_judged), (3, batch as u64));
+    let judge_turn = Prices::DEFAULT.cost(&paseka_engine::wire::c4g::Usage {
+        input: 1_200,
+        output: 90,
+        cache_read: 0,
+        cache_write: 0,
+    });
+    assert!(
+        (totals.judge_usd - judge_turn).abs() < 1e-12,
+        "stage d's spend is its own"
+    );
+    assert!(totals.merge_usd >= LIMIT);
+    assert_eq!(rig.state.lock().unwrap().pairs.len(), 2);
+}
+
+#[test]
+fn a_dry_run_of_stage_e_estimates_one_take_and_sends_nothing() {
+    let rig = Rig::new(vec![], Vec::new());
+    pairs(&rig.state, night::merge_judge::MERGE_BATCH + 2);
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::Merge],
+        limit_sessions: None,
+    };
+    let mut out = Vec::new();
+    let (stop, _, path) = night::run(&rig.settings(), &options, None, &mut out);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(path, None);
+    let line: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(line["stage"], "e");
+    assert_eq!(
+        (line["items"].as_u64(), line["calls"].as_u64()),
+        (Some(12), Some(2))
+    );
+    assert!(line["usd"].as_f64().unwrap() > 0.0);
+    assert_eq!(rig.turns(), 0);
+    let targets: Vec<String> = rig.garden.requests().iter().map(Request::target).collect();
+    assert_eq!(targets, ["POST /v1/merge_take"]);
+    assert_eq!(rig.state.lock().unwrap().merges.len(), 0);
+}
+
+/// A turn answering `answer` whose events name no model.
+fn unrouted_turn(answer: &str) -> Answer {
+    Answer::Events(vec![text(answer), usage_of(500, 50), stop(StopReason::End)])
+}
+
+#[test]
+fn stage_e_labels_its_verdicts_with_the_route_when_its_replies_name_no_model() {
+    let rig = Rig::new(
+        vec![
+            turn(&judge_answer(), 1_200, 90),
+            unrouted_turn(&merge_answer(0..2, "same")),
+        ],
+        Vec::new(),
+    );
+    three_hinted(&rig);
+    pairs(&rig.state, 2);
+    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::Judge, Stage::Merge], None);
+    assert_eq!(stop, Stop::Done);
+    let state = rig.state.lock().unwrap();
+    assert!(state.judged[0].judge.starts_with("model-a "));
+    let labels: Vec<&str> = state.merges.iter().map(|m| m.judge.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["small merge-v1"],
+        "stage d's model is not stage e's"
+    );
+}
+
+#[test]
+fn a_stage_e_timeout_counts_in_merge_timeouts() {
+    let rig = Rig::new(vec![Answer::Hang(vec![route()])], Vec::new());
+    pairs(&rig.state, 2);
+    let settings = Settings {
+        timeout: Duration::from_millis(200),
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::Merge], None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!((totals.merge_timeouts, totals.judge_timeouts), (1, 0));
+    let lines = report(path.as_ref().unwrap());
+    let total = lines.iter().find(|l| l["type"] == "total").unwrap();
+    assert_eq!(total["merge_timeouts"], 1);
+    assert_eq!(rig.state.lock().unwrap().merges.len(), 0);
+}
+
+/// The pair lines and the totals line of a merge pass's report.
+fn pass_report(path: &Path) -> (Vec<Value>, Value) {
+    let mut lines = report(&path.to_owned());
+    let total = lines.pop().unwrap();
+    assert_eq!(total["type"], "total");
+    (lines, total)
+}
+
+#[test]
+fn a_merge_pass_dry_run_judges_every_pair_and_sends_no_merge_done() {
+    let batch = night::merge_judge::MERGE_BATCH;
+    let rig = Rig::new(
+        vec![
+            turn(&merge_answer(0..batch, "same"), 1_200, 90),
+            turn(&merge_answer(batch..batch + 1, "different"), 300, 40),
+        ],
+        Vec::new(),
+    );
+    pairs(&rig.state, batch + 2);
+    let out = rig.dir.path("pass.jsonl");
+    let (result, printed) = rig.pass(&rig.settings(), &out, false);
+    let (stop, totals) = result.unwrap();
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(pairs_per_call(&rig.gateway), [batch, 2]);
+    let targets: Vec<String> = rig.garden.requests().iter().map(Request::target).collect();
+    assert!(
+        targets.iter().all(|t| t == "POST /v1/merge_take"),
+        "a dry run only takes: {targets:?}"
+    );
+    assert_eq!(rig.state.lock().unwrap().pairs.len(), batch + 2);
+    let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let (lines, total) = pass_report(&out);
+    assert_eq!(lines.len(), batch + 2);
+    let first = &lines[0];
+    assert_eq!(
+        (&first["a"]["entity"], &first["a"]["name"]),
+        (&json!("pa0"), &json!("Ada Example"))
+    );
+    assert_eq!(
+        (&first["b"]["entity"], &first["b"]["name"]),
+        (&json!("pb0"), &json!("Ada Exampel"))
+    );
+    assert_eq!(
+        (&first["kind"], &first["signals"]),
+        (&json!("person"), &json!(["same_name"]))
+    );
+    assert_eq!(
+        (&first["decision"], &first["reason"]),
+        (&json!("same"), &json!("one dog"))
+    );
+    assert_eq!(
+        first.get("outcome"),
+        None,
+        "no garden outcome without --apply"
+    );
+    assert_eq!(lines[batch]["decision"], "different");
+    assert_eq!(lines[batch + 1]["decision"], "left");
+    let field = |key: &str| total[key].as_u64().unwrap();
+    assert_eq!(
+        [
+            field("pairs"),
+            field("same"),
+            field("different"),
+            field("unsure"),
+            field("left"),
+            field("merged"),
+        ],
+        [12, 10, 1, 0, 1, 0]
+    );
+    assert_eq!(total["stop"], "done");
+    assert!(total["usd"].as_f64().unwrap() > 0.0);
+    assert_eq!((totals.pairs, totals.left), (12, 1));
+    assert!(printed.starts_with("paseka-engine merge-pass: done pairs 12 same 10"));
+    assert_eq!(printed.lines().count(), 1);
+}
+
+#[test]
+fn a_merge_pass_with_apply_hands_the_verdicts_to_merge_done_and_reports_the_outcomes() {
+    let rig = Rig::new(vec![turn(&merge_answer(0..4, "same"), 500, 50)], Vec::new());
+    pairs(&rig.state, 4);
+    rig.state
+        .lock()
+        .unwrap()
+        .merge_outcomes
+        .extend(["merged", "refused", "recorded", "stale"]);
+    let out = rig.dir.path("pass.jsonl");
+    let (result, _) = rig.pass(&rig.settings(), &out, true);
+    assert_eq!(result.unwrap().0, Stop::Done);
+    let state = rig.state.lock().unwrap();
+    let sent: Vec<usize> = state.merges.iter().map(|m| m.items.len()).collect();
+    assert_eq!(sent, [4]);
+    assert_eq!(state.merges[0].judge, "model-a merge-v1");
+    let (lines, total) = pass_report(&out);
+    let outcomes: Vec<&str> = lines
+        .iter()
+        .map(|l| l["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(outcomes, ["merged", "refused", "recorded", "stale"]);
+    assert_eq!(
+        (
+            &lines[0]["into"],
+            &lines[0]["merge_id"],
+            &lines[0]["superseded"]
+        ),
+        (&json!("pa0"), &json!(1), &json!(["f-old"]))
+    );
+    assert_eq!(lines[1]["why"], "two birthdays");
+    let field = |key: &str| total[key].as_u64().unwrap();
+    assert_eq!(
+        [
+            field("pairs"),
+            field("same"),
+            field("merged"),
+            field("refused"),
+            field("recorded"),
+            field("stale"),
+        ],
+        [4, 4, 1, 1, 1, 1]
+    );
+}
+
+#[test]
+fn a_merge_pass_refuses_an_existing_report_and_sends_nothing() {
+    let rig = Rig::new(vec![turn(&merge_answer(0..2, "same"), 500, 50)], Vec::new());
+    pairs(&rig.state, 2);
+    let out = rig.dir.path("pass.jsonl");
+    std::fs::write(&out, "kept\n").unwrap();
+    let (result, printed) = rig.pass(&rig.settings(), &out, true);
+    assert!(result.is_err());
+    assert_eq!(printed, "");
+    assert_eq!(rig.turns(), 0);
+    assert_eq!(rig.garden.requests().len(), 0);
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "kept\n");
+}
+
+#[test]
+fn a_merge_pass_ends_with_spend_limit_when_its_budget_is_spent() {
+    let batch = night::merge_judge::MERGE_BATCH;
+    let rig = Rig::new(
+        vec![turn(&merge_answer(0..batch, "same"), 20_000, 90)],
+        Vec::new(),
+    );
+    pairs(&rig.state, batch + 2);
+    let settings = Settings {
+        judge_max_usd: 0.01,
+        ..rig.settings()
+    };
+    let out = rig.dir.path("pass.jsonl");
+    let (result, printed) = rig.pass(&settings, &out, false);
+    assert_eq!(result.unwrap().0, Stop::SpendLimit);
+    assert_eq!(rig.turns(), 1, "the second call waits");
+    let (lines, total) = pass_report(&out);
+    assert_eq!(lines.len(), batch);
+    assert_eq!(total["stop"], "spend_limit");
+    assert!(printed.starts_with("paseka-engine merge-pass: spend_limit"));
 }

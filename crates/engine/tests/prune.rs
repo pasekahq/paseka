@@ -68,6 +68,7 @@ fn settings(prune: Prune) -> Settings {
         threshold: 0.3,
         threshold_tokens: Some(300_000),
         prune,
+        structured_summary: false,
     }
 }
 

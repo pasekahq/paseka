@@ -5,6 +5,35 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.32.2
+- Description of `night.judge_max_usd`: it bounds stage d's judge, and separately stage e's and
+  `merge-pass`'s judge of entity merges (ADR-0178), each counted apart. Description only: the
+  key, its type and its default are unchanged.
+
+## C7 0.16.0
+- The owner lists and reverses the garden's entity merges (additive, ADR-0178 section 5).
+  `x-methods` gains `merge_review` (`MergeReviewRequest` with `limit` 1 to 50, default 20, and
+  `before`, answered by `MergeReviewResponse` of `MergeChange`s newest first and `next`, the
+  `before` of the following page) and `merge_undo` (`MergeUndoRequest` with `merge_id`, answered
+  by `MergeUndoResponse` with the `MergeChange` as it now stands). A `MergeChange` holds
+  `merge_id`, `at`, `kind`, both `MergeParty`s with `entity` and the stored `name`, `by`, the
+  optional `judge` and `reason`, `state` `MergeState` `applied` or `undone`, and `undone_at`.
+  `ErrorCode` `not_found` covers an unknown merge, `invalid_request` one already undone or whose
+  surviving entity was merged away since. No existing field changes meaning.
+
+## C7 0.15.0
+- The night's merges of entities that are one (additive, ADR-0178). `x-methods` gains
+  `merge_take` (`MergeTakeRequest` with `limit` 1 to 100, default 20, answered by
+  `MergeTakeResponse` of `MergeItem`s: both `MergeSide`s with `entity`, `name`, `aliases` and at
+  most 20 current non-secret `facts`, newest first, the `kind`, the `MergeSignal`s `same_name`,
+  `translit`, `inflection`, `diminutive`, `near_name` or `dense`, and `cosine`; a pair with a
+  verdict is never offered again) and `merge_done` (`MergeDoneRequest` with `judge` and 1 to 100
+  `MergeJudged` pairs of `a`, `b`, `decision` `MergeDecision` `same`, `different` or `unsure` and
+  `reason`, answered by `MergeDoneResponse` with one `MergeDoneItem` per pair: `outcome`
+  `MergeOutcome` `merged`, `refused`, `recorded` or `stale`, `merge_id` and `into` of a merge, the
+  fact ids `superseded` so that the pair could merge, and `why` of a refusal). `ErrorCode`
+  `not_found` and `invalid_request` cover the new methods. No existing field changes meaning.
+
 ## C1 1.11.1
 - Description of `Kind` `evening_summary`: a plugin's block comes from its `[[schedule]]` with
   `evening = true`, the text and the reference of that run's `notify` (C12 1.0.0). Description only:

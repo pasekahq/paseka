@@ -2431,17 +2431,20 @@ class Dispatcher:
         return rid
 
     def stop_turn(self, r, error, status='interrupted'):
-        """Ask the engine client to `cancel` the turn of a turn card's run `r`. True once it answered exit 0: the run
-        ends `status` (`interrupted` or `timeout`, its outcome too) with `error`. False, journalled as
-        turn_stop_failed, while the turn may still run."""
+        """Ask the engine client to `cancel` the turn of a turn card's run `r`. True once it answered exit 0, or that its
+        engine holds no such turn (api.turn_gone: the turn is over): the run ends `status` (`interrupted` or `timeout`,
+        its outcome too) with `error`. False, journalled as turn_stop_failed, while the turn may still run."""
         try:
             p = api.call_executor(self.cfg, store.ENGINE, 'cancel', r['job'])
-            failure = None if p.returncode == 0 else f'exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}'
+            gone = api.turn_gone(p)
+            failure = None if p.returncode == 0 or gone else f'exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}'
         except (OSError, subprocess.TimeoutExpired) as e:
-            failure = f'{type(e).__name__}: {e}'
+            gone, failure = False, f'{type(e).__name__}: {e}'
         now = self.clock()
         with store.tx(self.conn):
             if failure is None:
+                if gone:
+                    error = f"{error}; the engine has no turn {r['job']}"
                 self.conn.execute("""UPDATE runs SET status=?, ended_at=?, duration_s=round(?-started_at, 1),
                                      outcome=?, error=? WHERE id=? AND status='running'""",
                                   (status, now, now, status, error, r['id']))
@@ -2466,12 +2469,14 @@ class Dispatcher:
 
     def poll_external(self, now):
         """One non-blocking `get` per external run whose poll interval elapsed; a ready answer becomes REPORT.md.
-        A run left 'starting' by an earlier tick ends with an unknown send outcome; a run older than the executor's
-        timeout_s ends as 'timeout', a turn's only once the engine client's `cancel JOB` stopped it (stop_turn, asked
-        again each tick). A failed `get` keeps the run polling and holds its class and text in outcome/error until the
-        next answered poll."""
+        A run left 'starting' by an earlier tick ends with an unknown send outcome; a run of a final card or older than
+        the executor's timeout_s is reaped (reap_external). A failed `get` keeps the run polling and holds its class and
+        text in outcome/error until the next answered poll; the engine's answer that it holds no such turn
+        (api.turn_gone) ends the run as crashed."""
         n = 0
-        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class FROM runs r JOIN cards c ON c.id=r.card_id
+        margin = max(120, self.cfg.get('heartbeat_stale_s', 120))
+        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class, c.state AS card_state,
+                                             c.wait_reason AS card_wait FROM runs r JOIN cards c ON c.id=r.card_id
                                       WHERE r.status IN ('starting','running') AND r.vendor = c.executor
                                       ORDER BY r.id""").fetchall():
             name = r['executor']
@@ -2481,13 +2486,9 @@ class Dispatcher:
                                   f'send outcome unknown: run {r["id"]} has no {name} job id after a restart')
                 n += 1
                 continue
-            if now - r['started_at'] > ec['timeout_s']:
-                error = f'{name} job {r["job"]} unanswered after {ec["timeout_s"]}s'
-                if r['card_class'] == api.TURN:
-                    self.stop_turn(r, error, 'timeout')
-                else:
-                    self.end_external(r['id'], 'timeout', None, 'timeout', error)
-                n += 1
+            final = r['card_state'] in store.TERMINAL and r['card_wait'] is None
+            if final or now - r['started_at'] > ec['timeout_s']:
+                n += self.reap_external(r, now, final, margin)
                 continue
             if now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:
                 continue
@@ -2501,6 +2502,10 @@ class Dispatcher:
                 with store.tx(self.conn):
                     self.conn.execute("UPDATE runs SET heartbeat_at=?, outcome=NULL, error=NULL WHERE id=? AND status='running'",
                                       (now, r['id']))
+                continue
+            if name == store.ENGINE and api.turn_gone(p):
+                self.end_external(r['id'], 'crashed', p.returncode, 'error',
+                                  f"{name} has no turn {r['job']}: {p.stderr.strip()[-500:]}")
                 continue
             if p.returncode != 0:
                 self.poll_failed(r, now, 'auth' if p.returncode == 3 else 'error',
@@ -2518,6 +2523,35 @@ class Dispatcher:
             self.end_external(r['id'], 'exited', 0, 'ok', None, report=answer['text'],
                               files=[Path(f).name for f in answer['files']])
         return n
+
+    def reap_external(self, r, now, final, margin):
+        """End the active external run `r` of a final card (`final`) or one older than its executor's timeout_s. A
+        non-turn run ends at once, `timeout` past timeout_s, else `interrupted`. A turn ends once the engine client's
+        `cancel JOB` stopped it or said the engine has no such turn (stop_turn, asked again each tick; for a cancelled
+        card Dispatcher.stop_cancelled_runs asked it this tick); without either it is still reaped, as run_reaped,
+        once it ran heartbeat_stale_s (at least 120 s) past timeout_s or, polled before, its last poll is that much
+        older than poll_s. Returns 1."""
+        ec = self.cfg['executors'][r['executor']]
+        timed_out = now - r['started_at'] > ec['timeout_s']
+        status = 'timeout' if timed_out else 'interrupted'
+        error = (f"{r['executor']} job {r['job']} unanswered after {ec['timeout_s']}s" if timed_out
+                 else f"card {r['card_id']} is {r['card_state']}")
+        if r['card_class'] != api.TURN:
+            self.end_external(r['id'], status, None, status, error)
+            return 1
+        if r['card_state'] != 'cancelled' and self.stop_turn(r, error, status):
+            return 1
+        stale = r['heartbeat_at'] is not None and now - r['heartbeat_at'] > ec['poll_s'] + margin
+        if not (stale or now - r['started_at'] > ec['timeout_s'] + margin):
+            return 1
+        reason = f'{error}; the engine did not confirm the stop of turn {r["job"]}'
+        with store.tx(self.conn):
+            cur = self.conn.execute("""UPDATE runs SET status=?, ended_at=?, duration_s=round(?-started_at, 1),
+                                       outcome=?, error=? WHERE id=? AND status='running'""",
+                                    (status, now, now, status, reason, r['id']))
+            if cur.rowcount:
+                store.event(self.conn, r['card_id'], 'run_reaped', {'run': r['id'], 'role': r['role'], 'reason': reason})
+        return 1
 
     def poll_failed(self, r, now, cls, error):
         """Keep the run polling after a failed `get`; journal the failure unless it repeats the previous one.

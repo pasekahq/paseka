@@ -21,7 +21,7 @@ use crate::translit;
 use crate::wire::c7;
 
 /// Transliterated names shorter than this resolve only when equal, never one edit apart.
-const MIN_FUZZY_CHARS: usize = 5;
+pub(crate) const MIN_FUZZY_CHARS: usize = 5;
 
 /// [`proof_count`] of the fact `?1`, transitively over merges: a merge's copy is the only
 /// version that replaces one on another entity.
@@ -1651,5 +1651,29 @@ mod tests {
     fn slugs() {
         assert_eq!(slug(" Ada  Example "), "ada-example");
         assert_eq!(slug("!!"), "entity");
+    }
+
+    /// `proof_count` runs `PROOFS` for every hit of a search; without an index on
+    /// `facts(superseded_by)` SQLite builds an automatic one over the whole table on each call
+    /// (issue 730), so the plan must search `facts` by a stored index.
+    #[test]
+    fn proofs_plan_builds_no_automatic_index() {
+        let store = Store::open_in_memory().unwrap();
+        let conn = store.conn();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {PROOFS}"))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(["f1"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let plan = plan.join("\n");
+        assert!(!plan.contains("AUTOMATIC"), "plan builds an index: {plan}");
+        assert!(
+            plan.contains("USING INDEX facts_superseded_by (superseded_by=?)")
+                || plan.contains("USING COVERING INDEX facts_superseded_by (superseded_by=?)"),
+            "plan does not use facts_superseded_by: {plan}"
+        );
     }
 }

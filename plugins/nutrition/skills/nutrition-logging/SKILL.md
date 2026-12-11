@@ -60,6 +60,17 @@ report what it answers.
 14. **A named place's menu is looked up before estimating** (use the web tool in the same turn).
 15. **A question about a food is not a report of eating it**, and a short "done" or "drank it"
     may answer a reminder of something else: check before logging.
+16. **A packaged product goes into the catalogue before the meal.** When it has a label or a
+    barcode, or the pack weight and the number of pieces are known, call
+    `nutrition_product_upsert` first (`per_100`, `portion`, `piece_g`), then log it as a catalogue
+    product. A free item is only for food without a pack (a restaurant dish, home cooking). A pack
+    eaten in part stays one product, or one dish as in rule 10; keep the two consistent, so the
+    next part finds the same pack.
+17. **"The rest" is a remainder, not a guess.** On "finished the pack", "ate the rest", "the
+    remaining ones", "the other half" (or the same words in the owner's language), look back one
+    to three days (`nutrition_day` or `nutrition_find`) for what was eaten from that pack before
+    logging, and log what is left of it. Do not invent an amount; if the earlier part is not
+    there, log your best reading and ask as in "Questions to the owner".
 
 ## How to answer
 

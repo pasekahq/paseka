@@ -2,6 +2,7 @@
 //! Reads of the visible history: the turn messages of a session, live and archived, that no live
 //! forget mark hides, each with the text the history index holds for it.
 
+use paseka_contracts::generated::c4g::Message;
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::search::MessageRole;
@@ -206,6 +207,39 @@ impl Journal {
             },
         )?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// At most `limit` visible messages of session `session`, the newest first, each with its
+    /// id and whether it is live; the compressor's pointers to the full text of what it stubs.
+    ///
+    /// # Errors
+    /// [`Error::Json`] for a stored message that is not a C4G `Message`, or [`Error::Sqlite`].
+    pub fn turn_messages(
+        &self,
+        session: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, Message, bool)>, Error> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT m.n, m.message, m.active {VISIBLE} AND m.session = ?1 ORDER BY m.n DESC LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(
+            params![
+                session.cast_signed(),
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?.cast_unsigned(),
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
+        )?;
+        rows.map(|row| {
+            let (n, message, live) = row?;
+            Ok((n, serde_json::from_str(&message)?, live))
+        })
+        .collect()
     }
 
     fn entries(&self, sql: &str, values: impl rusqlite::Params) -> Result<Vec<Entry>, Error> {

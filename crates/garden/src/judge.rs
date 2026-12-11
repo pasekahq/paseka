@@ -48,7 +48,7 @@ pub struct Conflict {
 /// Why `reconcile_done` or `reconcile_undo` refused a request before changing anything.
 #[derive(Debug)]
 pub enum Refused {
-    /// A fact that neither waits with hints nor was judged, or an unknown change.
+    /// A fact that neither waits with hints nor was judged, or an unknown change, entity or merge.
     NotFound(String),
     /// The request breaks a rule; the text says which.
     Invalid(String),
@@ -429,13 +429,7 @@ impl Applied {
                 (c7::ReconcileApplied::NotApplied, None)
             }
             c7::ReconcileRelation::Supersedes => {
-                let (new_rank, old_rank) = (
-                    source_rank(fact.provenance.kind),
-                    source_rank(hint.provenance.kind),
-                );
-                if new_rank > old_rank
-                    || (new_rank == old_rank && fact.valid_from >= hint.valid_from)
-                {
+                if supersedes(fact, &hint) {
                     edge.retract(&hint_id, id, true, now)?;
                     self.superseded = true;
                     (c7::ReconcileApplied::Superseded, None)
@@ -456,6 +450,57 @@ impl Applied {
             }
         })
     }
+}
+
+/// The supersede rule (ADR-0096 section 2): whether `new` wins over `old` by the higher
+/// [`source_rank`], then the later `valid_from`, then the later `recorded_at`; a full tie goes to
+/// `new`.
+pub(crate) fn supersedes(new: &Fact, old: &Fact) -> bool {
+    (
+        source_rank(new.provenance.kind),
+        new.valid_from,
+        new.recorded_at,
+    ) >= (
+        source_rank(old.provenance.kind),
+        old.valid_from,
+        old.recorded_at,
+    )
+}
+
+/// Retracts `loser` in favour of `winner` at `now` as an applied supersede, kept outside the
+/// valid interval of `winner`, with a `reconcile_judgement` row of `judge` and `note`, so
+/// [`review`] lists it and [`undo`] reverses it.
+///
+/// # Errors
+///
+/// Failures of the store or the edge tables.
+pub(crate) fn supersede_for_merge(
+    edge: &mut Edge<'_>,
+    winner: &Fact,
+    loser: &Fact,
+    judge: &str,
+    note: &str,
+    now: UnixTime,
+) -> Result<(), EdgeError> {
+    edge.retract(&loser.id, &winner.id, true, now)?;
+    record(
+        edge.store().conn(),
+        &Judged {
+            fact: winner,
+            judge,
+            basis: Basis::Lexical,
+            model: None,
+            now,
+        },
+        &c7::ReconcileVerdict {
+            hint: loser.id.0.clone(),
+            relation: c7::ReconcileRelation::Supersedes,
+            note: Some(note.to_owned()),
+        },
+        c7::ReconcileApplied::Superseded,
+        None,
+    )?;
+    Ok(())
 }
 
 /// What one judged fact's records share.

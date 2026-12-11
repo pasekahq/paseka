@@ -17,11 +17,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; C7 `pointers` at the start of an owner turn into its ephemeral
   context, within `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when
-  unset; ADR-0107), a failure one stderr line and never a
-  failed or delayed turn; and the tools `garden_search` and `garden_propose`, registered only
-  when the socket is set, with `garden_review` (C7 `reconcile_review`, what the night's judge
-  changed on its own; it never reports changes unasked). `tests/garden.rs` runs them on the fake
-  and once on a real `paseka-garden serve`.
+  unset; ADR-0107), a failure one stderr line and never a failed or delayed turn; and the tools
+  `garden_search` and `garden_propose`, registered only when the socket is set, with
+  `garden_review` (C7 `reconcile_review`, what the night's judge changed on its own, and with
+  `list: merges` C7 `merge_review`, the entities the garden merged; it never reports them
+  unasked). `tests/garden.rs` runs them on the fake and once on a real `paseka-garden serve`.
 - The one test of a real gateway is `tests/qb_contract.rs`: qb built at the pin, on fake vendors,
   ignored in the ordinary run and run by the CI job `qb-contract` (ADR-0038 section 6).
 - MCP servers are reached only on loopback over the `gateway.rs` reader (ADR-0015, ADR-0026);
@@ -57,26 +57,37 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   addition, not a port: `paseka-engine night` runs once and exits, under
   `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, the garden (C7) and
   the archive (C10) only over their sockets through `gateway.rs`, writes the garden only through
-  `propose`, `seedbed_done`, `forget_done` and `reconcile_done`, writes the forest only through `forest_put`
-  (ADR-0079; no tool writes it), and keeps its cursor and run reports in `night.state`. A record or session is never marked done without an answer of the model or the
-  edge; a malformed answer is asked once more, then left for the next night; a left history
-  session does not stop the walk and is retried from the cursor's `retry` on later runs, and the
-  run then stops `done_with_failures`. A seedbed batch
-  whose answer hits `max_tokens` is split in halves instead, down to one record. A seed line
-  carries the record's `source_ref` and, from a `#YYYY-MM-DD...` fragment of it, its
-  `section_date`; an undated candidate starts on that date and the file's later date never
-  reaches the model, and both extraction prompts keep the subject of a clause (ADR-0161). A model call
-  starts only under `night.max_usd`. Stage d, the judge (ADR-0096, `night/judge.rs`, its prompt
-  `night/judge.txt`, `judge::PROMPT_VERSION`), takes the facts the garden hinted with
-  `reconcile_take`, sends whole entities per call up to `night.judge_batch` new facts, reads
-  the answer per new fact (a fact left out or named by a defective item waits, none of its
-  verdicts applied, counted in `judge_dropped`; an answer deciding no fact is malformed) and
-  hands the verdicts with its own counts to `reconcile_done`; it spends
-  from `night.judge_max_usd`, a budget of its own, and runs after stage a or c met their limit;
-  facts it leaves wait in the garden. Its report lines hold counts and refs, never fact text.
-  The judge's accuracy is measured outside CI by `ci/judge_eval.py`. `--dry-run` calls no model and writes nothing. Its tests are the
-  unit tests in `src/night/`, `tests/night.rs` on the fake gateway as gateway, garden and archive,
-  and `ci/night_run.py` on the released binaries.
+  `propose`, `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done`, writes the forest
+  only through `forest_put` (ADR-0079; no tool writes it), and keeps its cursor and run reports in
+  `night.state`. A record or session is never marked done without an answer of the model or the
+  edge; a malformed answer is asked once more, then left for the next night; a left history session
+  does not stop the walk and is retried from the cursor's `retry` on later runs, and the run then
+  stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
+  instead, down to one record. A seed line carries the record's `source_ref` and, from a
+  `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
+  the file's later date never reaches the model, and both extraction prompts keep the subject of a
+  clause (ADR-0161). A model call starts only under `night.max_usd`. Stage d, the judge (ADR-0096,
+  `night/judge.rs`, its prompt `night/judge.txt`, `judge::PROMPT_VERSION`), takes the facts the
+  garden hinted with `reconcile_take`, sends whole entities per call up to `night.judge_batch` new
+  facts, reads the answer per new fact (a fact left out or named by a defective item waits, none of
+  its verdicts applied, counted in `judge_dropped`; an answer deciding no fact is malformed) and
+  hands the verdicts with its own counts to `reconcile_done`; it spends from `night.judge_max_usd`,
+  a budget of its own, and runs after stage a or c met their limit; facts it leaves wait in the
+  garden. Its report lines hold counts and refs, never fact text. The judge's accuracy is measured
+  outside CI by `ci/judge_eval.py`. Stage e, the "same entity?" judge (ADR-0178,
+  `night/stages/merge.rs`, its judge `night/merge_judge.rs`, its prompt `night/merge_judge.txt`,
+  `merge_judge::MERGE_PROMPT_VERSION`), runs after stage d: it takes the pairs of entities that may
+  be one with `merge_take`, sends `merge_judge::MERGE_BATCH` pairs per call, reads `same`,
+  `different` or `unsure` with a reason per pair (a pair named by a defective item or twice stays
+  undecided) and hands every verdict to `merge_done`, which merges a `same` and records the others.
+  It spends from a second budget of `night.judge_max_usd`, apart from stage d's, and also runs after
+  stage a or c met their limit; a pair it leaves is offered again on the next night, never twice in
+  one run. Its report lines hold counts only. `--dry-run` calls no model and writes nothing.
+  `paseka-engine merge-pass --out PATH [--apply]` runs stage e's walk alone over the garden its
+  config names, by hand on a copy (runbook `night-gardener.md` 6c): it judges every pair, hands the
+  verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to
+  the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/night.rs` on the fake
+  gateway as gateway, garden and archive, and `ci/night_run.py` on the released binaries.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
