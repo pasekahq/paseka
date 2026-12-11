@@ -18,7 +18,7 @@ use paseka_engine::agent::{Agent, Template, ThreadSleeper, text_message};
 use paseka_engine::gateway::Client;
 use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::prompt::garden::render_recall;
-use paseka_engine::tools::{ArchiveRead, Interrupt};
+use paseka_engine::tools::Interrupt;
 use paseka_engine::turn_tokens::{Setup, inputs};
 use serde_json::{Value, json};
 
@@ -91,25 +91,38 @@ fn the_committed_inputs_report_parts_that_add_up_and_a_second_run_prints_the_sam
 }
 
 #[test]
-fn one_more_tool_or_a_longer_soul_raises_the_count_by_its_own_part() {
+fn an_archive_a_bot_name_or_a_longer_soul_moves_the_count_by_its_own_part() {
     let scratch = Scratch::new();
     let dir = turn_inputs::committed(&scratch, "inputs");
     let input = turn_inputs::read(&dir, "short-en");
-    let mut setup = Setup::read(&dir).unwrap();
-    let before = setup.count(&input);
+    let before = Setup::read(&dir).unwrap().count(&input);
+    let settings = dir.join("paseka.toml");
+    let committed = fs::read_to_string(&settings).unwrap();
 
-    setup
-        .tools
-        .register(Box::new(ArchiveRead::new(None)))
-        .unwrap();
-    let tool = setup.count(&input);
-    assert!(tool.tools > before.tools, "{before:?} {tool:?}");
+    let archive = format!("{committed}\n[memory]\nsocket = \"/run/paseka/memory.sock\"\n");
+    fs::write(&settings, archive).unwrap();
+    let archived = Setup::read(&dir).unwrap().count(&input);
+    assert!(archived.tools > before.tools, "{before:?} {archived:?}");
     assert_eq!(
-        tool.tokens - before.tokens,
-        u64::try_from(tool.tools - before.tools).unwrap()
+        archived.tokens - before.tokens,
+        u64::try_from(archived.tools - before.tools).unwrap()
     );
-    assert_eq!(tool.system, before.system);
+    assert_eq!(archived.system, before.system);
 
+    fs::write(
+        &settings,
+        format!("{committed}\n[engine]\nbot_name = \"Wren\"\n"),
+    )
+    .unwrap();
+    let named = Setup::read(&dir).unwrap().count(&input);
+    assert!(named.system > before.system, "{before:?} {named:?}");
+    assert_eq!(
+        named.tokens - before.tokens,
+        u64::try_from(named.system - before.system).unwrap()
+    );
+    assert_eq!(named.tools, before.tools);
+
+    fs::write(&settings, committed).unwrap();
     let soul = dir.join("SOUL.md");
     let mut text = fs::read_to_string(&soul).unwrap();
     text.push_str("Keep every answer under three sentences unless the owner asks for more.\n");

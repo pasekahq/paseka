@@ -163,9 +163,13 @@ cargo run -p paseka-engine --features turn-tokens --bin turn-tokens -- \
 The inputs directory holds `paseka.toml` (the settings), `host.txt` (the host the prompt names:
 the lines `system: <kernel>`, `home: <directory>` and `cwd: <directory>`), `SOUL.md`, `MEMORY.md`
 and `USER.md` (the brain) and one `<id>.json` per input with exactly `message`, `history` (C4G
-messages) and `memory` (the C7 facts the garden recalls for the message). The system prompt is
-built on that host in UTC at a fixed time; the tools are those of an owner turn of an engine with
-a garden and without an archive, MCP servers, web tools or reactions. The report is one JSON line:
+messages) and `memory` (the C7 facts the garden recalls for the message). The brain and the tools
+come from `paseka_engine::owner_turn`, the composition `paseka-engine run` uses, under that
+`paseka.toml` with no setting variable but the paths of the brain files; the committed one names a
+garden and no archive, MCP server or web helper. The system prompt is built on that host in UTC
+at a fixed time, and the turn records no reactions. Not counted: the goals block of a turn with a
+plugins socket and the background block of a turn with detached work. The report is one JSON
+line:
 
 ```json
 {"kind": "turn-context-tokens", "version": 1, "estimator": "request_tokens_rough", "inputs": [{"id": "short-en", "tokens": 0, "parts": {"system": 0, "tools": 0, "memory": 0, "history": 0, "message": 0}}]}

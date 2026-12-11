@@ -15,21 +15,18 @@ use serde_json::Value;
 
 use crate::agent::{Agent, Template, text_message};
 use crate::compress::{
-    messages_tokens_rough, request_tokens_rough, system_tokens_rough, tools_tokens_rough,
+    Superseded, messages_tokens_rough, request_tokens_rough, system_tokens_rough,
+    tools_tokens_rough,
 };
 use crate::config::{self, Config};
+use crate::owner_turn::{self, TurnRun};
 use crate::policy::{Chain, Origin};
 use crate::prompt::core::Core;
 use crate::prompt::garden::render_recall;
-use crate::prompt::store::{self, Seed};
-use crate::prompt::{self, Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT, Host};
-use crate::skills::Skills;
-use crate::tools::redact::Redactor;
-use crate::tools::{
-    ArchiveSearch, CorePromptPropose, DuplicateTool, Forget, GardenPropose, GardenReview,
-    GardenSearch, Memory, Registry, SessionSearch, SetModel, Stash, StashList,
-};
-use crate::{garden, gateway, journal, sort};
+use crate::prompt::store::Seed;
+use crate::prompt::{self, Host};
+use crate::tools::Registry;
+use crate::{gateway, journal, sort};
 
 /// `kind` of the report.
 pub const KIND: &str = "turn-context-tokens";
@@ -48,6 +45,13 @@ pub const HOST: &str = "host.txt";
 /// Directory of the stores the tools are built over, under the host's home; no tool definition
 /// reads it.
 const STATE: &str = ".local/state/paseka";
+/// The settings of the brain files and their files in an inputs directory.
+const BRAIN_FILES: [(config::Setting, &str); 4] = [
+    (config::SOUL_FILE, "SOUL.md"),
+    (config::MEMORY_FILE, "MEMORY.md"),
+    (config::USER_FILE, "USER.md"),
+    (config::SKILLS_DIR, "skills"),
+];
 const ROUTE: &str = routes::MAIN;
 const SESSION: &str = "turn-tokens";
 const MAX_TOKENS: u64 = 16_384;
@@ -65,8 +69,8 @@ pub enum Error {
     Config(Box<config::Error>),
     /// The system prompt could not be built.
     Prompt(prompt::Error),
-    /// Two tools of one name.
-    Tool(DuplicateTool),
+    /// The tools could not be composed.
+    Tools(Box<dyn std::error::Error>),
 }
 
 impl fmt::Display for Error {
@@ -77,7 +81,7 @@ impl fmt::Display for Error {
             Self::Malformed(path, why) => write!(f, "{}: {why}", path.display()),
             Self::Config(e) => write!(f, "{SETTINGS}: {e}"),
             Self::Prompt(e) => write!(f, "system prompt: {e}"),
-            Self::Tool(e) => write!(f, "tools: {e}"),
+            Self::Tools(e) => write!(f, "tools: {e}"),
         }
     }
 }
@@ -214,38 +218,51 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// The setup of the inputs directory `dir`: the prompt [`prompt::build`] makes of its
-    /// `SOUL.md`, `MEMORY.md` and `USER.md` and the core under its [`SETTINGS`], on the host its
-    /// [`HOST`] describes in UTC at [`NOW`], and the tools of an owner turn of an engine with a
-    /// garden and without an archive, MCP servers, web tools or reactions.
+    /// The setup of the inputs directory `dir`, composed by [`owner_turn`] under its
+    /// [`SETTINGS`] with no setting variable but the brain files, which are its `SOUL.md`,
+    /// `MEMORY.md`, `USER.md` and `skills`: the prompt [`prompt::build`] makes on the host its
+    /// [`HOST`] describes in UTC at [`NOW`], and the tools of an owner turn that records no
+    /// reactions, without the tools of MCP servers, which only a connection lists.
     ///
     /// # Errors
     /// [`Error::Read`] or [`Error::Malformed`] for [`HOST`], [`Error::Config`], [`Error::Prompt`]
-    /// or [`Error::Tool`].
+    /// or [`Error::Tools`].
     pub fn read(dir: &Path) -> Result<Self, Error> {
+        let env = brain_files(dir);
         let settings = |e: config::Error| Error::Config(Box::new(e));
-        let config = Config::read(Some(&dir.join(SETTINGS)), &no_env).map_err(settings)?;
-        let core = Core::from_settings(&config, &no_env).map_err(settings)?;
-        let seeds = Seed::of(Core::seeds(&config, &no_env).map_err(settings)?);
-        let brain = Brain {
-            soul: dir.join("SOUL.md"),
-            name: None,
-            memory: dir.join("MEMORY.md"),
-            user: dir.join("USER.md"),
-            memory_char_limit: DEFAULT_MEMORY_CHAR_LIMIT,
-            user_char_limit: DEFAULT_USER_CHAR_LIMIT,
-            skills: Skills {
-                dir: dir.join("skills"),
-                disabled: Vec::new(),
-            },
-            skills_index: false,
-            web: false,
-            core,
-        };
+        let config = Config::read(Some(&dir.join(SETTINGS)), &env).map_err(settings)?;
+        let (brain, _zone) = owner_turn::brain(&config, &env).map_err(settings)?;
         let host = host(&dir.join(HOST))?;
         let system = prompt::build(&brain, &host, &Zone::utc(), NOW).map_err(Error::Prompt)?;
         let state = Path::new(&host.home).join(STATE);
-        let tools = tools(&brain, seeds, &state).map_err(Error::Tool)?;
+        let redactor = owner_turn::redactor(&config, &env);
+        let terminal_output = state.join("terminal-output");
+        let (mut tools, _servers) =
+            owner_turn::tools(&config, &env, &terminal_output, None, &brain, redactor)
+                .map_err(Error::Tools)?;
+        let stores = owner_turn::stores(&config, &env).map_err(settings)?;
+        let seeds = Seed::of(Core::seeds(&config, &env).map_err(settings)?);
+        let run = TurnRun {
+            turn: journal::Turn {
+                session: 1,
+                number: 1,
+            },
+            key: SESSION,
+            default: ROUTE,
+            configured: ROUTE,
+            origin: Origin::TopLevelOwner,
+            message_id: None,
+            reactions: None,
+        };
+        owner_turn::journal_tools(
+            &mut tools,
+            (&state.join("journal.sqlite3"), &Superseded::default()),
+            qb(&state),
+            stores,
+            &run,
+            seeds,
+        )
+        .map_err(|e| Error::Tools(Box::new(e)))?;
         Ok(Self {
             system,
             tools,
@@ -268,11 +285,7 @@ impl Setup {
         let mut history = input.history.clone();
         history.push(text_message(Role::User, &input.message));
         let context = render_recall(&input.memory);
-        let client = gateway::Client::new(
-            self.state.join("qb.sock"),
-            Duration::from_secs(5),
-            Duration::from_secs(600),
-        );
+        let client = qb(&self.state);
         let mut chain = Chain::default();
         Agent {
             client: &client,
@@ -330,56 +343,13 @@ pub fn report(dir: &Path) -> Result<String, Error> {
     ))
 }
 
-/// The tools of an owner turn in the order `paseka-engine` registers them, over the garden and
-/// the stores under `state`.
-fn tools(brain: &Brain, seeds: Vec<Seed>, state: &Path) -> Result<Registry, DuplicateTool> {
-    let db = state.join("journal.sqlite3");
-    let garden = garden::Client::new(state.join("garden.sock"));
-    let turn = journal::Turn {
-        session: 1,
-        number: 1,
-    };
-    let owner = Origin::TopLevelOwner;
-    let gateway = gateway::Client::new(
+/// The client of a gateway socket under `state` that no counted turn connects to.
+fn qb(state: &Path) -> gateway::Client {
+    gateway::Client::new(
         state.join("qb.sock"),
         Duration::from_secs(5),
         Duration::from_secs(600),
-    );
-    let mut tools = Registry::builtin(
-        &state.join("terminal-output"),
-        Redactor { enabled: true },
-        None,
-        &brain.skills,
-        None,
-    );
-    tools.register(Box::new(Memory::new(brain)))?;
-    tools.register(Box::new(StashList::new(Stash::new(None))))?;
-    tools.register(Box::new(SessionSearch::new(db.clone(), turn.session)))?;
-    tools.register(Box::new(Forget::new(
-        db.clone(),
-        Some(garden.clone()),
-        None,
-        turn,
-        owner,
-    )))?;
-    tools.register(Box::new(ArchiveSearch::new(
-        db.clone(),
-        turn.session,
-        Some(garden.clone()),
-        None,
-    )))?;
-    tools.register(Box::new(SetModel::new(
-        db.clone(),
-        SESSION.to_owned(),
-        (ROUTE.to_owned(), ROUTE.to_owned()),
-        gateway,
-        owner,
-    )))?;
-    tools.register(Box::new(CorePromptPropose::new(store::beside(&db), seeds)))?;
-    tools.register(Box::new(GardenSearch::new(garden.clone())))?;
-    tools.register(Box::new(GardenReview::new(garden.clone())))?;
-    tools.register(Box::new(GardenPropose::new(garden, owner)))?;
-    Ok(tools)
+    )
 }
 
 /// The host the file at `path` describes: exactly the lines `system: <kernel>`,
@@ -415,7 +385,13 @@ fn host(path: &Path) -> Result<Host, Error> {
     })
 }
 
-/// No setting variable: the counted turns read only the settings file.
-fn no_env(_: &str) -> Option<OsString> {
-    None
+/// The setting variables of the counted turns of the inputs directory `dir`: its brain files,
+/// every other variable unset.
+fn brain_files(dir: &Path) -> impl Fn(&str) -> Option<OsString> + '_ {
+    move |name: &str| {
+        BRAIN_FILES
+            .iter()
+            .find(|(setting, _)| setting.env == name)
+            .map(|(_, file)| dir.join(file).into_os_string())
+    }
 }
