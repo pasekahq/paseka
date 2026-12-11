@@ -313,6 +313,7 @@ jobs:
           mapfile -t res < summary/infer/missed.re
           if [ "${#res[@]}" -gt 0 ]; then
             args=(); for r in "${res[@]}"; do args+=(-F "$r"); done
+            mkdir -p again
             timeout 160m cargo mutants -p paseka-infer --all-features "${args[@]}" --jobs 2 --timeout-multiplier 4 \
               --minimum-test-timeout 300 --output again/infer -- -- --include-ignored --skip fuzz_long --skip every_f32 || true
           fi
@@ -324,6 +325,7 @@ jobs:
           mapfile -t res < summary/garden/missed.re
           if [ "${#res[@]}" -gt 0 ]; then
             args=(); for r in "${res[@]}"; do args+=(-F "$r"); done
+            mkdir -p again
             timeout 160m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
               --test-package paseka-garden-embed --features native "${args[@]}" --jobs 2 --timeout-multiplier 4 \
               --minimum-test-timeout 180 --output again/garden || true
