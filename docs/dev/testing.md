@@ -115,7 +115,7 @@ To add or change a contract fixture:
 | `crates/engine/tests/fixtures/skills/` | `skills.rs`, the whole tree copied into a scratch root | Synthetic skills. |
 | `crates/engine/tests/fixtures/judge-prompt.txt` | `night.rs` | Hand-maintained golden of the judge's prompt. |
 | `crates/engine/tests/fixtures/fts5-query.json` | `journal.rs` and the unit tests of `crates/memory/src/archive/query.rs`, the two ports of the reference's FTS5 query sanitizer | Hand-maintained (query, sanitized) pairs and one over-long query. |
-| `crates/engine/tests/fixtures/turn-context/` | `turn_tokens.rs`, the whole directory; `turn-tokens --inputs` | Hand-written synthetic settings, brain files and inputs in Russian and English. |
+| `crates/engine/tests/fixtures/turn-context/` | `turn_tokens.rs`, the whole directory; `turn-tokens --inputs` | Hand-written synthetic settings, host, brain files and inputs in Russian and English. |
 | `crates/garden/tests/fixtures/garden-corpus/`, `gold-synthetic.jsonl` | `eval_synthetic.rs`, `garden_eval.rs`, job `garden-eval` | Fictional corpus and gold set. |
 | `crates/garden/tests/fixtures/places-*.md` | `places_search.rs`, `places_recheck.rs` (`include_str!`), `places_cli.rs` | Synthetic place notes. |
 | `crates/garden/tests/fixtures/reconcile-eval/` | `reconcile_eval.rs`; `ci/judge_eval.py` | Written by `python3 -I ci/reconcile_eval/gen.py`; job `architecture` runs it with `--check`. |
@@ -160,11 +160,12 @@ cargo run -p paseka-engine --features turn-tokens --bin turn-tokens -- \
   --inputs crates/engine/tests/fixtures/turn-context --out turn-tokens.json
 ```
 
-The inputs directory holds `paseka.toml` (the settings), `SOUL.md`, `MEMORY.md` and `USER.md`
-(the brain) and one `<id>.json` per input with exactly `message`, `history` (C4G messages) and
-`memory` (the C7 facts the garden recalls for the message). The system prompt is built on a fixed
-host in UTC at a fixed time; the tools are those of an owner turn of an engine with a garden and
-without an archive, MCP servers, web tools or reactions. The report is one JSON line:
+The inputs directory holds `paseka.toml` (the settings), `host.txt` (the host the prompt names:
+the lines `system: <kernel>`, `home: <directory>` and `cwd: <directory>`), `SOUL.md`, `MEMORY.md`
+and `USER.md` (the brain) and one `<id>.json` per input with exactly `message`, `history` (C4G
+messages) and `memory` (the C7 facts the garden recalls for the message). The system prompt is
+built on that host in UTC at a fixed time; the tools are those of an owner turn of an engine with
+a garden and without an archive, MCP servers, web tools or reactions. The report is one JSON line:
 
 ```json
 {"kind": "turn-context-tokens", "version": 1, "estimator": "request_tokens_rough", "inputs": [{"id": "short-en", "tokens": 0, "parts": {"system": 0, "tools": 0, "memory": 0, "history": 0, "message": 0}}]}

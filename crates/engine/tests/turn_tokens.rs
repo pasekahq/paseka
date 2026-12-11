@@ -296,6 +296,22 @@ fn bad_inputs() -> Vec<(&'static str, Spoil, &'static str)> {
             "system prompt: SOUL.md",
         ),
         (
+            "no-host",
+            Box::new(|dir: &Path| fs::remove_file(dir.join("host.txt")).unwrap()),
+            "host.txt: No such file or directory",
+        ),
+        (
+            "bad-host",
+            Box::new(|dir: &Path| {
+                fs::write(
+                    dir.join("host.txt"),
+                    "system: Linux (6.8.0)\nhome: /srv/owner\n",
+                )
+                .unwrap();
+            }),
+            "host.txt: no `cwd`",
+        ),
+        (
             "bad-settings",
             Box::new(|dir: &Path| {
                 fs::write(dir.join("paseka.toml"), "[engine]\nlanguage = \"xx\"\n").unwrap();

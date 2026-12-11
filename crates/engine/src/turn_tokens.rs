@@ -41,10 +41,12 @@ pub const SETTINGS: &str = "paseka.toml";
 /// The Unix time every counted session starts at.
 pub const NOW: i64 = 1_767_268_800;
 
-/// Home and working directory of the described host; it holds no project context file.
-const HOME: &str = "/home/owner";
-/// Directory of the stores the tools are built over; no tool definition reads it.
-const STATE: &str = "/home/owner/.local/state/paseka";
+/// The file of an inputs directory that describes the host the prompt names.
+pub const HOST: &str = "host.txt";
+
+/// Directory of the stores the tools are built over, under the host's home; no tool definition
+/// reads it.
+const STATE: &str = ".local/state/paseka";
 const ROUTE: &str = "main";
 const SESSION: &str = "turn-tokens";
 const MAX_TOKENS: u64 = 16_384;
@@ -204,16 +206,21 @@ pub struct Setup {
     pub system: String,
     /// The tools of an owner turn.
     pub tools: Registry,
+    /// The working directory of the tool calls.
+    cwd: PathBuf,
+    /// The directory of the stores and sockets the turn would reach.
+    state: PathBuf,
 }
 
 impl Setup {
     /// The setup of the inputs directory `dir`: the prompt [`prompt::build`] makes of its
-    /// `SOUL.md`, `MEMORY.md` and `USER.md` and the core under its [`SETTINGS`], on a fixed host
-    /// in UTC at [`NOW`], and the tools of an owner turn of an engine with a garden and without
-    /// an archive, MCP servers, web tools or reactions.
+    /// `SOUL.md`, `MEMORY.md` and `USER.md` and the core under its [`SETTINGS`], on the host its
+    /// [`HOST`] describes in UTC at [`NOW`], and the tools of an owner turn of an engine with a
+    /// garden and without an archive, MCP servers, web tools or reactions.
     ///
     /// # Errors
-    /// [`Error::Config`], [`Error::Prompt`] or [`Error::Tool`].
+    /// [`Error::Read`] or [`Error::Malformed`] for [`HOST`], [`Error::Config`], [`Error::Prompt`]
+    /// or [`Error::Tool`].
     pub fn read(dir: &Path) -> Result<Self, Error> {
         let settings = |e: config::Error| Error::Config(Box::new(e));
         let config = Config::read(Some(&dir.join(SETTINGS)), &no_env).map_err(settings)?;
@@ -234,14 +241,16 @@ impl Setup {
             web: false,
             core,
         };
-        let host = Host {
-            system: "Linux (6.8.0)".to_owned(),
-            home: HOME.to_owned(),
-            cwd: PathBuf::from(HOME),
-        };
+        let host = host(&dir.join(HOST))?;
         let system = prompt::build(&brain, &host, &Zone::utc(), NOW).map_err(Error::Prompt)?;
-        let tools = tools(&brain, seeds).map_err(Error::Tool)?;
-        Ok(Self { system, tools })
+        let state = Path::new(&host.home).join(STATE);
+        let tools = tools(&brain, seeds, &state).map_err(Error::Tool)?;
+        Ok(Self {
+            system,
+            tools,
+            cwd: host.cwd,
+            state,
+        })
     }
 
     /// The first request of the owner turn of `input` as [`Agent::request`] builds it, with the
@@ -259,7 +268,7 @@ impl Setup {
         history.push(text_message(Role::User, &input.message));
         let context = render_recall(&input.memory);
         let client = gateway::Client::new(
-            Path::new(STATE).join("qb.sock"),
+            self.state.join("qb.sock"),
             Duration::from_secs(5),
             Duration::from_secs(600),
         );
@@ -268,7 +277,7 @@ impl Setup {
             client: &client,
             tools: &self.tools,
             chain: &mut chain,
-            cwd: Path::new(HOME),
+            cwd: &self.cwd,
             template: &template,
             batch_timeout: None,
             owner_budget: None,
@@ -321,9 +330,8 @@ pub fn report(dir: &Path) -> Result<String, Error> {
 }
 
 /// The tools of an owner turn in the order `paseka-engine` registers them, over the garden and
-/// the stores under [`STATE`].
-fn tools(brain: &Brain, seeds: Vec<Seed>) -> Result<Registry, DuplicateTool> {
-    let state = Path::new(STATE);
+/// the stores under `state`.
+fn tools(brain: &Brain, seeds: Vec<Seed>, state: &Path) -> Result<Registry, DuplicateTool> {
     let db = state.join("journal.sqlite3");
     let garden = garden::Client::new(state.join("garden.sock"));
     let turn = journal::Turn {
@@ -371,6 +379,39 @@ fn tools(brain: &Brain, seeds: Vec<Seed>) -> Result<Registry, DuplicateTool> {
     tools.register(Box::new(GardenReview::new(garden.clone())))?;
     tools.register(Box::new(GardenPropose::new(garden, owner)))?;
     Ok(tools)
+}
+
+/// The host the file at `path` describes: exactly the lines `system: <kernel>`,
+/// `home: <directory>` and `cwd: <directory>`, in any order; blank lines are skipped.
+///
+/// # Errors
+/// [`Error::Read`] or [`Error::Malformed`].
+fn host(path: &Path) -> Result<Host, Error> {
+    let malformed = |why: String| Error::Malformed(path.to_owned(), why);
+    let text = std::fs::read_to_string(path).map_err(|e| Error::Read(path.to_owned(), e))?;
+    let (mut system, mut home, mut cwd) = (None, None, None);
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let Some((key, value)) = line.split_once(':') else {
+            return Err(malformed(format!("`{line}` is not `key: value`")));
+        };
+        let slot = match key {
+            "system" => &mut system,
+            "home" => &mut home,
+            "cwd" => &mut cwd,
+            _ => return Err(malformed(format!("unknown key `{key}`"))),
+        };
+        let value = value.trim();
+        if value.is_empty() || slot.is_some() {
+            return Err(malformed(format!("`{key}` is blank or given twice")));
+        }
+        *slot = Some(value.to_owned());
+    }
+    let missing = |key: &str| malformed(format!("no `{key}`"));
+    Ok(Host {
+        system: system.ok_or_else(|| missing("system"))?,
+        home: home.ok_or_else(|| missing("home"))?,
+        cwd: PathBuf::from(cwd.ok_or_else(|| missing("cwd"))?),
+    })
 }
 
 /// No setting variable: the counted turns read only the settings file.
