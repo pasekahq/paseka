@@ -314,6 +314,28 @@ fn the_upgrade_of_a_store_that_already_has_the_index_changes_nothing_else() {
     );
 }
 
+/// A store a build of main between #731 and #735 left at version 18 with only the index on
+/// `facts(superseded_by)` takes the tables of schema 18 at its next open, so the night's
+/// `merge_done` finds `merge_verdicts` (the night of 2026-12-11 failed with "no such table").
+#[test]
+fn a_store_at_version_18_without_the_merge_tables_takes_them_at_open() {
+    let dir = TempDir::new("v18-no-merge");
+    let path = dir.0.join("garden.db");
+    drop(Store::open(&path).unwrap());
+    let fresh = schema_dump(&rusqlite::Connection::open(&path).unwrap());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE merge_verdicts; DROP TABLE merge_journal;")
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 18);
+    drop(store);
+    assert_eq!(
+        schema_dump(&rusqlite::Connection::open(&path).unwrap()),
+        fresh
+    );
+}
+
 /// The statements that make the schema a dump of [`schema_dump`] records: its tables first,
 /// then its indexes, the rows of `attr_policy` and its `user_version`. The automatic indexes,
 /// `sqlite_sequence` and the shadow tables of `fact_fts` are made by the statements they
