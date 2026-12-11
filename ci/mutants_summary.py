@@ -10,7 +10,9 @@ named in the summary as not tested: a coverage gap, never a pass.
 
 ``python3 ci/mutants_summary.py survivors MISSED OUTCOMES_DIR OUT`` compares the second pass
 (the strong tests) with the first: the mutants still missed are the survivors to triage by hand,
-written to ``OUT/survivors.txt`` and the summary.
+written to ``OUT/survivors.txt`` and the summary. A mutant of the first pass whose second-pass outcome
+is CaughtMutant is counted as caught; one with any other outcome (timeout, unviable) is counted
+apart; only a mutant without any second-pass outcome is "not re-tested".
 """
 
 from __future__ import annotations
@@ -32,8 +34,13 @@ def outcomes(path: Path) -> list[tuple[str, str]]:
         if not isinstance(scenario, dict) or "Mutant" not in scenario:
             continue
         m = scenario["Mutant"]
-        name = f"{m.get('file')}:{m.get('span', {}).get('start', {}).get('line')}:" \
-               f"{m.get('span', {}).get('start', {}).get('column')}: {m.get('name', m.get('description', ''))}"
+        # cargo-mutants' `name` already is "file:line:col: replace X with Y in f": the same text as
+        # its missed.txt, so it is used as is. Prefixing the location again made no name of the
+        # second pass match the first one, and every caught mutant was reported as not re-tested.
+        name = m.get("name")
+        if not name:
+            start = m.get("span", {}).get("start", {})
+            name = f"{m.get('file')}:{start.get('line')}:{start.get('column')}: {m.get('description', '')}"
         out.append((name, o.get("summary", "Unknown")))
     return out
 
@@ -86,14 +93,17 @@ def survivors(missed_file: Path, second: Path, out: Path) -> int:
     again = set()
     for p in second.rglob("missed.txt"):
         again.update(names_from_txt(p))
-    tested = set()
+    tested: dict[str, str] = {}
     for p in second.rglob("outcomes.json"):
-        tested.update(n for n, _ in outcomes(p))
+        tested.update(outcomes(p))
     left = sorted(first & again)
-    untested = sorted(first - tested - again)
+    caught = sorted(n for n in first - again if tested.get(n) == "CaughtMutant")
+    other = sorted(n for n in first - again if n in tested and tested[n] != "CaughtMutant")
+    untested = sorted(first - set(tested) - again)
     (out / "survivors.txt").write_text("".join(f"{n}\n" for n in left), encoding="utf-8")
     text = (f"# Survivors after the strong tests\n\n{len(first)} missed in the first pass, "
-            f"{len(left)} still missed, {len(untested)} not re-tested (time limit).\n\n"
+            f"{len(left)} still missed, {len(caught)} caught, {len(other)} timed out or unviable, "
+            f"{len(untested)} not re-tested (time limit).\n\n"
             + "".join(f"- `{n}`\n" for n in left)
             + ("\n## Not re-tested\n\n" + "".join(f"- `{n}`\n" for n in untested) if untested else ""))
     (out / "survivors.md").write_text(text, encoding="utf-8")
@@ -101,7 +111,7 @@ def survivors(missed_file: Path, second: Path, out: Path) -> int:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(text)
     print(f"::notice title=mutant survivors::{len(left)} of {len(first)} survive the strong tests; "
-          f"{len(untested)} not re-tested")
+          f"{len(caught)} caught; {len(untested)} not re-tested")
     return 0
 
 
