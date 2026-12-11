@@ -1118,8 +1118,13 @@ fn with_lanes_a_search_is_dense_while_a_passage_is_in_flight_and_a_fall_mid_flig
 
     let in_flight = helper.helper().unwrap();
     assert!(in_flight.has_lanes());
-    let passage = thread::spawn(move || in_flight.embed_passages(&["a long passage"]));
+    let passage = scripted::call(move || in_flight.embed_passages(&["a long passage"]));
+    let sent = std::time::Instant::now();
     while scripted::log(&scratch.0, "first").is_empty() {
+        assert!(
+            sent.elapsed() < scripted::ANSWER_WAIT,
+            "the passage is sent"
+        );
         thread::sleep(Duration::from_millis(10));
     }
     let asked = std::time::Instant::now();
@@ -1134,7 +1139,7 @@ fn with_lanes_a_search_is_dense_while_a_passage_is_in_flight_and_a_fall_mid_flig
 
     // The helper falls while the passage is in flight: both calls fail, the search is lexical.
     assert_eq!(search(&mut server, "crash door").lexical_only, Some(true));
-    let e = passage.join().unwrap().unwrap_err();
+    let e = passage.answer("the passage in flight").unwrap_err();
     assert!(
         e.to_string().ends_with("helper pipe: the helper closed it"),
         "{e}"

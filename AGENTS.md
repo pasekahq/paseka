@@ -90,6 +90,10 @@ analyses only the languages a change touches, so a change without Rust skips the
 Weekly and on demand it analyses every language. It is not a required check.
 A pull request that changes only documentation (the allowlist of `ci/ci_selection.py`) runs
 only `changes`, `gitleaks`, `architecture`, `review` and `dco`; the skipped jobs report success.
+A pull request into `release/*` whose merge keeps its head's tree, and whose head passed the same
+workflow on a push to `main` or a manual run (the cut's pull request of `main`), skips `ci.yml`,
+`workflow-lint.yml`, `identity.yml` and `codeql.yml` (`ci/checked_head.py`); a backport, a new
+commit, runs them in full.
 Release builds use fat LTO: one cargo build at a time on shared hosts, under `nice`.
 The musl build compiles bundled SQLite and needs `x86_64-linux-musl-gcc` (package `musl-tools`).
 

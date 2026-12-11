@@ -124,7 +124,12 @@ enum Started {
     Exited(Option<i32>, String),
 }
 
-/// `paseka-garden serve --config <config>` until its ready line or its exit.
+/// How long [`launch`] waits for the daemon's ready line before it kills the daemon and fails
+/// the test, far below cargo-mutants' 120 s.
+const READY_WAIT: Duration = Duration::from_secs(30);
+
+/// `paseka-garden serve --config <config>` until its ready line or its exit, at most
+/// [`READY_WAIT`].
 fn launch(config: &Path) -> Started {
     let mut child = Command::new(GARDEN)
         .args(["serve", "--config"])
@@ -133,10 +138,17 @@ fn launch(config: &Path) -> Started {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let ready = scripted::call(move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        line
+    });
+    let Some(line) = ready.within(READY_WAIT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the daemon wrote no ready line within {READY_WAIT:?}");
+    };
     if line.is_empty() {
         let status = child.wait().unwrap();
         let mut stderr = String::new();
@@ -173,6 +185,9 @@ fn read_all(stream: &mut UnixStream) -> Vec<u8> {
             Ok(0) => return out,
             Ok(n) => out.extend_from_slice(&chunk[..n]),
             Err(e) if e.kind() == ErrorKind::ConnectionReset && !out.is_empty() => return out,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                panic!("read: no answer within the stream's timeout: {e}")
+            }
             Err(e) => panic!("read: {e}"),
         }
     }
@@ -199,9 +214,18 @@ fn request(target: &str, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends `raw` on a new connection to `socket` and returns the answer.
+/// Sends `raw` on a new connection to `socket` and returns the answer, waiting for it at most
+/// [`scripted::ANSWER_WAIT`]: a daemon that stops answering (one blocked on its full stderr pipe
+/// while it restarts its helper without end, for one) fails the test by name instead of hanging it
+/// past cargo-mutants' timeout.
 fn exchange(socket: &Path, raw: &[u8]) -> (u16, Vec<u8>) {
     let mut stream = UnixStream::connect(socket).unwrap();
+    stream
+        .set_read_timeout(Some(scripted::ANSWER_WAIT))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(scripted::ANSWER_WAIT))
+        .unwrap();
     stream.write_all(raw).unwrap();
     stream.shutdown(Shutdown::Write).unwrap();
     parse(&read_all(&mut stream))
