@@ -63,8 +63,10 @@ e5-small model on x86_64, Linux aarch64 and Apple M1 (workflow `encoder.yml`, pa
 and, on demand and on each pull request into a release branch `release/*` only, mutation testing, fuzzing,
 ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`, nightly Rust only
 there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
-2026-12-08). Evals never run in CI on their own: the night's judge on a real Claude model
-(workflow `judge-eval.yml`, informational) runs only by hand.
+2026-12-08). Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
+of 2026-12-11): `fast` in `ci.yml` (job `evals-fast`, artifact `evals-fast`) and `long` in
+`assurance.yml` (job `evals-long`). Evals that call a model run only by hand, among them the
+night's judge on a real Claude model (workflow `judge-eval.yml`, informational).
 A pushed tag `v*` on `main` or a release branch runs workflow `release.yml`, which publishes the
 GitHub release (ADR-0112) with its build provenance (ADR-0120), then installs it clean by the
 README's command (job `installed`); besides the tag's push, only the workflows that make a tag

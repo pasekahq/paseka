@@ -786,7 +786,7 @@ jobs:
 
   # Runs over the reports that exist, so one failed dataset still leaves the others' figures.
   evals-long-report:
-    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.evals_long) }}
+    if: ${{ !cancelled() && needs.evals-long-prep.result == 'success' && (github.event_name != 'workflow_dispatch' || inputs.evals_long) }}
     needs: [evals-long-prep, evals-long]
     runs-on: ubuntu-24.04
     timeout-minutes: 15

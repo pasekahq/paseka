@@ -193,7 +193,8 @@ the candidates, the backports and the canary are automated as the section "Autom
 - Evals are not run by CI at all, only by hand (`judge-eval.yml` keeps only `workflow_dispatch`;
   the evals of ADR-0125 stay manual). The eval map, the weekly selected subset and the monthly full
   set of section 3 become what the maintainer runs by hand before a release; the monthly minor
-  still follows the full set. Section 8's secrets serve these manual runs only.
+  still follows the full set. Section 8's secrets serve these manual runs only. The eval profiles
+  without a model, `fast` and `long`, run in CI (ADR-0125, amendment of 2026-12-11).
 
 ### The release gate (section 6, as ADR-0173 left it)
 
