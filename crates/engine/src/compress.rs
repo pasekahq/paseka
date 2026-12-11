@@ -1466,11 +1466,23 @@ fn compute_threshold_tokens(context_length: u64, percent: f64, max_tokens: u64) 
 
 /// Rough tokens of a whole request: the system prompt, the messages and the tool schemas.
 pub fn request_tokens_rough(request: &TurnRequest) -> u64 {
-    let system = request.system.as_deref().map_or(0, estimate_tokens_rough);
-    let tools = request.tools.as_ref().map_or(0, |tools| {
+    let total = system_tokens_rough(request)
+        + messages_tokens_rough(&request.messages)
+        + tools_tokens_rough(request);
+    u64::try_from(total).unwrap_or(u64::MAX)
+}
+
+/// Rough tokens of the system prompt of `request`, the first part of [`request_tokens_rough`].
+pub fn system_tokens_rough(request: &TurnRequest) -> usize {
+    request.system.as_deref().map_or(0, estimate_tokens_rough)
+}
+
+/// Rough tokens of the tool schemas of `request` as it serializes them, the last part of
+/// [`request_tokens_rough`].
+pub fn tools_tokens_rough(request: &TurnRequest) -> usize {
+    request.tools.as_ref().map_or(0, |tools| {
         estimate_tokens_rough(&serde_json::to_string(tools).unwrap_or_default())
-    });
-    u64::try_from(system + messages_tokens_rough(&request.messages) + tools).unwrap_or(u64::MAX)
+    })
 }
 
 /// Rough tokens of `messages` as a request carries them, an image block at a flat
