@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read # check out the repository
+      actions: read # find this workflow's runs on the head commit
     outputs:
       languages: ${{ steps.pick.outputs.languages }}
     steps:
@@ -36,13 +37,28 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      # A pull request into a release branch whose head passed this workflow on its push to main,
+      # and whose merge has the head's tree (the cut's pull request of main), analyses nothing:
+      # the same tree was analysed already (ci/checked_head.py). Any doubt or error analyses.
+      - name: Head checked on its push
+        id: checked
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/checked_head.py codeql.yml
       - name: Pick the languages the change touches
         id: pick
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CHECKED: ${{ steps.checked.outputs.checked }}
         run: |
           all='["actions","javascript-typescript","python","rust"]'
+          if [ "$CHECKED" = true ]; then
+            echo "languages=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$EVENT" in
             pull_request | push) ;;
             *) echo "languages=$all" >> "$GITHUB_OUTPUT"; exit 0 ;;

@@ -20,8 +20,34 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request into a release branch whose head passed this workflow on its push to main, and
+  # whose merge has the head's tree (the cut's pull request of main), skips the check below: the
+  # same commits were checked already (ci/checked_head.py). Any doubt or error runs it.
+  checked:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the repository
+      actions: read # find this workflow's runs on the head commit
+    outputs:
+      checked: ${{ steps.checked.outputs.checked }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: checked
+        name: Head checked on its push
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/checked_head.py workflow-lint.yml
+
   workflow-lint:
     name: workflow-lint
+    needs: checked
+    if: ${{ !cancelled() && needs.checked.outputs.checked != 'true' }}
     permissions:
       contents: read # check out the repository
       security-events: write # upload the zizmor SARIF to code scanning
