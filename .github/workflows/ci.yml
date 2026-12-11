@@ -291,6 +291,25 @@ jobs:
       - name: Unit tests of the release cycle's version numbers
         timeout-minutes: 2
         run: python3 -m unittest ci.test_release_cycle
+      - id: evals-pin
+        run: |
+          read -r sha < ci/paseka-evals.pin
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=release metrics::ci/paseka-evals.pin holds no 40-character commit SHA"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/paseka-evals
+          ref: ${{ steps.evals-pin.outputs.sha }}
+          path: paseka-evals
+          persist-credentials: false
+      - name: Unit tests of the release notes' eval metrics, with the pinned paseka-evals runner
+        timeout-minutes: 2
+        env:
+          PASEKA_EVALS_DIR: ${{ github.workspace }}/paseka-evals
+        run: python3 -m unittest ci.test_release_metrics
       - name: Unit tests of the vendored C4G check against the qb pin
         timeout-minutes: 2
         run: python3 ci/test_c4g_pin_check.py
