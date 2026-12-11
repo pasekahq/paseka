@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 Affects: none
-Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so no scenario `install.rollback`)
+Amended by: ADR-0173 (amendment of 2026-12-07: no downgrades, so no scenario `install.rollback`); the amendment of 2026-12-11 below (eval profiles in CI: `fast` in `ci.yml` and `long` in `assurance.yml`, the runner's report as the one format, the paseka-evals pin, the release metrics table)
 Relates to: ADR-0045 (the garden's eval and `garden-eval`), ADR-0050 (the real gold outside the repository), ADR-0055 (the seedbed), ADR-0056 (connectors and the test connector), ADR-0068 (the Python hive), ADR-0071 (the hive's MCP tools), ADR-0078 (the night gardener), ADR-0096 (the night's judge and `judge-eval.yml`), ADR-0100 and ADR-0101 (reminders and the stall watchdog), ADR-0102 (the per-call budget), ADR-0103 (IO and CPU classes), ADR-0108 (SQLite one writer per file), ADR-0109 (build identity), ADR-0112 (releases from a tag), ADR-0114 (the one-command install), ADR-0116 (the event journal), ADR-0117 (the engine without a sandbox by default), ADR-0118 and ADR-0124 (backup and restore), ADR-0004 (the A2A gate and its glue)
 
 ## Context
@@ -836,3 +836,50 @@ parallel with the garden suite. Not in the full run while the plugins are gated.
 - A cheaper model as the stand-in for the gardener and for injection tests. Rejected for the
   reasons of section 7.4; kept as ladder candidates and as harness smoke.
 - Fable 5.1 as the judge. Rejected on price per judgement; Sonnet calibrated against Opus.
+
+## Amendment of 2026-12-11: eval profiles in CI
+
+The owner's decision on the eval profiles. Where it differs from the sections above, it replaces
+them; the rest stands.
+
+1. Four eval profiles, the profiles of the runner's `profile` command:
+
+   | Profile | Model | Where it runs |
+   |---|---|---|
+   | `fast` | no LLM | every pull request, in `ci.yml` |
+   | `long` | no LLM | weekly, on each pull request into `release/*` and on demand, in `assurance.yml` |
+   | `cheap` | an LLM | not in CI; no producer yet |
+   | `full` | an LLM | not in CI; no producer yet |
+
+   `fast` and `long` read only public sets and synthetic data: no owner data, no LLM call. For
+   these two profiles this replaces section 11.1's "nothing of this ADR moves into `ci.yml`" and
+   ADR-0153's "evals are not run by CI at all" (its amendment of 2026-12-08); `cheap` and `full`
+   stay as sections 10 and 11 and ADR-0153 have them.
+2. `fast` is `garden-eval` on the 188 synthetic questions plus the turn-context token count of
+   `paseka-engine`'s `turn-tokens` tool. It runs in `ci.yml` and is informational.
+3. `long` is the job group `evals-long` of `assurance.yml`: `garden-eval` with the real e5-small
+   helper, started with the daemon's arguments for the e5 engine (`--model-dir`, an `--ort-lib`
+   the engine never opens, the daemon's default of 2 threads), at `--k 3` and `--k 10` on MIRACL
+   ru dev at 10^4 and 10^5 records (`miracl-ru-10k`, `miracl-ru-100k`) and on the synthetic
+   corpus at 10^5 records with its filler (`synthetic-100k`). The pinned runner turns the six
+   reports into one `long` report with the pinned `thresholds.toml`; the report and the raw
+   reports are the artifact `evals-long`, and a `::notice` lists recall@3, recall@10, MRR and
+   search p50/p95 per dataset. The prepared MIRACL corpus is cached by the pin and the prep
+   arguments.
+4. A profile's result is the runner's report, `paseka-evals-profile-report` version 1, and
+   nothing else: its 8 metric groups in their fixed order, `e2e_errors`, `retrieval`, `preload`,
+   `gardener`, `false_premise`, `zero_violations`, `speed` and `tokens`, each a value or `null`
+   with the reason. A group a profile does not produce stays `null` in its report.
+5. No threshold blocks a pull request or a release. Every entry of `thresholds.toml` stays
+   `report` until its metric has a baseline (section 8.2), and neither profile is a required
+   check.
+6. The pin. `ci/paseka-evals.pin` holds one line: the full 40-character SHA of a commit on the
+   main branch of `pasekahq/paseka-evals`. Every job that runs the runner or its data scripts
+   reads it and checks that repository out at exactly that commit with `actions/checkout`
+   (`repository`, `ref`, `persist-credentials: false`). A bump is one pull request that replaces
+   the line with a newer main commit; it changes the MIRACL cache key, so the next `long` run
+   prepares the corpus again.
+7. Releases carry a metrics table in their notes, compared with the previous release: each
+   release attaches its `paseka-evals-release-metrics` file as an asset, and the table is built
+   by `./paseka-evals table` from this release's profile reports with the previous release's
+   file as `--previous`.
