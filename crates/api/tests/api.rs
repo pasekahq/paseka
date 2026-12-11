@@ -1215,6 +1215,79 @@ fn the_agents_board_and_home_read_the_hive() {
     assert!(!board.to_string().contains("created_at"));
 }
 
+/// A hive board whose snapshot the test changes between two requests, as the hive does when a card
+/// moves.
+struct MovingBoard(Arc<Mutex<Value>>);
+
+impl paseka_api::board::Board for MovingBoard {
+    fn snapshot(&self) -> Result<Value, String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss)] // NOW is far below 2^52
+fn a_card_that_left_running_leaves_the_working_column_on_the_next_request() {
+    let hive = Arc::new(Mutex::new(hive_snapshot()));
+    let mut bed = bed("boardmoves", true);
+    bed.server = bed
+        .server
+        .with_board(Some(Box::new(MovingBoard(Arc::clone(&hive)))));
+    let cookie = sign_in(&bed);
+    let c = [("cookie", cookie.as_str())];
+    let column = |board: &Value, key: &str| -> Vec<String> {
+        let col = board["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["key"] == key)
+            .unwrap();
+        col["cards"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| card["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let before = body(&bed.server.handle(&request("GET", "/api/board", &c, "")));
+    assert_eq!(column(&before, "working"), ["h_0000000b"]);
+    assert!(!column(&before, "done").contains(&"h_0000000b".to_owned()));
+
+    // The card finishes: the hive moves it from `in_progress` to `done`.
+    {
+        let mut snapshot = hive.lock().unwrap();
+        let mut card = snapshot["columns"]["in_progress"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        card["state"] = json!("done");
+        card["finished_at"] = json!(NOW as f64 - 30.0);
+        snapshot["columns"]["done"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, card);
+    }
+
+    let after = bed.server.handle(&request("GET", "/api/board", &c, ""));
+    assert_eq!(after.status, 200);
+    // The answer is never kept by the browser or a proxy as the current board.
+    assert!(
+        after
+            .headers
+            .iter()
+            .any(|(n, v)| *n == "Cache-Control" && v == "no-cache"),
+        "{:?}",
+        after.headers
+    );
+    let after = body(&after);
+    assert!(column(&after, "working").is_empty(), "{after}");
+    assert_eq!(column(&after, "done")[0], "h_0000000b");
+    // The page says how old the snapshot is: an age, not only a clock time.
+    assert_eq!(after["age_s"], 0);
+    assert_eq!(after["refreshing"], false);
+}
+
 #[test]
 fn a_card_of_the_agents_board_opens_read_only() {
     let mut bed = bed("boardcard", true);

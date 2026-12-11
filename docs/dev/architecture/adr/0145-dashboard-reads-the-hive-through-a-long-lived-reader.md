@@ -48,7 +48,7 @@ The owner approved items P0 and P1 of the audit on 2026-12-01.
 6. **Always the snapshot.** Once there is a board snapshot, `/api/home` and `/api/board` answer
    from it at once however old it is; a snapshot older than 15 s starts one background read. The
    ten-minute limit after which a request waited for the CLI is gone. `/api/board` gives the
-   snapshot's `age_s` and `updated_local` (the page says when the board was read), `/api/home`
+   snapshot's `age_s` and `updated_local` (the page says how old the board is, in words, and asks again when its tab comes back to the front), `/api/home`
    gives `board_refreshing`, and the client asks Home again once two seconds later, as the board
    page already did. At start the daemon reads the first snapshot in the background, so no
    request waits for it unless it comes within the first read.
