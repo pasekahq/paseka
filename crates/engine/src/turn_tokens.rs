@@ -10,6 +10,7 @@ use std::time::Duration;
 use paseka_civil::Zone;
 use paseka_contracts::generated::c4g::{Message, Role, TurnRequest};
 use paseka_contracts::generated::c7::Fact;
+use paseka_contracts::routes;
 use serde_json::Value;
 
 use crate::agent::{Agent, Template, text_message};
@@ -47,7 +48,7 @@ pub const HOST: &str = "host.txt";
 /// Directory of the stores the tools are built over, under the host's home; no tool definition
 /// reads it.
 const STATE: &str = ".local/state/paseka";
-const ROUTE: &str = "main";
+const ROUTE: &str = routes::MAIN;
 const SESSION: &str = "turn-tokens";
 const MAX_TOKENS: u64 = 16_384;
 
