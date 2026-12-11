@@ -115,6 +115,7 @@ To add or change a contract fixture:
 | `crates/engine/tests/fixtures/skills/` | `skills.rs`, the whole tree copied into a scratch root | Synthetic skills. |
 | `crates/engine/tests/fixtures/judge-prompt.txt` | `night.rs` | Hand-maintained golden of the judge's prompt. |
 | `crates/engine/tests/fixtures/fts5-query.json` | `journal.rs` and the unit tests of `crates/memory/src/archive/query.rs`, the two ports of the reference's FTS5 query sanitizer | Hand-maintained (query, sanitized) pairs and one over-long query. |
+| `crates/engine/tests/fixtures/turn-context/` | `turn_tokens.rs`, the whole directory; `turn-tokens --inputs` | Hand-written synthetic settings, brain files and inputs in Russian and English. |
 | `crates/garden/tests/fixtures/garden-corpus/`, `gold-synthetic.jsonl` | `eval_synthetic.rs`, `garden_eval.rs`, job `garden-eval` | Fictional corpus and gold set. |
 | `crates/garden/tests/fixtures/places-*.md` | `places_search.rs`, `places_recheck.rs` (`include_str!`), `places_cli.rs` | Synthetic place notes. |
 | `crates/garden/tests/fixtures/reconcile-eval/` | `reconcile_eval.rs`; `ci/judge_eval.py` | Written by `python3 -I ci/reconcile_eval/gen.py`; job `architecture` runs it with `--check`. |
@@ -133,6 +134,7 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/engine/tests/fake_gateway/` | Scripted C4G gateway (the model) on a Unix socket | most engine tests |
 | `crates/engine/tests/fake_exa/`, `fake_mcp/` | Scripted web search API and MCP server on loopback | `web.rs`, `mcp.rs`, `serve.rs`, `budget.rs`, `e2e.rs`, `cli.rs` |
 | `crates/engine/tests/c6_wire/` | `paseka-engine serve` from the built binary, raw C6 calls | the engine's wire tests |
+| `crates/engine/tests/turn_inputs/` | The builders of the turn-context counter's inputs: copies of `fixtures/turn-context/` and input files written into one | `turn_tokens.rs` |
 | `crates/engine/tests/qb_contract.rs` | A fake model vendor on `127.0.0.1:443` behind the real qb | job `qb-contract` only (ignored by default) |
 | `crates/garden/tests/{bed,helper_bin,scripted,tiny_bert}/` | In-process garden for the places importer, the built embedder helper, a scripted sh helper, a tiny BERT checkpoint | the garden's tests |
 | `crates/memory/tests/fake_engine/` | Fake engine serving C6 `raw_sessions` | `serve.rs` |
@@ -144,6 +146,35 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/connector-mcp-example/src/bin/synthetic.rs` | A synthetic MCP server the example wraps | `tests/example.rs`, `ci/connectors_run.py` |
 | `hive-py/tests/hive/fake_*.py`, `fake_inbox_library/` | Fake owner-inbox library and C1 daemon, delivery adapter, `paseka-tg notify`, watchdog source, qb gateway, heads | the hive's tests (see `hive-py/AGENTS.md`) |
 | `ci/*.py` | Stdlib drivers with their own fakes: C1/C6/C4G sockets (`ci/status_run.py`), a loopback Bot API and `systemctl` (`ci/doctor_run.py`), a gateway stream (`ci/engine_idle.py`), C1 for the garden (`ci/garden_run.py`), an engine for the archive (`ci/memory_run.py`), a GitHub API (`ci/bootstrap_run.py`), a model vendor and a Bot API that answers turns (`ci/upgrade_run.py`) | the CI jobs named in `AGENTS.md` |
+
+## Turn-context tokens
+
+`turn-tokens`, a dev binary of `paseka-engine` behind its feature `turn-tokens` and never in a
+release, measures without a model how many tokens the first request of an owner turn sends: for
+each fixed synthetic input it builds the request through the engine's own assembly
+(`paseka_engine::turn_tokens`, `Agent::request`) and counts it with `request_tokens_rough`
+(ADR-0168). Two runs on one commit print the same bytes.
+
+```sh
+cargo run -p paseka-engine --features turn-tokens --bin turn-tokens -- \
+  --inputs crates/engine/tests/fixtures/turn-context --out turn-tokens.json
+```
+
+The inputs directory holds `paseka.toml` (the settings), `SOUL.md`, `MEMORY.md` and `USER.md`
+(the brain) and one `<id>.json` per input with exactly `message`, `history` (C4G messages) and
+`memory` (the C7 facts the garden recalls for the message). The system prompt is built on a fixed
+host in UTC at a fixed time; the tools are those of an owner turn of an engine with a garden and
+without an archive, MCP servers, web tools or reactions. The report is one JSON line:
+
+```json
+{"kind": "turn-context-tokens", "version": 1, "estimator": "request_tokens_rough", "inputs": [{"id": "short-en", "tokens": 0, "parts": {"system": 0, "tools": 0, "memory": 0, "history": 0, "message": 0}}]}
+```
+
+The parts add up to `tokens`. `system` includes MEMORY.md and USER.md; `memory` is the recalled
+facts block the turn context appends to the owner's message, 0 for an input without facts;
+`history` is 0 for an input without history; `message` is the owner's message as the journal
+keeps it. A missing directory, a directory without inputs or a malformed file exits 1 with one
+stderr line and writes no report. Tests: `crates/engine/tests/turn_tokens.rs`.
 
 ## Optional tests outside the repository
 

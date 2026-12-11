@@ -532,8 +532,7 @@ impl Agent<'_> {
         max_steps: usize,
         sleeper: &mut dyn Sleeper,
     ) -> Outcome {
-        let (messages, input) = self.open(history);
-        let mut live = Live::new(self.template, self.tools.definitions(), messages, input);
+        let mut live = self.start(history);
         let mut guard = Guard::new(self.empty_guard);
         let mut dropped_calls = 0;
         let mut compactions = 0;
@@ -632,6 +631,18 @@ impl Agent<'_> {
             }
         };
         self.finish(live, steps, ended)
+    }
+
+    /// The request the first step of [`Agent::run`] sends after `history` when no compaction or
+    /// steer comes before it, with an empty `request_id`; nothing reaches the gateway.
+    pub fn request(&mut self, history: &[Message]) -> TurnRequest {
+        self.start(history).sent().into_owned()
+    }
+
+    /// The turn of `history` before its first step.
+    fn start(&mut self, history: &[Message]) -> Live {
+        let (messages, input) = self.open(history);
+        Live::new(self.template, self.tools.definitions(), messages, input)
     }
 
     /// The turn's outcome, its steers closed, a steer left untaken said in one stderr line; with a
