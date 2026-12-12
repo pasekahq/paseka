@@ -1,6 +1,6 @@
 # ADR-0180: Metrics strategy: one minimal model run, a snapshot after every stage, partial reruns as CI jobs, one metric record
 
-Status: proposed
+Status: accepted
 Date: 2026-12-12
 Affects: none
 Amends: ADR-0125 (section 5: new snapshot kinds of the memory chain; section 9: the metric record beside `report.json`; section 10.3: no run that spends tokens without the owner's word)
