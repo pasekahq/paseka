@@ -457,6 +457,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::ReconcileDoneRequest>("c7/valid/ReconcileDoneRequest.stats_only.json");
     roundtrip::<c::ReconcileDoneResponse>("c7/valid/ReconcileDoneResponse.mixed.json");
     roundtrip::<c::ReconcileItem>("c7/valid/ReconcileItem.lexical.json");
+    roundtrip::<c::ReconcileItem>("c7/valid/ReconcileItem.namesake.json");
     roundtrip::<c::ReconcileReviewRequest>("c7/valid/ReconcileReviewRequest.empty.json");
     roundtrip::<c::ReconcileReviewRequest>("c7/valid/ReconcileReviewRequest.filters.json");
     roundtrip::<c::ReconcileReviewResponse>("c7/valid/ReconcileReviewResponse.two.json");
