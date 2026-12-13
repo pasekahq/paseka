@@ -173,6 +173,7 @@ fn found() -> Vec<c7::Fact> {
         disputed: None,
         conflicts_with: None,
         conflict_note: None,
+        quote: None,
     };
     vec![
         fact("f:3", "The shed is painted green.", "c8:9"),

@@ -5,6 +5,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.17.0
+- `Fact` gains the optional `quote` (additive, ADR-0096 section 1): the words of the source the
+  fact was taken from, when the garden stored them. `ReconcileItem` hints, and the
+  `reconcile_take` that answers them, come from the fact's entity and from the entities that
+  share a name or an alias with it; each hint names its own `entity`. No existing field changes
+  meaning.
+
 ## C2 0.12.0
 - `HiveCreateInput` gains the optional boolean `privileged` (additive, ADR-0182), default false:
   `hive.py create --privileged`, a card whose heads run without the hive's head isolation and so

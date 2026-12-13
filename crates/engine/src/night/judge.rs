@@ -16,7 +16,7 @@ use crate::zone;
 pub const JUDGE_SYSTEM: &str = include_str!("judge.txt");
 
 /// The version of [`JUDGE_SYSTEM`], kept with every verdict the garden records.
-pub const PROMPT_VERSION: &str = "judge-v2";
+pub const PROMPT_VERSION: &str = "judge-v3";
 
 /// Characters of a verdict's note kept at most (C7 `ReconcileVerdict.note`).
 pub const MAX_NOTE_CHARS: usize = 500;
@@ -43,16 +43,26 @@ pub(crate) fn text(s: &str) -> String {
     Value::from(s).to_string()
 }
 
-/// The fields of a fact line, keys sorted, `hints` given for a new fact.
+/// Characters of a fact's quote a fact line keeps at most.
+pub const MAX_QUOTE_CHARS: usize = 300;
+
+/// The fields of a fact line, keys sorted, `hints` given for a new fact: its entity, so a hint
+/// from a namesake shows as one, and its source with the stored quote, cut to
+/// [`MAX_QUOTE_CHARS`].
 fn fact_line(fact: &Fact, hints: Option<&[&str]>) -> String {
-    let mut pairs = Vec::with_capacity(5);
+    let mut pairs = Vec::with_capacity(8);
+    pairs.push(("entity", text(&fact.entity)));
     if let Some(hints) = hints {
         pairs.push(("hints", Value::from(hints.to_vec()).to_string()));
+    }
+    if let Some(quote) = &fact.quote {
+        pairs.push(("quote", text(&cut(quote, MAX_QUOTE_CHARS))));
     }
     pairs.push(("ref", text(fact.fact_id.as_deref().unwrap_or_default())));
     if let Some(kind) = fact.source_kind {
         pairs.push(("source", text(kind.as_str())));
     }
+    pairs.push(("source_ref", text(&fact.source_ref)));
     pairs.push(("text", text(&fact.fact)));
     pairs.push(("valid_from", text(&date(fact.valid_from))));
     object_of(&pairs)
@@ -274,6 +284,7 @@ mod tests {
             valid_from: 1_764_115_200.0,
             valid_to: None,
             source_ref: "msg:1".into(),
+            quote: None,
             score: 0.0,
             fact_id: Some(id.into()),
             kind: Some(EntityKind::Person),
@@ -343,6 +354,36 @@ mod tests {
         assert_eq!(lines[4]["new"]["valid_from"], "2025-11-26");
         assert_eq!(lines[4]["new"]["source"], "owner");
         assert_eq!(lines[0]["entity"]["name"], "ada name");
+    }
+
+    #[test]
+    fn an_earlier_line_from_a_namesake_carries_its_entity_source_and_quote_cut_short() {
+        let mut new = item(1, "ada-example", "f9", &["f1", "f2"]);
+        new.hints[0] = Fact {
+            entity: "a-example".into(),
+            source_ref: "chat:7".into(),
+            quote: Some("Ada: my dog Biscuit hates the rain.".into()),
+            ..fact("f1", "text of f1")
+        };
+        new.hints[1].quote = Some("\u{e9}".repeat(MAX_QUOTE_CHARS + 40));
+        let lines: Vec<Value> = render(&[&new])
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["entity"]["id"], "ada-example");
+        assert_eq!(
+            lines[1]["earlier"],
+            json!({"entity": "a-example", "quote": "Ada: my dog Biscuit hates the rain.",
+                "ref": "f1", "source": "owner", "source_ref": "chat:7", "text": "text of f1",
+                "valid_from": "2025-11-26"})
+        );
+        assert_eq!(lines[2]["earlier"]["entity"], "ada-example");
+        assert_eq!(
+            lines[2]["earlier"]["quote"],
+            "\u{e9}".repeat(MAX_QUOTE_CHARS)
+        );
+        assert_eq!(lines[3]["new"]["source_ref"], "msg:1");
+        assert_eq!(lines[3]["new"].get("quote"), None);
     }
 
     #[test]

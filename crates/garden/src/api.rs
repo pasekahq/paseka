@@ -1413,10 +1413,10 @@ impl<R: Retriever> Garden<R> {
     }
 }
 
-/// A garden fact as C7 answers it with the score `relevance`: its proof count, pin, `recheck_before_acting`,
-/// and `disputed` with `conflicts_with` and `conflict_note` while it is in an open contradiction
-/// the night's judge recorded (ADR-0096 section 4), looked up only when `conflicts` says the
-/// garden holds any ([`judge::any_open_conflict`]).
+/// A garden fact as C7 answers it with the score `relevance`: its stored quote, proof count, pin,
+/// `recheck_before_acting`, and `disputed` with `conflicts_with` and `conflict_note` while it is
+/// in an open contradiction the night's judge recorded (ADR-0096 section 4), looked up only when
+/// `conflicts` says the garden holds any ([`judge::any_open_conflict`]).
 ///
 /// # Errors
 ///
@@ -1443,6 +1443,7 @@ pub(crate) fn wire_fact(
         valid_from: as_f64(fact.valid_from),
         valid_to: fact.valid_to.map(as_f64),
         source_ref: fact.provenance.source_ref,
+        quote: fact.provenance.quote,
         score: f64::from(relevance.max(0.0)),
         fact_id: Some(fact.id.0),
         kind: entity.map(|e| wire_kind(e.kind)),
@@ -1470,6 +1471,7 @@ fn record_fact(r: SeedRecord, entity: Option<EntityId>, score: f32) -> c7::Fact 
         valid_from: as_f64(r.valid_from),
         valid_to: r.valid_to.map(as_f64),
         source_ref: c.source_ref,
+        quote: None,
         score: f64::from(score.max(0.0)),
         fact_id: Some(seed_ref(r.seq)),
         kind: c.kind,

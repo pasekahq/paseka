@@ -1472,6 +1472,72 @@ fn take<C: Clock>(server: &mut Server<C>) -> Vec<c7::ReconcileItem> {
     answer.items
 }
 
+/// A duplicate stored on an entity of another kind that shares the new fact's name reaches the
+/// judge through `reconcile_take` with that entity, its source and its quote, and a `duplicate`
+/// verdict through `reconcile_done` closes the new fact in its favour.
+#[test]
+fn a_duplicate_on_an_entity_sharing_the_name_reaches_the_judge_and_closes_the_new_fact() {
+    let scratch = Scratch::new();
+    let mut store = private_store(&scratch);
+    store
+        .upsert_entity_unresolved(&entity("ada-item", EntityKind::Item, "Ada Example", &[]))
+        .unwrap();
+    let mut sibling = fact_at("f-sibling", "Ada eats meat.", NOW - 100, None);
+    sibling.entity = EntityId("ada-item".into());
+    sibling.provenance.quote = Some("Ada: I eat meat every day.".into());
+    store.insert_fact(&sibling).unwrap();
+    drop(store);
+    let clock = Fake::at(NOW);
+    let garden = open(&settings(&scratch), None).unwrap();
+    let uid = rustix::process::geteuid().as_raw();
+    let mut server = Server::new(
+        garden,
+        uid,
+        TIMEOUT,
+        Arc::new(Wake::default()),
+        clock.clone(),
+    );
+    let new = accepted(&mut server, "Ada eats meat.");
+    let taken = take(&mut server);
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].fact.fact_id.as_deref(), Some(new.as_str()));
+    assert_ne!(taken[0].entity, "ada-item");
+    let hints: Vec<_> = taken[0]
+        .hints
+        .iter()
+        .map(|h| {
+            (
+                h.fact_id.as_deref(),
+                h.entity.as_str(),
+                h.source_ref.as_str(),
+                h.quote.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        hints,
+        [(
+            Some("f-sibling"),
+            "ada-item",
+            "https://example.invalid/f-sibling",
+            Some("Ada: I eat meat every day."),
+        )]
+    );
+    let done: c7::ReconcileDoneResponse = serde_json::from_slice(&call(
+        &mut server,
+        "reconcile_done",
+        &json!({"judge": "scripted judge-v3", "items": [{"fact_id": new, "verdicts": [
+            {"hint": "f-sibling", "relation": "duplicate"}]}]}),
+    ))
+    .unwrap();
+    assert_eq!(
+        done.items[0].outcomes[0].applied,
+        c7::ReconcileApplied::Merged
+    );
+    assert!(!current(&scratch.store(), &new));
+    assert!(current(&scratch.store(), "f-sibling"));
+}
+
 #[test]
 fn with_the_helper_down_the_nights_take_hints_lexically_an_hour_after_the_fact() {
     let scratch = Scratch::new();

@@ -10,7 +10,7 @@ use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind
 use paseka_garden::search::Basis;
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
-use support::{address, cand, entity, observed, seed_record};
+use support::{address, cand, entity, fact, observed, seed_record};
 
 fn accepted(o: &Outcome) -> FactId {
     match o {
@@ -1214,13 +1214,18 @@ fn a_store_failure_in_resolve_leaves_the_item_open() {
     assert_eq!(open[0].proposal_id, proposal);
 }
 
-/// The hints stored for `id`, best first, with their basis and model.
-fn hints_of(store: &Store, id: &FactId) -> Vec<(String, String, Option<String>)> {
+/// The hints stored for `id`, best first, with the entity of each, their basis and model.
+fn hints_of(store: &Store, id: &FactId) -> Vec<(String, String, String, Option<String>)> {
     store
         .conn()
-        .prepare("SELECT hint, basis, model FROM reconcile_hint WHERE fact = ?1 ORDER BY rank")
+        .prepare(
+            "SELECT h.hint, f.entity, h.basis, h.model FROM reconcile_hint h
+             JOIN facts f ON f.id = h.hint WHERE h.fact = ?1 ORDER BY h.rank",
+        )
         .unwrap()
-        .query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .query_map([&id.0], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
@@ -1305,7 +1310,12 @@ fn hints_are_the_nearest_five_by_cosine_whatever_the_scale_of_the_model() {
         assert_eq!(
             hints_of(&store, &new),
             want.iter()
-                .map(|id| (id.0.clone(), "dense".to_owned(), Some("m".to_owned())))
+                .map(|id| (
+                    id.0.clone(),
+                    "ada-example".to_owned(),
+                    "dense".to_owned(),
+                    Some("m".to_owned())
+                ))
                 .collect::<Vec<_>>()
         );
         assert_eq!(state_of(&store, &new).as_deref(), Some("hinted"));
@@ -1396,13 +1406,106 @@ fn without_a_vector_hints_are_lexical_and_a_fact_alone_gets_none() {
     assert!(
         hints_of(&store, &new)
             .iter()
-            .all(|(_, b, m)| b == "lexical" && m.is_none())
+            .all(|(_, _, b, m)| b == "lexical" && m.is_none())
     );
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     assert_eq!(edge.hint(&alone, None, 40).unwrap(), Hinted::Alone);
     assert_eq!(state_of(&store, &alone), None);
     assert_eq!(stat(&store, "without_hints"), 1);
     assert_eq!(stat(&store, "hinted_lexical"), 1);
+}
+
+/// Earlier facts about three entities that share the name "Ada Example" (a person, an item of
+/// a forked kind, and "A. Example" with it as an alias) and one about "Bob Sample", each with a
+/// vector at the given angle from the new fact, then the new fact about the person queued by the
+/// edge with its vector; the new fact.
+fn siblings_and_bob(store: &mut Store) -> FactId {
+    for e in [
+        entity("ada-person", EntityKind::Person, "Ada Example", &[]),
+        entity("ada-item", EntityKind::Item, "Ada Example", &[]),
+        entity(
+            "a-example",
+            EntityKind::Person,
+            "A. Example",
+            &["Ada Example"],
+        ),
+        entity("bob-sample", EntityKind::Person, "Bob Sample", &[]),
+    ] {
+        store.upsert_entity_unresolved(&e).unwrap();
+    }
+    for (id, e, text, angle) in [
+        (
+            "f-person",
+            "ada-person",
+            "Ada keeps bees on the roof.",
+            0.3_f32,
+        ),
+        ("f-item", "ada-item", "Ada Example bees: a hive kit.", 0.2),
+        (
+            "f-alias",
+            "a-example",
+            "Ada sells honey from her bees.",
+            0.1,
+        ),
+        ("f-bob", "bob-sample", "Bob keeps bees too.", 0.0),
+    ] {
+        store.insert_fact(&fact(id, e, text, 10, 10)).unwrap();
+        store
+            .put_vector(&FactId(id.into()), "m", &unit(angle), 30)
+            .unwrap();
+    }
+    let new = {
+        let mut edge = Edge::new(store, EdgeConfig::default());
+        accepted(
+            &edge
+                .propose(&cand("ada-person", "Ada keeps bees."), 20)
+                .unwrap(),
+        )
+    };
+    store.put_vector(&new, "m", &unit(0.0), 30).unwrap();
+    new
+}
+
+/// Hints span the entities that share a name or an alias with the fact's entity, whatever
+/// their kind, densely and lexically; a nearer fact of an entity with another name is none.
+#[test]
+fn hints_come_from_every_entity_sharing_the_name_and_from_no_other() {
+    for model in [Some("m"), None] {
+        let mut store = Store::open_in_memory().unwrap();
+        let new = siblings_and_bob(&mut store);
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        let Hinted::Hints(mut hints, basis) = edge.hint(&new, model, 40).unwrap() else {
+            panic!("hints expected under {model:?}");
+        };
+        let by_entity = hints_of(&store, &new)
+            .into_iter()
+            .map(|(hint, entity, ..)| (hint, entity))
+            .collect::<Vec<_>>();
+        if model.is_some() {
+            assert_eq!(basis, Basis::Dense);
+            assert_eq!(
+                by_entity,
+                [
+                    ("f-alias".to_owned(), "a-example".to_owned()),
+                    ("f-item".to_owned(), "ada-item".to_owned()),
+                    ("f-person".to_owned(), "ada-person".to_owned()),
+                ],
+                "nearest first, Bob's nearer fact left out"
+            );
+        } else {
+            assert_eq!(basis, Basis::Lexical);
+            hints.sort();
+            assert_eq!(
+                hints,
+                [
+                    FactId("f-alias".into()),
+                    FactId("f-item".into()),
+                    FactId("f-person".into())
+                ],
+                "every sibling's fact, none of Bob's"
+            );
+        }
+    }
 }
 
 /// What is hinted how: dense by the worker once a fact has a vector; lexical, by the night's

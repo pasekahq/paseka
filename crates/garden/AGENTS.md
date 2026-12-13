@@ -255,15 +255,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the others. The worker and the request path read time only through `worker::Clock`
   (ADR-0047 section 6).
 - A fact the edge accepts without `attribute` and `secret_ref` waits in `reconcile_queue`
-  (ADR-0096). `Edge::hint` gives it once its hints, the `edge::HINTS` (5) current facts of its
-  entity nearest to it by `search::nearest`, other than facts queued after it and pairs an undo
-  kept: by cosine of the stored vectors of the helper's model when the fact has one, with no
-  threshold and no lexical fusion (the worker, after the passage), else by the
-  entity-filtered lexical ranking, at once without an embedder and `edge::HINT_WAIT` after the
+  (ADR-0096). `Edge::hint` gives it once its hints, the `edge::HINTS` (5) current facts nearest
+  to it by `search::nearest` among those of its entity and of its siblings (the live entities
+  `Store::find_entities` finds by its name or an alias), other than facts of its own entity
+  queued after it and pairs an undo kept: by cosine of the stored vectors of the helper's model
+  when the fact has one, with no threshold and no lexical fusion (the worker, after the
+  passage), else by the lexical ranking over those entities, at once without an embedder and `edge::HINT_WAIT` after the
   fact's recording while no helper is ready or its passage is skipped, computed by
   `reconcile_take` (`judge::hint_lexically`), never in the background, so a garden without an
   embedder idles as before. The hints go into
-  `reconcile_hint`, the row becomes `hinted`, and a fact alone in its entity leaves the queue.
+  `reconcile_hint`, the row becomes `hinted`, and a fact with no such other fact leaves the queue.
   The worker never decides anything and never writes a digest item; there is no cosine
   threshold of any model. The selection eval `tests/reconcile_eval.rs` runs the frozen
   synthetic set of `tests/fixtures/reconcile-eval/` (`ci/reconcile_eval/gen.py` writes and

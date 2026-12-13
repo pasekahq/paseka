@@ -706,7 +706,8 @@ pub fn fuse<T: Clone + Eq + Hash + Ord>(
 pub enum Basis {
     /// By cosine of the stored vectors of the embedder's model.
     Dense,
-    /// By the entity-filtered lexical ranking of the fact's text.
+    /// By the lexical ranking of the fact's text over the facts of its entity and of the
+    /// entities that share a name or an alias with it.
     Lexical,
 }
 
@@ -721,16 +722,16 @@ impl Basis {
     }
 }
 
-/// The `k` facts about the entity of `fact` nearest to it that hold at (`valid_at`,
-/// `known_at`), other than it and other than those `skip` names, private ones included, best
-/// first (ADR-0096 section 1). With a vector of `model` for `fact` they are ranked by cosine
-/// of the stored vectors of `model`, ties by id, with no threshold and no lexical ranking
-/// (a fact without such a vector is not ranked); otherwise, and always without `model`, by
-/// the entity-filtered lexical ranking of its text.
+/// The `k` facts nearest to `fact` among those about its entity and the entities that share a
+/// name or an alias with it that hold at (`valid_at`, `known_at`), other than it and other than
+/// those `skip` names, private ones included, best first (ADR-0096 section 1). With a vector of
+/// `model` for `fact` they are ranked by cosine of the stored vectors of `model`, ties by id,
+/// with no threshold and no lexical ranking (a fact without such a vector is not ranked);
+/// otherwise, and always without `model`, by the lexical ranking of its text.
 ///
 /// # Errors
 ///
-/// [`SearchError`] when the store fails.
+/// [`SearchError`] when the store fails or the entity of `fact` is missing.
 pub fn nearest(
     store: &Store,
     fact: &Fact,
@@ -740,8 +741,12 @@ pub fn nearest(
     known_at: UnixTime,
     skip: &dyn Fn(&FactId) -> bool,
 ) -> Result<(Vec<FactId>, Basis), SearchError> {
+    let entities = siblings(store, &fact.entity)?;
     if let Some(model) = model {
-        let vectors = store.vectors_of(&fact.entity, model, valid_at, known_at)?;
+        let mut vectors = Vec::new();
+        for e in &entities {
+            vectors.extend(store.vectors_of(e, model, valid_at, known_at)?);
+        }
         if let Some((_, own)) = vectors.iter().find(|(id, _)| *id == fact.id) {
             let mut dense: Vec<(&FactId, f32)> = vectors
                 .iter()
@@ -757,16 +762,40 @@ pub fn nearest(
             return Ok((ids, Basis::Dense));
         }
     }
-    let held = store.count_of(&fact.entity, valid_at, known_at)?;
     let query = clean_query(&bounded_query(&fact.text));
-    let ids = store
-        .lexical_of(&fact.entity, &query, held + 1, valid_at, known_at)?
+    let mut lexical = Vec::new();
+    for e in &entities {
+        let held = store.count_of(e, valid_at, known_at)?;
+        lexical.extend(store.lexical_of(e, &query, held + 1, valid_at, known_at)?);
+    }
+    // BM25 statistics are the whole index's, so scores of separate entities compare; the
+    // stable sort keeps each entity's own order on a tie.
+    lexical.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let ids = lexical
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| *id != fact.id && !skip(id))
         .take(k)
         .collect();
     Ok((ids, Basis::Lexical))
+}
+
+/// The entity `id` first, then by id the entities not merged away that have a name or an alias
+/// equal after normalisation to its name or one of its aliases.
+fn siblings(store: &Store, id: &EntityId) -> Result<Vec<EntityId>, SearchError> {
+    let entity = store
+        .entity(id)?
+        .ok_or_else(|| StoreError::Corrupt(format!("missing entity {}", id.0)))?;
+    let mut ids = vec![entity.id];
+    for name in std::iter::once(&entity.name).chain(&entity.aliases) {
+        for found in store.find_entities(name)? {
+            if !ids.contains(&found.id) {
+                ids.push(found.id);
+            }
+        }
+    }
+    ids[1..].sort();
+    Ok(ids)
 }
 
 /// Embeds every fact of [`Store::missing_vectors`] for `embedder`'s model, `batch` texts at a

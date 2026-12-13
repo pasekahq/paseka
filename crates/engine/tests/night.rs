@@ -1402,7 +1402,7 @@ fn the_judge_sends_hinted_facts_by_entity_and_hands_the_verdicts_and_its_counts_
     let state = rig.state.lock().unwrap();
     assert_eq!(state.judged.len(), 1);
     let done = &state.judged[0];
-    assert_eq!(done.judge, "model-a judge-v2");
+    assert_eq!(done.judge, "model-a judge-v3");
     let verdicts: Vec<(&str, usize)> = done
         .items
         .iter()
@@ -1562,10 +1562,12 @@ fn the_judge_prompt_matches_the_eval_runners_golden_file() {
         "earlier" => 1_740_787_200.0,
         _ => 1_795_132_800.0,
     };
-    let fact = |id: &str, text: &str, side: &str| -> c7::Fact {
-        serde_json::from_value(json!({"fact": text, "entity": "x", "valid_from": at(side),
+    let fact = |id: &str, text: &str, side: &str, entity: &str| -> c7::Fact {
+        serde_json::from_value(
+            json!({"fact": text, "entity": entity, "valid_from": at(side),
             "source_ref": "msg:1", "score": 0, "fact_id": id,
-            "source_kind": if side == "earlier" { "owner" } else { "raw" }}))
+            "source_kind": if side == "earlier" { "owner" } else { "raw" }}),
+        )
         .unwrap()
     };
     let item = |seq: u64, entity: &str, name: &str, new: (&str, &str), hints: &[(&str, &str)]| {
@@ -1573,13 +1575,16 @@ fn the_judge_prompt_matches_the_eval_runners_golden_file() {
             seq,
             entity: entity.to_owned(),
             entity_name: name.to_owned(),
-            fact: fact(new.0, new.1, "new"),
-            hints: hints.iter().map(|(i, t)| fact(i, t, "earlier")).collect(),
+            fact: fact(new.0, new.1, "new", entity),
+            hints: hints
+                .iter()
+                .map(|(i, t)| fact(i, t, "earlier", entity))
+                .collect(),
             basis: c7::HintBasis::Dense,
             embedder: None,
         }
     };
-    let items = [
+    let mut items = [
         item(
             1,
             "ada",
@@ -1605,6 +1610,10 @@ fn the_judge_prompt_matches_the_eval_runners_golden_file() {
             &[("f2", "Ада пьёт кофе.")],
         ),
     ];
+    let namesake = &mut items[0].hints[0];
+    namesake.entity = "a-example".to_owned();
+    namesake.source_ref = "chat:7".to_owned();
+    namesake.quote = Some("Ada: my dog Biscuit hates the rain.".to_owned());
     let golden = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/judge-prompt.txt"),
     )

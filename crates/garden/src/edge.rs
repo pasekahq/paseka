@@ -35,9 +35,9 @@ WITH RECURSIVE lineage(id, entity) AS (
 SELECT 1 + count(*) FROM edge_proposal
 WHERE status = 'duplicate' AND fact_id IN (SELECT id FROM lineage)";
 
-/// Hints a waiting fact gets: the earlier facts of its entity nearest to it, which the night's
-/// judge compares it with (ADR-0096 section 1). A budget of the judge's prompt, not a
-/// calibration of any model.
+/// Hints a waiting fact gets: the earlier facts of its entity and of the entities sharing its
+/// name nearest to it, which the night's judge compares it with (ADR-0096 section 1). A budget
+/// of the judge's prompt, not a calibration of any model.
 pub const HINTS: usize = 5;
 
 /// Seconds after its recording a waiting fact without a vector of the helper's model gets
@@ -70,7 +70,8 @@ impl Default for EdgeConfig {
 pub enum Hinted {
     /// The fact waits for the judge with these hints, nearest first.
     Hints(Vec<FactId>, search::Basis),
-    /// No other fact of its entity: it left the queue without hints.
+    /// No other fact of its entity or of an entity sharing its name: it left the queue without
+    /// hints.
     Alone,
     /// It is no longer current, or no longer waiting: it left the queue, or nothing changed.
     Gone,
@@ -647,12 +648,13 @@ impl<'a> Edge<'a> {
     }
 
     /// Gives the waiting fact `id` its hints at `now` in one unit of work (ADR-0096 section 1):
-    /// the [`HINTS`] current facts of its entity nearest to it ([`search::nearest`], dense under
-    /// `model` when the fact has a vector of it, else lexical), other than facts queued after
-    /// it, which are weighed when they are judged themselves, and other than the facts an undo
-    /// kept apart from it. They are stored in `reconcile_hint` and the row waits `hinted` for
-    /// the judge; a fact with no such fact leaves the queue, as does one no longer current.
-    /// Nothing is decided here and no digest item is written.
+    /// the [`HINTS`] current facts of its entity and of the entities sharing its name nearest to
+    /// it ([`search::nearest`], dense under `model` when the fact has a vector of it, else
+    /// lexical), other than facts of its own entity queued after it, which are weighed when they
+    /// are judged themselves, and other than the facts an undo kept apart from it. They are
+    /// stored in `reconcile_hint` and the row waits `hinted` for the judge; a fact with no such
+    /// fact leaves the queue, as does one no longer current. Nothing is decided here and no
+    /// digest item is written.
     ///
     /// # Errors
     ///

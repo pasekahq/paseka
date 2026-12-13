@@ -77,6 +77,7 @@ fn fact(text: &str) -> c7::Fact {
         disputed: None,
         conflicts_with: None,
         conflict_note: None,
+        quote: None,
     }
 }
 

@@ -42,13 +42,17 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   without `secret_ref`, in `reconcile_queue` order. A row is `waiting`, then `hinted`; it leaves
   the queue when it is judged, or when its fact is no longer current.
 - A waiting fact gets its **hints** once (`Edge::hint`, `edge::HINTS` = 5, a named
-  constant): the current facts of its entity that hold at the fact's valid time, other than the
-  fact itself, other than facts queued after it (they are weighed when they are judged
-  themselves), other than a pair kept by an undo (section 5). With a vector of the helper's model
-  for the fact they are ranked **by cosine of the stored vectors, best first, ties by id**, with
-  **no threshold and no fusion with the lexical ranking** (`basis` `dense`). Without one they are
-  the entity-filtered lexical ranking (`basis` `lexical`): at once when the daemon runs without
-  an embedder, and after `edge::HINT_WAIT` (3,600 s after the fact was recorded) when the helper
+  constant): the current facts that hold at the fact's valid time of its entity and of its
+  **siblings**, the live entities of any kind that share a normalised name or alias with it
+  (`Store::find_entities` on its name and on each alias), other than the fact itself, other than
+  facts of its own entity queued after it (they are weighed when they are judged themselves),
+  other than a pair kept by an undo (section 5). The owner's facts end up split over entities
+  that share a name, so a duplicate or a superseded fact often sits on a sibling. Prefix and
+  token matches ("RS Global" against "RS Global FZC") are not siblings. All candidates are ranked
+  together: with a vector of the helper's model for the fact **by cosine of the stored vectors,
+  best first, ties by id**, with **no threshold and no fusion with the lexical ranking**
+  (`basis` `dense`). Without one they are the lexical ranking over those entities (`basis`
+  `lexical`): at once when the daemon runs without an embedder, and after `edge::HINT_WAIT` (3,600 s after the fact was recorded) when the helper
   is down or the passage was skipped, so a broken helper delays the judge by an hour and no
   more. No per-model number remains. The worker computes the dense hints, after the fact's
   passage; the lexical ones are computed by `reconcile_take` when the night asks for its page
@@ -57,8 +61,13 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   hinted in the worker raised the daemon's VmHWM in `ci/garden_run.py` from about 3.7 to 4.4 MB,
   over ADR-0047's 4 MiB, and starved writes of the request path).
 - The hints go into `reconcile_hint (fact, rank, hint, basis, model, computed_at)` and the queue
-  row becomes `hinted`. A fact whose entity has no other candidate leaves the queue without
-  hints, and no model sees it.
+  row becomes `hinted`; a hint's entity is its fact's. A fact with no other candidate on its
+  entity or its siblings leaves the queue without hints, and no model sees it.
+- The judge sees where each fact comes from. `reconcile_take` gives every fact as `search` does,
+  with its `entity`, its `source_ref` and its stored `quote` (C7 0.17.0). Every `earlier`
+  and `new` line of the judge's prompt carries `entity` (so a hint from a sibling shows as one),
+  `source_ref`, and `quote` when one is stored, cut to 300 characters (`judge-v3`), so the
+  judge can tell a misattributed extraction from the sentence it was taken from.
 - The worker never writes a digest item. `EdgeConfig::reconcile_min_cosine` is gone (section 7).
 
 ### 2. C7 0.14.0 (additive): the judge's take and done
