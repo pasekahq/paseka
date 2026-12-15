@@ -476,7 +476,7 @@ fn recall_query_drops_the_service_lines_of_a_turn() {
     // An image pointer and the message id: only the owner's words are searched.
     assert_eq!(
         recall_query(
-            "Pollock in breadcrumbs\n\n[Image attached at: /home/u/state/telegram/attachments/img_1.jpg]\n\n[message_id: 19973]"
+            "Pollock in breadcrumbs\n\n[Image attached at: /var/u/state/telegram/attachments/img_1.jpg]\n\n[message_id: 19973]"
         ),
         "Pollock in breadcrumbs"
     );

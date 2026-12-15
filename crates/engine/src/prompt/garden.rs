@@ -110,9 +110,10 @@ const REPLY_QUOTE_CLOSE: &str = "\"]";
 /// without the quote of a replied-to message (`[Replying to: "<quote>"]` at the start of a line,
 /// with the blank line after it). The quote stays in the turn the agent reads; in the query it
 /// only adds embedding time and pulls the search toward the old message. The service lines the
-/// channel and the engine add (see [`is_service_line`]) go too: their words (`home`, `dev`,
-/// `paseka`, `telegram`, `attachments`, a file name) match facts about the system, never about
-/// what the owner asked. Nothing else is cut.
+/// channel and the engine add (an image pointer, a note of an image without a caption, a message
+/// id; each a whole line) go too: their words (`home`, `dev`, `paseka`, `telegram`,
+/// `attachments`, a file name) match facts about the system, never about what the owner asked.
+/// Nothing else is cut.
 pub fn recall_query(prompt: &str) -> String {
     let mut out = String::with_capacity(prompt.len());
     let mut rest = prompt;
