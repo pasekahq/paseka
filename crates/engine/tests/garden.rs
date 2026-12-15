@@ -460,15 +460,53 @@ fn recall_queries_the_whole_message_without_the_quote_of_a_reply() {
     assert_eq!(sent[0]["q"], json!(message), "the whole message, not cut");
     assert!(!sent[0]["q"].as_str().unwrap().contains("Cafe Mania"));
 
-    // A reply quote with an attachment note after it: only the quote goes.
+    // A reply quote with an attachment note after it: the quote and the note go.
     assert_eq!(
         recall_query(
             "[Replying to: \"look\"]\n\nwhat is in the photo?\n\n[Image attached at: /tmp/a.png]"
         ),
-        "what is in the photo?\n\n[Image attached at: /tmp/a.png]"
+        "what is in the photo?"
     );
     // A reply to a message with no text of its own beyond the quote asks nothing.
     assert_eq!(recall_query("[Replying to: \"question\"]\n\n  "), "");
+}
+
+#[test]
+fn recall_query_drops_the_service_lines_of_a_turn() {
+    // An image pointer and the message id: only the owner's words are searched.
+    assert_eq!(
+        recall_query(
+            "Pollock in breadcrumbs\n\n[Image attached at: /home/u/state/telegram/attachments/img_1.jpg]\n\n[message_id: 19973]"
+        ),
+        "Pollock in breadcrumbs"
+    );
+    // A reply quote, then text, then the message id.
+    assert_eq!(
+        recall_query("[Replying to: \"look\"]\n\nwhat is in the photo?\n\n[message_id: 7]"),
+        "what is in the photo?"
+    );
+    // An image without a caption leaves nothing to search.
+    assert_eq!(
+        recall_query(
+            "[The owner sent this image without a caption.]\n[Image attached at: /tmp/a.png]\n\n[message_id: 1]"
+        ),
+        ""
+    );
+    assert_eq!(
+        recall_query(
+            "[The owner sent these images without a caption.]\n[Image attached at: /tmp/a.png]\n[Image attached at: /tmp/b.png]"
+        ),
+        ""
+    );
+    // The owner's own text that only looks like a service line stays.
+    for kept in [
+        "see [message_id: abc]",
+        "[message_id: ]",
+        "[message_id: 12] and more",
+        "the path [Image attached at: /tmp/a.png] here",
+    ] {
+        assert_eq!(recall_query(kept), kept);
+    }
 }
 
 #[test]

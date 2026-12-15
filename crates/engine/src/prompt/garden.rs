@@ -109,7 +109,10 @@ const REPLY_QUOTE_CLOSE: &str = "\"]";
 /// The query of the recall of an owner turn whose input is `prompt`: the whole message, trimmed,
 /// without the quote of a replied-to message (`[Replying to: "<quote>"]` at the start of a line,
 /// with the blank line after it). The quote stays in the turn the agent reads; in the query it
-/// only adds embedding time and pulls the search toward the old message. Nothing else is cut.
+/// only adds embedding time and pulls the search toward the old message. The service lines the
+/// channel and the engine add (see [`is_service_line`]) go too: their words (`home`, `dev`,
+/// `paseka`, `telegram`, `attachments`, a file name) match facts about the system, never about
+/// what the owner asked. Nothing else is cut.
 pub fn recall_query(prompt: &str) -> String {
     let mut out = String::with_capacity(prompt.len());
     let mut rest = prompt;
@@ -122,7 +125,30 @@ pub fn recall_query(prompt: &str) -> String {
         rest = body[end + REPLY_QUOTE_CLOSE.len()..].trim_start_matches(['\n', '\r']);
     }
     out.push_str(rest);
-    out.trim().to_owned()
+    let kept: Vec<&str> = out.lines().filter(|line| !is_service_line(line)).collect();
+    kept.join("\n").trim().to_owned()
+}
+
+/// Whether `line`, trimmed, is a whole service line of an owner turn: the pointer to an attached
+/// image (`[Image attached at: <path>]`), the note that the owner sent images without a caption
+/// (`[The owner sent this image without a caption.]` and its plural), or the id of the channel
+/// message (`[message_id: N]`). A line with anything else on it is the owner's text and stays.
+fn is_service_line(line: &str) -> bool {
+    let line = line.trim();
+    let Some(inner) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) else {
+        return false;
+    };
+    if let Some(id) = inner.strip_prefix("message_id: ") {
+        return !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    }
+    if let Some(path) = inner.strip_prefix("Image attached at: ") {
+        return !path.is_empty() && !path.contains(['[', ']', '\n']);
+    }
+    matches!(
+        inner,
+        "The owner sent this image without a caption."
+            | "The owner sent these images without a caption."
+    )
 }
 
 /// The byte offset of the first reply quote opening at the start of a line of `text`.
