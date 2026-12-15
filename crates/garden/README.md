@@ -194,6 +194,32 @@ entry (its id, kind and reason), exit 0. An entry whose effect already holds is 
 second run applies nothing; one naming what `NEW_STORE` does not hold yet is `pending` until a
 later import brings it in. A store failure exits 1; bad arguments or a missing store exit 2.
 
+## Owner's namesakes
+
+```sh
+paseka-garden owner namesakes STORE [--apply] [--max-facts N]
+```
+
+The night proposes every fact about the owner on the entity `owner`, kind person. A garden
+filled before that may hold many entities named like the owner, each with a fact or two: people,
+and events, visits and preferences, the kinds a name does not identify. The command lists them:
+the live entities of those kinds, other than `owner`, whose name or an alias is alike (equal, an
+equal transliteration, or one edit apart) the name or an alias of `owner`. Places and items are
+never listed. `owner` and its names come from `[garden.owner]`: set it and restart the daemon
+once, which writes `owner` as a person, before the command can find a namesake named like the
+owner. A dry run, the default, changes nothing. `--apply` merges into `owner` each namesake with
+at most `N` current facts (default 1), whatever its kind, one row of the merge journal each,
+which C7 `merge_undo` reverses, giving the namesake back its own kind and facts; a larger
+namesake may be another person and is left. Each merge is also an entry of the owner's decision
+journal, which `decisions apply` performs again on a rebuilt garden. A merge the store refuses,
+such as one that would clash on a single-valued attribute, is reported and skipped. Stop the
+daemon before `--apply`. It prints
+`namesakes <n> mergeable <n> merged <n> refused <n> over_bound <n>` and one line per namesake,
+`<id> facts <n>` with `mergeable`, `over_bound`, `merged <merge id>` or `refused <reason>`, exit 0.
+A store failure exits 1, a store without `owner` included, and so does an `owner` of a kind other
+than person, whose one line names `[garden.owner]` as the fix, with or without `--apply` and
+before any merge. Bad arguments or a missing store exit 2.
+
 ## Release and unit
 
 The release holds `paseka-garden` and `paseka-garden-embed` with `native`, both static musl like the

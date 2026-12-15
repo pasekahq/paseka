@@ -89,11 +89,11 @@ pub const MAX_JOB_RESULTS: u64 = 64;
 /// How long a top-level owner turn runs attached when `engine.detach_after` is unset.
 pub const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(30);
 /// The hand-off of a detached turn in English, written without a model call.
-pub const HAND_OFF_EN: &str = "This task is taking a while, so it goes on in the background. \
-    I will tell you the result when it is done.";
+pub const HAND_OFF_EN: &str = "This will take a bit, I'm on it. \
+    Feel free to keep writing, I'll send the answer here when it's ready.";
 /// The hand-off of a detached turn in Russian, written without a model call.
-pub const HAND_OFF_RU: &str = "Задача оказалась долгой и продолжается в фоне. \
-    Сообщу результат, когда она будет готова.";
+pub const HAND_OFF_RU: &str = "Это займёт какое-то время, я работаю над этим. \
+    Можешь писать дальше, ответ пришлю сюда, как будет готово.";
 
 /// The answer of a detached turn the engine stopped with it, in English (ADR-0140 section 3).
 pub const LOST_EN: &str = "The engine restarted while this task ran in the background, so it \

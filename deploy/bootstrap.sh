@@ -1828,7 +1828,8 @@ read_root_record() {
       "linger on") rlinger=1 ;;
       "dir $dropdir") rdir=1 ;;
       "file /etc/systemd/system/paseka-engine.service" | "file /etc/systemd/system/paseka-qb-proxy.socket" | \
-        "file /etc/systemd/system/paseka-qb-proxy.service")
+        "file /etc/systemd/system/paseka-qb-proxy.service" | \
+        "file /etc/systemd/system/paseka-system-alert@.service")
         rfiles="$rfiles${line#file }$nl" ;;
       "file $dropdir/"[0-9][0-9]-*.conf)
         case "${line#file "$dropdir"/}" in

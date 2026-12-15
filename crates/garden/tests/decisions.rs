@@ -329,13 +329,13 @@ fn the_export_command_prints_its_counts_writes_once_and_refuses_a_missing_store(
 #[test]
 fn a_garden_rebuilt_from_the_archive_takes_each_decision_of_the_old_journal_once() {
     let mut old = fed(false, &archive_records());
-    archive_decisions(old.store_mut());
+    archive_decisions(&mut old.store_mut());
     let mut new = fed(false, &archive_records());
     assert_eq!(held(new.store()), undecided());
 
     let first = new
         .store_mut()
-        .apply_decisions(old.store_mut(), APPLIED)
+        .apply_decisions(&mut old.store_mut(), APPLIED)
         .unwrap();
     assert_eq!(first.lines(), ["applied 6 present 0 pending 0 refused 0"]);
     assert_eq!(held(new.store()), decided_all());
@@ -346,15 +346,16 @@ fn a_garden_rebuilt_from_the_archive_takes_each_decision_of_the_old_journal_once
 
     let second = new
         .store_mut()
-        .apply_decisions(old.store_mut(), APPLIED + 1)
+        .apply_decisions(&mut old.store_mut(), APPLIED + 1)
         .unwrap();
     assert_eq!(second.lines(), ["applied 0 present 6 pending 0 refused 0"]);
     assert_eq!(held(new.store()), decided_all());
 
-    let s = new.store_mut();
+    let mut s = new.store_mut();
     for row in s.forget_waiting(0, 10).unwrap() {
         s.clear_forgotten(row.id, APPLIED + 2).unwrap();
     }
+    drop(s);
     let after_the_night = held(new.store());
     assert_eq!(
         after_the_night["bob"],
@@ -372,13 +373,13 @@ fn a_garden_rebuilt_from_the_archive_takes_each_decision_of_the_old_journal_once
 fn a_rebuild_with_an_owner_finds_the_owner_merge_present_on_the_owner_entity() {
     let aliases = OWNER_ALIASES.map(String::from);
     let mut old = fed(false, &archive_records());
-    archive_decisions(old.store_mut());
+    archive_decisions(&mut old.store_mut());
     old.store_mut().keep_owner(OWNER_NAME, &aliases).unwrap();
     let mut new = fed(true, &archive_records());
 
     let applied = new
         .store_mut()
-        .apply_decisions(old.store_mut(), APPLIED)
+        .apply_decisions(&mut old.store_mut(), APPLIED)
         .unwrap();
     let mut want = vec![Outcome::Applied; 6];
     want[0] = Outcome::Present;
@@ -395,7 +396,7 @@ fn a_rebuild_with_an_owner_finds_the_owner_merge_present_on_the_owner_entity() {
 fn an_entry_whose_entity_the_rebuilt_garden_lacks_waits_until_an_import_brings_it() {
     let records = archive_records();
     let mut old = fed(false, &records);
-    archive_decisions(old.store_mut());
+    archive_decisions(&mut old.store_mut());
     let (bobby, others): (Vec<_>, Vec<_>) = records
         .into_iter()
         .partition(|r| r.entity.as_deref() == Some("Bobby"));
@@ -403,7 +404,7 @@ fn an_entry_whose_entity_the_rebuilt_garden_lacks_waits_until_an_import_brings_i
 
     let first = new
         .store_mut()
-        .apply_decisions(old.store_mut(), APPLIED)
+        .apply_decisions(&mut old.store_mut(), APPLIED)
         .unwrap();
     assert_eq!(
         first.lines(),
@@ -417,7 +418,7 @@ fn an_entry_whose_entity_the_rebuilt_garden_lacks_waits_until_an_import_brings_i
     bulk_import(&mut new, &bobby, APPLIED + 10);
     let later = new
         .store_mut()
-        .apply_decisions(old.store_mut(), APPLIED + 20)
+        .apply_decisions(&mut old.store_mut(), APPLIED + 20)
         .unwrap();
     assert_eq!(later.lines(), ["applied 2 present 4 pending 0 refused 0"]);
     assert_eq!(held(new.store()), decided_all());

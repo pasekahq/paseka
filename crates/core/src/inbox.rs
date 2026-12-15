@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use hmac::{KeyInit, Mac};
 use paseka_contracts::generated::c1::{
-    AckOutcome, Counts, ReconcileAudit, ReconcileOutcome, UncertainEvent, UncertainReason,
+    AckOutcome, Counts, EventTrust, Kind, ReconcileAudit, ReconcileOutcome, UncertainEvent,
+    UncertainReason,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::{Map, Value};
@@ -705,12 +706,9 @@ fn guard(path: &Path, item: Guarded, uid: u32) -> Result<(), Error> {
 }
 
 /// `packet`, the six C1 fields without `mac`, signed with the producer key of `root` and with
-/// its `mac` added: what a producer that may not write the store sends to `publish` (the plugin
-/// host's evening summary, ADR-0139). The root and the key are only read and must be owner-only.
-///
-/// # Errors
-/// A guarded path refusal, [`Error::KeyLength`], an I/O error or [`Error::InvalidPacket`].
-pub fn signed_packet(root: &Path, mut packet: Map<String, Value>) -> Result<Value, Error> {
+/// its `mac` added: what a producer that may not write the store sends to `publish`. The root and
+/// the key are only read and must be owner-only.
+fn signed_packet(root: &Path, mut packet: Map<String, Value>) -> Result<Value, Error> {
     let uid = own_uid()?;
     guard(root, Guarded::Root, uid)?;
     let mut mac = read_key(&root.join(KEY_FILE), uid)?;
@@ -719,6 +717,52 @@ pub fn signed_packet(root: &Path, mut packet: Map<String, Value>) -> Result<Valu
     let tag = lower_hex(&mac.finalize().into_bytes());
     packet.insert("mac".to_owned(), Value::String(tag));
     Ok(Value::Object(packet))
+}
+
+/// Publishes one C1 event of `kind` with `id` and `payload` to the inbox at `socket`, signed with
+/// the producer key of `root` (the root and the key only read), its `source_ts` the time of the
+/// call; the publisher of the plugin host's events and of `unit_failed`. An id the inbox already
+/// holds (a retry after a lost answer, or the same id with other content) counts as published.
+///
+/// # Errors
+/// One line: the key cannot be read, or the inbox cannot be reached or answers another status.
+pub fn publish_event(
+    root: &Path,
+    socket: &Path,
+    kind: Kind,
+    id: &str,
+    payload: &str,
+) -> Result<(), String> {
+    let mut packet = Map::new();
+    packet.insert("version".into(), Value::from(1));
+    packet.insert("kind".into(), Value::from(kind.as_str()));
+    packet.insert("id".into(), Value::from(id));
+    packet.insert("payload".into(), Value::from(payload));
+    packet.insert(
+        "source_ts".into(),
+        Value::from(crate::plugins::host::now().max(0)),
+    );
+    packet.insert(
+        "trust".into(),
+        Value::from(EventTrust::UntrustedSourceData.as_str()),
+    );
+    let signed = signed_packet(root, packet).map_err(|e| e.to_string())?;
+    let mut request = Map::new();
+    request.insert("packet".into(), signed);
+    let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+    let uid = own_uid().map_err(|e| e.to_string())?;
+    let (status, answer) = crate::c6::exchange(
+        socket,
+        "POST /v1/publish",
+        Some(&body),
+        (Duration::from_secs(5), Duration::from_secs(30)),
+        Some(uid),
+    )
+    .map_err(|e| format!("{}: {e}", socket.display()))?;
+    match status {
+        200 | 409 => Ok(()),
+        _ => Err(format!("the inbox answered {status}: {answer}")),
+    }
 }
 
 /// Writes 32 random bytes to a new key file with mode 0600 and fsyncs it; an existing name

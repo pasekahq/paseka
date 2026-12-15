@@ -4,6 +4,7 @@
 //! a tool batch or the step limit asks for a summary. Every request is built only from the
 //! loop's inputs, so a replayed conversation sends the same bytes.
 
+mod command;
 mod dispatch;
 pub(crate) mod empty;
 pub mod steer;
@@ -930,21 +931,26 @@ impl Agent<'_> {
                 } else {
                     &[("name", serde_json::Value::Null)]
                 };
-                trace.record_with(
-                    "tool",
-                    serde_json::json!({
-                        "request_id": live.request.request_id,
-                        "id": call.id,
-                        "name": call.name,
-                        "start": start,
-                        "end": end,
-                        "ms": trace::millis(*start, *end),
-                        "result_chars": output.content.chars().count(),
-                        "is_error": output.is_error,
-                        "spilled": spilled,
-                    }),
-                    unknown,
-                );
+                let mut entry = serde_json::json!({
+                    "request_id": live.request.request_id,
+                    "id": call.id,
+                    "name": call.name,
+                    "start": start,
+                    "end": end,
+                    "ms": trace::millis(*start, *end),
+                    "result_chars": output.content.chars().count(),
+                    "is_error": output.is_error,
+                    "spilled": spilled,
+                });
+                // The debug trace only: the event journal projects neither field.
+                if let (Some((class, command)), Some(fields)) = (
+                    command::describe(&call.name, &call.input),
+                    entry.as_object_mut(),
+                ) {
+                    fields.insert("class".to_owned(), serde_json::json!(class));
+                    fields.insert("command".to_owned(), serde_json::json!(command));
+                }
+                trace.record_with("tool", entry, unknown);
             }
         }
         let results = calls

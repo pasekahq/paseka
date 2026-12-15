@@ -257,7 +257,7 @@ fn a_duplicate_merges_into_the_earlier_fact_and_an_undo_brings_it_back() {
         )
         .unwrap();
     assert_eq!(
-        Edge::new(g.store_mut(), EdgeConfig::default())
+        Edge::new(&mut g.store_mut(), EdgeConfig::default())
             .hint(&FactId(copy), None, at + 30)
             .unwrap(),
         Hinted::Alone

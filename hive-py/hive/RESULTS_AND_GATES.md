@@ -272,7 +272,18 @@ and stops no run; the overload rule above may stop it on the next tick. The card
 the owner's words verbatim, its body the description and the details (owner session and turn).
 Registering the same turn again changes only the title and the description (event
 `turn_described`). The dispatcher never sends a turn card and never starts a head for it: it
-polls the run with `get` like any external run, and the answer is the card's result. Its gate
+polls the run with `get` like any external run, and the answer is the card's result. The
+engine's notice that the turn ended, `hive.py turn-ended JOB`, takes no dispatch lock: it marks
+the active run of the turn card whose job is JOB due (`runs.end_notice`, event
+`turn_end_notice`, once per run) and wakes the daemon through the FIFO `dispatcher.wake` beside
+the store (`hive/wake.py`). The daemon waits `--interval` or until a byte arrives there, and a
+byte sent during a pass ends its next wait at once, so the next pass polls that run whatever
+`poll_s`, and the gate and the publication follow as for any polled answer. A pass skipped
+because a CLI write held the lock is retried after `wake.RETRY_S` (1 s) while a notice is
+due. A job of no turn card exits 2 and a run that already ended 3, each changing nothing; a
+repeat changes nothing and wakes the daemon again until the notice is polled. Without a
+listening daemon the notice waits for the next pass, and without a notice `poll_s` still
+polls the run. Its gate
 is `true` with no placeholder check, and it has no judge until `hive.py accept-review` (C2
 `hive_accept_review`) gives it criteria, after which the judge runs as for a head's round. A
 failed round, gate or judge blocks the card instead of a retry. The overload stop and `cancel`

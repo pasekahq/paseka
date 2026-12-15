@@ -14,7 +14,7 @@ oneshot `paseka-backup.service` with its timer `paseka-backup.timer`, the backup
 `paseka-backup replicate` (ADR-0118 section 16), the oneshots `paseka-backup-replica-watch.service`
 and `paseka-backup-replica-check.service` with their timers, the replicas' watch and check, the
 oneshot template `paseka-alert@.service`, the unit-failure
-notice (ADR-0097 section 6), and the hive's `paseka-hive.service`, `paseka-hive-steward.service`
+alert (ADR-0097 section 6), and the hive's `paseka-hive.service`, `paseka-hive-steward.service`
 and `paseka-hive-rotation.service` with their timers (ADR-0158, below). They run as the account that owns the deployment,
 start `paseka-engine` before the inbox and the channel, restart a daemon that exits non-zero, and
 allow writes only to these directories, in the layout of ADR-0042 section 3:
@@ -168,15 +168,36 @@ starts `paseka-alert@paseka-backup-replica-check.service`. Both run in `backgrou
 backup's nice, IO class and sandbox and write only their cache directory; a spool outside it needs
 its directory in `paseka-backup-replica-check.service.d/20-paths.conf`.
 
-`paseka-alert@.service` is the failure alert a unit names in
-`OnFailure=paseka-alert@%N.service`; its users are `paseka-backup.service`,
-`paseka-backup-replicate.service`, `paseka-backup-replica-watch.service` and
-`paseka-backup-replica-check.service`. Each start, as
-`paseka-alert@<name>.service` with the failed service's name without its suffix as the instance
-(so `paseka-alert@paseka-backup.service`), pipes two lines into `paseka-tg notify`, `<unit>` being
-`<name>.service`: `paseka: <unit> failed on <host>, Result <result>.` and the `journalctl --user -u <unit> -n 50 --no-pager` that shows the
-failure. It runs in `paseka.slice` with the hardening of `paseka-uncertain.service` and writes
-nothing. A failed notice fails it with the line of `paseka-tg notify` in its journal
-(`journalctl --user -u 'paseka-alert@*'`); it has no `Restart=`, no `OnFailure=` and no `[Install]`,
-so nothing enables it and it never retries or triggers itself. A start by hand fails: the text
-needs the `$MONITOR_SERVICE_RESULT` the manager passes only to a unit `OnFailure=` starts.
+`paseka-alert@.service` is the failure alert every paseka user service names in
+`OnFailure=paseka-alert@%N.service`, the canary's two services and the intake's among them. Each
+start, as `paseka-alert@<name>.service` with the failed service's name without its suffix as the
+instance (so `paseka-alert@paseka-backup.service`), runs `paseka inbox unit-failed <unit>`
+([CLI](cli.md)), `<unit>` being `<name>.service`: the failure goes to the agent as a `unit_failed`
+event of the owner inbox with the unit's `Result` and its journal's tail, and the agent looks into
+it. The manager starts it on each crash of a daemon, on a give-up at a start limit, on an exit
+`RestartPreventExitStatus=` names, on a failed oneshot and on a stop that times out. The daemons
+with `StartLimitIntervalSec=0` keep the default `RestartMode=normal`, which passes the failed
+state before each automatic restart, so each crash starts the alert;
+`paseka-backup-replicate.service`, with a start limit, sets `RestartMode=direct` and alerts only
+when the manager gives up. The inbox keeps one event per unit, `Result` and UTC day, so a crash
+loop reaches the agent once a day. Only when `unit-failed` exits non-zero, the inbox down or
+refusing, does the alert pipe three lines into `paseka-tg notify`: `paseka: <unit> failed on
+<host>, Result <result>.`, `The owner inbox could not take its event.` and the `journalctl --user
+-u <unit> -n 50 --no-pager` that shows the failure; it sends that notice at most once per unit,
+`Result` and UTC day, keeping the day of the last one in its state directory `paseka/alert`
+under the user's state home, its one written path. It runs in `paseka.slice` with the hardening
+of `paseka-uncertain.service`. A failed notice fails it with the line of `paseka-tg notify` in its
+journal (`journalctl --user -u 'paseka-alert@*'`), where the reason the inbox did not take the
+event also is, and writes no day; it has no `Restart=`, no `OnFailure=` and no `[Install]`, so
+nothing enables it and it never retries or triggers itself. A start by hand fails: it needs the
+`$MONITOR_SERVICE_RESULT` the manager passes only to a unit `OnFailure=` starts.
+
+The system units of [`deploy/systemd/system`](../deploy/systemd/system), the engine's
+`paseka-engine.service`, the root helper's `paseka-priv.service` and the gateway proxy's
+`paseka-qb-proxy.service`, name `paseka-system-alert@.service` in
+`OnFailure=paseka-system-alert@%N.service` instead: a system unit cannot start a user unit.
+Running as the paseka account, it runs that account's `paseka inbox unit-failed <unit> --system`,
+which reads the tail of the system journal, and on its failure sends the same notice with `journalctl -u <unit> -n 50
+--no-pager`, with the same daily bound in `/var/lib/paseka-system-alert`
+(`journalctl -u 'paseka-system-alert@*'`). `deploy/install.sh --system <account>` installs it with
+the engine's system unit; `paseka-priv.service` reaches the agent only on a host where that ran.

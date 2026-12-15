@@ -12,12 +12,11 @@ use serde_json::{Map, Value, json};
 use super::{
     Args, Context, FORGET, Output, json_array, json_object, json_str, object_schema, record_id,
 };
-use crate::compress::to_u64;
 use crate::journal::marks::{Target, provenance};
 use crate::journal::search::{Hit, Search, Sort};
 use crate::journal::{self, Journal, Turn, Writer, unix_now};
 use crate::policy::Origin;
-use crate::zone::rfc3339;
+use crate::zone::{rfc3339, rfc3339_f64};
 use crate::{archive, garden};
 
 /// Most candidates a `query` answers from each side.
@@ -211,7 +210,7 @@ impl Forget {
                     .filter(|id| id.starts_with("seed:"))?;
                 Some(json_object([
                     ("ref", json_str(id)),
-                    ("when", json_str(&rfc3339(to_u64(fact.valid_from)))),
+                    ("when", json_str(&rfc3339_f64(fact.valid_from))),
                     ("source_ref", json_str(&fact.source_ref)),
                     ("snippet", json_str(&fact.fact)),
                 ]))
@@ -243,7 +242,7 @@ impl Forget {
                     ("session", json_str(&hit.session)),
                 ];
                 if let Some(from) = hit.from {
-                    fields.push(("when", json_str(&rfc3339(to_u64(from)))));
+                    fields.push(("when", json_str(&rfc3339_f64(from))));
                 }
                 fields.push(("snippet", json_str(&hit.snippet)));
                 json_object(fields)
@@ -452,7 +451,7 @@ pub(super) fn history_hit(hit: &Hit) -> String {
         ("session_id", json_str(&hit.session.to_string())),
     ];
     if let Some(at) = hit.at {
-        fields.push(("when", json_str(&rfc3339(at))));
+        fields.push(("when", json_str(&rfc3339(at.cast_signed()))));
     }
     fields.push(("role", json_str(hit.role.as_str())));
     fields.push(("snippet", json_str(&hit.snippet)));

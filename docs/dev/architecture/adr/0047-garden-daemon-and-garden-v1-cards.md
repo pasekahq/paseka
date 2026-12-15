@@ -98,9 +98,9 @@ line in place of the ready line (section 2) and exit 1; it exits 0 when its stdi
   `404 not_found` (a `resolve` of an unknown or closed item), `409 replacement_refused`,
   `413 too_large`, `500 store_failed`, `503 busy` (the store stayed locked by another connection
   past its busy timeout, C7 0.20.0). Every read and write of a connection has a 5 s deadline.
-- The accept loop serves one connection at a time on its own store connection; requests are
-  short and the owner is one caller. A second thread, the worker (section 6), holds its own
-  connection on the same WAL database.
+- The accept loop serves one connection at a time; requests are short and the owner is one
+  caller. It and a second thread, the worker (section 6), write through the process's one
+  writer of the store and read through read-only connections of their own.
 - `health` (C7 0.3.0) answers `version`, `dense` (`off` without the embedder, `ready`, `down`),
   `dense_error` while it is `down`, `failed_proposes` (`propose` calls and `seedbed_done` items
   rolled back by a store failure since start, each also one stderr line `garden: propose failed:
@@ -333,9 +333,9 @@ live in the file; `MAX_POINTERS` (3) and the 50-fact cap of `search` are fixed b
   the core profile after them (section 3a). The request path
   embeds only its own query, never a passage, never calls the second level and never waits for
   the inbox.
-- The worker (`ulei_garden::worker`) starts after the bind on its own store connection and
-  sleeps on a condition variable until the nearest deadline or a wake from a request (a new
-  fact, a new miss). Deadlines: the earliest `expires_at` of a current fact, but not sooner than
+- The worker (`ulei_garden::worker`) starts after the bind and sleeps on a condition variable
+  until the nearest deadline or a wake from a request (a new fact, a new miss). Deadlines: the
+  earliest `expires_at` of a current fact, but not sooner than
   `garden.schedule.expire_interval` after the last pass; the next outbox retry; the next recheck
   batch when rechecks wait and a provider is set; the next passage while a current fact misses
   a vector of the helper's model, else the next reconciliation while a new fact with such a
@@ -365,11 +365,18 @@ live in the file; `MAX_POINTERS` (3) and the 50-fact cap of `search` are fixed b
   helper's model stay.
 - A failed pass is one stderr line `garden: worker: <error class>`; the pass is due again after
   its interval and requests are served as before.
-- The request connection and the worker's connection write to the same WAL database. The
-  outermost unit of work of the store (`Store::atomically` and every writing store method)
-  starts with `BEGIN IMMEDIATE`, and both connections have a 5 s `busy_timeout`: a writer waits
-  for the other instead of failing with `SQLITE_BUSY_SNAPSHOT` when a transaction that read
-  first tries to write.
+- Requests and the worker write through one connection, `store::Writer` (ADR-0108), each
+  holding it for one write operation and never across an embedding, the second level or the
+  inbox; the other waits for it. Reads that write nothing go through a read-only connection of
+  the server's and one of the worker's, which in WAL neither block a write nor wait for one:
+  `search` (but its miss), `pointers`, `digest`, `seedbed_take`, `forget_take`, the two
+  reviews, `merge_take`, `places_search`, `health` and the core profile, and every read of the
+  worker outside a write, the retrieval of `Edge::hint` included. A method that writes reads
+  through the writer inside its operation, so its checks see what it writes. The outermost unit
+  of work of the store (`Store::atomically` and every writing store method) starts with
+  `BEGIN IMMEDIATE` and the writer has a 5 s `busy_timeout`, so the writer and a second process
+  writing the store wait for each other instead of failing with `SQLITE_BUSY_SNAPSHOT` when a
+  transaction that read first tries to write.
 - Expiry: `Store::mark_expired(now)` (ADR-0044 decision 4). A copy whose `valid_to` is at or
   before its `recorded_at`, whether written by the expiry or by a slicing supersede, carries no
   `expires_at`: it is history, and an expiry on it would close and recheck it again. A slice
@@ -423,11 +430,12 @@ released; the released helper is its static musl build with `native` (ADR-0104).
 The daemon section checks that `ulei-garden` is static, as for the other daemons; the helper is
 the one binary checked for the opposite. The helper is built for its row only, in the job
 `budgets`, as the eighth argument of `ci/budgets.sh`; `ci/release.sh` does not ship it. Each of
-the daemon's two store connections (requests and the worker) opens with
-`PRAGMA cache_size = -256`, `mmap_size = 0` and `temp_store = FILE`, so SQLite's page caches
-hold at most 512 KiB of the 4,096 kB. ADR-0001's 4 MiB binds the daemon; the model's RSS is the
-helper's and is measured with the latency on the real corpus outside the repository
-(ADR-0050), not in CI. A limit is lowered when a card measures well below it and never raised.
+the daemon's three store connections (its writer and the read-only connections of requests and
+of the worker) opens with `PRAGMA cache_size = -128`, `mmap_size = 0` and `temp_store = FILE`,
+so SQLite's page caches hold at most 384 KiB of the 4,096 kB. ADR-0001's 4 MiB binds the
+daemon; the model's RSS is the helper's and is measured with the latency on the real corpus
+outside the repository (ADR-0050), not in CI. A limit is lowered when a card measures well
+below it and never raised.
 If a binary passes its limit, the lever is the package's `opt-level`, as for the engine
 (ADR-0027).
 

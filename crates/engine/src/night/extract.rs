@@ -34,7 +34,10 @@ birthday, employer, partner or home_city, only when a newer value replaces the o
 The record dates from its section_date when it has one, else from a date its text or source_ref \
 gives, and only then from its written date: a relative date counts from that date, and a fact \
 the record states as current starts on it. The written date and a given valid_from may be only \
-the date the file was saved or imported, never a reason to date a fact later than its section.
+the date the file was saved or imported, never a reason to date a fact later than its section. \
+A date before 1970 is written the same way (a birth on 14 May 1931 as 1931-05-14). A day the \
+record gives without its year is no date: leave valid_from and valid_to out for it and keep the \
+day in the fact as the record writes it.
 - ttl_kind (optional): for a fact that goes stale, one of weather, fx_rate, duty_pharmacy, news, \
 price, availability, timetable, opening_hours, contacts, product, law, place.
 - confidence: from 0 to 1, how sure the record is of the fact.
@@ -87,7 +90,10 @@ names the entity.
 - attribute (optional): a single-valued property in snake_case, such as address, phone, \
 birthday, employer, partner or home_city, only when a newer value replaces the old one.
 - valid_from, valid_to (optional): YYYY-MM-DD when the session says when the fact starts or ends; \
-a relative date counts from the message's time, or from the date of the entry the message quotes.
+a relative date counts from the message's time, or from the date of the entry the message quotes. \
+A date before 1970 is written the same way (a birth on 14 May 1931 as 1931-05-14). A day the \
+session gives without its year is no date: leave valid_from and valid_to out for it and keep the \
+day in the fact as the session writes it.
 - ttl_kind (optional): for a fact that goes stale, one of weather, fx_rate, duty_pharmacy, news, \
 price, availability, timetable, opening_hours, contacts, product, law, place.
 - confidence: from 0 to 1, how sure the session is of the fact.
@@ -240,17 +246,23 @@ impl Dropped {
 /// How a model answer breaks the output schema.
 pub type Malformed = &'static str;
 
-/// The date of the section a `source_ref` points into, as Unix time of its first second: the
-/// fragment after `#` starting with `YYYY-MM-DD`, as an importer writes a dated heading of a log
-/// (`journal/queue.md#2026-10-19 11:00 — ...`). `None` without such a fragment.
+/// The date of the section a `source_ref` points into, as Unix time of its first second (negative
+/// before 1970): the fragment after `#` starting with `YYYY-MM-DD`, as an importer writes a dated
+/// heading of a log (`journal/queue.md#2026-10-19 11:00 - ...`). `None` without such a fragment.
 #[must_use]
 pub fn section_date(source_ref: &str) -> Option<f64> {
     let (_, fragment) = source_ref.split_once('#')?;
-    let date = fragment.trim_start().get(..10)?;
-    #[allow(clippy::cast_precision_loss)]
-    zone::parse_utc(date, false)
-        .filter(|&at| at >= 0)
-        .map(|at| at as f64)
+    date(fragment.trim_start().get(..10)?, false)
+}
+
+/// Unix seconds of a `YYYY-MM-DD` date or RFC 3339 time, negative before 1970; a date stands for
+/// its first second, or its last one with `end_of_day`.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "every four-digit year is far below 2^52 seconds"
+)]
+fn date(text: &str, end_of_day: bool) -> Option<f64> {
+    zone::parse_utc(text, end_of_day).map(|at| at as f64)
 }
 
 /// The input line of a seedbed record: its ref, the date written, its source, its `source_ref` and
@@ -261,8 +273,7 @@ pub fn seed_line(record: &SeedRecord) -> String {
     let c = &record.candidate;
     let mut line = Map::new();
     line.insert("ref".into(), record.r#ref.clone().into());
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let written = zone::rfc3339(record.written_at.max(0.0) as u64);
+    let written = zone::rfc3339_f64(record.written_at);
     line.insert("written".into(), written[..10].into());
     if let Some(kind) = c.source_kind {
         line.insert("source".into(), kind.as_str().into());
@@ -279,8 +290,7 @@ pub fn seed_line(record: &SeedRecord) -> String {
     line.insert("source_ref".into(), c.source_ref.clone().into());
     let section = section_date(&c.source_ref);
     if let Some(at) = section {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let at = zone::rfc3339(at.max(0.0) as u64);
+        let at = zone::rfc3339_f64(at);
         line.insert("section_date".into(), at[..10].into());
     }
     // A given start after the record's section is the date its file was saved, not the fact's.
@@ -288,8 +298,7 @@ pub fn seed_line(record: &SeedRecord) -> String {
         .valid_from
         .filter(|&from| section.is_none_or(|at| from <= at))
     {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let from = zone::rfc3339(from.max(0.0) as u64);
+        let from = zone::rfc3339_f64(from);
         line.insert("valid_from".into(), from[..10].into());
     }
     line.insert("text".into(), c.fact.clone().into());
@@ -376,7 +385,8 @@ const CANDIDATE_KEYS: [&str; 10] = [
 ];
 
 /// A candidate of `value`; `messages` is the number of transcript messages in stage c, `None` in
-/// stage a. An unknown `ttl_kind` is absent.
+/// stage a. An unknown `ttl_kind` is absent, and so is a `valid_from` or `valid_to` that is no
+/// full date, such as a day without its year.
 fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Dropped> {
     let map = value
         .as_object()
@@ -397,19 +407,6 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Droppe
         .map_err(|_| Dropped::new("candidate kind is unknown", Some("kind"), map.get("kind")))?;
     let ttl_kind = optional_text(map, "ttl_kind")?
         .and_then(|t| serde_json::from_value::<TtlKind>(Value::String(t)).ok());
-    let date = |key: &str, end| -> Result<Option<f64>, Dropped> {
-        optional_text(map, key)?
-            .map(|t| {
-                #[allow(clippy::cast_precision_loss)]
-                zone::parse_utc(&t, end)
-                    .filter(|&at| at >= 0)
-                    .map(|at| at as f64)
-                    .ok_or_else(|| {
-                        Dropped::new("candidate date is not YYYY-MM-DD", Some(key), map.get(key))
-                    })
-            })
-            .transpose()
-    };
     let confidence = match map.get("confidence") {
         None | Some(Value::Null) => None,
         Some(v) => Some(
@@ -458,8 +455,8 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Droppe
         kind,
         fact: required_text(map, "fact")?,
         attribute: optional_text(map, "attribute")?,
-        valid_from: date("valid_from", false)?,
-        valid_to: date("valid_to", true)?,
+        valid_from: optional_text(map, "valid_from")?.and_then(|t| date(&t, false)),
+        valid_to: optional_text(map, "valid_to")?.and_then(|t| date(&t, true)),
         ttl_kind,
         confidence,
         about,
@@ -575,12 +572,16 @@ pub enum CallError {
     TooLong(String),
     /// The call timed out; the run stops as for [`CallError::Gateway`], counted apart.
     Timeout(String),
+    /// The connection was lost before a terminal event; the call may be sent again.
+    Lost(String),
 }
 
 impl std::fmt::Display for CallError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gateway(e) | Self::TooLong(e) | Self::Timeout(e) => f.write_str(e),
+            Self::Gateway(e) | Self::TooLong(e) | Self::Timeout(e) | Self::Lost(e) => {
+                f.write_str(e)
+            }
         }
     }
 }
@@ -640,6 +641,16 @@ fn gateway_error(error: &GatewayError) -> CallError {
     }
 }
 
+/// The [`CallError`] of a failed turn.
+fn turn_error(e: gateway::Error) -> CallError {
+    match e {
+        gateway::Error::Rejected { error, .. } => gateway_error(&error),
+        gateway::Error::Timeout => CallError::Timeout(format!("gateway: {e}")),
+        e if e.lost() => CallError::Lost(format!("gateway: {e}")),
+        e => CallError::Gateway(format!("gateway: {e}")),
+    }
+}
+
 impl Model for Gateway {
     fn call(&mut self, system: &str, prompt: &str) -> Result<Reply, CallError> {
         self.calls += 1;
@@ -655,18 +666,11 @@ impl Model for Gateway {
             request_id: format!("night-{}-{}", self.run, self.calls),
         };
         let deadline = Instant::now() + self.timeout;
-        let mut turn = self.client.turn(&request).map_err(|e| match e {
-            gateway::Error::Timeout => CallError::Timeout(format!("gateway: {e}")),
-            e => CallError::Gateway(format!("gateway: {e}")),
-        })?;
+        let mut turn = self.client.turn(&request).map_err(turn_error)?;
         turn.set_deadline(deadline);
         let (mut text, mut usage, mut model) = (String::new(), None, None);
         for event in turn {
-            let event = event.map_err(|e| match e {
-                gateway::Error::Rejected { error, .. } => gateway_error(&error),
-                gateway::Error::Timeout => CallError::Timeout(format!("gateway: {e}")),
-                e => CallError::Gateway(format!("gateway: {e}")),
-            })?;
+            let event = event.map_err(turn_error)?;
             match event.r#type {
                 EventType::TextDelta => text.push_str(event.text.as_deref().unwrap_or_default()),
                 EventType::Usage => usage = event.usage,
@@ -774,10 +778,10 @@ mod tests {
                 Value::from(2),
             ),
             (
-                r#"{"entity":"A","kind":"person","fact":"A","valid_from":"May","about":"owner"}"#,
-                "candidate date is not YYYY-MM-DD",
+                r#"{"entity":"A","kind":"person","fact":"A","valid_from":1931,"about":"owner"}"#,
+                "candidate field is not a string",
                 Some("valid_from"),
-                Value::from("May"),
+                Value::from(1931),
             ),
             (
                 r#"{"entity":"A","kind":"person","fact":"A","message":1,"about":"owner"}"#,
@@ -827,6 +831,31 @@ mod tests {
         let parsed = parse_seed(answer, &refs(&["seed:1"])).unwrap();
         assert_eq!(parsed.dropped, Vec::new());
         assert_eq!(parsed.records[0][0].ttl_kind, None);
+    }
+
+    #[test]
+    fn a_date_before_the_epoch_is_a_negative_unix_time() {
+        let answer = r#"{"records":[{"ref":"seed:1","candidates":[{"entity":"Ada Example","kind":"person","fact":"Ada Example was born on 14 May 1931.","attribute":"birthday","valid_from":"1931-05-14","valid_to":"1969-12-31","about":"person"}]}]}"#;
+        let parsed = parse_seed(answer, &refs(&["seed:1"])).unwrap();
+        assert_eq!(parsed.dropped, Vec::new());
+        let c = &parsed.records[0][0];
+        assert_eq!(c.valid_from, Some(-1_219_276_800.0));
+        assert_eq!(c.valid_to, Some(-1.0));
+    }
+
+    #[test]
+    fn a_date_that_is_no_full_date_is_absent_and_its_candidate_kept() {
+        for date in ["May", "05-14", "May 14", "14.05", "--05-14", "1931-02-30"] {
+            let fact = format!("Ada Example's name day is {date}.");
+            let candidate = json!({"entity": "Ada Example", "kind": "person", "fact": fact,
+                "valid_from": date, "valid_to": date, "about": "person"});
+            let answer = json!({"records": [{"ref": "seed:1", "candidates": [candidate]}]});
+            let parsed = parse_seed(&answer.to_string(), &refs(&["seed:1"])).unwrap();
+            assert_eq!(parsed.dropped, Vec::new(), "{date}");
+            let c = &parsed.records[0][0];
+            assert_eq!((c.valid_from, c.valid_to), (None, None), "{date}");
+            assert_eq!(c.fact, fact);
+        }
     }
 
     #[test]
@@ -951,6 +980,19 @@ mod tests {
         assert_eq!(section_date("facts/money.md#Payments"), None);
         assert_eq!(section_date("c8:12"), None);
         assert_eq!(section_date("notes.md#2026-13-40"), None);
+        assert_eq!(
+            section_date("family/tree.md#1931-05-14 birth"),
+            Some(-1_219_276_800.0)
+        );
+    }
+
+    #[test]
+    fn a_seed_line_writes_a_section_and_a_start_before_the_epoch_as_their_dates() {
+        let mut record = dated_section_record(Some(-1_219_276_800.0));
+        record.candidate.source_ref = "family/tree.md#1931-05-14 birth".to_owned();
+        let value: Value = serde_json::from_str(&seed_line(&record)).unwrap();
+        assert_eq!(value["section_date"], "1931-05-14");
+        assert_eq!(value["valid_from"], "1931-05-14");
     }
 
     #[test]

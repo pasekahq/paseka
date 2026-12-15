@@ -28,8 +28,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::Deref;
 use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, TransactionBehavior, params,
+};
 use serde_json::{Value, json};
 
 use crate::decisions::{DecisionKind, forget_payload, merge_payload, owner_asked, record};
@@ -42,10 +45,11 @@ use crate::model::{
 use crate::wire::c7;
 use crate::{morph, translit};
 
-/// Page cache of 256 KiB, no memory map and temporary tables on disk for every file
-/// connection: the daemon keeps two of them inside the 4 MiB peak RSS of ADR-0047 section 7.
+/// Page cache of 128 KiB, no memory map and temporary tables on disk for every file
+/// connection: the daemon keeps three of them, its writer and two readers, inside the 4 MiB peak
+/// RSS of ADR-0047 section 7.
 const MEMORY_BOUND: &str =
-    "PRAGMA cache_size = -256; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
+    "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
 /// `SCHEMA_19`, `SCHEMA_20`, then `SCHEMA_21`. A store of [`ALPHA9_VERSION`],
@@ -760,6 +764,43 @@ pub struct Store {
 /// The fixed id of the owner's entity, which [`Store::keep_owner`] writes.
 pub const OWNER: &str = "owner";
 
+/// The one read-write connection of a process to a store file (ADR-0108): the daemon's server
+/// and worker write through it, each holding it for one operation, and read through their own
+/// [`Writer::reader`] connections.
+#[derive(Clone, Debug)]
+pub struct Writer(Arc<Mutex<Store>>);
+
+impl Writer {
+    /// The writer over `store`, opened by [`Store::open`].
+    pub fn new(store: Store) -> Self {
+        Self(Arc::new(Mutex::new(store)))
+    }
+
+    /// The store, held until the guard drops. A holder that panicked left its unit of work
+    /// rolled back, so the store is handed on as it is.
+    pub fn lock(&self) -> MutexGuard<'_, Store> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new read-only connection to the writer's file ([`Store::open_read_only`]), with the
+    /// writer's TTL table and owner.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Invalid`] for a store in memory, which has no file to read beside it, and
+    /// those of [`Store::open_read_only`].
+    pub fn reader(&self) -> Result<Store, StoreError> {
+        let store = self.lock();
+        let Some(file) = store.conn.path().filter(|p| !p.is_empty()) else {
+            return invalid("a store in memory has no file to read beside its writer");
+        };
+        let mut reader = Store::open_read_only(Path::new(file))?;
+        reader.ttl = store.ttl.clone();
+        reader.owner = store.owner;
+        Ok(reader)
+    }
+}
+
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Store").finish_non_exhaustive()
@@ -992,7 +1033,7 @@ pub struct MergeRecord {
     pub from: EntityId,
     /// The entity it was merged into.
     pub into: EntityId,
-    /// Their kind.
+    /// The kind of `from`, which `into` shares unless [`Store::merge_owner_namesake`] wrote it.
     pub kind: EntityKind,
     /// The transaction time of the merge.
     pub at: UnixTime,
@@ -1092,15 +1133,45 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// SQLite errors, or [`StoreError::Invalid`] for a store of another schema version than
-    /// [`SCHEMA_VERSION`].
+    /// SQLite errors, or [`StoreError::Invalid`] for a journal mode SQLite did not set to WAL or
+    /// a store of another schema version than [`SCHEMA_VERSION`].
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
-        )?;
+        let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return invalid(format!("journal mode {mode}, not wal"));
+        }
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;")?;
         conn.execute_batch(MEMORY_BOUND)?;
         Self::init(conn)
+    }
+
+    /// Opens the existing store at `path` read-only, for reads beside its writer: no migration
+    /// and no write lock, so in WAL it neither blocks a write nor waits for one. Every write
+    /// through it fails.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, as for a missing file, or [`StoreError::Invalid`] for a store of another
+    /// schema version than [`SCHEMA_VERSION`].
+    pub fn open_read_only(path: &Path) -> Result<Self, StoreError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        conn.execute_batch(MEMORY_BOUND)?;
+        let have = user_version(&conn)?;
+        if have != SCHEMA_VERSION {
+            return invalid(format!(
+                "schema version {have}, not {SCHEMA_VERSION}: the writer opens the store first"
+            ));
+        }
+        Ok(Self {
+            conn,
+            ttl: TtlTable::default(),
+            owner: false,
+        })
     }
 
     /// Opens a fresh in-memory database.
@@ -1523,12 +1594,44 @@ impl Store {
         origin: &MergeOrigin,
         at: UnixTime,
     ) -> Result<Merged, StoreError> {
+        self.merge_pair(from, into, origin, at, false)
+    }
+
+    /// Merges the owner's namesake `from` into [`OWNER`] as [`Store::merge_entities`] does,
+    /// also when `from` is of a kind a name does not identify ([`EntityKind::is_identity`]) and
+    /// [`OWNER`] a person. Only the owner's namesakes command and the replay of its decisions
+    /// ask for this merge. `from` keeps its kind, so [`Store::unmerge`] restores it as it was.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::merge_entities`], two kinds included unless the pair is as above.
+    pub fn merge_owner_namesake(
+        &mut self,
+        from: &EntityId,
+        origin: &MergeOrigin,
+        at: UnixTime,
+    ) -> Result<Merged, StoreError> {
+        self.merge_pair(from, &EntityId(OWNER.to_owned()), origin, at, true)
+    }
+
+    fn merge_pair(
+        &mut self,
+        from: &EntityId,
+        into: &EntityId,
+        origin: &MergeOrigin,
+        at: UnixTime,
+        namesake: bool,
+    ) -> Result<Merged, StoreError> {
         if from == into {
             return invalid(format!("entity {}: cannot merge into itself", from.0));
         }
         let tx = Unit::begin(&self.conn)?;
         let (asked_from, asked_into) = (live_entity(&tx, from)?, live_entity(&tx, into)?);
-        if asked_from.kind != asked_into.kind {
+        let across = namesake
+            && into.0 == OWNER
+            && asked_into.kind == EntityKind::Person
+            && !asked_from.kind.is_identity();
+        if asked_from.kind != asked_into.kind && !across {
             return invalid(format!(
                 "entity {} is a {}, entity {} a {}: only one kind merges",
                 from.0, asked_from.kind, into.0, asked_into.kind
@@ -1537,9 +1640,16 @@ impl Store {
         let decision = owner_asked(origin)
             .then(|| {
                 merge_payload(
-                    asked_from.kind,
-                    (asked_from.name.as_str(), asked_from.aliases.as_slice()),
-                    (asked_into.name.as_str(), asked_into.aliases.as_slice()),
+                    (
+                        asked_from.kind,
+                        asked_from.name.as_str(),
+                        asked_from.aliases.as_slice(),
+                    ),
+                    (
+                        asked_into.kind,
+                        asked_into.name.as_str(),
+                        asked_into.aliases.as_slice(),
+                    ),
                 )
             })
             .transpose()?;
@@ -1991,6 +2101,21 @@ impl Store {
             .conn
             .query_row(&sql, params![valid_at, known_at, e.0], |r| r.get(0))?;
         Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    /// How many current versions `e` has, whatever their validity: the facts
+    /// [`Store::merge_entities`] moves off it.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn current_count(&self, e: &EntityId) -> Result<usize, StoreError> {
+        let n: i64 = self.conn.query_row(
+            "SELECT count(*) FROM facts WHERE entity = ?1 AND superseded_at IS NULL",
+            [&e.0],
+            |r| r.get(0),
+        )?;
+        usize::try_from(n).map_err(|_| StoreError::Corrupt(format!("fact count of {}", e.0)))
     }
 
     /// Every version of every fact about `e`, oldest recorded first.
@@ -4111,9 +4236,12 @@ fn journal_keys(c: &Connection, j: &Journal) -> Result<Value, StoreError> {
     let now =
         load_entity(c, into)?.ok_or_else(|| StoreError::NotFound(format!("entity {}", into.0)))?;
     merge_payload(
-        j.record.kind,
-        (j.from_name.as_str(), j.from_aliases.as_slice()),
-        (now.name.as_str(), j.into_aliases.as_slice()),
+        (
+            j.record.kind,
+            j.from_name.as_str(),
+            j.from_aliases.as_slice(),
+        ),
+        (now.kind, now.name.as_str(), j.into_aliases.as_slice()),
     )
 }
 

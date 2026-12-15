@@ -150,6 +150,7 @@ impl Scratch {
         )
         .unwrap();
         let uid = rustix::process::geteuid().as_raw();
+        let writer = garden.writer().unwrap().clone();
         let server = Server::new(
             garden,
             uid,
@@ -158,7 +159,7 @@ impl Scratch {
             clock.clone(),
         );
         let worker = Worker::new(
-            Store::open(&self.store()).unwrap(),
+            writer,
             schedule,
             clock.clone(),
             Inbox::new(self.inbox_socket(), self.key()),

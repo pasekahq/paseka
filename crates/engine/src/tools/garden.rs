@@ -12,10 +12,9 @@ use super::{
     Args, Context, GARDEN_PROPOSE, GARDEN_REVIEW, GARDEN_SEARCH, Output, json_array, json_object,
     json_str, object_schema,
 };
-use crate::compress::to_u64;
 use crate::garden;
 use crate::policy::Origin;
-use crate::zone::rfc3339;
+use crate::zone::rfc3339_f64;
 
 /// Most facts of a search, C7's cap.
 const MAX_K: i64 = 50;
@@ -382,7 +381,7 @@ fn page(name: &'static str, items: String, next: Option<u64>) -> Output {
 
 /// A Unix time as RFC 3339, JSON-quoted.
 fn time(at: f64) -> String {
-    json_str(&rfc3339(to_u64(at)))
+    json_str(&rfc3339_f64(at))
 }
 
 impl super::Tool for GardenReview {

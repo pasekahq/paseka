@@ -124,7 +124,8 @@ CREATE TABLE IF NOT EXISTS runs(
   started_at REAL NOT NULL, heartbeat_at REAL, ended_at REAL, duration_s REAL,
   exit_code INTEGER, outcome TEXT, verdict TEXT,
   tokens_in INTEGER, tokens_out INTEGER, tokens_json TEXT,
-  report TEXT, report_sha256 TEXT, report_tail TEXT, error TEXT, provider_failure TEXT, member TEXT, report_file TEXT, job TEXT);
+  report TEXT, report_sha256 TEXT, report_tail TEXT, error TEXT, provider_failure TEXT, member TEXT, report_file TEXT, job TEXT,
+  end_notice INTEGER);
 """
 
 # One active claim per card, round, role and panel member; one reviewer run per card and round.
@@ -176,7 +177,7 @@ CREATE INDEX IF NOT EXISTS reminders_open ON reminders(state) WHERE state IN ('d
 
 SCHEMA = TABLES + CLAIM_INDEXES + TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + OUTBOX_INDEXES + REMINDERS
 # The columns of SCHEMA a store of OLDEST_STORE_RELEASE lacks, as (table, column, definition): connect adds them.
-ADDED_COLUMNS = (('cards', 'privileged', 'INTEGER NOT NULL DEFAULT 0'),)
+ADDED_COLUMNS = (('cards', 'privileged', 'INTEGER NOT NULL DEFAULT 0'), ('runs', 'end_notice', 'INTEGER'))
 
 
 def load_config(path=None):

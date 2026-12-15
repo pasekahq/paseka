@@ -40,8 +40,8 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<HIVE_TASK>` | A small task the owner hands to the hive, in the words used with the old runtime. |
 | `<HIVE_CLI>` | The hive's CLI as the deployment's hive runs it: the absolute path of the interpreter that has the hive's packages, a space, the absolute path of its `scripts/hive.py`. |
 | `<HIVE_CONFIG>` | The absolute path of the hive's TOML config (its `HIVE_CONFIG`). |
-| `<HIVE_ROOT_DIRS>` | The directories the hive CLI writes, space-separated: the directory of the config's `db` (the store and `dispatcher.lock`), `workspaces` and `results_dir`. |
-| `<HIVE_DB_DIR>` | The directory of the hive config's `db` alone: the store and `dispatcher.lock`. |
+| `<HIVE_ROOT_DIRS>` | The directories the hive CLI writes, space-separated: the directory of the config's `db` (the store, `dispatcher.lock` and `dispatcher.wake`), `workspaces` and `results_dir`. |
+| `<HIVE_DB_DIR>` | The directory of the hive config's `db` alone: the store, `dispatcher.lock` and `dispatcher.wake`. |
 | `<ESCALATIONS_COMMAND>` | The deployment's read-only command that prints its escalations as a JSON list of `{"id": string, "created_at": unix seconds, "read": boolean}`, as a TOML list of strings. |
 | `<BRIDGE_UNIT>` | The user unit of the MCP bridge whose journal says `token refresh refused`. |
 | `<HIVE_MCP_PORT>` | A free loopback TCP port for `paseka-hive-mcp`. |
@@ -1248,7 +1248,8 @@ still puts the engine into a user namespace, where `sudo` fails.
 ### 6.3 Case (b): the engine as a system unit
 
 The engine runs from `deploy/systemd/system/paseka-engine.service` with the gateway proxy
-`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` (ADR-0069, ADR-0111) and, only when the owner
+`paseka-qb-proxy.socket` and `paseka-qb-proxy.service` (ADR-0069, ADR-0111), the system units'
+failure alert `paseka-system-alert@.service` (ADR-0097 section 6) and, only when the owner
 chooses the sandbox, the drop-ins of `deploy/systemd/system/paseka-engine.service.d/` (ADR-0117).
 `deploy/install.sh --system` fills their placeholders for the account and, with `--sandbox`, for
 the host parameters of a file outside the checkout, and puts them into `/etc/systemd/system` and
@@ -1365,8 +1366,9 @@ Roll back one drop-in: as root `rm /etc/systemd/system/paseka-engine.service.d/<
 puts 20 back, and 10 or 30 while the parameter file still gives their keys; remove the keys first.
 
 Roll back the system unit: as root `systemctl disable --now paseka-engine.service paseka-qb-proxy.socket
-paseka-qb-proxy.service`, remove the three units and the engine's `.d` directory, `systemctl
-daemon-reload`; as `<PASEKA_USER>` remove `90-system-unit.conf` and the
+paseka-qb-proxy.service`, remove the three units, the engine's `.d` directory and, unless
+`paseka-priv.service` stays, `paseka-system-alert@.service`, `systemctl daemon-reload`; as
+`<PASEKA_USER>` remove `90-system-unit.conf` and the
 six `90-system-engine.conf`, `systemctl --user daemon-reload && systemctl --user start
 paseka-engine.service && systemctl --user restart paseka-inbox.service paseka-tg.service`.
 

@@ -5,6 +5,41 @@ enum value or operation; a field becoming required; a type or validation keyword
 `additionalProperties` becoming `false`) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C14 0.2.0
+- A report may tell one failure of a paseka unit (additive, ADR-0127 section 8.10, ADR-0097
+  section 6): `Context` gains `unit`, a `UnitFailure` with `unit` (`UnitName`: one of paseka's own
+  service names or `other`), `result` (`UnitResult`: the service manager's result from a fixed set
+  or `other`), `class` (`UnitErrorClass`: a fixed set ending in `unknown`) and `signature` (16 hex
+  digits of the sha256 of the three). `Context` holds exactly one of `case` and `unit` (`oneOf`),
+  so `case` is no longer listed in `required`; a turn's report is unchanged. A unit failure's
+  report has a title code writes from `unit`, no other words, no journal lines, errors or messages.
+  Fixtures `Report.unit_failed`, `Context.case_and_unit`, `Context.neither_case_nor_unit`,
+  `UnitFailure.extra_journal`, `UnitFailure.template_instance` and `UnitFailure.free_result`.
+
+## C7 0.22.0
+- `ProposeRequest.valid_from`, `valid_to` and `observed_at` and `Fact.valid_from` and `valid_to`
+  lose `minimum: 0` (breaking, ADR-0046 section 2, ADR-0078 section 3): a date before 1970, such
+  as a relative's birth date or the dated section of an old log, is a negative Unix time from the
+  night's extraction through `propose` and back out of every read that returns a `Fact`. The
+  garden stores these times as signed seconds; a reader that formats one handles a negative time.
+  Fixtures `ProposeRequest.before_epoch` and `SearchResponse.before_epoch`.
+
+## C1 1.12.0
+- `Kind` gains `unit_failed` (additive, ADR-0097 section 6): a paseka service failed. The core's
+  `paseka-inbox unit-failed NAME.service` publishes it from the unit's failure hook, signed with
+  the producer key of `inbox.root`; id `core:unit:<name>-<hash>:<result>:<UTC day>`, one per unit,
+  result and day; payload a JSON object with `unit`, `host`, `result` (the manager's
+  `MONITOR_SERVICE_RESULT`) and `journal` (at most the last 50 lines of the unit's user journal,
+  and of them at most the last 8192 bytes). The core gives it a policy of its own: the agent
+  looks into it and fixes it when it can, else sends nothing now and says it once in its next
+  reply to the owner.
+
+## C7 0.21.0
+- `ProposeRequest.entity` documents the id `owner` (additive, ADR-0046 section 2): the night
+  proposes every fact about the owner on entity `owner` as a person, whatever name the model
+  gave it; a garden without `[garden.owner]` creates that entity on first use, named `owner`.
+  No field, type or validation changes.
+
 ## C7 0.20.0
 - `ErrorCode` gains `busy`, HTTP 503 (additive, ADR-0047 section 2): any method whose store
   stayed locked by another connection past its busy timeout (SQLite busy or locked) answers it

@@ -24,7 +24,7 @@ use paseka_garden::profile::{DELIMITER, Profile};
 use paseka_garden::rerank;
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{Store, starting_domains};
+use paseka_garden::store::{Store, Writer, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule, Wake, Worker};
 use serde_json::{Value, json};
@@ -446,7 +446,7 @@ fn an_expired_or_ended_pinned_fact_leaves_the_file_after_the_worker_pass_due_the
     );
 
     let mut worker = Worker::new(
-        Store::open(&scratch.store()).unwrap(),
+        Writer::new(Store::open(&scratch.store()).unwrap()),
         Schedule::default(),
         clock.clone(),
         Inbox::new(scratch.0.join("inbox.sock"), scratch.key()),

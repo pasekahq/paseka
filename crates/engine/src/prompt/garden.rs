@@ -190,12 +190,6 @@ pub fn render_recall(facts: &[Fact]) -> Option<String> {
 }
 
 /// The date of a Unix time, `YYYY-MM-DD`.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "a Unix time in seconds"
-)]
 fn date(at: f64) -> String {
-    let at = zone::rfc3339(at.max(0.0) as u64);
-    at[..10].to_owned()
+    zone::rfc3339_f64(at)[..10].to_owned()
 }

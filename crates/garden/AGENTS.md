@@ -167,7 +167,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `places_search` (`places_search::search`) only reads the bed: one SQL query applies the status,
   the bounding box, the rating and price thresholds and the latest verdict, and Rust applies the
   haversine distance, cuisine and bans and the order of ADR-0080 section 5.
-- The bed's grooming is `places::Bed::groom`, run by the worker inside its recheck pass only
+- The bed's grooming is `places::groom`, run by the worker inside its recheck pass only
   with a `places::Recheck` source (`Worker::with_recheck`); `paseka-garden serve` has the source
   `none`, so it writes no `bed_recheck` row and adds no deadline (ADR-0080 section 6). A pass
   queues every attribute of a place not `gone` with `due_at` before now and drops every other
@@ -290,9 +290,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   so `embed::Embedder` is `Sync`), and never calls the second level or waits for the inbox;
   everything else, helper restarts and the passages of facts without a vector of the helper's
   model and the hints of new facts without an attribute (`Edge::hint`) included, runs on the
-  daemon's worker thread (`worker`), on its own store connection, which sleeps until its
-  nearest deadline. The worker embeds current versions first, then hints, then embeds the
-  closed versions an `as_of` search can reach.
+  daemon's worker thread (`worker`), which sleeps until its nearest deadline. The worker and
+  the request path write through the daemon's one `store::Writer`, each holding it for one
+  write, and read through read-only connections of their own (ADR-0108). The worker embeds
+  current versions first, then hints, then embeds the closed versions an `as_of` search can
+  reach.
   It sends one passage or gives one fact its dense hints per tick, only with the helper ready; with a
   helper of two lanes at once, as a query does not wait for the passage in flight, with one of
   a single lane after `worker::QUIET` seconds without a `search` or `pointers`, but never later

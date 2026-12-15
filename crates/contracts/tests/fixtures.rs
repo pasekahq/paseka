@@ -116,6 +116,7 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::Kind>("c1/valid/Kind.quota_dead.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_due.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_fallback.json");
+    roundtrip::<c::Kind>("c1/valid/Kind.unit_failed.json");
     roundtrip::<c::Kind>("c1/valid/Kind.watchdog_alert.json");
     roundtrip::<c::Lease>("c1/valid/Lease.hex.json");
     roundtrip::<c::PublishRequest>("c1/valid/PublishRequest.task_result.json");
@@ -143,6 +144,7 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::Event>("c1/valid/root.plugin_notify_folded.json");
     roundtrip::<c::Event>("c1/valid/root.reminder_due.json");
     roundtrip::<c::Event>("c1/valid/root.task_result.json");
+    roundtrip::<c::Event>("c1/valid/root.unit_failed.json");
     roundtrip::<c::Event>("c1/valid/root.watchdog_alert.json");
     refused::<c::PublishRequest>("c1/invalid/PublishRequest.extra_field.json");
     refused::<c::Event>("c1/invalid/root.extra_field.json");
@@ -443,8 +445,10 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.miss.json");
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.one.json");
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.unprocessed.json");
+    roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.before_epoch.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.full.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.no_entity.json");
+    roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.owner.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.pin.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.unpin.json");
     roundtrip::<c::ProposeResponse>("c7/valid/ProposeResponse.accepted.json");
@@ -474,6 +478,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.basic.json");
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.no_miss.json");
     roundtrip::<c::SearchRequest>("c7/valid/SearchRequest.view.json");
+    roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.before_epoch.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.judged_conflict.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.lexical_only.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.one.json");
@@ -716,5 +721,7 @@ fn c14_fixtures_match_the_types() {
     use paseka_contracts::generated::c14 as c;
     roundtrip::<c::Report>("c14/valid/Report.drafted.json");
     roundtrip::<c::Report>("c14/valid/Report.not_drafted.json");
+    roundtrip::<c::Report>("c14/valid/Report.unit_failed.json");
     refused::<c::Report>("c14/invalid/Report.extra_chat_id.json");
+    refused::<c::UnitFailure>("c14/invalid/UnitFailure.extra_journal.json");
 }

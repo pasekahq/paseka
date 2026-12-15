@@ -1162,6 +1162,27 @@ jobs:
               passed="$passed${passed:+%0A}$name: measured $measured, threshold $limit"
             fi
           done
+          # The system units' failure alert, filled for the runner's account as deploy/install.sh
+          # --system fills it: User= of a placeholder would measure it as root. Tenths: a non-root
+          # unit with an empty bounding set and the kernel, clock and device protections.
+          name=paseka-system-alert@.service
+          threshold=35
+          limit="$((threshold / 10)).$((threshold % 10))"
+          filled="$(mktemp -d)/$name"
+          sed -e "s|<PASEKA_USER>|$(id -un)|g" -e "s|<PASEKA_UID>|$(id -u)|g" -e "s|<PASEKA_HOME>|$HOME|g" \
+            "deploy/systemd/system/$name" > "$filled"
+          out=$(systemd-analyze security --offline=yes --no-pager "$filled" 2>&1) && rc=0 || rc=$?
+          printf '%s\n' "$out"
+          measured=$(sed -nE 's/.*Overall exposure level for [^:]*: ([0-9]+\.[0-9]).*/\1/p' <<<"$out" | tail -n 1)
+          if [ -z "$measured" ]; then
+            echo "::error title=exposure $name::no exposure computed, exit $rc: $(tail -n 1 <<<"$out")"
+            status=1
+          elif [ "${measured/./}" -gt "$threshold" ]; then
+            echo "::error title=exposure $name::measured $measured is above the threshold $limit"
+            status=1
+          else
+            passed="$passed${passed:+%0A}system $name: measured $measured, threshold $limit"
+          fi
           if [ -n "$passed" ]; then echo "::notice title=exposure within threshold::$passed"; fi
           exit "$status"
       - name: Verify the units

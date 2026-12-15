@@ -59,7 +59,9 @@ bare `propose`.
      an existing `owner` takes the configured name and keeps every alias it had besides the
      configured ones. A candidate whose `entity` matches the owner's name or an alias on any of
      the three levels below resolves to `owner` first, whatever its kind, a kind a name does
-     not identify included. Without the table the garden knows no owner. Otherwise
+     not identify included. Without the table the garden knows no owner by name; the id
+     `owner`, which the night names for every fact about the owner (C7 0.21.0), then creates
+     that entity, named `owner`, on first use like any unknown id. Otherwise
      `entity` names an entity by id (a merged one stands for its survivor), else by
      name. A kind a name does not identify (event, visit, preference) always gets a new
      entity; a person, place or item, or a candidate without a kind, is looked up among the
@@ -74,7 +76,9 @@ bare `propose`.
      is written until `resolve`, unless the candidate would be refused for any of them.
    - placement: the candidate holds over [`valid_from`, `valid_to`); without `valid_from` it
      starts at its `observed_at`, else the record's write time, or where the equal statement it
-     repeats starts. An open-ended version of an
+     repeats starts. `valid_from`, `valid_to` and `observed_at` of `ProposeRequest` and `Fact`
+     are Unix seconds with no lower bound (C7 0.22.0): a date before 1970, such as a birth date,
+     is a negative time, stored as signed seconds and returned with the same day. An open-ended version of an
      `attribute` that starts before a later version of it ends where that one begins, so old
      material fills in history and does not replace the present (the store clips the same
      way).

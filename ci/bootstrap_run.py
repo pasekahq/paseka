@@ -301,7 +301,8 @@ CLAUDE_STAND_IN = "/usr/local/bin/claude"
 MODES = ("account", "root")
 ACCOUNT = "pasekaboot"
 SYSTEM_DIR = Path("/etc/systemd/system")
-SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service")
+SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service",
+                "paseka-system-alert@.service")
 DROPIN_DIR = SYSTEM_DIR / "paseka-engine.service.d"
 DENY = "-/srv/paseka-synthetic-secret"
 CLIENT_DROPINS = tuple(

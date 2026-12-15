@@ -181,13 +181,11 @@
         },
         "valid_from": {
           "type": "number",
-          "description": "Valid from (Unix time).",
-          "minimum": 0
+          "description": "Valid from (Unix time, negative before 1970)."
         },
         "valid_to": {
           "type": "number",
-          "description": "Valid until (Unix time); absent = still valid.",
-          "minimum": 0
+          "description": "Valid until (Unix time, negative before 1970); absent = still valid."
         },
         "source_ref": {
           "type": "string",
@@ -300,7 +298,7 @@
         },
         "entity": {
           "type": "string",
-          "description": "Entity id, or a name or alias of an existing entity; an unknown one creates an entity of `kind`. Absent: the edge refuses the candidate as `invalid` when it decides it."
+          "description": "Entity id, or a name or alias of an existing entity; an unknown one creates an entity of `kind`. The id `owner` is the owner's entity, which the night names for every fact about the owner; a garden that keeps none creates it on first use, named `owner`. Absent: the edge refuses the candidate as `invalid` when it decides it."
         },
         "source_ref": {
           "type": "string",
@@ -308,8 +306,7 @@
         },
         "valid_from": {
           "type": "number",
-          "description": "Valid from.",
-          "minimum": 0
+          "description": "Valid from (Unix time, negative before 1970)."
         },
         "kind": {
           "$ref": "#/$defs/EntityKind"
@@ -326,16 +323,14 @@
         },
         "valid_to": {
           "type": "number",
-          "description": "Valid until (Unix time); absent = still valid.",
-          "minimum": 0
+          "description": "Valid until (Unix time, negative before 1970); absent = still valid."
         },
         "source_kind": {
           "$ref": "#/$defs/SourceKind"
         },
         "observed_at": {
           "type": "number",
-          "description": "When the source was observed (Unix time); absent = now.",
-          "minimum": 0
+          "description": "When the source was observed (Unix time, negative before 1970, as the dated section of an old log); absent = now."
         },
         "confidence": {
           "type": "number",

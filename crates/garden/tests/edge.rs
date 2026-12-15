@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 use std::thread;
@@ -1815,6 +1816,81 @@ fn a_transliteration_or_one_edit_of_an_owner_name_lands_on_the_owner() {
         let id = FactId(o.fact_id.clone().unwrap());
         assert_eq!(entity_of(g.store(), &id), OWNER, "{o:?}");
     }
+}
+
+/// A fact about the owner as the night proposes it: on entity `owner`, a person.
+fn about_owner(n: usize) -> c7::ProposeRequest {
+    let fact = format!("The owner noted detail number {n}.");
+    cand_of(OWNER, c7::EntityKind::Person, &fact, n)
+}
+
+/// One night of `n` facts about the owner from number `from`, then one about another person
+/// who shares the owner's first name.
+fn owner_night(from: usize, n: usize) -> Vec<c7::ProposeRequest> {
+    let mut records: Vec<c7::ProposeRequest> = (from..from + n).map(about_owner).collect();
+    let fact = format!("Ada Quill plays the cello, take {from}.");
+    records.push(cand_of(
+        "Ada Quill",
+        c7::EntityKind::Person,
+        &fact,
+        from + n,
+    ));
+    records
+}
+
+/// The ids of the live entities.
+fn live_ids(store: &Store) -> BTreeSet<String> {
+    store
+        .entity_names()
+        .unwrap()
+        .into_iter()
+        .map(|(id, _, _)| id.0)
+        .collect()
+}
+
+/// Imports `records` at `at` and checks that every fact but the last landed on `owner` and the
+/// last on `ada-quill`; the ids of the entities the import created.
+fn import_owner_night(g: &mut Garden, records: &[c7::ProposeRequest], at: i64) -> Vec<String> {
+    let before = live_ids(g.store());
+    let outcomes = bulk_import(g, records, at);
+    let entities: Vec<String> = outcomes
+        .iter()
+        .map(|o| {
+            assert_eq!(o.status, c7::ProposalStatus::Accepted, "{o:?}");
+            entity_of(g.store(), &FactId(o.fact_id.clone().unwrap()))
+        })
+        .collect();
+    let (last, owner_facts) = entities.split_last().unwrap();
+    assert!(owner_facts.iter().all(|e| e == OWNER), "{entities:?}");
+    assert_eq!(last, "ada-quill");
+    live_ids(g.store()).difference(&before).cloned().collect()
+}
+
+#[test]
+fn the_night_s_facts_about_the_owner_create_no_entity_but_the_owner_with_or_without_one_kept() {
+    const N: usize = 24;
+    let mut kept = owner_garden();
+    assert_eq!(
+        import_owner_night(&mut kept, &owner_night(0, N), IMPORTED),
+        ["ada-quill"]
+    );
+
+    let mut bare = lexical_garden(&[], &[]);
+    assert_eq!(
+        import_owner_night(&mut bare, &owner_night(0, N), IMPORTED),
+        ["ada-quill", OWNER]
+    );
+    let owner = bare
+        .store()
+        .entity(&EntityId(OWNER.into()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.kind, EntityKind::Person);
+    assert_eq!(
+        import_owner_night(&mut bare, &owner_night(N + 1, N), IMPORTED + 10),
+        Vec::<String>::new(),
+        "a later night creates none"
+    );
 }
 
 #[test]

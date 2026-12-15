@@ -5,7 +5,8 @@
 //! turn context, each model request, each tool call, each compaction and each break of the
 //! cache prefix: what the journal does not keep (the turn context sent after the messages of
 //! each request, the garden's `pointers` call, the tool definitions, times) and nothing it keeps
-//! (no message, tool argument or result text).
+//! (no message or result text, and no tool argument but the masked command of a `terminal`
+//! call with its class, ADR-0092's amendment of 2026-12-15; the journal keeps neither).
 //! With `engine.events_file` set, each such line goes through [`events::project`] into that file
 //! with the build version. The model never sees either file. Unset, nothing is written; tool
 //! calls are timed either way (two clock reads each). A write that fails is one stderr line per

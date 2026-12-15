@@ -1359,6 +1359,54 @@ fn the_trace_holds_the_turn_context_requests_and_tool_calls() {
 }
 
 #[test]
+fn a_terminal_call_traces_its_class_and_masked_command_and_never_a_secret() {
+    let dir = Scratch::new();
+    // The reference names no stored secret, so the call is refused before anything runs; the
+    // trace line is the same as for a run.
+    let command = "cd /srv/work && git push --password hunter2 origin main \
+                   {{secret:SYNTHETIC}}";
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![
+            call("c1", "terminal", json!({"command": command})),
+            call("c2", "read_file", json!({"path": "missing.txt"})),
+        ]),
+        text_step("Done."),
+    ]);
+    let (trace, events) = (dir.0.join("trace.ndjson"), dir.0.join("events.ndjson"));
+    let mut run = Run::new(&dir.0);
+    run.trace = Trace::new(Some(trace.clone()), Some(events.clone()), 3, 9);
+    let out = run.go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+
+    let text = fs::read_to_string(&trace).unwrap();
+    let tools: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == json!("tool"))
+        .collect();
+    assert_eq!(tools.len(), 2, "{text}");
+    assert_eq!(tools[0]["class"], json!("git"));
+    assert_eq!(
+        tools[0]["command"],
+        json!("cd /srv/work && git push --password *** origin main {{secret:SYNTHETIC}}")
+    );
+    // A tool without a command carries neither field.
+    assert!(tools[1].get("class").is_none() && tools[1].get("command").is_none());
+    assert!(!text.contains("hunter2"), "{text}");
+    // The event journal projects neither field.
+    let journal = fs::read_to_string(&events).unwrap();
+    assert!(journal.contains("\"kind\":\"tool\""), "{journal}");
+    assert!(
+        !journal.contains("command") && !journal.contains("class"),
+        "{journal}"
+    );
+    assert!(!journal.contains("hunter2"), "{journal}");
+}
+
+#[test]
 fn the_turn_context_ends_every_request_byte_for_byte_and_never_reaches_the_outcome() {
     let dir = Scratch::new();
     let fake = FakeGateway::start(vec![

@@ -84,10 +84,14 @@ Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` t
 records and the calls they make, `c` the sessions (or parts), messages and calls of the history
 not yet sorted, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
 `c` also counts in `waiting` the sessions among them that failed before and are tried again;
-`d` the hinted facts waiting for the judge and its calls (ADR-0096); `e` the pairs of entities
+`d` the facts already hinted for the judge and its calls (ADR-0096), with no wait for the
+hints of new facts (section 6); `e` the pairs of entities
 one `merge_take` offers and the merge judge's calls over them (ADR-0178).
-Nothing is sent to the model and nothing is written. The sum of `usd` is what a full pass costs at
-`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only.
+Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
+counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
+`<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only. The summary
+line on stderr ends with the source segments of section 4, counting as taken what a run would
+send.
 
 Roll back: nothing to undo.
 
@@ -100,11 +104,37 @@ journalctl --user -u paseka-night -n 5
 
 Expected: the start returns once the run ends; the journal's last line is
 `paseka-engine night: <stop> taken <n> proposed <n> accepted <n> digest <n> refused <n> malformed <n>
-dropped <n> cleared <n> sessions <n> waiting <n> tokens <in>/<out> usd <x> in <s> s; report
-<file>`. `<stop>` is `done`; `done_with_failures` when every stage ran to its end but `waiting`
+dropped <n> cleared <n> sessions <n> waiting <n> judged <n> tokens <in>/<out> usd <x> in <s> s`,
+then one segment per source of `night.sources` and `; report <file>`. `<stop>` is `done`;
+`done_with_failures` when every stage ran to its end but `waiting`
 sessions or parts of the history failed and are tried again on the next runs; or `spend_limit`
-when the budget ran out first. All three are clean ends with exit 0. `failed` (exit 1) names the
-daemon or the gateway error; what was done before it stays done.
+when the budget ran out first. All three are clean ends with exit 0. A garden answer `busy` and a
+connection to the garden, the archive or the gateway lost before the answer are sent again, at
+most 6 tries within 31 s (ADR-0078 section 3); the line then shows `repeated <n>` after the USD.
+`failed` (exit 1) names the daemon or the gateway error after `in <s> s`, with `after <n> tries`
+when the tries ran out; what was done before it stays done.
+
+Before it reads the history, stage c asks the archive to pull the engine's dialogue, so it sees
+the dialogue up to the run's start. When that pull fails (the archive answers `synced` false, or
+the call fails after its tries), `; archive pull failed: <error>` follows, before the source
+segments, naming the call's failure and the archive's `sync_error`; the run goes on with the
+archive as it is and keeps its `<stop>`. Check the engine's C6 socket the archive pulls from
+(`docs/dev/runbooks/memory-archive.md`).
+
+When stage d's wait for the hints of the run's facts ran out (section 6), `; hint wait timed out
+after <s> s with <n> waiting` follows, before the source segments: the judge took what the
+garden had hinted, and the `<n>` facts wait for a later night.
+
+Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`, with only
+`taken <n>` when nothing was skipped and ` stopped` at its end when the run stopped inside the
+source; `; <source> empty` when the archive listed nothing new for it; `; <source> not_reached`
+when the run stopped before it. The reasons (ADR-0078 section 5): `role` (a role outside
+`night.roles` or blank text), `no_session` (no session key in `external_id`), `given_up`,
+`waiting`, `earlier` (done by a run that stopped inside its window) and `not_reached`. A source
+that reads `empty` night after night while it should have new history is a misspelt name in
+`night.sources` or a source the archive no longer imports: the archive answers both as it answers
+a source with nothing new. A source whose entries all land in `role` or `no_session` has a
+`night.roles` or `night.separator` that does not match its entries.
 
 To try a few sessions first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
 night --stage c --limit-sessions 5`.
@@ -136,6 +166,11 @@ last `total` line:
 - `total`: the run's counts, `stop`, tokens and `usd`; `split` counts the batches split,
   `dropped` the candidates dropped for breaking their schema,
   `given_up` the sessions given up in this run and `waiting` the sessions still left to try again;
+  `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
+  holds why that pull failed (`null` when it did not); `sources` holds the source segments'
+  counts, one object per source with `source`, `state`, `taken`, `skipped` and `reasons`;
+  `hint_wait` the seconds stage d waited for the hints of the run's facts, `hint_wait_timed_out`
+  whether that wait ran out and `hint_waiting` the facts still waiting then (else 0);
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
   the owner's life (ADR-0078 section 3).
@@ -228,6 +263,15 @@ facts are applied. The `judge` line counts such facts in `dropped`, the totals i
 `judge_dropped`; nothing is reported to the owner. Only an answer with no JSON object of items,
 or one that decides no fact, is malformed: asked once more, then the call's facts wait
 (`judge_failures`).
+
+Before its first take, stage d waits for the hints of the facts the run's stages a and c had
+accepted, so the judge sees them whatever the speed of the garden's embedding (ADR-0078 section
+2): the night reads the garden's `health` once before its first stage and polls it every second
+until `reconcile.waiting` falls back to that count, for at most 600 s. A garden without an
+embedder (`dense` `off`) is not waited for. A wait that ends in time shows only in the total's
+`hint_wait`; one that runs out is named on the summary line (section 4). A timeout every night
+points at the embedder: check the garden's `health` for `dense`, `vectors_missing` and
+`passages_skipped` (`docs/dev/runbooks/garden-service.md` section 5).
 
 The judge spends from `night.judge_max_usd` (default 0.5 USD), apart from `night.max_usd`, and
 runs after stage a or c met their limit; facts it leaves wait for the next night. A run with

@@ -29,7 +29,7 @@ use crate::places;
 use crate::profile::{DEFAULT_CHAR_LIMIT, Profile};
 use crate::rerank;
 use crate::second::Provider;
-use crate::store::{Store, parse_domains, starting_domains};
+use crate::store::{Store, Writer, parse_domains, starting_domains};
 use crate::wire::c7::{self, ErrorCode};
 use crate::worker::{Clock, Schedule, SystemClock, Wake};
 
@@ -534,7 +534,8 @@ fn decimal(text: &str) -> Option<f64> {
 /// The garden of `settings`: the store created owner-only, migrated, with `settings.domains`
 /// seeded, the owner's entity of `settings.owner` kept, the TTL table and API tunables of
 /// `settings`, and the hybrid retriever over `helper` (lexical only without one) behind the
-/// reranker of `settings`.
+/// reranker of `settings`. Its connection is the process's one writer of the store, which the
+/// worker shares ([`Garden::shared`]).
 ///
 /// # Errors
 /// [`OpenError`].
@@ -555,12 +556,14 @@ pub fn open(settings: &Settings, helper: Option<Arc<Supervisor>>) -> Result<Gard
         Some(helper) => Hybrid::with_helper(helper, reranker),
         None => Hybrid::new(None, reranker),
     };
-    Ok(Garden::new(
-        store,
+    let garden = Garden::shared(
+        Writer::new(store),
         retriever,
         settings.api,
         settings.producer_key.clone(),
-    ))
+    )
+    .map_err(ApiError::Store)?;
+    Ok(garden)
 }
 
 /// Creates the file at `path` with mode 0600, and its missing directories with mode 0700, or

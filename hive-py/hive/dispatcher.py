@@ -2584,7 +2584,8 @@ class Dispatcher:
                                                                'files': list(files)})
 
     def poll_external(self, now):
-        """One non-blocking `get` per external run whose poll interval elapsed; a ready answer becomes REPORT.md.
+        """One non-blocking `get` per external run whose poll interval elapsed or whose turn's end the engine noted
+        (api.note_turn_end, taken by this poll); a ready answer becomes REPORT.md.
         A run left 'starting' by an earlier tick ends with an unknown send outcome; a run of a final card or older than
         the executor's timeout_s is reaped (reap_external). A failed `get` keeps the run polling and holds its class and
         text in outcome/error until the next answered poll; the engine's answer that it holds no such turn
@@ -2606,7 +2607,10 @@ class Dispatcher:
             if final or now - r['started_at'] > ec['timeout_s']:
                 n += self.reap_external(r, now, final, margin)
                 continue
-            if now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:
+            if r['end_notice'] == api.END_DUE:
+                with store.tx(self.conn):
+                    self.conn.execute('UPDATE runs SET end_notice=? WHERE id=?', (api.END_TAKEN, r['id']))
+            elif now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:
                 continue
             n += 1
             try:

@@ -16,7 +16,9 @@ use crate::model::{
     TtlKind, UnixTime,
 };
 use crate::search::{self, SearchError};
-use crate::store::{LinkReason, PASSAGE_TRIES, Store, StoreError, link, norm, sqlite_class};
+use crate::store::{
+    LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, link, norm, sqlite_class,
+};
 use crate::translit;
 use crate::wire::c7;
 
@@ -741,10 +743,21 @@ impl<'a> Edge<'a> {
         model: Option<&str>,
         now: UnixTime,
     ) -> Result<Hinted, EdgeError> {
-        let found = match self.nearest_of(id, model, now)? {
-            Found::NotWaiting => return Ok(Hinted::Gone),
-            found => found,
-        };
+        let found = self.nearest_of(id, model, now)?;
+        self.write_hints(id, found, model, now)
+    }
+
+    /// The one unit of work of [`Edge::hint`] over `found`, what its retrieval read.
+    fn write_hints(
+        &mut self,
+        id: &FactId,
+        found: Found,
+        model: Option<&str>,
+        now: UnixTime,
+    ) -> Result<Hinted, EdgeError> {
+        if matches!(found, Found::NotWaiting) {
+            return Ok(Hinted::Gone);
+        }
         self.store.atomically(|store| {
             let conn = store.conn();
             let waiting = conn
@@ -1731,7 +1744,7 @@ pub(crate) fn one_edit_alike(a: &[char], b: &[char]) -> bool {
 
 /// Whether `name` is the name or an alias of `e` on one of the levels of [`Edge::name`]: equal
 /// after `norm`, an equal [`translit::key`], or keys one edit apart ([`one_edit_alike`]).
-fn names_alike(e: &Entity, name: &str) -> bool {
+pub(crate) fn names_alike(e: &Entity, name: &str) -> bool {
     let names = || std::iter::once(&e.name).chain(&e.aliases);
     let want = norm(name);
     if names().any(|n| norm(n) == want) {
@@ -1763,6 +1776,24 @@ fn within_one_edit(a: &[char], b: &[char]) -> bool {
 pub fn is_vault_ref(r: &str) -> bool {
     r.strip_prefix("vault:")
         .is_some_and(|p| !p.is_empty() && !p.chars().any(char::is_whitespace))
+}
+
+/// [`Edge::hint`] with its retrieval on `reader` and its one unit of work through `writer`,
+/// which it holds for that unit alone.
+///
+/// # Errors
+///
+/// As [`Edge::hint`].
+pub fn hint_through(
+    reader: &mut Store,
+    writer: &Writer,
+    config: EdgeConfig,
+    id: &FactId,
+    model: Option<&str>,
+    now: UnixTime,
+) -> Result<Hinted, EdgeError> {
+    let found = Edge::new(reader, config).nearest_of(id, model, now)?;
+    Edge::new(&mut writer.lock(), config).write_hints(id, found, model, now)
 }
 
 #[cfg(test)]

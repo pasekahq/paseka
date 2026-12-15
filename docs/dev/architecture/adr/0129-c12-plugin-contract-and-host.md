@@ -244,7 +244,8 @@ them on itself. An owner-designed addition, not a port.
   before the garden's core profile block: the installed product and connector plugins that are
   off and not declined, each as `- <name> (<title>): <first sentence of its summary>`, and the
   rules: offer them once, in a short line, while getting to know the owner, later only when the
-  owner asks for something one of them does; turn one on only after a yes; record a no with
+  owner asks for something one of them does, and then first, before keeping it anywhere else
+  (memory, the garden); turn one on only after a yes; record a no with
   `plugin_disable`. The block is replaced in the stored prompt only when it changed, as the core
   profile block is, so a plugin turned on or declined leaves it at the owner's next turn and the
   prompt cache breaks only then. Any other turn, and a host that failed or was late (one stderr

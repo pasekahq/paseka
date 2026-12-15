@@ -95,15 +95,19 @@ fn fts5_is_compiled_in() {
 #[test]
 fn file_store_bounds_its_memory() {
     let dir = TempDir::new("bound");
-    let s = Store::open(&dir.0.join("garden.db")).unwrap();
-    let pragma = |name: &str| -> i64 {
-        s.conn()
-            .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
-            .unwrap()
-    };
-    assert_eq!(pragma("cache_size"), -256);
-    assert_eq!(pragma("mmap_size"), 0);
-    assert_eq!(pragma("temp_store"), 1);
+    let path = dir.0.join("garden.db");
+    let writer = Store::open(&path).unwrap();
+    let reader = Store::open_read_only(&path).unwrap();
+    for s in [&writer, &reader] {
+        let pragma = |name: &str| -> i64 {
+            s.conn()
+                .query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(pragma("cache_size"), -128);
+        assert_eq!(pragma("mmap_size"), 0);
+        assert_eq!(pragma("temp_store"), 1);
+    }
 }
 
 #[test]
@@ -1943,7 +1947,7 @@ fn visits_and_preferences_sharing_a_name_stay_apart_and_keep_their_attrs() {
     assert_eq!(s.upsert_entity(&again).unwrap().0, "it-key");
 }
 
-/// Two connections to one WAL store, as the daemon's request path and its worker hold them.
+/// Two connections to one WAL store, as the daemon and a second process writing it hold them.
 fn two_writers(tag: &str) -> (TempDir, Store, Store) {
     let dir = TempDir::new(tag);
     let path = dir.0.join("garden.db");

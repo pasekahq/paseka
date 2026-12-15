@@ -20,8 +20,10 @@ forwards them to the vendor.
 
 1. C6 0.10.0 (additive): `SubmitTurnRequest` gains optional `images`, 1 to 10 absolute paths of
    local image files in arrival order.
-2. `ulei-tg` builds the prompt as the reference does: the prepared text (or `What do you see in
-   this image?` when empty), then one `[Image attached at: <path>]` per image, so tools that take
+2. `ulei-tg` builds the prompt as the reference does: the prepared text (or, when empty, a note
+   `[The owner sent this image without a caption.]`, `these images` for several; a question such
+   as the reference's made the model describe the image unasked instead of reading it in the
+   conversation's context), then one `[Image attached at: <path>]` per image, so tools that take
    a path still reach the file; it sends the paths in `images`.
 3. The engine reads each file (at most 5 MiB raw, so its base64 stays within the vendors' per
    image limit), names its media type by signature (PNG, JPEG, GIF, WebP), and appends an

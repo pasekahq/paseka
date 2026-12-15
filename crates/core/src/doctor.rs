@@ -1809,14 +1809,14 @@ fn connector_run(
 }
 
 /// What a finished command left.
-struct Done {
+pub(crate) struct Done {
     status: ExitStatus,
     stdout: String,
     stderr: String,
 }
 
 /// The stdout of a command that exited 0; else its [`failure`].
-fn success(done: Done) -> Result<String, String> {
+pub(crate) fn success(done: Done) -> Result<String, String> {
     if done.status.success() {
         Ok(done.stdout)
     } else {
@@ -1840,7 +1840,7 @@ fn failure(done: &Done) -> String {
 
 /// Runs `program args` with `input` on its stdin, else without stdin, with `XDG_RUNTIME_DIR` set
 /// to `runtime` when given, killing it at `timeout`; the failure is its reason.
-fn command<S: AsRef<OsStr>>(
+pub(crate) fn command<S: AsRef<OsStr>>(
     program: &Path,
     args: &[S],
     runtime: Option<&Path>,

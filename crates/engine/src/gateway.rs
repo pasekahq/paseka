@@ -57,6 +57,24 @@ pub enum Error {
     Cancelled,
 }
 
+impl Error {
+    /// Whether the connection was lost before a whole answer: reset, a broken pipe or the end of
+    /// the stream.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        match self {
+            Self::Io(e) => matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::UnexpectedEof
+            ),
+            Self::Cut => true,
+            Self::Timeout | Self::Rejected { .. } | Self::Malformed(_) | Self::Cancelled => false,
+        }
+    }
+}
+
 /// How an answer breaks the wire format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Malformed {

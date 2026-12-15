@@ -67,7 +67,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
   clause (ADR-0161). Every candidate carries `about`; one about the assistant's own operation or an
-  outsider is dropped before `propose` and counted (ADR-0078 section 3). A model call starts only under `night.max_usd`. Stage d, the judge (ADR-0096,
+  outsider is dropped before `propose` and counted, and one about the owner is proposed on entity
+  `owner` as a person (ADR-0078 section 3). A model call starts only under `night.max_usd`. Stage d, the judge (ADR-0096,
   `night/judge.rs`, its prompt `night/judge.txt`, `judge::PROMPT_VERSION`), takes the facts the
   garden hinted with `reconcile_take`, sends whole entities per call up to `night.judge_batch` new
   facts, reads the answer per new fact (a fact left out or named by a defective item waits, none of

@@ -304,7 +304,8 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
      item 8.
    The owner fills in nothing. They get a finished report and answer Send, Edit or Don't send.
    Dialogue texts are in it only when the owner picks them (item 7). Nothing in a report leaves
-   before the owner's yes to its exact bytes.
+   before the owner's yes to its exact bytes. A failed paseka unit gives a report of its own shape,
+   built by code alone (item 10).
 2. **When a draft is made.**
    - **Asked for:** `/bug [description]` (section 2). Always drafted, at once, within the caps of
      item 4. The description is the owner's words for this purpose: the model works them into the
@@ -418,6 +419,35 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
    `messages` (the picked ones: `from` `owner` or `bot`, the text). At most 64 KiB. It travels as a
    batch does (section 9): in phase 1 a file the bot hands the owner to forward, in phase 2 the
    same upload to the intake's report path, and it is listed by `sent`.
+10. **A failed paseka unit.** Every failure of a paseka service reaches the owner inbox as a C1
+    `unit_failed` event (ADR-0097 section 6). With `feedback.share = ask`, the install's one
+    question being the opt-in, it becomes an anonymous report the owner is offered, but only
+    while `feedback.endpoint` is on and `feedback.issue_link` is off: with the endpoint off or
+    the issue link on nothing is read or built, and a unit report already stored never gets an
+    issue link:
+    - **Source.** `paseka-feedback digest` (the owner's `/feedback`) reads the events of
+      `events.sqlite3` in `inbox.root` read-only, from its own cursor of the store's rows, those of
+      the last 7 days only. It is the one record of every failure, of the user and the system
+      units alike; the alert unit writes nothing else unless the inbox refused the event. With
+      `share = off` or no `inbox.root` nothing is read. A row whose payload does not parse is
+      passed over for good. An inbox that cannot be read is one line beside the batch summary;
+      it never takes the summary away.
+    - **What it holds.** `context.unit`, built through section 6's `outward.rs`: the unit's name
+      when it is one of paseka's own services, else `other` (a template's instance and any other
+      unit alike); the service manager's result from a fixed set, else `other`; an error class from
+      a fixed set (an OOM kill, else the first of a fixed list of phrases found in the journal's
+      tail, such as `panicked at` or `database is locked`, else what the result says, else
+      `unknown`); and its **signature**, the first 16 hex digits of the sha256 of the three. The
+      header carries the build, the language and the day, no install id. The story is a title code
+      writes from those fields; there are no other words, journal lines, error details or
+      messages. Nothing of the event's `journal` or `host` leaves.
+    - **Once per signature and build.** A signature is offered at most once per paseka build: a
+      repeat, a declined, expired or sent report is not offered again until the build changes. One
+      `digest` offers at most two, so each fits the owner's reply; the rest wait for the next one.
+    - **Consent and transport** are those of every report: a pending document the owner sends with
+      `/feedback send <hash>` or declines with `/feedback no <hash>`, rebuilt through
+      `outward.rs` before approval and upload, delivered only to `feedback.endpoint` (ADR-0137),
+      never as a GitHub issue, never under `auto` and never without the owner's yes.
 
 ### 9. Transport
 

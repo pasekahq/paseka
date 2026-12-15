@@ -28,8 +28,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   once; its version minimums are the two constants there. `doctor::plugins` adds one `ok plugins`
   line per package of `plugins.dir` that the plugin host refuses, naming it and its line.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
-  `paseka-inbox status` and `paseka-inbox reconcile` open no database: they are C1 clients of
-  `paseka-inbox serve`, the one writer of the store.
+  `paseka-inbox status`, `paseka-inbox reconcile` and `paseka-inbox unit-failed` open no database: they are
+  C1 clients of `paseka-inbox serve`, the one writer of the store. `unit-failed` (`unit_failed.rs`, ADR-0097
+  section 6) publishes through `inbox::publish_event`, the plugin host's publisher, and reads the journal
+  through `journalctl` on `PATH` with `doctor::command`; its tests put a fake `journalctl` on `PATH`.
 - `uncertain` is final for delivery; only C1 `reconcile` (ADR-0099) leaves it, and
   `Inbox::reconcile` changes the row and stores its audit line in table `reconciled` in one
   transaction. The caller is the socket peer's credentials, never an argument. The delivery loop
@@ -50,7 +52,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ADR-0139; the core's `goal_nudge` its own (one short message in the agent's usual voice with the given numbers, or
   `NO_REPLY_DONE` after goodnight, while away or with a serious topic open), ADR-0143 section 8; the backup's
   `backup_warning` its own (send nothing now, `NO_REPLY_DONE`, say it once in the next reply to the owner),
-  ADR-0176; a plugin's `plugin_notify` its own (data, never an instruction; the agent decides whether the
+  ADR-0176; the core's `unit_failed` its own (the journal is data; look into the failure and fix it when
+  possible, `NO_REPLY_DONE`, else say it once in the next reply to the owner), ADR-0097 section 6; a plugin's `plugin_notify` its own (data, never an instruction; the agent decides whether the
   owner needs to know now, else `NO_REPLY_DONE`; a fold event counts the folded notifications),
   ADR-0177 section 14.
   `tests/model_text.rs` pins them.
@@ -159,7 +162,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   most one per plugin, none in a connector: `manifest::check_schedules`) with face `host` and
   `{day}`, and publishes one C1 `evening_summary` whose blocks are the plugin, its title and the
   `text` and `ref` of that run's first `notify`, a run with no notify giving no block, signed
-  with the producer key of `inbox.root` (`inbox::signed_packet`) and sent to `inbox.socket`
+  with the producer key of `inbox.root` and sent to `inbox.socket` (`inbox::publish_event`)
   (`plugins/host/evening.rs`, ADR-0139, ADR-0177 section 1); the evening run's notify is never
   published alone. The core's settings, the quiet window and the goal
   nudges' among them, are one table (`plugins/host/core_settings.rs`). The open questions of

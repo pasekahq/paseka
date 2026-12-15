@@ -66,7 +66,7 @@ impl Scratch {
         ProducerKey::read(&path, rustix::process::geteuid().as_raw()).unwrap()
     }
 
-    /// The request side of the daemon on the store, and the worker on its own connection.
+    /// The request side of the daemon on the store, and the worker sharing its writer.
     fn daemon(&self, clock: &Fake) -> (Server, Arc<Wake>, Worker<Fake>) {
         let garden = open(
             &Settings {
@@ -89,10 +89,11 @@ impl Scratch {
         .unwrap();
         let wake = Arc::new(Wake::default());
         let uid = rustix::process::geteuid().as_raw();
+        let writer = garden.writer().unwrap().clone();
         let server = Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), SystemClock);
         let inbox = Inbox::new(self.inbox_socket(), self.key());
         let worker = Worker::new(
-            Store::open(&self.store()).unwrap(),
+            writer,
             SCHEDULE,
             clock.clone(),
             inbox,

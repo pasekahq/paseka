@@ -595,6 +595,41 @@ def describe_turn(conn, card, title, description, actor):
     return True
 
 
+class TurnOver(CardError):
+    """The run a turn's end notice names has already ended: nothing is left to poll."""
+
+
+# runs.end_notice: NULL before the engine's end notice, END_DUE until the next poll, END_TAKEN once polled.
+END_DUE, END_TAKEN = 1, 0
+
+
+def note_turn_end(conn, job):
+    """Mark the active run of the turn card whose job is `job` due for the dispatcher's next poll, once per run (event
+    `turn_end_notice`). Returns (card_id, run_id, notice): `noted`, or `pending` and `taken` for a repeat that changes
+    nothing. CardError for a job of no turn card, TurnOver when its latest run has ended."""
+    with store.tx(conn):
+        r = conn.execute("""SELECT r.id, r.status, r.end_notice, c.id AS card_id, c.card_class FROM runs r
+                            JOIN cards c ON c.id=r.card_id WHERE r.job=? AND r.vendor=c.executor
+                            ORDER BY c.card_class=? DESC, r.id DESC LIMIT 1""", (job, TURN)).fetchone()
+        if r is None:
+            raise CardError(f'no card has a run whose job is {job}')
+        if r['card_class'] != TURN:
+            raise CardError(f"job {job} is a run of card {r['card_id']} of class {r['card_class']}, not a turn card")
+        if r['status'] not in ('starting', 'running'):
+            raise TurnOver(f"run {r['id']} of turn card {r['card_id']} has already ended ({r['status']})")
+        if r['end_notice'] is not None:
+            return r['card_id'], r['id'], 'pending' if r['end_notice'] == END_DUE else 'taken'
+        conn.execute('UPDATE runs SET end_notice=? WHERE id=?', (END_DUE, r['id']))
+        store.event(conn, r['card_id'], 'turn_end_notice', {'run': r['id'], 'job': job})
+        return r['card_id'], r['id'], 'noted'
+
+
+def turn_end_due(conn):
+    """True while an active run holds an end notice no poll has taken."""
+    return conn.execute("SELECT 1 FROM runs WHERE status IN ('starting','running') AND end_notice=? LIMIT 1",
+                        (END_DUE,)).fetchone() is not None
+
+
 def accept_review(conn, card_id, criteria, actor='secretary'):
     """Give a card that has not reached its gate a judge: the gate becomes a non-empty REPORT.md and the judge checks
     the report against `criteria`. False when the card already has these criteria."""

@@ -128,12 +128,15 @@ Pass: all hold. Fail: `Result=exit-code` with one line `paseka-backup: <step>: <
 failure in the journal. `restic` as the step means the package is missing or older than 0.16; a
 copy that fails on a read-only file system names the drop-in, whose line `plan` prints.
 
-Every failed run, this one and each night's, also sends the owner one Telegram notice through
-`paseka-alert@paseka-backup.service` (ADR-0097 section 6): `paseka:
-paseka-backup.service failed on <host>, Result <result>.` and the `journalctl` command above. No
-notice after a failed run means the alert failed too; `systemctl --user status
-paseka-alert@paseka-backup.service` shows it, and its journal has the line of `paseka-tg
-notify` naming why, e.g. a missing `telegram` key of `paseka.toml`.
+Every failed run, this one and each night's, also starts
+`paseka-alert@paseka-backup.service` (ADR-0097 section 6), which puts the failure into the owner
+inbox as a `unit_failed` event with its `Result` and the journal's tail: the agent looks into it
+and, if it cannot fix it, mentions it once in its next reply. When the inbox cannot take the
+event, the alert sends the owner a Telegram notice instead: `paseka: paseka-backup.service failed
+on <host>, Result <result>.`, `The owner inbox could not take its event.` and the `journalctl`
+command above. `systemctl --user status paseka-alert@paseka-backup.service` shows how the alert
+ended, and its journal has the event id it published, or the line of `paseka-tg notify` naming
+why the notice failed too, e.g. a missing `telegram` key of `paseka.toml`.
 
 Optional, a nightly budget (ADR-0176): a night that adds or takes more than you expect is not a
 failure, so it sends no notice. To hear of it, add to `backup.toml` any of:
@@ -361,13 +364,14 @@ its process, and `list-timers` the watch every 30 minutes and the check on Wedne
 
 Pass: the unit is active and stays so. Fail: the unit restarts after a failure 5 s later; after
 its fifth start within 10 minutes it stays failed and `paseka-alert@paseka-backup-replicate.service`
-sends the owner one notice as in step 1. `journalctl --user -u paseka-backup-replicate -n 50
+reports it as in step 1. `journalctl --user -u paseka-backup-replicate -n 50
 --no-pager` has the line `paseka-backup: <step>: <reason>`, e.g. a database not in WAL mode.
 
-An alert from the watch, `paseka: paseka-backup-replica-watch.service failed on <host>`, means two
+An alert from the watch, a `unit_failed` event of `paseka-backup-replica-watch.service` (or, with
+the inbox down, the notice `paseka: paseka-backup-replica-watch.service failed on <host>`), means two
 checks in a row, 30 minutes apart, found a replica behind its database by more than `lag_alert`, a
 replica without a generation, the replicate unit not active, or the unit restarting; it comes once
-per episode. An alert from the check, `paseka: paseka-backup-replica-check.service failed`, means a
+per episode. An alert from the check, of `paseka-backup-replica-check.service`, means a
 replica did not restore, its copy failed its check, or the cache directory lacked the space. First
 commands:
 

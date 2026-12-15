@@ -991,7 +991,7 @@ fn submitted(fake: &FakeBotApi, dir: &Scratch, updates: &[Value]) -> Value {
 }
 
 #[test]
-fn a_photo_without_caption_asks_what_the_image_shows_and_sends_its_path() {
+fn a_photo_without_caption_says_it_came_without_one_and_sends_its_path() {
     let fake = FakeBotApi::start();
     let dir = Scratch::new("photo-note");
     photo_file(&fake, "photo-a", "a.jpg", JPEG);
@@ -999,7 +999,10 @@ fn a_photo_without_caption_asks_what_the_image_shows_and_sends_its_path() {
     let path = saved(&dir.path("inbox"), JPEG);
     assert_eq!(
         body["prompt"],
-        format!("What do you see in this image?\n\n{}", image_hint(&path))
+        format!(
+            "[The owner sent this image without a caption.]\n\n{}",
+            image_hint(&path)
+        )
     );
     assert_eq!(body["images"], json!([path.display().to_string()]));
     assert_eq!(
@@ -1043,7 +1046,7 @@ fn two_images_of_one_turn_give_two_pointers_and_paths_in_arrival_order() {
     assert_eq!(
         body["prompt"],
         format!(
-            "What do you see in this image?\n\n{}\n{}",
+            "[The owner sent these images without a caption.]\n\n{}\n{}",
             image_hint(&jpeg),
             image_hint(&png)
         )

@@ -173,7 +173,7 @@ fn same_merges_into_the_entity_with_more_facts_and_is_not_offered_again() {
 #[test]
 fn same_keeps_the_owner_as_the_survivor_even_with_fewer_current_facts() {
     let mut g = owner_garden();
-    let s = g.store_mut();
+    let mut s = g.store_mut();
     s.upsert_entity(&entity("p-bob", EntityKind::Person, "Bob", &[]))
         .unwrap();
     s.insert_facts(&[
@@ -182,6 +182,7 @@ fn same_keeps_the_owner_as_the_survivor_even_with_fewer_current_facts() {
         fact("f-boat", "p-bob", "Owns a small boat.", T + 20, T + 20),
     ])
     .unwrap();
+    drop(s);
     let answer = done(
         &mut g,
         vec![judged("p-bob", "owner", c7::MergeDecision::Same)],

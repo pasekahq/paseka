@@ -107,8 +107,8 @@ def test_statistics_of_analyze_are_not_a_schema_change(tmp_path):
 
 def test_a_store_of_alpha9_gains_the_added_columns_and_its_cards_read_and_take_new_ones(tmp_path):
     db = alpha9_store(tmp_path / 'hive.db')
-    with pytest.raises(store.OldStore, match=f"^store {re.escape(str(db))} lacks cards.privileged of this release: "
-                                             "open it once with this release's paseka-hive migrate$"):
+    with pytest.raises(store.OldStore, match=f"^store {re.escape(str(db))} lacks cards.privileged, runs.end_notice of "
+                                             "this release: open it once with this release's paseka-hive migrate$"):
         store.connect_readonly(db)
     conn = store.connect(db)
     assert store.lacking(conn) == []

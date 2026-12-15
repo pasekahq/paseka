@@ -12,7 +12,9 @@ use serde_json::{Value, json};
 use crate::edge::seed_ref;
 use crate::model::{EntityId, EntityKind, UnixTime};
 use crate::places::{self, Bed, BedError, Said, VerdictWrite};
-use crate::store::{ForgetRef, MergeOrigin, Store, StoreError, load_entity, merge_keys, norm};
+use crate::store::{
+    self, ForgetRef, MergeOrigin, Store, StoreError, load_entity, merge_keys, norm,
+};
 use crate::wire::c7;
 
 /// The owner as a merge's `asked_by` or `judge` names them, and the `by` of the decisions that
@@ -221,16 +223,15 @@ fn entity_key(kind: EntityKind, name: &str, aliases: &[String]) -> Result<Value,
     Ok(json!({"kind": kind.as_str(), "name": name, "aliases": aliases}))
 }
 
-/// The payload of a merge, or of its unmerge, of the entity named `from` into the one named
-/// `into`, both of `kind`, each a name and its aliases before the merge.
+/// The payload of a merge, or of its unmerge, of the entity `from` into `into`, each its kind,
+/// its name and its aliases before the merge.
 pub(crate) fn merge_payload(
-    kind: EntityKind,
-    from: (&str, &[String]),
-    into: (&str, &[String]),
+    from: (EntityKind, &str, &[String]),
+    into: (EntityKind, &str, &[String]),
 ) -> Result<Value, StoreError> {
     Ok(json!({
-        "from": entity_key(kind, from.0, from.1)?,
-        "into": entity_key(kind, into.0, into.1)?,
+        "from": entity_key(from.0, from.1, from.2)?,
+        "into": entity_key(into.0, into.1, into.2)?,
     }))
 }
 
@@ -465,8 +466,9 @@ fn replay(s: &mut Store, d: &Decision, nth: usize, at: UnixTime) -> Result<Outco
     }
 }
 
-/// A merge of the key `from` into `into`: present when both name one entity, or when the store
-/// already holds `nth` owner merges of their names; else [`Store::merge_entities`].
+/// A merge of the key `from` into `into`: present when the store already holds `nth` owner
+/// merges of their names, or when both name one entity; else [`Store::merge_owner_namesake`] when
+/// the keys differ in kind and `into` names [`store::OWNER`], [`Store::merge_entities`] otherwise.
 fn replay_merge(
     s: &mut Store,
     d: &Decision,
@@ -474,6 +476,14 @@ fn replay_merge(
     at: UnixTime,
 ) -> Result<Outcome, StoreError> {
     let (from_key, into_key) = (&d.payload["from"], &d.payload["into"]);
+    let owners = merges_between(s.conn(), from_key, into_key)?
+        .iter()
+        .filter(|m| m.owner)
+        .count();
+    // A namesake merged into the owner across kinds is no longer found by its key.
+    if owners >= nth {
+        return Ok(Outcome::Present);
+    }
     let from = match entity_of_key(s, from_key)?.one("from") {
         Ok(id) => id,
         Err(left) => return Ok(left),
@@ -482,11 +492,7 @@ fn replay_merge(
         Ok(id) => id,
         Err(left) => return Ok(left),
     };
-    let owners = merges_between(s.conn(), from_key, into_key)?
-        .iter()
-        .filter(|m| m.owner)
-        .count();
-    if from == into || owners >= nth {
+    if from == into {
         return Ok(Outcome::Present);
     }
     let origin = if d.by == OWNER {
@@ -498,7 +504,12 @@ fn replay_merge(
             reason: None,
         }
     };
-    s.merge_entities(&from, &into, &origin, at)?;
+    let ((from_kind, _), (into_kind, _)) = (kind_and_name(from_key)?, kind_and_name(into_key)?);
+    if from_kind != into_kind && into.0 == store::OWNER {
+        s.merge_owner_namesake(&from, &origin, at)?;
+    } else {
+        s.merge_entities(&from, &into, &origin, at)?;
+    }
     Ok(Outcome::Applied)
 }
 
@@ -612,8 +623,9 @@ struct Between {
 }
 
 /// The merges of the merge journal, by id, between an entity of the stored name of the key `a`
-/// and one of that of `b`, either way round, of their kind: whether each was undone and
-/// whether the owner asked for it or judged it.
+/// and one of that of `b`, either way round, of the kind of `a`, the kind the journal keeps for
+/// the entity merged away: whether each was undone and whether the owner asked for it or judged
+/// it.
 fn merges_between(c: &Connection, a: &Value, b: &Value) -> Result<Vec<Between>, StoreError> {
     let (kind, a) = kind_and_name(a)?;
     let (_, b) = kind_and_name(b)?;

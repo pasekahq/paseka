@@ -23,9 +23,7 @@ pub const MAX_NOTE_CHARS: usize = 500;
 
 /// The date of a Unix time, `YYYY-MM-DD`.
 pub(crate) fn date(at: f64) -> String {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let at = zone::rfc3339(at.max(0.0) as u64);
-    at[..10].to_owned()
+    zone::rfc3339_f64(at)[..10].to_owned()
 }
 
 /// A JSON object with its keys in the order given, whatever order `serde_json`'s map keeps

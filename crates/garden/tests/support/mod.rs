@@ -412,7 +412,7 @@ pub(crate) fn leak_garden() -> Garden {
     };
     let seeded = g.garden_propose(&choir, T0 + 37 * hour).unwrap();
     assert_eq!(seeded.status, c7::ProposalStatus::Seeded);
-    index_missing(g.store_mut(), &leak_embedder(), 64).unwrap();
+    index_missing(&mut g.store_mut(), &leak_embedder(), 64).unwrap();
     g
 }
 
@@ -537,7 +537,7 @@ pub(crate) fn judge_hints(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
 
 /// Gives the waiting fact `id` its (lexical) hints at `now`; them.
 pub(crate) fn hint(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
-    match Edge::new(g.store_mut(), EdgeConfig::default())
+    match Edge::new(&mut g.store_mut(), EdgeConfig::default())
         .hint(&FactId(id.into()), None, now)
         .unwrap()
     {
@@ -891,7 +891,7 @@ pub(crate) fn fed(owner: bool, records: &[c7::ProposeRequest]) -> Garden {
     } else {
         lexical(Store::open_in_memory().unwrap())
     };
-    sample_places(g.store_mut(), FED);
+    sample_places(&mut g.store_mut(), FED);
     for o in bulk_import(&mut g, records, FED) {
         assert_eq!(o.status, c7::ProposalStatus::Accepted, "{o:?}");
     }

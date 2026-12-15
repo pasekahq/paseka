@@ -40,7 +40,7 @@ use paseka_garden::rerank::{self, NoReranker};
 use paseka_garden::search::{SearchParams, Searcher};
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings, TIMEOUT, open};
-use paseka_garden::store::{MergeOrigin, ModelChecks, Store, starting_domains};
+use paseka_garden::store::{MergeOrigin, ModelChecks, Store, Writer, starting_domains};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Passes, QUIET, QUIET_CAP, Schedule, SystemClock, Wake, Worker};
 use serde_json::json;
@@ -163,7 +163,7 @@ fn expiry_pass_runs_at_the_nearest_expiry_and_not_before() {
         .unwrap();
     let clock = Fake::at(NOW);
     let mut worker = Worker::new(
-        store,
+        Writer::new(store),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -205,7 +205,7 @@ fn without_expiring_facts_no_expiry_pass_is_due_and_the_only_deadline_is_mainten
         .unwrap();
     let clock = Fake::at(NOW);
     let mut worker = Worker::new(
-        store,
+        Writer::new(store),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -228,7 +228,7 @@ fn maintenance_pass_runs_on_its_interval_and_the_index_still_answers() {
         .unwrap();
     let clock = Fake::at(NOW);
     let mut worker = Worker::new(
-        store,
+        Writer::new(store),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -256,7 +256,7 @@ fn restarts_more_often_than_the_interval_keep_maintenance_due_from_the_last_pass
     let scratch = Scratch::new();
     let clock = Fake::at(NOW);
     let mut first = Worker::new(
-        scratch.open(),
+        Writer::new(scratch.open()),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -272,7 +272,7 @@ fn restarts_more_often_than_the_interval_keep_maintenance_due_from_the_last_pass
     for restart in [NOW + 1_400, NOW + 1_800, NOW + 1_999] {
         clock.0.set(restart);
         let mut again = Worker::new(
-            scratch.open(),
+            Writer::new(scratch.open()),
             SCHEDULE,
             clock.clone(),
             scratch.inbox(),
@@ -284,7 +284,7 @@ fn restarts_more_often_than_the_interval_keep_maintenance_due_from_the_last_pass
         assert_eq!(again.passes().maintenance, 0);
     }
     let mut last = Worker::new(
-        scratch.open(),
+        Writer::new(scratch.open()),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -299,7 +299,7 @@ fn restarts_more_often_than_the_interval_keep_maintenance_due_from_the_last_pass
 
     clock.0.set(NOW + 9_000);
     let mut late = Worker::new(
-        scratch.open(),
+        Writer::new(scratch.open()),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -328,7 +328,7 @@ fn a_failed_pass_is_counted_and_due_again_after_its_interval() {
         .unwrap();
     let clock = Fake::at(NOW + 10);
     let mut worker = Worker::new(
-        store,
+        Writer::new(store),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -378,7 +378,7 @@ fn with_provider_none_a_waiting_recheck_sets_no_deadline() {
         ..SCHEDULE
     };
     let mut worker = Worker::new(
-        store,
+        Writer::new(store),
         schedule,
         Fake::at(NOW + 10),
         scratch.inbox(),
@@ -464,7 +464,7 @@ fn a_fact_a_request_writes_wakes_the_worker_and_an_earlier_expiry_moves_its_dead
         .unwrap();
     let clock = Fake::at(now);
     let mut worker = Worker::new(
-        store,
+        Writer::new(store),
         Schedule::default(),
         clock,
         scratch.inbox(),
@@ -640,7 +640,7 @@ fn worker_over(
     clock: &Fake,
 ) -> Worker<Fake> {
     Worker::new(
-        store,
+        Writer::new(store),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -1441,7 +1441,7 @@ fn without_an_embedder_the_nights_take_hints_lexically_at_once() {
         clock.clone(),
     );
     let mut lexical = Worker::new(
-        store,
+        Writer::new(store),
         SCHEDULE,
         clock.clone(),
         scratch.inbox(),
@@ -1985,7 +1985,7 @@ fn checking_worker(
     check: impl Fn() -> Verdict + Send + 'static,
 ) -> Worker<Fake> {
     Worker::new(
-        store,
+        Writer::new(store),
         Schedule {
             verify_interval: interval,
             ..SCHEDULE
@@ -3138,7 +3138,7 @@ fn the_worker_thread_runs_at_the_indexing_priority() {
     let store = private_store(&scratch);
     let own = own_nice();
     let worker = Worker::new(
-        store,
+        Writer::new(store),
         SCHEDULE,
         SystemClock,
         scratch.inbox(),

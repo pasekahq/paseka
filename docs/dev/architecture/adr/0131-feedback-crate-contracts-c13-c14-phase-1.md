@@ -16,8 +16,9 @@ commands, the outward projection, the guards of bug reports, the two new contrac
 ## Decision
 
 1. **The crate.** `crates/feedback`, package and binary `paseka-feedback`, class 2,
-   `contracts = ["C9", "C13", "C14"]`. Dependencies: `paseka-contracts` (the C9 decoder, the
-   generated C13 and C14 types, the build identity), `rusqlite` (the store, the workspace's bundled
+   `contracts = ["C1", "C9", "C13", "C14"]` (C1: the `unit_failed` events it reads, ADR-0127
+   section 8.10). Dependencies: `paseka-contracts` (the C9 decoder, the generated C1 kinds and the
+   C13 and C14 types, the build identity), `rusqlite` (the store, the workspace's bundled
    SQLite, no extra feature), `serde_json`, `sha2` (the hash the owner approves) and `regex-lite`
    (the scrub of section 8.5; the engine already links it). No network code, no async, no daemon:
    every command is one short process. `paseka feedback <command>` runs it from the directory of
@@ -26,14 +27,16 @@ commands, the outward projection, the guards of bug reports, the two new contrac
    template): `feedback.sqlite` in WAL mode, mode 0600, under the
    lock file `feedback.lock` (an exclusive `flock` that every writer holds: `collect`, `digest`,
    `draft`, `approve`, `reject`, `export`, `forget`); the spool `spool/` of marks; `out/` of
-   exported documents. Tables: `meta` (the install id and its birth), `cursor` (the journal file's
+   exported documents. Tables: `meta` (the install id and its birth, the last inbox row read),
+   `cursor` (the journal file's
    inode and offset), `turn` (one row per journal turn: its shape, kept 90 days, internal: the case
    of section 5.1 refers to it instead of copying it), `signal` (turn, name), `mark` (the spool's
    marks once read; a mark waits there until its turn is known), `case` (a turn with a signal, its
    local comment, the batch or report that offered it), `day` (one row per UTC day and route alias,
    the C13 `Day` as already projected, kept 400 days), `doc` (batches and reports: kind, period,
    exact bytes, sha256, state `pending`, `approved`, `sent`, `rejected`, `expired` or `replaced`)
-   and `sent` (what left the host, with its bytes, kept 400 days).
+   `sent` (what left the host, with its bytes, kept 400 days) and `unit_offer` (each unit failure's
+   signature and build offered, with its document; ADR-0127 section 8.10).
 3. **Commands**: `collect`, `mark`, `digest`, `preview [--json] [SHA]`, `approve SHA`,
    `reject SHA`, `export [--out FILE] [SHA]`, `sent`, `forget [--all]`, `insights [DAYS]`,
    `cases [DAYS]` (the local cases with their numbers, for `draft`) and

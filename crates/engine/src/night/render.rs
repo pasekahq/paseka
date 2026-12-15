@@ -153,8 +153,7 @@ pub fn group(
 
 /// The minute of `at` in UTC, `YYYY-MM-DD HH:MM`.
 fn minute(at: f64) -> String {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let stamp = zone::rfc3339(at.max(0.0) as u64);
+    let stamp = zone::rfc3339_f64(at);
     format!("{} {}", &stamp[..10], &stamp[11..16])
 }
 

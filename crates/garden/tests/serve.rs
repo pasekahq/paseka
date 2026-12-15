@@ -527,11 +527,11 @@ fn settings(store: &Path) -> Settings {
 fn serve_pair(
     store: &Path,
     uid: u32,
-    setup: impl FnOnce(&paseka_garden::api::Garden),
+    setup: impl FnOnce(&mut paseka_garden::api::Garden),
     sent: &[u8],
 ) -> (u16, Vec<u8>) {
-    let garden = open(&settings(store), None).unwrap();
-    setup(&garden);
+    let mut garden = open(&settings(store), None).unwrap();
+    setup(&mut garden);
     let mut server = Server::new(garden, uid, TIMEOUT, Arc::new(Wake::default()), SystemClock);
     served(&mut server, sent)
 }
@@ -552,8 +552,8 @@ fn failing_store_answers_store_failed() {
     let scratch = Scratch::new();
     let own = rustix::process::geteuid().as_raw();
     let body = owner_fact("Cleo Placeholder", "Cleo Placeholder grows tomatoes.").to_string();
-    let read_only = |g: &paseka_garden::api::Garden| {
-        g.store()
+    let read_only = |g: &mut paseka_garden::api::Garden| {
+        g.store_mut()
             .conn()
             .execute_batch("PRAGMA query_only = 1")
             .unwrap();
@@ -575,8 +575,12 @@ fn failing_store_answers_store_failed() {
 fn a_store_another_connection_holds_answers_busy() {
     let scratch = Scratch::new();
     let own = rustix::process::geteuid().as_raw();
-    let garden = open(&settings(&scratch.store()), None).unwrap();
-    garden.store().conn().busy_timeout(Duration::ZERO).unwrap();
+    let mut garden = open(&settings(&scratch.store()), None).unwrap();
+    garden
+        .store_mut()
+        .conn()
+        .busy_timeout(Duration::ZERO)
+        .unwrap();
     let holder = Store::open(&scratch.store()).unwrap();
     holder.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
     let mut server = Server::new(garden, own, TIMEOUT, Arc::new(Wake::default()), SystemClock);
@@ -636,7 +640,7 @@ fn a_failed_worker_pass_is_one_stderr_line_and_requests_are_still_served() {
     let at = now() - 600;
     {
         let mut garden = open(&settings(&scratch.store()), None).unwrap();
-        let store = garden.store_mut();
+        let mut store = garden.store_mut();
         store
             .upsert_entity(&Entity {
                 id: EntityId("pl-kiosk".into()),
@@ -2068,13 +2072,17 @@ fn a_seedbed_done_that_fails_after_a_written_fact_still_renders_the_core_profile
  {
     let scratch = Scratch::new();
     let core = scratch.0.join("CORE.md");
-    let garden = open(&settings(&scratch.store()), None).unwrap();
+    let mut garden = open(&settings(&scratch.store()), None).unwrap();
     let mut pinned = owner_fact("Ada Example", "Ada sings in a choir.");
     pinned["pin"] = json!(true);
     let sings = write_seed(&scratch, &pinned, None, now());
     let bees = owner_fact("Bram Sample", "Bram keeps bees.");
     let bees = write_seed(&scratch, &bees, None, now());
-    garden.store().conn().execute_batch(REFUSE_BRAM).unwrap();
+    garden
+        .store_mut()
+        .conn()
+        .execute_batch(REFUSE_BRAM)
+        .unwrap();
     let wake = Arc::new(Wake::default());
     let uid = rustix::process::geteuid().as_raw();
     let mut server = Server::new(garden, uid, TIMEOUT, Arc::clone(&wake), SystemClock)
@@ -2624,7 +2632,7 @@ fn found_ids(socket: &Path, q: &str, as_of: Option<i64>) -> Vec<String> {
 #[test]
 fn forget_take_pages_the_untaken_rows_by_id_and_forget_done_closes_their_current_facts_once() {
     let scratch = Scratch::new();
-    three_journal_facts(open(&settings(&scratch.store()), None).unwrap().store_mut());
+    three_journal_facts(&mut open(&settings(&scratch.store()), None).unwrap().store_mut());
     let _daemon = start(&scratch);
     let socket = scratch.socket();
     let before = now();
@@ -2715,7 +2723,7 @@ fn forget_take_pages_the_untaken_rows_by_id_and_forget_done_closes_their_current
 #[test]
 fn forget_done_of_an_unknown_id_is_not_found_before_any_row_is_cleared() {
     let scratch = Scratch::new();
-    three_journal_facts(open(&settings(&scratch.store()), None).unwrap().store_mut());
+    three_journal_facts(&mut open(&settings(&scratch.store()), None).unwrap().store_mut());
     let _daemon = start(&scratch);
     let socket = scratch.socket();
     forget(&socket, &serde_json::from_str(FORGET_WEEK).unwrap());
@@ -2753,8 +2761,8 @@ fn a_forget_done_that_closes_a_pinned_fact_renders_the_core_profile_and_wakes_th
     let scratch = Scratch::new();
     let core = scratch.0.join("CORE.md");
     let mut garden = open(&settings(&scratch.store()), None).unwrap();
-    three_journal_facts(garden.store_mut());
-    let store = garden.store_mut();
+    three_journal_facts(&mut garden.store_mut());
+    let mut store = garden.store_mut();
     store.pin(&FactId("f-choir".into()), now()).unwrap();
     store
         .forget(
@@ -2766,6 +2774,7 @@ fn a_forget_done_that_closes_a_pinned_fact_renders_the_core_profile_and_wakes_th
         .unwrap();
     let ids: Vec<i64> = store.forget_queue().unwrap().iter().map(|q| q.id).collect();
     store.conn().execute_batch(REFUSE_BRAM_CLOSE).unwrap();
+    drop(store);
     let profile = Arc::new(Profile::new(core.clone(), 1_000));
     profile.update(garden.store(), now());
     assert_eq!(
@@ -2805,9 +2814,9 @@ fn a_failed_forget_done_is_counted_in_health_and_named_on_stderr() {
     let scratch = Scratch::new();
     {
         let mut garden = open(&settings(&scratch.store()), None).unwrap();
-        three_journal_facts(garden.store_mut());
+        three_journal_facts(&mut garden.store_mut());
         garden
-            .store()
+            .store_mut()
             .conn()
             .execute_batch(REFUSE_BRAM_CLOSE)
             .unwrap();

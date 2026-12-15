@@ -849,7 +849,7 @@ real daily change; Litestream ships only the WAL frames written since its last s
   snapshot of a large database) and `TasksMax=64`. `Restart=on-failure` with `RestartSec=5s` and
   `RestartMode=direct`, `StartLimitBurst=5` in `StartLimitIntervalSec=10min`: a restart within the
   limit passes no failed state, and after the fifth start in the interval the unit stays failed and
-  its `OnFailure=paseka-alert@%N.service` sends the owner one notice (ADR-0097 section 6). Its
+  its `OnFailure=paseka-alert@%N.service` reports it once (ADR-0097 section 6). Its
   sandbox is section 12's without `CPUSchedulingPolicy=` and `MemoryMax=`: the same address
   families for R2, `ProtectSystem=strict`, `ProtectHome=read-only`, writable
   `%h/.local/share/paseka-backup` (the default `dir`), `-%S/paseka` (the core's databases, beside
