@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use paseka_engine::web::{Call, ExaError, serve};
@@ -45,9 +46,20 @@ fn main() -> ExitCode {
     }
 }
 
+/// TLS of an agent: rustls with the `ring` provider of ADR-0015, set explicitly because ureq 3.6
+/// falls back to aws-lc-rs. rustls 0.23.48 deprecates ring for its lack of post-quantum key
+/// exchange; the move to aws-lc-rs is pasekahq/paseka#826.
+#[allow(deprecated)]
+fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build()
+}
+
 /// One POST without redirects, proxy or compression, bounded in time and reply size.
 fn post(call: &Call<'_>) -> Result<Value, ExaError> {
     let agent = ureq::Agent::config_builder()
+        .tls_config(tls())
         .https_only(!cfg!(feature = "web-loopback-http"))
         .max_redirects(0)
         .http_status_as_error(false)

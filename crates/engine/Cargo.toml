@@ -42,7 +42,7 @@ required-features = ["web-loopback-http"]
 
 [features]
 # Builds `paseka-web` with ureq, rustls, ring and webpki-roots.
-web = ["dep:ureq", "dep:ring"]
+web = ["dep:ureq", "dep:rustls", "dep:ring"]
 # Test switch: `paseka-web` also takes an `http://` Exa base URL on a loopback address.
 web-loopback-http = ["web"]
 # Builds the dev tool `turn-tokens`.
@@ -60,7 +60,8 @@ regex-lite.workspace = true
 sha2.workspace = true
 rusqlite.workspace = true
 signal-hook.workspace = true
-ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 ring = { version = "0.17", default-features = false, optional = true }
 
 [lints]

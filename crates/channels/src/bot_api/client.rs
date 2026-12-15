@@ -63,6 +63,7 @@ impl Client {
     /// A client for `config`; it opens no connection until the first call.
     pub fn new(config: Config) -> Self {
         let agent = Agent::config_builder()
+            .tls_config(tls())
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_resolve(Some(config.connect_timeout))
@@ -522,6 +523,16 @@ impl Client {
     fn error(&self, kind: ErrorKind, text: &str) -> Error {
         Error::new(kind, text, &self.config.token)
     }
+}
+
+/// TLS of an agent: rustls with the `ring` provider of ADR-0015, set explicitly because ureq 3.6
+/// falls back to aws-lc-rs. rustls 0.23.48 deprecates ring for its lack of post-quantum key
+/// exchange; the move to aws-lc-rs is pasekahq/paseka#826.
+#[allow(deprecated)]
+pub(crate) fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build()
 }
 
 /// The kind and text of a transport failure, never ureq's own text, which may hold the URL.

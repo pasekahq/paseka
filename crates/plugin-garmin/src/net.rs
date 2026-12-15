@@ -282,6 +282,9 @@ impl Client<BrokerDial> {
     /// The socket cannot be reached, or TLS cannot be configured.
     pub fn connect(path: &str) -> Result<Self, String> {
         let stream = UnixStream::connect(path).map_err(|e| format!("broker {path}: {e}"))?;
+        // ADR-0015 keeps ring, which rustls 0.23.48 deprecates for its lack of post-quantum key
+        // exchange; the move to aws-lc-rs is pasekahq/paseka#826.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
