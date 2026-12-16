@@ -55,7 +55,8 @@ default, and a config without it is refused with the key's name. `delivery` name
 library and reads `inbox` and `inbox_library`; `paseka` is the C1 client of the owner inbox and reads
 `inbox_socket` and `inbox_producer_key_file`, a 32-byte key file open to no group or other user.
 Only the selected adapter's keys are required. `[reminders]` is required: `tg_binary` and `tg_config` have no default,
-its timings do (Reminders, below). `[watchdog]` is optional and checked at load: every key has a default but its three
+its timings do, and a key it does not name is refused (Reminders, below). `[watchdog]` is optional and checked at
+load: every key has a default but its three
 outside sources, without which their condition is off (Watchdog, below). `[head_wait_nudge]` (`interval_s`, `text`) has defaults (1200 s, an English text) and is checked at load:
 a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge).
 `[head_liveness] quiet_s` (default 1200) is optional and checked at load: a non-negative number, 0 for off; a head
