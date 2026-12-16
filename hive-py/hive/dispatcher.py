@@ -131,12 +131,13 @@ class Dispatcher:
         return 'cap' if pool_active >= pool_ceiling or active >= res.get('max_local_runs', 2) else None
 
     def record_urgent(self, card_id, run_id, bypass):
-        """Inside the claim tx: keep the last urgent admission and the gate reasons it bypassed in resource_gate."""
+        """Inside the claim tx: keep the last urgent admission and the gate reasons it bypassed in resource_gate. Only a
+        tick writes that row, so a claim before the dispatcher's first one (register-turn) starts it."""
         if not self.cfg.get('resources', {}).get('enabled', False):
             return
-        gate, _ = store.meta_get(self.conn, 'resource_gate')
+        gate = store.meta_get(self.conn, 'resource_gate')[0] or {}
         gate['last_urgent'] = {'card': card_id, 'run': run_id, 'bypass': bypass, 'at': self.clock(),
-                               'bypassed': gate['reason'] if bypass == 'pressure' else None}
+                               'bypassed': gate.get('reason') if bypass == 'pressure' else None}
         store.meta_set(self.conn, 'resource_gate', gate)
 
     def local_active(self, all_runs=False):
