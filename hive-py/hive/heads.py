@@ -410,6 +410,9 @@ def prepare_workspace(cfg, card, member=None, round_no=None):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     for name in ('CLAUDE.md', 'AGENTS.md'):
         context = workspace_context(cfg, card).replace('REPORT.md', report_file)
+        context += ('\n## Asking the owner\n\n'
+                    f'To ask the owner a question (an SMS or 2FA code, a missing decision), run: paseka-hive ask {card["id"]} "<question>". '
+                    'The card then waits for the owner and the answer is delivered to you as a steer. Do not end the round with a placeholder.\n')
         if member is not None:
             context += '\nWork independently. Do not read other member directories or reports in the parent card workspace.\n'
         (root / name).write_text(context)

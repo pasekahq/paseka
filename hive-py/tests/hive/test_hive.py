@@ -1188,6 +1188,18 @@ def test_workspace_preparation_replaces_a_prior_tool_policy(env):
         assert 'All default tools are available, including browser, network, and write access.' in text
 
 
+def test_workspace_tells_the_head_how_to_ask_the_owner(env):
+    cfg, _, _ = env
+    card = {'id': 'ask-card', 'deny_tools': []}
+    root = heads.prepare_workspace(cfg, card)
+    for name in ('CLAUDE.md', 'AGENTS.md'):
+        assert 'paseka-hive ask ask-card "<question>"' in (root / name).read_text()
+    member = {'label': 'r1'}
+    member_root = heads.prepare_workspace(cfg, card, member, 1)
+    for name in ('CLAUDE.md', 'AGENTS.md'):
+        assert 'paseka-hive ask ask-card "<question>"' in (member_root / name).read_text()
+
+
 def test_wait_returns_on_timeout(env):
     _, conn, _ = env
     cid = mk(conn, '[ok] w')

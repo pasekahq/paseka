@@ -36,6 +36,9 @@ Hard rules:
   overwritten later. The gate refuses such a first line and the round is wasted.
   If a step is long, start it detached (nohup / systemd-run), write NO result line and end your turn; the
   next round continues with the finished output.
+- To ask the owner a question (an SMS or 2FA code, a missing decision), run `paseka-hive ask CARD "<question>"`
+  with your card's id. The card then waits for the owner and the answer is delivered to you as a steer. Do not
+  end the round with a placeholder.
 - Finish by writing REPORT.md in this directory: what you did, evidence (paths,
   commands, outputs), and anything unfinished. Be factual; the acceptance check is
   mechanical and runs after you.

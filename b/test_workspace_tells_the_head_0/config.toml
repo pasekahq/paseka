@@ -1,0 +1,118 @@
+
+db = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/hive.db"
+workspaces = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/cards"
+inbox = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/inbox"
+concurrency = 2
+max_rounds = 2
+heartbeat_stale_s = 2
+# Match production: a cold Python interpreter can need several seconds on the host.
+spawn_grace_s = 90
+gate_timeout_s = 300
+held_long_s = 259200
+pick_window = 12
+launcher = "popen"
+owner_actor = "owner"
+owner_tz = "Europe/Athens"
+delivery = "drop"
+inbox_library = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/tests/hive/fake_inbox_library"
+results_dir = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/out"
+card_show_command = "hive.py show"
+script_env_file = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/agent/.env"
+steward_dir = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/steward"
+rotation_log = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/reports/worktree-rotation.jsonl"
+gateway_socket = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/gw.sock"
+
+[timeouts]
+1 = 1200
+2 = 1800
+3 = 3600
+4 = 7200
+5 = 10800
+
+[ladder.5]
+claude = { model = "claude-opus-5-5", effort = "xhigh" }
+codex  = { model = "gpt-6-astra",      effort = "xhigh" }
+[ladder.4]
+claude = { model = "claude-opus-5-5",  effort = "high" }
+codex  = { model = "gpt-6.1-sol",      effort = "high" }
+[ladder.3]
+claude = { model = "claude-opus-5-5",  effort = "medium" }
+codex  = { model = "gpt-6.1-sol",      effort = "medium" }
+[ladder.2]
+claude = { model = "claude-sonnet-5-5", effort = "high" }
+codex  = { model = "gpt-6.1-terra",     effort = "medium" }
+[ladder.1]
+claude = { model = "claude-sonnet-5-5", effort = "medium" }
+codex  = { model = "gpt-6-luna",        effort = "medium" }
+
+[vendors.claude]
+live_input = false
+weight = 1.0
+daily_runs = 100
+binary = ["/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/bin/fakehead"]
+home = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0"
+tag_launcher = true
+
+[vendors.codex]
+live_input = false
+weight = 1.0
+daily_runs = 100
+binary = ["/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/bin/fakehead"]
+home = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0"
+tag_launcher = false
+
+[executors.dots]
+command = ["/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/bin/fakedots"]
+poll_s = 60
+call_timeout_s = 30
+timeout_s = 600
+max_parallel = 2
+daily_sends = 20
+cooldown_s = 300
+refuse_task_types = ["код", "code"]
+
+[budget]
+low_weekly_left_pct = 20
+low_max_step = 2
+limits_ttl_s = 900
+
+[head_env]
+LIBRARY_PATH = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/library"
+
+[gate_env]
+HOME = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0"
+PATH = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/.local/bin:/usr/local/bin:/usr/bin:/bin"
+LIBRARY_PATH = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/library"
+HIVE_CONFIG = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/config.toml"
+
+[script_env]
+HOME = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0"
+PATH = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/.local/bin:/usr/local/bin:/usr/bin:/bin"
+AGENT_HOME = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/agent"
+
+[texts]
+workspace_context = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/texts/workspace-context.md.sample"
+report_request = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/texts/report-request.txt.sample"
+series_news_note = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/texts/series-news-note.txt.sample"
+result_note = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/texts/result-note.txt.sample"
+missed_note = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/texts/missed-note.txt.sample"
+steward_prompt = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/texts/steward-prompt.txt.sample"
+steward_alert = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/texts/steward-alert.txt.sample"
+
+[admission]
+urgent_sources = ["cron:000000000001", "cron:000000000002"]
+
+[judge]
+max_tokens = 1024
+timeout_s = 30
+retry_s = 300
+routes = { 1 = "judge-s1", 2 = "judge-s2", 3 = "judge-s3", 4 = "judge-s4", 5 = "judge-s5" }
+
+[steward]
+route = "steward-test"
+max_tokens = 2048
+timeout_s = 30
+
+[reminders]
+tg_binary = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/bin/fake-paseka-tg"
+tg_config = "/home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/paseka.toml"

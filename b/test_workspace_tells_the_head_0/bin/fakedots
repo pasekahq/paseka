@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 /home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/tests/hive/fake_dots.py /home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/b/test_workspace_tells_the_head_0/dots "$@"

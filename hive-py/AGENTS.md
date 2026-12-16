@@ -365,7 +365,8 @@ settled without the owner.
 ## Owner questions
 
 Any head of the hive, whatever its card's class or executor, can ask the owner a clarifying question on its card
-(ADR-0140 section 11). It asks while it runs with `hive.py ask CARD QUESTION` (C2 `hive_ask`), or ends its round with a
+(ADR-0140 section 11). It asks while it runs with `hive.py ask CARD QUESTION` (C2 `hive_ask`; a CLI head, which has no
+hive MCP server, gets the `paseka-hive ask` instruction in its generated CLAUDE.md / AGENTS.md, `heads.prepare_workspace`), or ends its round with a
 report whose RESULT line has the status `needs-owner` (`dispatcher.NEEDS_OWNER_RE`), the rest of that line being the
 question (`Dispatcher.owner_question`; the whole line when nothing follows the status). A report that asks goes to no
 gate; a steer that arrived meanwhile gets its round first, as before a dispute. `Dispatcher.ask_owner` writes the event
