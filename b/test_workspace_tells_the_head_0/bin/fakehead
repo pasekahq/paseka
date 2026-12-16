@@ -1,2 +1,0 @@
-#!/bin/sh
-exec /usr/bin/python3 /home/adminq/.pr-go/work/pasekahq_paseka-655-1155632-0f3b75/hive-py/tests/hive/fake_head.py "$@"
