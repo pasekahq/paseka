@@ -169,6 +169,22 @@ def test_a_config_from_the_alpha9_template_loads(tmp_path):
     assert set(store.REQUIRED_KEYS) <= set(cfg) and set(cfg['texts']) == set(store.TEXTS)
 
 
+def test_a_relative_config_path_is_kept_absolute(tmp_path, monkeypatch):
+    """The dispatcher hands cfg['_path'] to the gate and to script runs, which start in a card's workdir: a relative
+    HIVE_CONFIG must still name the config there."""
+    (tmp_path / 'etc').mkdir()
+    config = tmp_path / 'etc' / 'hive.toml'
+    config.write_text(EXAMPLE.read_text().replace('"texts/', f'"{EXAMPLE.parent}/texts/'))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('HIVE_CONFIG', 'etc/hive.toml')
+    cfg = store.load_config()
+    workdir = tmp_path / 'card'
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    assert Path(cfg['_path']).is_absolute() and Path(cfg['_path']) == config
+    assert store.load_config(cfg['_path'])['_path'] == cfg['_path']
+
+
 def test_example_config_ships_daily_runs_off(tmp_path):
     assert store.load_config(EXAMPLE)['vendors']['claude']['daily_runs'] == 0
     config = tmp_path / 'config.toml'
