@@ -506,6 +506,16 @@ def test_the_terminal_error_decides_the_class_whatever_401_the_heads_work_printe
     assert heads.provider_failure(vendor, 'exited', 1, log, 3) == failure
 
 
+@pytest.mark.parametrize('line', [
+    {'method': 'turn/completed'}, {'method': 'turn/completed', 'params': None},
+    {'method': 'turn/completed', 'params': {'turn': 'done'}}, {'method': 'error', 'params': 'boom'},
+    {'method': 'turn/completed', 'params': {'turn': {'status': 'failed', 'error': 'not an object'}}}])
+def test_a_malformed_app_server_line_is_skipped_and_the_run_classified_from_the_rest(line):
+    log = '\n'.join(head_stream('codex', WORK_401, POISONED['codex'], True) + [json.dumps(line)])
+    assert heads.terminal_event('codex', log) == (True, POISONED['codex'])
+    assert heads.provider_failure('codex', 'exited', 1, log, 3) == 'session_poisoned'
+
+
 @pytest.mark.parametrize('vendor', ['claude', 'codex'])
 def test_a_log_without_a_terminal_event_is_classified_by_its_lines_outside_the_stream(vendor):
     work = head_stream(vendor, WORK_401, None)[:-1]
