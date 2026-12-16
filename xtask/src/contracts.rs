@@ -325,7 +325,33 @@ fn toml_instance(text: &str) -> Result<Value, String> {
     if let Some(e) = table.iter().find_map(|(k, v)| outside(&format!(".{k}"), v)) {
         return Err(e);
     }
+    if let Some(key) = inline_table(text)? {
+        return Err(format!(
+            "{key} is an inline table, outside the subset of paseka.toml; write it as a [section]"
+        ));
+    }
     serde_json::to_value(table).map_err(|e| e.to_string())
+}
+
+/// The dotted key of the first inline table in `text`. `toml::Table` loses the difference between
+/// `key = { .. }` and a `[section]`; the parser's spans keep it: an inline table's span starts at
+/// its `{`.
+fn inline_table(text: &str) -> Result<Option<String>, String> {
+    use toml::de::{DeTable, DeValue};
+    fn find(text: &str, prefix: &str, table: &DeTable<'_>) -> Option<String> {
+        table.iter().find_map(|(k, v)| {
+            let key = format!("{prefix}{}", k.get_ref());
+            let DeValue::Table(inner) = v.get_ref() else {
+                return None;
+            };
+            if text.get(v.span().start..)?.starts_with('{') {
+                return Some(key);
+            }
+            find(text, &format!("{key}."), inner)
+        })
+    }
+    let doc = DeTable::parse(text).map_err(|e| format!("invalid TOML: {e}"))?;
+    Ok(find(text, "", doc.get_ref()))
 }
 
 /// Checks that the schema of `def` accepts the instance at `path` exactly when `want_valid`.
@@ -638,6 +664,31 @@ mod tests {
             Ok(
                 json!({"engine": {"routes": {"main": {"max_tokens": 1}}}, "inbox": {"deliver": true}})
             )
+        );
+    }
+
+    #[test]
+    fn toml_instances_refuse_inline_tables() {
+        for (text, want) in [
+            (
+                "[engine]\nroute = { a = \"x\" }\n",
+                "engine.route is an inline table",
+            ),
+            (
+                "garden = { owner = { name = \"Ada\" } }\n",
+                "garden is an inline table",
+            ),
+            (
+                "[engine.routes]\nmain = {}\n",
+                "engine.routes.main is an inline table",
+            ),
+        ] {
+            let err = toml_instance(text).expect_err(text);
+            assert!(err.starts_with(want), "{err}");
+        }
+        assert_eq!(
+            toml_instance("[engine]\nname = \"{ a }\"\n[engine.route]\na = \"x\"\n"),
+            Ok(json!({"engine": {"name": "{ a }", "route": {"a": "x"}}}))
         );
     }
 
