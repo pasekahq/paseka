@@ -57,6 +57,7 @@ the renderer/journal and the C6 client.
 | `/new` banner shows provider, endpoint and a random tip; `/new <title>` sets a title (`_handle_reset_command`) | Banner with model alias and context only; arguments ignored | Models are qb aliases (port map R1); titles and tips are not used. |
 | `/status` header names the product; `/model` lists providers and a picker | `📊 **Состояние канала**`; `/model` shows the current alias and usage | Hard rule 8; providers are behind qb. |
 | Unknown slash commands are answered by the gateway or resolved as skills | They reach the engine as a turn that is never coalesced | Skills live in the engine. |
+| A pending message merges with the next one whatever media each carries (`merge_pending_message_event`) | An audio file never joins a pending turn that holds media of another kind, nor takes such media in (`can_coalesce`, `src/ingress/event.rs`; test `an_audio_file_never_shares_a_turn_with_other_media`) | Audio files are typed per message; the rule came with the ingress of PR #26 from the owner's turn-coalescing patch, which the reference lacks. |
 | Command chunks of 4000+ characters go through the text batcher | Commands are always immediate | The four commands take short arguments. |
 | Group chats, forum topics, pairing, allow-all and channel posts | Only private chats with an owner id are processed | Out of scope for the owner's single private chat. |
 
