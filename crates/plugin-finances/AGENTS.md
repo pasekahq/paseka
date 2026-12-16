@@ -27,4 +27,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   read from the package directory of the request.
 - Fictional data only in tests, seeds and evals. Amounts, words and counterparties never leave
   the install (ADR-0142 section 5).
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

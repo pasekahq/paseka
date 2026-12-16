@@ -26,4 +26,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `listenfd` (ADR-0065); a new one needs an ADR.
 - Released as `connectors/test/` with the manifest `deploy/connectors/test/connector.json`
   (`ci/release.sh`, ADR-0056 section 6); the released `paseka-connectors list` must accept it.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

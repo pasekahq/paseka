@@ -320,8 +320,8 @@ record (ADR-0055 section 2).
 | `paseka-garden-embed` (package `paseka-garden-embed`) | static musl with `native`, released; glibc with `onnx`, not released | the `paseka-garden-embed` sections of `ci/budgets.sh` |
 | `garden-eval` | any target; `onnx` for the real model | the CI job `garden-eval` |
 
-The build commands are in the root [`AGENTS.md`](../../AGENTS.md), "Commands"; the limits and
-what each measures are ADR-0047 section 7 and the header of `ci/budgets.sh`. CI runs the
+The build commands are in the jobs `budgets-1` and `budgets-2` of
+[`ci.yml`](../../.github/workflows/ci.yml); the limits and what each measures are ADR-0047 section 7 and the header of `ci/budgets.sh`. CI runs the
 `budgets` job, `garden-eval` (recall@3 and warm p50 on the synthetic gold set, ADR-0045
 section 5) and `garden-onnx` (the ONNX path and the daemon with its real helper on a tiny
 model written at run time, ADR-0047 section 8); `release` ships both binaries and
@@ -338,6 +338,4 @@ ADR-0050.
 
 ## Check
 
-```sh
-python3 -m ci.broad_check
-```
+As the root [`AGENTS.md`](../../AGENTS.md#commands) says, with `-p paseka-garden`.

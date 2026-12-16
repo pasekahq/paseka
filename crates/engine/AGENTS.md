@@ -229,4 +229,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   lists for its route alias (`window::pinned_model`), both taken without a trailing `-YYYYMMDD`.
   The engine writes no owner text for them. Tests: `tests/serve.rs`.
 - Talk to other modules only through `paseka-contracts` and the wire.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

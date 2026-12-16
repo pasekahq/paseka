@@ -45,5 +45,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `tests/schema.rs` pins a fresh store and opens one built from v0.1.0-alpha.9's migrations in
   `tests/alpha9/schema` (ADR-0175).
 - Tests use a scripted `net::Https` (`handle_with`); never the network. Fictional data only.
-- Check: `python3 -m ci.broad_check` from the repository root runs in CI. Locally only
-  `cargo check -p paseka-plugin-garmin` under `timeout 300 nice -n 19 ionice -c3`.
+- Check: as the root `AGENTS.md`, "Commands", says.

@@ -10,7 +10,7 @@ shells; the task hive that runs is the Python one in `hive-py/`.
 | `paseka-hive` | task cards executed by agent "heads", acceptance, delivery |
 | `paseka-garden` | garden of typed facts about the owner's life and their retrieval ([README](../../crates/garden/README.md)) |
 | `paseka-memory` | archive of raw items of every source and the forest of session summaries made from it (C10) ([README](../../crates/memory/README.md)) |
-| `paseka-runtime-adapters` | bridges to agent runtimes |
+| `paseka-runtime-adapters` | client of C6, used by the tests that pin the C6 wire and drive the engine over it; no foreign runtime has an adapter |
 | `paseka-channels` | owner channels (Telegram first) |
 | `paseka-glue` | bridges to standalone products (quota balancer, A2A gate) |
 | `paseka-engine` | own agent loop: tools, sessions; models only through the qb gateway |

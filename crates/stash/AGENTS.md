@@ -34,4 +34,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   OAuth entry's Russian service titles are the locale file `src/guides/<name>-services.ru.txt`,
   one `service = title` line each. A new
   connector is a new entry here, decided in its ADR.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

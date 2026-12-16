@@ -422,4 +422,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The current ones: `rusqlite` and `serde_json` (ADR-0044), `rustix` (ADR-0048), `hmac` and
   `sha2` (ADR-0049), `ort` and `spm_precompiled` behind `onnx` (ADR-0045), the library crate
   `paseka-infer` (ADR-0087, ADR-0072).
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

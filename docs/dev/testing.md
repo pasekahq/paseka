@@ -13,12 +13,13 @@ Toolchain: stable Rust (CI uses `dtolnay/rust-toolchain` with `stable`); the MSR
 `rust-toolchain` file. Linux only: the daemons use Unix sockets, `SO_PEERCRED` and Landlock.
 
 ```sh
-# The main check of CONTRIBUTING.md: fmt, clippy -D warnings, all tests, xtask check
+# The one check to run before a push; it compiles nothing: fmt and, for each changed lockfile,
+# `cargo metadata --locked`
+python3 -m ci.light_check
+
+# Everything at once, optional since CI runs it: fmt, clippy -D warnings, all tests, xtask check
 python3 -m ci.broad_check
 PASEKA_CHECK_JOBS=4 python3 -m ci.broad_check some_test_name   # extra args go to cargo nextest run
-
-# A check that compiles nothing: fmt and, for each changed lockfile, `cargo metadata --locked`
-python3 -m ci.light_check
 
 # All tests as CI job `test` runs them: cargo-nextest with profile `ci` of .config/nextest.toml,
 # then the doctests, which nextest does not run
@@ -62,7 +63,7 @@ python3.12 -m venv /tmp/hive-venv
 
 CI runs it in a network namespace with only loopback up, so it needs no network either.
 
-The release builds, budgets and systemd start tests (`AGENTS.md`, Commands) need
+The release builds, budgets and systemd start tests need
 `musl-tools`, `strace`, a user manager and minutes of fat-LTO linking; you rarely need them
 locally, CI runs them on every pull request.
 
@@ -160,7 +161,7 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/memory/tests/support/` | Byte helpers (`codec.rs`) and the archive scratch directory (`scratch.rs`) | `import.rs`, `serve.rs`; `archive.rs`, `forest.rs` |
 | `crates/hive-mcp/tests/common/` | `paseka-hive-mcp serve` on a synthetic config, raw HTTP client | the hive-mcp tests |
 | `crates/hive-mcp/src/bin/fake_hive.rs` | `paseka-hive-mcp-fake-hive`, a stand-in for the hive CLI that logs its argv | the hive-mcp tests (`tests/common/`), `ci/units_run.py` (`ci/hive_mcp_budget.py` writes a stdlib fake of its own) |
-| `crates/runtime-adapters/tests/common/` | Scratch socket directory, JSON answer framing | the adapter tests |
+| `crates/runtime-adapters/tests/common/` | Scratch socket directory, JSON answer framing | the tests of the C6 client |
 | `crates/connector-test` | `paseka-connector-test`, a C11 stdio connector over a synthetic source | its `tests/stdio.rs`; `ci/connectors_run.py`, `ci/connectors_budget.py`, `ci/connectors_e2e.py`, `ci/units_run.py`, the release and install tests |
 | `crates/connector-mcp-example/src/bin/synthetic.rs` | A synthetic MCP server the example wraps | `tests/example.rs`, `ci/connectors_run.py` |
 | `hive-py/tests/hive/fake_*.py`, `fake_inbox_library/` | Fake owner-inbox library and C1 daemon, delivery adapter, `paseka-tg notify`, watchdog source, qb gateway, heads | the hive's tests (see `hive-py/AGENTS.md`) |

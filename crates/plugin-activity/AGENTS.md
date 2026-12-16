@@ -42,4 +42,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The package is data: nothing of `plugins/activity/` is compiled in; migrations are read from the
   package directory of the request.
 - Fictional data only in tests and evals. Entries and words never leave the install.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

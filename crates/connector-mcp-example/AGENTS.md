@@ -16,4 +16,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `ci/connectors_run.py`; its `--count N` records are the test connector's items, so the runner's
   tests compare the two connectors' `put` bodies byte for byte.
 - Dependencies are the ones ADR-0067 names; no MCP SDK, and a new one needs an ADR. Not released.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.

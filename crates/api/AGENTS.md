@@ -81,4 +81,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The client socket types of `plugin_client`: `host.rs` builds each request as a `ClientRequest` (a value of the
   wrong kind is refused `invalid` before the host is asked) and reads each answer as a
   `ClientResponse`, whose `result` stays a JSON value so it passes through unchanged.
-- Check: `python3 -m ci.broad_check` from the repository root; `node --check` on the JS files.
+- Check: as the root `AGENTS.md`, "Commands", says; `node --check` on the JS files.

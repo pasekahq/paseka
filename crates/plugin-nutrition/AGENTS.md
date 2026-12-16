@@ -31,4 +31,4 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The package is data: nothing of `plugins/nutrition/` is compiled in; migrations and the seed are
   read from the package directory of the request.
 - Fictional data only in tests, seeds and evals.
-- Check: `python3 -m ci.broad_check` from the repository root.
+- Check: as the root `AGENTS.md`, "Commands", says.
