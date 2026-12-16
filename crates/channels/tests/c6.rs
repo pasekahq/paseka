@@ -1340,7 +1340,7 @@ fn a_failed_turn_shows_the_category_reply_of_its_line_and_never_the_line() {
 /// The commands the auth reply gives in every language, in order.
 const AUTH_COMMANDS: [&str; 3] = [
     "qb login --config $HOME/.config/qb/gateway.toml anthropic-1",
-    "systemctl --user reload qb-gateway.service",
+    "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service",
     "paseka doctor",
 ];
 

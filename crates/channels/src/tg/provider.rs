@@ -46,14 +46,14 @@ impl FailureReply {
                 "⚠️ Модель не подключена: вход в qb не выполнен. Выполните на сервере под учётной \
                  записью установки:\n\
                  `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
-                 `systemctl --user reload qb-gateway.service`\n\
+                 `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service`\n\
                  Проверка: `paseka doctor`"
             }
             (Self::Auth, Language::En) => {
                 "⚠️ The model is not connected: qb is not signed in. Run on the server as the \
                  install account:\n\
                  `qb login --config $HOME/.config/qb/gateway.toml anthropic-1`\n\
-                 `systemctl --user reload qb-gateway.service`\n\
+                 `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service`\n\
                  Check: `paseka doctor`"
             }
             (Self::Policy, Language::Ru) => {
