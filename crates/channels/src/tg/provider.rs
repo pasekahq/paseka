@@ -31,12 +31,17 @@ pub enum FailureReply {
     EngineRestarting,
     /// The local model gateway refused the turn because it is busy, after the engine's resends.
     GatewayBusy,
+    /// The turn failed with a transient gateway error (`unavailable`, `overloaded` other than
+    /// qb's busy answer) after the engine's resends of the step.
+    Transient,
 }
 
 /// The Russian of [`FailureReply::EngineRestarting`], a locale file.
 const RESTARTING_RU: &str = include_str!("restarting.ru.txt");
 /// The Russian of [`FailureReply::GatewayBusy`], a locale file.
 const GATEWAY_BUSY_RU: &str = include_str!("gateway_busy.ru.txt");
+/// The Russian of [`FailureReply::Transient`], a locale file.
+const TRANSIENT_RU: &str = include_str!("transient.ru.txt");
 
 impl FailureReply {
     /// The reply's text in `language`.
@@ -103,6 +108,11 @@ impl FailureReply {
             (Self::GatewayBusy, Language::En) => {
                 "⏳ The local model gateway is busy with other requests, so this message got no \
                  answer. Send it again in a minute."
+            }
+            (Self::Transient, Language::Ru) => TRANSIENT_RU.trim_end(),
+            (Self::Transient, Language::En) => {
+                "⚠️ Could not answer: the connection to the model broke several times in a row. \
+                 It is a temporary provider failure; send the message again in a minute."
             }
         }
     }
