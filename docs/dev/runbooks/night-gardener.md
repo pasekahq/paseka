@@ -53,7 +53,7 @@ with the rest of case (b).
 
 ## 2. `[night]` in `paseka.toml`
 
-Add the section of `docs/paseka.example.toml`, with the history sources and a small first budget:
+Add the section of `docs/paseka.example.toml`, with a small first budget:
 
 ```toml
 [night]
@@ -64,9 +64,15 @@ price_input = "<input price>"
 price_output = "<output price>"
 price_cache_read = "<cache read price>"
 price_cache_write = "<cache write price>"
-sources = "dialogue,<SOURCE>"
+sources = "*"
 ```
 
+`sources = "*"` takes stock of every source of the archive and sends the groups that matter most
+first, the rest staying as a queue in `state` (ADR-0186); the template of a new install writes it.
+A list such as `"dialogue,<SOURCE>"` walks only those sources, session by session (ADR-0078): an
+install made before ADR-0186 keeps the list it has, since a rerun of `deploy/bootstrap.sh` keeps
+every key. To move such an install to the queue, set `sources = "*"` in its `[night]`; the next
+night takes stock. The walk's cursors stay in `state`, so putting the list back resumes the walk.
 `state` is the unit's state directory; the unit also sets `PASEKA_NIGHT_STATE` to it. An archive
 whose `external_id` has another separator than `/` between session and message sets `separator`.
 Tool output and system text stay out of the transcripts unless `roles` names them; a message is
@@ -91,7 +97,7 @@ Nothing is sent to the model and nothing is written, so the archive is asked for
 counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
 `<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty sessions only. The summary
 line on stderr ends with the source segments of section 4, counting as taken what a run would
-send.
+send. With `sources = "*"` the line of `c` is empty: the queue has no dry run (ADR-0186).
 
 Roll back: nothing to undo.
 

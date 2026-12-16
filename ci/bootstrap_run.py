@@ -613,7 +613,7 @@ def expect_config(toml: Path, statedir: Path, bindir: Path, full: bool) -> str:
     if not os.access(web["web_helper"], os.X_OK) or not Path(web["web_helper"]).is_file():
         raise Failure(f"engine.web_helper {web['web_helper']} is not an installed executable")
     night = config.get("night")
-    want = {"route": "small", "state": f"{statedir}/night", "sources": "dialogue",
+    want = {"route": "small", "state": f"{statedir}/night", "sources": "*",
             "max_usd": "1.0"}
     tables = {"memory", "garden", "night"} & config.keys()
     if full and (night is None or {k: night.get(k) for k in want} != want or len(tables) != 3):

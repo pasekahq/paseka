@@ -203,6 +203,27 @@ impl Store {
         .collect()
     }
 
+    /// The vector of the fact version `id` under `model`, `None` when it has none yet.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable blob.
+    pub fn vector_of(&self, id: &FactId, model: &str) -> Result<Option<Vec<f32>>, StoreError> {
+        let blob: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT v.v FROM facts f JOIN fact_vectors v ON v.fact = f.seq
+                 WHERE f.id = ?1 AND v.model = ?2 ORDER BY f.seq DESC LIMIT 1",
+                params![id.0, model],
+                |r| r.get(0),
+            )
+            .optional()?;
+        blob.map(|b| {
+            decode_vector(&b).ok_or_else(|| StoreError::Corrupt(format!("vector of fact {}", id.0)))
+        })
+        .transpose()
+    }
+
     /// Non-secret facts without a vector of `model` and the text to embed for each, `"<entity
     /// name>: <fact text>"`: current versions first, then closed versions that held at some
     /// transaction time, each by fewest failed embeddings under `model`, then in insertion
