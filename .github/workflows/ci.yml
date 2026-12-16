@@ -302,6 +302,9 @@ jobs:
       - name: Unit tests of the inbox publish p99 rule
         timeout-minutes: 2
         run: python3 -m unittest ci.test_inbox_load
+      - name: Unit tests of the engine drivers' scrubbed environment
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_engine_idle
       - name: Unit tests of the release pull request's checked head
         timeout-minutes: 2
         run: python3 -m unittest ci.test_checked_head
