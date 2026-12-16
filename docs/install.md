@@ -90,7 +90,8 @@ bot, or `minimal`, the five units of the bot, the inbox, the plugin host and the
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
-current `paseka.toml`, offers its `engine.language` as the language's default, rewrites only the
+current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
+named and `LANG` gives the default), rewrites only the
 keys of the answers, adds the template's keys it lacks,
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin

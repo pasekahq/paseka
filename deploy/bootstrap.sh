@@ -1248,6 +1248,12 @@ answers_step() {
   if (true < /dev/tty) 2> /dev/null; then tty=1; fi
   if [ -z "$lang" ]; then
     lang=$(current language)
+    case "$lang" in
+      "" | ru | en) ;;
+      *)
+        echo "engine.language $lang of $toml is neither ru nor en: the default comes from LANG"
+        lang="" ;;
+    esac
     if [ -z "$lang" ]; then
       case "${LANG:-}" in
         ru*) lang=ru ;;

@@ -42,7 +42,8 @@ script and a copy ``*.sh`` running ``--uninstall`` run themselves, an idempotent
 backup, and its sha256 in ``bootstrap.sha256``, and restarting the engine only after a fake
 engine's owner session stops running its turn,
 a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a terminal
-and offering it at the language prompt on a pseudo-terminal, both changing nothing,
+and offering it at the language prompt on a pseudo-terminal, both changing nothing, a stored
+language ``de`` named in one line and replaced by ``ru`` of a Russian ``LANG`` without a terminal,
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
 minimal and ``--profile full`` enabling them again (the hive's units staying with ``hive.toml``),
 ``hive-watchdog.env`` removed making a rerun leave the watchdog timer out and disable it without
@@ -1442,6 +1443,29 @@ def run(release: Path, work: Path) -> bool:
         return (f"LANG en_US.UTF-8, no --lang: without a terminal language ru kept and nothing "
                 f"changed; on a terminal the prompt {offered[0].strip()!r}, Enter changing nothing")
 
+    def language_unknown() -> str:
+        """A stored engine.language other than ru or en is named once and replaced by the default
+        of LANG, without a terminal, instead of being refused."""
+        previous = toml.read_bytes()
+        stored = b'\nlanguage = "ru"\n'
+        if previous.count(stored) != 1:
+            raise Failure(f"paseka.toml does not hold one line {stored.strip()!r}")
+        toml.write_bytes(previous.replace(stored, b'\nlanguage = "de"\n'))
+        before = snapshot(home)
+        done = bootstrap(home, ("--release-dir", str(release)), env={"LANG": "ru_RU.UTF-8"})
+        ok(done)
+        note = f"engine.language de of {toml} is neither ru nor en: the default comes from LANG"
+        noted = [x for x in done.stdout.splitlines() if x == note]
+        if len(noted) != 1 or toml.read_bytes() != previous:
+            raise Failure(f"want the line {note!r} once and paseka.toml back with language ru, got "
+                          f"{noted}: {done.stdout[-800:]}")
+        backups = sorted(confdir.glob("paseka.toml.bak.*"))
+        new = [b for b in backups if str(b.relative_to(home)) not in before]
+        if len(new) != 1:
+            raise Failure(f"want one new backup of the paseka.toml with language de, got {new}")
+        new[0].unlink()
+        return f"stored language de under LANG ru_RU.UTF-8, no terminal: {note!r}, language ru written"
+
     def recorded(at: Path) -> list[str]:
         lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
         return [line.removeprefix("enabled ") for line in lines if line.startswith("enabled ")]
@@ -1777,6 +1801,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
             check("bootstrap rerun offers the stored language", language_kept),
+            check("bootstrap replaces a stored language other than ru or en", language_unknown),
             check("bootstrap --profile minimal kept by a rerun", minimal_kept),
             check("bootstrap full profile leaves out a unit until it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
