@@ -308,6 +308,9 @@ jobs:
       - name: Unit tests of the light local check's plan
         timeout-minutes: 2
         run: python3 -m unittest ci.test_light_check
+      - name: Unit tests of the budgets' static binary check
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_budgets_static
       - name: Unit tests of the release description's pins section
         timeout-minutes: 2
         run: python3 -m unittest ci.test_release_pins
