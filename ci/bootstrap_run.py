@@ -298,7 +298,6 @@ FRONT_TOKEN = ".config/qb/credentials/hive-front.token"
 WRAPPER_TEMPLATE = ROOT / "deploy/claude-hive.in"
 # The root test's stand-in Claude Code on root's PATH.
 CLAUDE_STAND_IN = "/usr/local/bin/claude"
-MODES = ("account", "root")
 ACCOUNT = "pasekaboot"
 SYSTEM_DIR = Path("/etc/systemd/system")
 SYSTEM_UNITS = ("paseka-engine.service", "paseka-qb-proxy.socket", "paseka-qb-proxy.service",
