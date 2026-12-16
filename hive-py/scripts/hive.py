@@ -28,6 +28,8 @@
   hive.py migrate           make the store, or check that it holds this release's schema, and exit; deploy/install.sh
                  runs it with the new release's code before it switches to it (ADR-0158)
   hive.py release CARD      lift a not_before hold (trigger happened)
+  hive.py retry-now CARD [--by ACTOR]   lift the retry backoff of a queued card: its next round starts at the next
+                 tick; exit 2 for a card that waits for no retry
   hive.py resolve CARD (accept|rework) [TEXT] [--by ACTOR]   the author decides a disputed card: accept closes it
                  done with the worker's result, rework starts a new round with TEXT as its instructions
   hive.py ask CARD QUESTION [--by ACTOR]   the running head of CARD asks the owner QUESTION: the card waits blocked
@@ -359,6 +361,9 @@ def main(argv=None):
     rl = sub.add_parser('release', help='lift the not_before hold of a created card (its trigger happened)')
     rl.add_argument('card')
     rl.add_argument('--by', default='secretary')
+    rn = sub.add_parser('retry-now', help='lift the retry backoff of a queued card (its next round starts at once)')
+    rn.add_argument('card')
+    rn.add_argument('--by', default='secretary')
     rs = sub.add_parser('resolve', help="the author's decision on a disputed card: accept (done) or rework TEXT")
     rs.add_argument('card')
     rs.add_argument('decision', choices=api.RESOLUTIONS)
@@ -789,6 +794,15 @@ def main(argv=None):
             return 2
         print(f"{a.card} {'released' if ok else 'not released (missing, or neither created nor waiting)'}")
         return 0 if ok else 1
+
+    if a.cmd == 'retry-now':
+        try:
+            api.retry_now(conn, a.card, actor=a.by)
+        except api.CardError as e:
+            print(f'hive: retry-now refused: {e}', file=sys.stderr)
+            return 2
+        print(f'{a.card} retries at the next tick')
+        return 0
 
     if a.cmd == 'stop':
         try:

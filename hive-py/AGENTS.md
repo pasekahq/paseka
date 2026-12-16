@@ -267,6 +267,10 @@ active and journals one `cooldown_cleared` event (`name`, `keys`, `until`, `fail
 card; the next tick may start the cards that waited for it. A blank reason or no active cooldown of NAME is one stderr
 line and exit 2, and nothing is written. Clear it once the cause (an expired login, an outage) is fixed.
 
+A failed round's `[retry_backoff]` is no cooldown: `hive.py retry-now CARD [--by ACTOR]` (`api.retry_now`) clears
+the `retry_at` of a queued card and journals `retry_now` (the lifted `retry_at`) with the actor, so the next tick
+launches its next round; the failure budget and `retry_streak` stay. Any other card is one stderr line and exit 2.
+
 ## Watch collectors
 
 A watch tick (`hive/watch.py`) runs its job's collector, a script at the configured path that prints
