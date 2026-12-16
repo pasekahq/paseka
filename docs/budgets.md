@@ -4,7 +4,7 @@
 |---|---|
 | `paseka` CLI binary (static) | ≤ 512 KiB |
 | `paseka --version` peak RSS / cold start / syscalls | ≤ 1 MiB / ≤ 3 ms / ≤ 40, no file opens |
-| `paseka-inbox` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, publish p99 ≤ 50 ms (the lowest p99 of 3 rounds of 10,000 publishes, each on a fresh daemon), ≤ 128 KiB written per event |
+| `paseka-inbox` daemon (static) | ≤ 2.5 MiB binary, ≤ 4 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, publish p99 ≤ 50 ms (the lowest p99 of up to 3 rounds of 10,000 publishes, each on a fresh daemon; a round within the limit is the last), ≤ 128 KiB written per event |
 | `paseka status` run | 1 file opened (`paseka.toml`), ≤ 4 MiB peak RSS |
 | `paseka-engine` (static) | ≤ 4 MiB binary, ≤ 4 MiB peak RSS and 0 wake-ups while `run` waits for the gateway and while `serve` is idle, `session_search` p50 ≤ 20 ms over 100 sessions of 100 messages |
 | `paseka-web` helper (static) | ≤ 2,752,512 B binary (ADR-0185), ≤ 80 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |

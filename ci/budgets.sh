@@ -7,8 +7,8 @@
 #   PASEKA_MAX_START_US      median cold start of `--version`  (default 3000 us)
 #   PASEKA_MAX_SYSCALLS      syscalls of `paseka --version`      (default 40), 0 file opens
 # The `paseka-inbox` section follows ADR-0007 section 4 and ADR-0036 section 9; ci/inbox_load.py
-# drives the daemon on a synthetic paseka.toml in 3 rounds, each on a fresh root on the runner disk
-# (/var/tmp, never tmpfs), and measures the idle of `serve` with `inbox.deliver` on an enabled root
+# drives the daemon on a synthetic paseka.toml in up to 3 rounds, until one keeps the publish p99
+# budget, each on a fresh root on the runner disk (/var/tmp, never tmpfs), and measures the idle of `serve` with `inbox.deliver` on an enabled root
 # with nothing queued, against a fake C6 socket:
 #   PASEKA_INBOX_MAX_BINARY_BYTES   static release binary size               (default 2560 KiB)
 #   PASEKA_INBOX_MAX_RSS_KB         highest VmHWM of the rounds after 10^4
@@ -280,7 +280,7 @@ if selected paseka-inbox; then
   if [ "$size" -gt "$inbox_max_bytes" ]; then echo "::error::paseka-inbox binary size $size > $inbox_max_bytes"; fail=1; fi
   if file "$inbox" | grep -q 'dynamically linked'; then echo "::error::paseka-inbox is dynamically linked, expected static"; fail=1; fi
 
-  if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work"); then
+  if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work" "$inbox_max_p99_us"); then
     echo "::error::paseka-inbox load run failed"
     exit 1
   fi
