@@ -45,9 +45,9 @@ after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from
 Also after publishing, job `metrics` (`ci/release_metrics.py`) appends the eval metrics table
 under "Eval metrics" to the release notes and attaches the release metrics file
 `paseka-evals-release-metrics.json` (ADR-0125). The pinned `./paseka-evals table` builds both
-from this release's profile reports, the artifact `evals-fast` of the `ci.yml` push run of the
-tagged commit and the artifact `evals-long` of the newest successful `assurance.yml` run of that
-commit or an ancestor, against the metrics file of the previous release: the newest earlier stable
+from this release's profile reports, the artifact `evals-fast` of the newest successful `ci.yml` run
+and the artifact `evals-long` of the newest successful `assurance.yml` run of the tagged commit or
+an ancestor, against the metrics file of the previous release: the newest earlier stable
 release for a stable tag, the newest earlier release of any kind for a pre-release. A profile
 without a report this release keeps its previous figures and shows the date and release of its last
 run; a previous release without the file means no comparison. A failure of the job leaves the
