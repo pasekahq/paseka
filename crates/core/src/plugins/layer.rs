@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use serde_json::{Map, Value};
 
 use rule::Shown;
+pub(super) use rule::is_date;
 pub use rule::{Field, FieldType, Form, HAND, Moment, Schema, Time, Type, UserType};
 
 const PRAGMAS: &str =
@@ -978,7 +979,7 @@ impl Layer {
         ];
         let select = match q.select {
             Select::Days { from, to } => {
-                if !rule::is_date(from) || !rule::is_date(to) || from > to {
+                if !is_date(from) || !is_date(to) || from > to {
                     return Err(Error::Invalid(
                         "from and to are days YYYY-MM-DD, from not after to".to_owned(),
                     ));

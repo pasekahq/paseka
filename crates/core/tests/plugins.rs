@@ -578,6 +578,12 @@ fn nutritions_reply_and_photo_texts_are_long_text_settings_with_their_defaults()
         refused.message,
         "photo_prompt must be at most 4000 characters"
     );
+    for from in ["abcd-efghi", "2026-13-01", "2026-02-30", "2026-2-3", ""] {
+        let refused = host
+            .set_setting("nutrition", "protein_g_min", "120", Some(from), "en")
+            .unwrap_err();
+        assert_eq!(refused.message, "valid_from must be YYYY-MM-DD", "{from}");
+    }
     let kept = host.settings_of("nutrition", "en").unwrap();
     let value = |key: &str| kept.iter().find(|s| s.key == key).unwrap().value.clone();
     assert_eq!(value("reply_prompt"), edited);

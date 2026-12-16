@@ -36,7 +36,7 @@ use paseka_contracts::plugin_client::{PluginEntry, SettingEntry, TypeHint};
 use serde_json::{Map, Value, json};
 
 use super::Settings;
-use super::layer::Layer;
+use super::layer::{Layer, is_date};
 use super::manifest::{self, Package, text_in};
 use super::registry::{Emitted, Registry};
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
@@ -1309,7 +1309,7 @@ impl Host {
         }
         let today = self.day_of(now());
         let from = valid_from.unwrap_or(&today);
-        if from.len() != 10 || from.as_bytes().get(4) != Some(&b'-') {
+        if !is_date(from) {
             return Err(refusal(
                 RefusalCode::Invalid,
                 "valid_from must be YYYY-MM-DD",

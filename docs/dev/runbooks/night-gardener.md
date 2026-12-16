@@ -320,7 +320,7 @@ route must not fall below before it judges silently.
 ### 6a. The judge eval in CI
 
 The workflow `judge-eval.yml` runs the same eval through the Claude Code CLI (`--claude --gate`,
-default model `haiku`) against a real model. It is informational and never a required check. It
+default model `sonnet`) against a real model. It is informational and never a required check. It
 runs:
 
 - on pull requests into main from branches of this repository that change the judge's prompt
@@ -337,7 +337,8 @@ subscription token (`claude setup-token` on a machine logged in to the subscript
 `gh secret set CLAUDE_CODE_OAUTH_TOKEN -R pasekahq/paseka` and paste it), or `ANTHROPIC_API_KEY`
 (`gh secret set ANTHROPIC_API_KEY -R pasekahq/paseka`); with both set, the token is used. With
 neither, the job ends green with the notice `judge eval skipped: no Claude credential` and
-calls nothing. A full Haiku run takes about 6 minutes and costs about 0.05 to 0.07 USD.
+calls nothing. A full run on Haiku took about 6 minutes and cost about 0.05 to 0.07 USD; on Sonnet
+it costs more.
 
 The step summary shows the model id, cases scored of 419, failed calls, dropped facts, accuracy,
 precision and recall per relation, silent damage, each gate threshold with pass or fail, the
@@ -350,7 +351,7 @@ Read a red run with the noise in mind: two Haiku runs of the same prompt differe
 419 cases (9 each way), and per-relation rates moved by up to 1.5 points. Haiku clears the
 recall floors by a few cases only (supersedes 0.806 against 0.75, contradiction about 0.70
 against 0.60), so a single run that misses one recall threshold by a case or two is not yet a
-regression: run it again, or on `sonnet`, before acting. A miss of silent damage or duplicate
+regression: run it again before acting. A miss of silent damage or duplicate
 precision is not noise.
 
 ## 6b. Stage e: entities that are one

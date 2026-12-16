@@ -20,7 +20,8 @@ use super::layer::Schema;
 /// The C12 version this host speaks.
 pub const CONTRACT: &str = "1.1.0";
 /// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
-pub const PREVIOUS: Option<(u64, u64)> = Some((0, 5));
+/// None: the window of C12 0.5 after the break of 1.0.0 closed with v0.1.0 (ADR-0177 section 2).
+pub const PREVIOUS: Option<(u64, u64)> = None;
 /// The manifest's file name in a package.
 pub const MANIFEST: &str = "plugin.toml";
 /// The directory of a package that holds its own program (ADR-0177 section 12).

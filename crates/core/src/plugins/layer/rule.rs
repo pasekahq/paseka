@@ -357,7 +357,7 @@ fn date(text: &str) -> Option<i64> {
 }
 
 /// Whether `text` is a date `YYYY-MM-DD`.
-pub(super) fn is_date(text: &str) -> bool {
+pub(in crate::plugins) fn is_date(text: &str) -> bool {
     date(text).is_some()
 }
 
