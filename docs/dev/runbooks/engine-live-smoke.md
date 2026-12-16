@@ -1092,9 +1092,17 @@ The windows line names every alias (section "Reference: `paseka-engine serve`").
   table gives that model, as a 200000-token login of a Claude model the table lists at 1000000;
   then add the key with the smaller window.
 - `<ALIAS> none`: a ladder route (no `model` in qb's answer), or a model the table lacks; add the
-  key with the smallest window of the models the route can reach.
+  key with the smallest window of the models the route can reach. For a ladder route qb names
+  them: every `model` of the step's `candidates` in
+  `curl -sS --unix-socket <QB_GATEWAY_SOCKET> 'http://localhost/v1/model/ladder?route=<ALIAS>'; echo`
+  (C4G `GET /v1/model/ladder`).
 - `gateway unreachable (...)`: fix qb first (step 4) and restart the engine again; the line then
   lists qb's aliases.
+
+A session whose last prompt is already above `engine.compression.threshold_tokens` (the host's
+value, else the default 300000) on an alias that gets its first window compacts once it is idle
+after the restart that applies the key, shortly before its prompt cache ends (ADR-0025 section 4):
+adding the key compacts the owner's conversation, so tell the owner first.
 
 Edit. Back up the file, then add one section per alias that needs a key (`<TOKENS>` from the
 vendor's model documentation), and `trace_file` under `[engine]` when it is unset:
@@ -1120,7 +1128,10 @@ journalctl --user -u paseka-engine -n 20 | grep 'paseka-engine windows:'
 Expected: `paseka status` exits 0 (2 is a config it refused, with the line of ADR-0040 section 2),
 and the windows line ends with `every route has a window`.
 
-Live check, once per `<ALIAS>`. Read the session's last prompt size with the shell helpers before step 1
+Live check, once per `<ALIAS>`. When the session was above the threshold on that alias, the
+journal line `paseka-engine: idle compaction of session $S stored: <N> live messages` after the
+restart of the edit is the live proof for it: check it as below and skip the temporary
+threshold. Otherwise read the session's last prompt size with the shell helpers before step 1
 (`$J`, `$S`):
 
 ```sh
@@ -1129,7 +1140,10 @@ sqlite3 -readonly "$J" "SELECT json_extract(usage, '$.input') + json_extract(usa
   WHERE session = (SELECT max(id) FROM sessions WHERE key = '$S') ORDER BY turn DESC, step DESC LIMIT 1"
 ```
 
-Set `threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `paseka.toml`
+Note the current `threshold_tokens` of `[engine.compression]` and `prompt_cache` of `[engine]`
+in `paseka.toml`, if the host has them
+(`grep -nE '^(threshold_tokens|prompt_cache)' <CONFIG_HOME>/paseka/paseka.toml`). Set
+`threshold_tokens = <that size minus 1000>` under `[engine.compression]` of `paseka.toml`
 (the cap applies only to a route with a window, so a compaction proves the window) and
 `prompt_cache = "off"` under `[engine]`, so the session compacts as soon as it is idle (ADR-0025
 section 4), restart the engine, and in Telegram send:
@@ -1149,8 +1163,8 @@ journalctl --user -u paseka-engine -n 50 | grep 'idle compaction of session'
 
 Expected: the last `turn` line holds `"route":"<ALIAS>"`, and the journal holds
 `paseka-engine: idle compaction of session $S stored: <N> live messages` after it. Afterwards
-remove the `threshold_tokens` and `prompt_cache` lines, restart the engine and send `/model` with
-the alias the owner uses.
+put back the `threshold_tokens` and `prompt_cache` values you noted, removing a line only where
+the host had none, restart the engine and send `/model` with the alias the owner uses.
 
 Pass: every alias in the windows line with a window and a stored idle compaction after a turn of
 each. Fail: an alias `none` after the edit (its key is missing or misspelt: the section name is
