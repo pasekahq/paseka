@@ -539,7 +539,9 @@ class Dispatcher:
         return n
 
     def handle_run(self, r):
-        limits = heads.weekly_left(self.conn, self.cfg, self.limits_fetcher, self.clock()) if r['provider_failure'] else None
+        # A poisoned session is retried without a vendor choice, so it reads no limits.
+        limits = (heads.weekly_left(self.conn, self.cfg, self.limits_fetcher, self.clock())
+                  if r['provider_failure'] and r['provider_failure'] != heads.SESSION_POISONED else None)
         with store.tx(self.conn):
             c = self.conn.execute('SELECT * FROM cards WHERE id=?', (r['card_id'],)).fetchone()
             cur = self.conn.execute('UPDATE runs SET handled=1 WHERE id=? AND handled=0', (r['id'],))

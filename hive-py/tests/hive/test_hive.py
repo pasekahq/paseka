@@ -545,6 +545,27 @@ def test_a_poisoned_session_is_retried_at_once_without_cooldown_or_failover(env)
     assert second['round'] == 2 and c['feedback'] in second['prompt']
 
 
+def test_a_poisoned_session_fetches_no_weekly_limits(env):
+    """Its retry reads no limits, so handling it must not run the limits command once the cache expired."""
+    cfg, conn, d = env
+    spawned = []
+    d.spawn = lambda run_id, workdir: spawned.append((run_id, workdir))
+    cid = mk(conn, '[ok] [poisoned] transcript breaks')
+    d.tick()
+    [(rid, workdir)] = spawned
+    subprocess.run([sys.executable, '-m', 'hive.runner', '--db', cfg['db'], '--run-id', str(rid)], cwd=str(workdir),
+                   env=dict(os.environ, PYTHONPATH=str(ROOT)), stdin=subprocess.DEVNULL, check=True)
+    conn.execute("DELETE FROM meta WHERE key='limits'")  # the launch's cached limits have expired
+    fetched = []
+    d.limits_fetcher = lambda c: fetched.append(1) or {}
+    d.advance()
+    run = conn.execute('SELECT provider_failure, handled FROM runs WHERE id=?', (rid,)).fetchone()
+    assert (run['provider_failure'], run['handled']) == ('session_poisoned', 1)
+    assert [e['data'] for e in api.get(conn, cid)['events'] if e['kind'] == 'retry'] == [
+        {'round': 1, 'reason': 'worker provider session_poisoned'}]
+    assert fetched == []
+
+
 def test_a_second_poisoned_session_in_a_row_waits_for_the_retry_backoff(env):
     cfg, conn, d = env
     cfg['max_rounds'] = 3
