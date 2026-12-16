@@ -29,7 +29,7 @@
     "version": "0.4.0",
     "status": "vendored",
     "title": "qb /v1 API",
-    "source": "pasekahq/quota-balancer@bfd6c17 (qb 0.5.0, pinned in ecosystem.lock)"
+    "source": "pasekahq/quota-balancer@3c15d56 (qb 0.5.1, pinned in ecosystem.lock)"
   },
   "C4G": {
     "file": "c4g-qb-gateway.openapi.json",
@@ -37,7 +37,7 @@
     "version": "1.5.0",
     "status": "vendored",
     "title": "qb model gateway",
-    "source": "pasekahq/quota-balancer@bfd6c17 (qb 0.5.0) docs/openapi-gateway.json (pinned in ecosystem.lock)"
+    "source": "pasekahq/quota-balancer@3c15d56 (qb 0.5.1) docs/openapi-gateway.json (pinned in ecosystem.lock)"
   },
   "C5": {
     "file": "c5-gate.openapi.json",
