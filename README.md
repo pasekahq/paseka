@@ -60,6 +60,18 @@ the memory, the garden, the backups and the hive).
 
 Without root, verifying downloads and the other options: [docs/install.md](docs/install.md).
 
+## What next
+
+1. Write to the bot. To open the dashboard, send it `/dashboard`, or run `paseka-api login` on the
+   server ([dashboard](docs/dashboard.md)).
+2. `/secret`: save a password or a key so that the assistant can use it without seeing it. Open the
+   form on a phone or in Telegram Desktop, not in Telegram Web ([secrets](docs/secrets.md), with
+   the limits: a transformed value is not masked).
+3. Plugins: the food journal with calories and protein, finances, sport and movement, Garmin. The
+   bot offers them itself and turns one on when you agree; or run `paseka plugin enable nutrition`
+   ([plugins](docs/plugins.md)).
+4. `/bug`: report a fault. Only what you approve leaves the server ([feedback](docs/feedback.md)).
+
 ## What is inside
 
 A cargo workspace of independent modules that talk only over language-neutral contracts: the
@@ -77,6 +89,7 @@ about your life, source connectors, the web dashboard. Standalone products such 
   [source connectors](docs/connectors.md)
 - [Backup and restore](docs/runbooks/backup-restore.md),
   [moving to a fresh host](docs/runbooks/fresh-host-restore.md),
+  [nightly updates with a rollback](docs/runbooks/canary.md),
   [IO and CPU classes](docs/runbooks/io-classes.md),
   [importing a places list](docs/runbooks/places-import.md)
 - [README по-русски](README.ru.md)

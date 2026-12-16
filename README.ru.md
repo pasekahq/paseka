@@ -54,8 +54,8 @@ Telegram-бота и ваш id и запускает службы: бота, а�
 
 ## Что дальше
 
-1. Напишите боту. Войти в дашборд: `paseka-api login` на сервере
-   ([дашборд](docs/dashboard.md)).
+1. Напишите боту. Войти в дашборд: отправьте боту `/dashboard` или запустите `paseka-api login`
+   на сервере ([дашборд](docs/dashboard.md)).
 2. `/secret`: добавить пароль или ключ так, чтобы ассистент пользовался им, не видя. Форму
    открывайте на телефоне или в Telegram Desktop, не в Telegram Web
    ([секреты](docs/secrets.md), там же ограничения: преобразованные значения не маскируются).
@@ -77,6 +77,7 @@ Telegram-бота и ваш id и запускает службы: бота, а�
   [коннекторы источников](docs/connectors.md)
 - [Бэкап и восстановление](docs/runbooks/backup-restore.md),
   [переезд на новый сервер](docs/runbooks/fresh-host-restore.md),
+  [ночные обновления с откатом](docs/runbooks/canary.md),
   [классы IO и CPU](docs/runbooks/io-classes.md),
   [импорт списка мест](docs/runbooks/places-import.md)
 

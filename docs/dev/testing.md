@@ -80,7 +80,7 @@ locally, CI runs them on every pull request.
 | `release-gate.yml` | every push to `release/*`, on demand, pull requests that change it | the previous release installed clean and upgraded to the branch's build; on a push, the next candidate tag `-rc.N` |
 | `backport.yml` | a pull request merged into `main` with the label `backport` | its pull request into the release branch |
 | `channels.yml` | daily, changes of `deploy/bootstrap.sh` | `bootstrap.sh` names the right release for each channel |
-| `canary.yml` | on demand, pull requests that change the canary | a red and a green night of `deploy/canary/` on a disposable install |
+| `canary.yml` | on demand, pull requests that change the canary | two red nights of `deploy/canary/` (a doctor that fails, an install that fails) and a green one on a disposable install |
 | `hardening.yml` | weekly, changes of `deploy/ansible/` | the hardening playbook on each supported distribution, x86_64 and aarch64 |
 | `identity.yml` | every pull request and push to `main` | no commit address at localhost or a machine's host name |
 | `codeql.yml` | pull requests, pushes to `main`, weekly | CodeQL on the languages a change touches, weekly on all |

@@ -28,10 +28,10 @@ package that fails to load with that one line: a key C12 removed (`[evening]`, `
 `[[event]]`, `[[on]]`, `events` in a `[[uses]]`, `[[input]]`, `[budget]`) names its replacement
 whatever the package's `contract` says, and a `contract` the host does not take names both versions
 (the host speaks C12 1.1.0: it takes 1.0.x and 1.1.x; a later minor or another major is refused,
-0.5.x too). A refused package stays installed: `paseka
-plugin list` and `paseka doctor` show it as off with its line, the dashboard lists it as off,
-`paseka plugin enable` refuses it with the same line, it serves no tools even when it was on, and
-the other packages run. Fixed, it comes back on or off as it was.
+0.5.x too). A refused package stays installed: `paseka plugin list` and `paseka doctor` show it as
+off with its line, the dashboard lists it as off, `paseka plugin enable` refuses it with the same
+line, it serves no tools even when it was on, and the other packages run. Fixed, it comes back on or
+off as it was.
 
 ## Your own plugin
 

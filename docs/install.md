@@ -63,7 +63,8 @@ curl -fsSL https://raw.githubusercontent.com/pasekahq/paseka/main/deploy/bootstr
 
 Read from a pipe, the script of `main` only picks the release: it prints `running bootstrap.sh of
 <tag>` and runs the `deploy/bootstrap.sh` of that tag's source archive with the same flags, so a
-release always installs with its own script.
+release always installs with its own script. A download that gets no connection within 20 s, or
+stays under 1 KiB/s for a minute, is tried twice more and then ends the run: run the command again.
 
 An AI agent that installs paseka for a person over ssh, from the server's hardening to the bot's
 first answer, follows [install-agent.md](install-agent.md).
