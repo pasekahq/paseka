@@ -260,7 +260,9 @@ const DELETED: &str = " (deleted)";
 /// from the process tree `proc` laid out as `/proc`: `paseka-hive.service` with a process whose
 /// executable or command line names a directory under `<hive>/releases` other than the one
 /// `<hive>/current` points at, and `paseka-hive-mcp.service` with a process whose executable is
-/// no longer installed; `own` is the installed release. A warning: the line is always `ok`.
+/// no longer installed; `own` is the installed release. A gate of the hive (`-m hive.gate`) does
+/// not count: the unit's `KillMode=process` keeps one started before a restart on its release
+/// until it ends. A warning: the line is always `ok`.
 #[must_use]
 pub fn rollout(proc: &Path, uid: u32, hive: &Path, own: &str) -> Vec<Line> {
     rollout_of(proc, uid, hive, own)
@@ -307,6 +309,9 @@ fn rollout_of(proc: &Path, uid: u32, hive: &Path, own: &str) -> Result<Vec<Line>
             let Some(current) = &current else {
                 continue;
             };
+            if is_gate(&seen.paths) {
+                continue;
+            }
             dispatcher = seen
                 .paths
                 .iter()
@@ -338,6 +343,14 @@ fn rollout_of(proc: &Path, uid: u32, hive: &Path, own: &str) -> Result<Vec<Line>
         .flatten()
         .map(|text| Line::ok("rollout", &text))
         .collect())
+}
+
+/// Whether the executable link and arguments `paths` are those of a gate of the hive, which the
+/// dispatcher starts as `python -m hive.gate ...` in its own unit.
+fn is_gate(paths: &[String]) -> bool {
+    paths
+        .windows(2)
+        .any(|pair| pair[0] == "-m" && pair[1] == "hive.gate")
 }
 
 /// A process of one of the hive's units: the unit, then its executable link and its arguments.

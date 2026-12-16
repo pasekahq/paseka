@@ -672,6 +672,12 @@ fn process(proc: &Path, pid: u32, unit: &str, exe: &str, args: &[&str]) {
 /// executable of `paseka-hive-mcp`, `hive/current` at release `v2`; an engine process naming
 /// release `v1` beside them. Returns the rollout lines.
 fn rollout_on(dir: &Path, dispatcher: &str, tools: &str) -> Vec<Line> {
+    rollout_with_gate(dir, dispatcher, tools, None)
+}
+
+/// [`rollout_on`] with, when `gate` names a release, a gate of the hive started from that
+/// release still running in `paseka-hive.service` as pid 40.
+fn rollout_with_gate(dir: &Path, dispatcher: &str, tools: &str, gate: Option<&str>) -> Vec<Line> {
     let hive = dir.join("hive");
     for release in ["v1", "v2"] {
         fs::create_dir_all(hive.join("releases").join(release)).expect("release dir");
@@ -701,6 +707,30 @@ fn rollout_on(dir: &Path, dispatcher: &str, tools: &str) -> Vec<Line> {
         .display()
         .to_string();
     process(&proc, 43, "paseka-engine.service", &old, &[&old]);
+    if let Some(gate) = gate {
+        let python = hive
+            .join("releases")
+            .join(gate)
+            .join("venv/bin/python")
+            .display()
+            .to_string();
+        process(
+            &proc,
+            40,
+            "paseka-hive.service",
+            "/usr/bin/python3.12",
+            &[
+                &python,
+                "-m",
+                "hive.gate",
+                "hive.toml",
+                "hive.db",
+                "c-1",
+                "3",
+                "run",
+            ],
+        );
+    }
     let uid = fs::metadata(dir).expect("scratch").uid();
     doctor::rollout(&proc, uid, &hive, "v2")
 }
@@ -735,6 +765,28 @@ fn hive_units_running_the_current_release_get_no_warning() {
     let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
 
     assert_eq!(rollout_on(&dir.0, "v2", &tools), []);
+}
+
+#[test]
+fn a_gate_left_on_an_old_release_by_a_correct_restart_gets_no_warning() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
+
+    assert_eq!(rollout_with_gate(&dir.0, "v2", &tools, Some("v1")), []);
+}
+
+#[test]
+fn a_dispatcher_on_an_old_release_beside_a_gate_gets_the_warning_naming_the_dispatcher() {
+    let dir = Scratch::new();
+    let tools = dir.0.join("bin/paseka-hive-mcp").display().to_string();
+
+    assert_eq!(
+        rollout_with_gate(&dir.0, "v1", &tools, Some("v1")),
+        [ok(
+            "ok rollout: paseka-hive.service runs the hive release v1 (pid 41), but current is \
+             v2; restart it: systemctl --user restart paseka-hive.service"
+        )]
+    );
 }
 
 #[test]
