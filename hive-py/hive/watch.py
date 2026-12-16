@@ -110,7 +110,7 @@ def tick(job, cfg, conn, card_id, workdir, now=None):
     """One tick under the checkpoint lock: settle the pending handoff, collect, decide, then hand off or record.
     Returns a summary for the tick report."""
     now = time.time() if now is None else now
-    floor = store.step_timeout(cfg, job.step) + cfg.get('gate_timeout_s', 300)
+    floor = store.step_timeout(cfg, job.step) + store.gate_timeout(cfg)
     if job.policy.lease <= floor:
         raise ConfigError(f'lease {job.policy.lease}s must exceed the child run and acceptance timeouts ({floor}s)')
     workdir = Path(workdir)

@@ -163,7 +163,7 @@ class Dispatcher:
         # Prune all expired claims before counting, even when admission is closed.
         self.conn.execute('''DELETE FROM gate_jobs WHERE started_at + 90 + CASE mode WHEN 'judge' THEN ? ELSE COALESCE(
             (SELECT gate_timeout FROM cards WHERE cards.id=gate_jobs.card_id), ?) END < ?''',
-            (self.cfg['judge']['timeout_s'], self.cfg.get('gate_timeout_s', 300), self.clock()))
+            (self.cfg['judge']['timeout_s'], store.gate_timeout(self.cfg), self.clock()))
         active = self.local_active()
         if self._host_limit is None:
             prior, _ = store.meta_get(self.conn, 'resource_gate')
@@ -757,7 +757,7 @@ class Dispatcher:
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                              stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            out, _ = p.communicate(timeout=c['gate_timeout'] or self.cfg.get('gate_timeout_s', 300))
+            out, _ = p.communicate(timeout=store.gate_timeout(self.cfg, c))
             code = p.returncode
             if len(out) > 4000:
                 out = '[sha256:' + hashlib.sha256(out.encode()).hexdigest() + ']\n' + out[-4000:]
@@ -794,7 +794,7 @@ class Dispatcher:
         with store.tx(self.conn):
             self.conn.execute("""DELETE FROM gate_jobs WHERE card_id=? AND started_at + 90
                                  + CASE mode WHEN 'judge' THEN ? ELSE ? END < ?""",
-                              (c['id'], self.cfg['judge']['timeout_s'], c['gate_timeout'] or self.cfg.get('gate_timeout_s', 300),
+                              (c['id'], self.cfg['judge']['timeout_s'], store.gate_timeout(self.cfg, c),
                                self.clock()))
             return bool(self.conn.execute('INSERT OR IGNORE INTO gate_jobs VALUES(?,?,?,?)',
                                           (c['id'], c['version'], mode, self.clock())).rowcount)

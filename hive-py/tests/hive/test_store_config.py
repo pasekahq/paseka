@@ -338,3 +338,10 @@ def test_migrate_command_makes_the_store_opens_one_of_alpha9_and_refuses_an_olde
     assert out == '' and len(err.splitlines()) == 1
     assert err.startswith(f'hive: store {old} is older than v0.1.0-alpha.9 (it lacks cards.via): ')
     assert schema(old) == before
+
+
+def test_gate_timeout_is_the_card_override_else_the_config_else_300():
+    assert store.gate_timeout({}) == 300
+    assert store.gate_timeout({'gate_timeout_s': 120}) == 120
+    assert store.gate_timeout({'gate_timeout_s': 120}, {'gate_timeout': None}) == 120
+    assert store.gate_timeout({'gate_timeout_s': 120}, {'gate_timeout': 45.5}) == 45.5

@@ -218,6 +218,14 @@ def step_timeout(cfg, step):
     return cfg['timeouts'].get(step, 3600)
 
 
+def gate_timeout(cfg, card=None):
+    """The seconds an acceptance check of `card` may run: the card's own `gate_timeout`, else the config's
+    `gate_timeout_s`, else 300."""
+    if card is not None and card['gate_timeout']:
+        return card['gate_timeout']
+    return cfg.get('gate_timeout_s', 300)
+
+
 def refuse_removed(cfg, path):
     """Refuse a config naming a key of REMOVED_KEYS, with the file, the key and what replaced it."""
     for (table, key), instead in REMOVED_KEYS.items():
