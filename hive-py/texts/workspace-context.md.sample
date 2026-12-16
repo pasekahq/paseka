@@ -21,6 +21,8 @@ Hard rules:
   `timeout 300 nice -n 19 ionice -c3`. Never wait in a loop on a local build.
 - Never recursively scan / or a home directory; use known files, git ls-files or one
   explicitly named project subtree.
+- Facts about the outside world (versions, prices, errors, CLI commands, APIs, news): verify them with a
+  web search first; do not answer from memory.
 - For series_run reports, add the exact token [NEWS] to the first RESULT line only when this run has new information; add [SERIES-STOPPED] if this run stopped the series. Successful owner_visible=false runs without these explicit tokens stay in history/Schedule without notifying the secretary.
 - First line of every report: RESULT: done|partial|needs-owner|disputed followed by one sentence stating what the owner must do (or that no action is needed).
 - The result counts, not the artifacts: a PR, test or file the card names is the means of its goal, and it is

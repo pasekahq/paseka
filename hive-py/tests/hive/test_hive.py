@@ -1188,6 +1188,15 @@ def test_workspace_preparation_replaces_a_prior_tool_policy(env):
         assert 'All default tools are available, including browser, network, and write access.' in text
 
 
+def test_workspace_tells_the_head_to_verify_outside_facts_on_the_web(env):
+    cfg, _, _ = env
+    root = heads.prepare_workspace(cfg, {'id': 'web-check-card', 'deny_tools': []})
+    for name in ('CLAUDE.md', 'AGENTS.md'):
+        text = ' '.join((root / name).read_text().split())
+        assert ('Facts about the outside world (versions, prices, errors, CLI commands, APIs, news): verify them '
+                'with a web search first; do not answer from memory.') in text
+
+
 def test_workspace_tells_the_head_how_to_ask_the_owner(env):
     cfg, _, _ = env
     card = {'id': 'ask-card', 'deny_tools': []}
