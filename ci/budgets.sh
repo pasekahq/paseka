@@ -212,7 +212,14 @@ if [ "${#skipped[@]}" -gt 0 ]; then echo "sections skipped: ${skipped[*]}"; fi
 bin="${1:-target/x86_64-unknown-linux-musl/release/paseka}"
 fail=0
 notice() { echo "::notice title=$1 budgets::$2"; }
-measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$run"; }
+# The value of key $1 in the driver's output $run. A missing key fails the run (noted in
+# $work/missing, as this runs in a subshell) instead of an empty value a `[ -gt ]` lets pass.
+measured() {
+  local value
+  value=$(awk -v k="$1" '$1 == k {print $2}' <<<"$run")
+  if [ -z "$value" ]; then echo "$1" >>"$work/missing"; fi
+  printf '%s\n' "$value"
+}
 # Fails the run unless file(1) names $1 a static executable; a failing file(1), a missing binary
 # or any other description fails too instead of passing silently. $2 names it in the error.
 static_or_fail() {
@@ -805,5 +812,9 @@ if selected paseka-intake; then
   if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
   static_or_fail "$intake" "paseka-intake"
   notice paseka-intake "binary $size B (budget $intake_max_bytes B)"
+fi
+if [ -s "$work/missing" ]; then
+  while read -r key; do echo "::error::a driver did not report $key"; done <"$work/missing"
+  fail=1
 fi
 exit "$fail"
