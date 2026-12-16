@@ -81,13 +81,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, wake, watchdog  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=1))
+# `create --hold` parks a card with not_before this far ahead, until `release`; the board reads a hold more than
+# OPEN_HOLD_S ahead as such an open one.
+HOLD_S = 10 * 365 * 86400
+OPEN_HOLD_S = 365 * 86400
 
 
 def ts(v, tz):
+    """`v` in the time zone `tz` as DD.MM HH:MM:SS, with the year (DD.MM.YYYY) when it is not the current one."""
     if not v:
         return '—'
     from zoneinfo import ZoneInfo
-    return dt.datetime.fromtimestamp(v, ZoneInfo(tz)).strftime('%d.%m %H:%M:%S')
+    at = dt.datetime.fromtimestamp(v, ZoneInfo(tz))
+    this_year = dt.datetime.fromtimestamp(time.time(), ZoneInfo(tz)).year
+    return at.strftime('%d.%m %H:%M:%S' if at.year == this_year else '%d.%m.%Y %H:%M:%S')
+
+
+def until_text(entry, now, tz):
+    """The ' until ...' of a waiting board entry: 'until released' for an open --hold, else its time."""
+    if entry['until'] is None:
+        return ''
+    if entry['cause'] == 'hold' and entry['until'] - now > OPEN_HOLD_S:
+        return ' until released'
+    return f" until {ts(entry['until'], tz)}"
 
 
 def span(seconds):
@@ -484,7 +500,7 @@ def main(argv=None):
                                       source=a.source, created_by=a.created_by, card_class=a.card_class,
                                       owner_visible=a.owner_visible, followup_of=a.followup_of, review=a.review, body=body,
                                       task_type=a.task_type, idem_key=a.idem_key, priority=a.priority,
-                                      not_before=time.time() + 10 * 365 * 86400 if a.hold else a.not_before,
+                                      not_before=time.time() + HOLD_S if a.hold else a.not_before,
                                       acceptance_kind='judge' if judge else 'command',
                                       judge_criteria=a.accept_review if judge else None, deny_tools=a.deny_tools,
                                       recheck_every=a.recheck_every, recheck_until=a.recheck_until,
@@ -591,7 +607,7 @@ def main(argv=None):
             for e in entries:
                 if name == 'waiting':
                     detail = f"[{e['badge']}] {e['cause']} for {span(b['now'] - e['waiting_since'])}" + (' ' + ','.join(e['cards']) if e['cards'] else '') \
-                        + (f" until {ts(e['until'], tz)}" if e['until'] is not None else '') \
+                        + until_text(e, b['now'], tz) \
                         + (f": {e['reason']}" if e['reason'] else '')
                 elif e['finished_at'] is not None:
                     detail = f"{e['state']} {ts(e['finished_at'], tz)}"
