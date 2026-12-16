@@ -2732,6 +2732,25 @@ def test_a_report_missing_the_same_steers_twice_loop_stops(env):
     assert c['block_reason'] == reason
 
 
+def test_a_report_missing_a_steer_starts_the_next_round_without_a_retry_backoff(env):
+    """A report that does not quote a claimed steer is a format miss, not a crash: waiting gains nothing."""
+    cfg, conn, d = env
+    cfg['retry_backoff'] = {'base_s': 300, 'max_s': 3600}
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [noquote-r1] misses the steer in round 1')
+    sid = api.steer(conn, cid, STEER, actor='owner')
+    d.advance()
+    d.launch()
+    d.advance()
+    c = api.get(conn, cid)
+    assert (c['state'], c['round'], c['retry_at'], c['retry_streak']) == ('queued', 1, None, 0)
+    assert [e['data'] for e in events_of(conn, cid, 'retry')] == [
+        {'round': 1, 'reason': f'round 1 report does not quote clarification(s) [{sid}]'}]
+    spawned = record_spawns(d)
+    d.launch()
+    assert len(spawned) == 1 and api.get(conn, cid)['round'] == 2
+
+
 def test_a_new_steer_between_two_misses_resets_the_loop_stop(env):
     cfg, conn, d = env
     cfg['max_rounds'] = 1000000

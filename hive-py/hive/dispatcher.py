@@ -1509,9 +1509,11 @@ class Dispatcher:
         if self.missed_again(c, r, missing):
             self.loop_stop(c, f"two consecutive worker reports do not quote clarification(s) {missing}")
             return False
+        # A format miss, not a crash: no backoff, and missed_again bounds the repeats.
         self.fail(c, f"round {r['round']} report does not quote clarification(s) {missing}",
                   feedback='\n\n'.join(['REPORT.md did not quote these owner clarifications. Apply each one and quote it verbatim in REPORT.md:']
-                                        + [f"From {texts[i]['by']}:\n{texts[i]['text']}" for i in missing]))
+                                        + [f"From {texts[i]['by']}:\n{texts[i]['text']}" for i in missing]),
+                  backoff=False)
         return False
 
     def missed_again(self, c, r, missing):

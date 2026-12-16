@@ -89,7 +89,8 @@ the list becomes the feedback, the notes stay in the `notes` field of the `judge
 author, and a `rework` with notes only counts as `done` with those notes. The reviewer writes its
 minor items under `## Notes` in REVIEW.md the same way, and a review FAIL that becomes feedback
 directly (an external executor's round) loses its notes the same way. A rework takes no backoff, so the next round starts on the
-next tick (a failed worker round or gate still waits `[retry_backoff]`). A failed turn is no
+next tick, and neither does a round whose report does not quote a claimed clarification (`hive/LIVE_STEER.md`); a
+failed worker round or gate still waits `[retry_backoff]`. A failed turn is no
 verdict, and nothing else is tried: no other route, vendor or CLI, and never the request without its tag. A
 retryable class keeps the card in `check` with `retry_at` at the gateway's `resets_at`, else
 now + `retry_after`, else now + `[judge] retry_s`, and the judge runs again from then with the same
