@@ -97,7 +97,10 @@ and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops a
 units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
 files its list `install.manifest` names with the bytes it names, that list and the garden's model,
 and keeps
-`paseka.toml`, the token file and the state directory. The engine still needs the qb gateway,
+`paseka.toml`, the token file, the state directory and the directories of `paseka-backup`,
+`~/.local/share/paseka-backup` and `~/.cache/paseka-backup`, naming each: the local backup
+repository there holds copies of `paseka.toml` and the bot token, so remove it by hand when no
+copy may stay. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
 As root, with `--user <account>`, it creates the account with its home (or takes an existing

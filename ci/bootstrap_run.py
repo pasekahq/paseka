@@ -73,7 +73,8 @@ refused with one line naming ``--release-dir``, an uninstall removing the binari
 ``paseka-backup`` among them, through the install record, the units, and the plugin files of
 ``install.manifest`` with the manifest, and keeping an edited plugin file, named, a file of the
 owner's beside them, the
-configuration, the token file, the state and a slice that was there before, with a ``hive.toml``
+configuration, the token file, the state, paseka-backup's repository and cache directories, named,
+and a slice that was there before, with a ``hive.toml``
 and ``--profile minimal`` a ``paseka.toml`` without the tables of profile full and the hive's units
 enabled after its store is migrated and an uninstall removing the hive's releases
 and keeping ``hive.toml`` (ADR-0158), and a second uninstall
@@ -1747,6 +1748,9 @@ def run(release: Path, work: Path) -> bool:
         edited.write_bytes(edited.read_bytes() + b"\n")
         own.parent.mkdir()
         own.write_text("the owner's own\n", encoding="utf-8")
+        backups = (home / ".local/share/paseka-backup", home / ".cache/paseka-backup")
+        for path in backups:
+            (path / "repo").mkdir(parents=True, exist_ok=True)
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--uninstall",))
         ok(done)
@@ -1775,8 +1779,12 @@ def run(release: Path, work: Path) -> bool:
         for path in (toml, token, statedir):
             if not path.exists() or f"kept {path}" not in done.stdout:
                 raise Failure(f"{path} is not kept and named")
+        for path in backups:
+            if not path.is_dir() or not any(x.startswith(f"kept {path}: ") for x in lines):
+                raise Failure(f"{path} is not kept and named: {done.stdout[-800:]}")
         return (f"{want}; binaries, units, the sandbox drop-in, the garden's model and both records removed; {PRESENT_SLICE} of before, "
-                "paseka.toml, the token file and the state directory kept and named; "
+                "paseka.toml, the token file, the state directory and paseka-backup's repository "
+                "and cache kept and named; "
                 f"{len(plugin_files) - 1} plugin files of install.manifest and the manifest removed, "
                 "an edited one kept and named, the owner's file beside them kept")
 
