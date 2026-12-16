@@ -18,6 +18,7 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -2110,10 +2111,11 @@ class Dispatcher:
                 self.record_urgent(c['id'], rid, bypass)
         try:
             self.spawn(rid, workdir)
-        except Exception:
+        except Exception as e:
+            error = f'script launch failed: {type(e).__name__}: {e}'[:1000]
             with store.tx(self.conn):
-                self.conn.execute("UPDATE runs SET status='failed_launch', ended_at=?, outcome='failed_launch', error='script launch failed' WHERE id=? AND status='starting'",
-                                  (self.clock(), rid))
+                self.conn.execute("UPDATE runs SET status='failed_launch', ended_at=?, outcome='failed_launch', error=? WHERE id=? AND status='starting'",
+                                  (self.clock(), error, rid))
         return rid
 
     def start_run(self, c, limits, member=None, synthesis=False, executor_reason=None):
@@ -2289,8 +2291,11 @@ class Dispatcher:
                                           c['task_type'], prompt, now, str(run_dir), store.SYNTHESIS if synthesis else member['label'] if member else None, report_file))
                 if self.launcher == 'systemd':  # name known before spawn: a crash mid-spawn stays detectable
                     self.conn.execute('UPDATE runs SET unit=? WHERE id=?', (f'hive-run-{rcur.lastrowid}', rcur.lastrowid))
-            except Exception as e:
+            except sqlite3.IntegrityError as e:
                 store.event(self.conn, c['id'], 'claim_conflict', {'error': str(e)})
+                return None
+            except Exception as e:  # not a conflict: kept apart so the reason is not misread
+                store.event(self.conn, c['id'], 'claim_failed', {'error': f'{type(e).__name__}: {e}'})
                 return None
             rid = rcur.lastrowid
             if role == 'worker':
