@@ -418,6 +418,13 @@ user_file = "<SMOKE_DIR>/brain/memories/USER.md"
 skills_dir = "<SMOKE_DIR>/brain/skills"
 ```
 
+Run those lines from a plain login or ssh shell. A shell whose environment comes from a systemd
+service (one a service's process opened with `su` or `systemd-run --scope`, for instance) carries
+the service's `INVOCATION_ID` into a cgroup that names no service, and `paseka-engine run` then
+exits 1 with `running under systemd (INVOCATION_ID is set) but /proc/self/cgroup names no service
+unit; set engine.service_unit`: there run it as `env -u INVOCATION_ID paseka-engine run ...`
+(section "paseka-engine run" below).
+
 Roll back: `rm -r <CONFIG_HOME>/paseka <STATE_HOME>/paseka <SMOKE_DIR>`.
 
 ## 7. Start the units and `paseka status`
@@ -738,6 +745,7 @@ The config is `<SMOKE_DIR>/paseka.toml` of step 6.
 
 ```sh
 export PASEKA_CONFIG=<SMOKE_DIR>/paseka.toml PATH=$HOME/.local/bin:$PATH
+unset INVOCATION_ID   # inherited from a systemd service, it makes run refuse; see step 6
 mkdir -p <SMOKE_DIR>/work && cd <SMOKE_DIR>/work
 ```
 
@@ -1179,6 +1187,13 @@ channel `engine.main_channel` names (ADR-0022).
 | 2 | Usage error. | the usage line |
 | 3 | Every login of the route is out of quota. | `quota exhausted on route <route>; nearest reset <UTC time>` |
 | 130 | SIGINT, SIGTERM or SIGHUP interrupted the turn: its tool process groups were killed and its gateway turn cancelled (ADR-0029). | `paseka-engine: the turn was interrupted` |
+
+Under systemd (`INVOCATION_ID` set) the `terminal` tool's guard needs the engine's service unit:
+`engine.service_unit`, or else the last `.service` component of `/proc/self/cgroup`. A process
+that inherited `INVOCATION_ID` from a service but runs in a cgroup that names no service (a
+one-shot run from a shell such a service opened in a session or scope) finds none and exits 1
+with `running under systemd (INVOCATION_ID is set) but /proc/self/cgroup names no service unit;
+set engine.service_unit`; run it with `env -u INVOCATION_ID` or set `engine.service_unit`.
 
 Every turn that reached the gateway is appended, whatever its exit code: the prompt, the
 messages the turn produced and the request ids of its steps. The first SIGINT, SIGTERM or
