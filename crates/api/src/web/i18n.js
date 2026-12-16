@@ -427,7 +427,7 @@ window.PasekaI18n = (function () {
 
       adv_title: 'Настройки секретаря',
       adv_words: 'для продвинутых промпты инструкции тексты правила навыки',
-      adv_lead: 'Здесь тексты, по которым работает Пасека: её ядро и функции. Обычно их менять не нужно.',
+      adv_lead: 'Здесь промпты ядра: тексты, по которым работает Пасека. Обычно их менять не нужно.',
       adv_factory: 'заводской',
       adv_older: 'правка сделана для прежней заводской версии',
       adv_back: 'Все промпты',
@@ -919,7 +919,7 @@ window.PasekaI18n = (function () {
 
       adv_title: 'Assistant settings',
       adv_words: 'advanced prompts instructions texts rules skills',
-      adv_lead: 'These are the texts Paseka works by: its core and its functions. Usually there is no need to change them.',
+      adv_lead: 'These are the core prompts: the texts Paseka works by. Usually there is no need to change them.',
       adv_factory: 'factory',
       adv_older: 'the change was made against an older factory text',
       adv_back: 'All prompts',
