@@ -444,9 +444,15 @@ unit_lacks() {
   if [ -n "$absent" ]; then lacks="$toml lacks $absent; add them (docs/paseka.example.toml)"; fi
 }
 
+# curl with the arguments $@ that gives up on a server that does not answer within 20 s and on a
+# transfer below 1 KiB/s for 60 s. A slow download that moves has no limit of its own.
+download() {
+  curl --connect-timeout 20 --speed-limit 1024 --speed-time 60 --retry 2 "$@" < /dev/null
+}
+
 # Downloads $1 into the file $2, failing the step $3.
 fetch() {
-  reason=$(curl -fsSL --retry 2 -o "$2" "$1" 2>&1 < /dev/null) || fail "$3" "cannot fetch $1: $reason"
+  reason=$(download -fsSL -o "$2" "$1" 2>&1) || fail "$3" "cannot fetch $1: $reason"
 }
 
 # Sets $want to the sha256 of the sha256sum line in the file $1, which must name the file $2;
@@ -1089,7 +1095,7 @@ highest_tag() {
 release_tag() {
   if [ -z "$tag" ] && [ "$channel" != nightly ]; then
     url=$api/repos/$repo/releases/latest
-    code=$(curl -sSL --retry 2 -o "$work/latest.json" -w '%{http_code}' "$url" 2> "$work/latest.err" < /dev/null) ||
+    code=$(download -sSL -o "$work/latest.json" -w '%{http_code}' "$url" 2> "$work/latest.err") ||
       fail release "cannot fetch $url: $(cat "$work/latest.err")"
     case "$code" in
       200)
@@ -1406,7 +1412,7 @@ claude_step() {
     echo "no Claude Code for the hive's heads: its installer needs bash; $how"
     return 0
   fi
-  if ! said=$(curl -fsSL --retry 2 -o "$work/claude-install.sh" "$claude_installer" 2>&1 < /dev/null); then
+  if ! said=$(download -fsSL -o "$work/claude-install.sh" "$claude_installer" 2>&1); then
     echo "no Claude Code for the hive's heads: cannot fetch $claude_installer: $(printf '%s' "$said" | tail -n 1); $how"
     return 0
   fi
