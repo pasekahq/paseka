@@ -244,7 +244,9 @@ never reads it; without that gateway config the line says the credential was not
 ADR-0121), the hive is of
 the binaries' own release (`ok hive: <identity>, the release of these binaries`; `ok hive: not
 installed, no hive.toml` without either; a hive of another release, or a `hive.toml` without a
-hive, is a `FAIL` naming the install to run; ADR-0158) and its services run that release (an
+hive, is a `FAIL` naming the install to run; ADR-0158; while `engine.detach_after` is on, as by
+default, a line without `hive.toml` adds that no long owner turn moves to the background, and a
+`hive.toml` without `[executors.engine]` is a `FAIL` naming the table to add, ADR-0140) and its services run that release (an
 `ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
@@ -417,7 +419,9 @@ models through the qb gateway's front on `127.0.0.1:18790`, which root mode conf
 client token in `~/.config/qb/credentials/hive-front.token`: loopback only, never in
 `paseka.toml`. The hive's own `migrate` checks the config before it goes in place. A rerun finds
 `hive.toml` and writes none of these files again, so edit them in place. Profile `minimal` writes no
-hive config.
+hive config. A `hive.toml` written before `deploy/hive.toml.in` had the table `[executors.engine]`
+lacks it, and the hive then refuses every long owner turn the engine detaches (ADR-0140): add the
+table as `paseka doctor`'s `hive` line prints it and restart `paseka-hive.service`.
 
 To turn the hive on by hand, write `~/.config/paseka/hive.toml` from
 `~/.local/share/paseka/hive/current/config.example.toml`: every deployment key there has a synthetic
