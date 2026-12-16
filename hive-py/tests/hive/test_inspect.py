@@ -164,6 +164,36 @@ def test_rounds_carry_runs_reports_gate_and_verdicts(env, tmp_path):
     assert snap['heads']['heads'] == []
 
 
+def test_a_round_whose_worker_timed_out_fails_by_timeout_and_only_a_round_with_a_live_run_has_no_verdict(env, tmp_path):
+    cfg, conn, _ = env
+    cid = mk(conn, 'timed out')
+    conn.execute("UPDATE cards SET state='queued', round=3 WHERE id=?", (cid,))
+    finished(conn, cid, 1, 'worker', 'RESULT: done')
+    conn.execute("INSERT INTO gates(card_id,round,command,exit_code,passed,output,at) VALUES(?,?,?,?,?,?,?)",
+                 (cid, 1, 'test -s out.txt', 1, 0, '', NOW - 4800))
+    store.event(conn, cid, 'retry', {'round': 1, 'reason': 'gate failed'})
+    timed_out = finished(conn, cid, 2, 'worker', '')
+    conn.execute("""UPDATE runs SET status='timeout', exit_code=143, outcome='timeout', duration_s=7200,
+                    error='timeout after 7200s' WHERE id=?""", (timed_out,))
+    store.event(conn, cid, 'retry', {'round': 2, 'reason': 'worker timeout after 7200s'})
+    store.event(conn, cid, 'claimed', {'round': 3, 'run': 0, 'role': 'worker'})
+    snap = inspect.card(conn, cfg, cid, NOW, probe(tmp_path))
+    assert [r['verdict'] for r in snap['rounds']] == [{'result': 'FAIL', 'by': 'gate', 'detail': 'exit 1'},
+                                                      {'result': 'FAIL', 'by': 'timeout', 'detail': '2 h'}]
+    live = mk(conn, 'live')
+    running(conn, live, 'hive-run-live', 4242, rnd=1)
+    ended_well = mk(conn, 'awaits its gate')
+    finished(conn, ended_well, 1, 'worker', 'RESULT: done')
+    failed = mk(conn, 'exit 1')
+    conn.execute("UPDATE runs SET exit_code=1, outcome='exit 1', duration_s=1830 WHERE id=?",
+                 (finished(conn, failed, 1, 'worker', ''),))
+    store.event(conn, failed, 'claimed', {'round': 1, 'run': 0, 'role': 'worker'})
+    store.event(conn, failed, 'blocked', {'reason': 'worker exited: exit 1'})
+    assert [inspect.rounds(conn, c)[0]['verdict'] for c in (live, ended_well, failed)] == [
+        None, None, {'result': 'FAIL', 'by': 'exit', 'detail': 'exit 1, 30 min'}]
+    assert [inspect.length(s) for s in (45, 1800, 5400)] == ['45 s', '30 min', '1 h 30 min']
+
+
 def test_links_steers_and_deliveries(env, tmp_path):
     cfg, conn, _ = env
     first = mk(conn, 'first')

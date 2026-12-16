@@ -679,8 +679,9 @@ def rounds(conn, card_id):
 
 
 def verdict(entry):
-    """PASS, FAIL or DISPUTED (no failure: the card's author decides) of a round and by whom, None while it has neither
-    a gate, a judge, a dispute nor a reviewer verdict."""
+    """PASS, FAIL or DISPUTED (no failure: the card's author decides) of a round and by whom. A round without a gate, a
+    judge, a dispute or a reviewer verdict FAILs by how its last worker run ended (ended_without_result) once the
+    dispatcher closed it; else it has none (None) yet."""
     judge, gate = entry['judge'], entry['gate']
     reviews = [r for r in entry['runs'] if r['role'] == 'reviewer' and r['verdict']]
     disputed = [e for e in entry['events'] if e['kind'] == 'disputed']
@@ -694,7 +695,33 @@ def verdict(entry):
         return {'result': 'PASS' if last.upper() == 'PASS' else 'FAIL', 'by': 'reviewer', 'detail': last}
     if gate:
         return {'result': 'PASS' if gate['passed'] else 'FAIL', 'by': 'gate', 'detail': f"exit {gate['exit_code']}"}
-    return None
+    return ended_without_result(entry)
+
+
+def ended_without_result(entry):
+    """FAIL of a round the dispatcher closed (retry or blocked) after its last worker run ended without a result (a
+    timeout, a crash, a failed launch, a non-zero exit) and with no run of it live, by that run's end ('timeout',
+    'exit', ...) with its length; None otherwise: a run of it is live, or its worker ended well and the round waits
+    for its gate."""
+    workers = [r for r in entry['runs'] if r['role'] == 'worker']
+    closed = any(e['kind'] in ('retry', 'blocked') for e in entry['events'])
+    if not workers or not closed or any(r['status'] in ('starting', 'running') for r in entry['runs']):
+        return None
+    last = workers[-1]
+    if last['status'] not in store.FINISHED_RUN or last['status'] == 'exited' and last['exit_code'] == 0:
+        return None
+    took = length(last['duration_s']) if last['duration_s'] is not None else None
+    if last['status'] == 'exited':
+        return {'result': 'FAIL', 'by': 'exit', 'detail': ', '.join(filter(None, (f"exit {last['exit_code']}", took)))}
+    return {'result': 'FAIL', 'by': last['status'], 'detail': took or last['error'] or last['status']}
+
+
+def length(seconds):
+    """A run's length for a reader: 45 s, 30 min, 2 h, 1 h 30 min."""
+    if seconds < 60:
+        return f'{round(seconds)} s'
+    hours, minutes = divmod(round(seconds / 60), 60)
+    return ' '.join(filter(None, (f'{hours} h' if hours else '', f'{minutes} min' if minutes else '')))
 
 
 def deliveries(conn, card_id, adapter):
