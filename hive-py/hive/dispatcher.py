@@ -108,6 +108,8 @@ class Dispatcher:
         self._urgent_host_limit = None
         self._floors_ok = False
         self._nudged_at = None
+        # Runs whose unit stop failed in this tick: wake_after_processes tries each once per tick (advance runs twice).
+        self._stop_failed = set()
 
     def urgent_room(self):
         """Host room for an urgent-lane run: with [resources] enabled this tick's RAM and disk floors (urgent_floor_mb,
@@ -195,6 +197,7 @@ class Dispatcher:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'skipped': 'another dispatcher holds the lock'}
+            self._stop_failed = set()
             reaped = self.reap() + self.stop_quiet_heads()
             self.resource_room()  # sample every tick, including quiet queues: iowait stays recent
             # Owner-visible checks first: slow series/epic bookkeeping must not delay the owner's answer.
@@ -1422,7 +1425,8 @@ class Dispatcher:
     def wake_after_processes(self):
         """Queue every card waiting on processes once its run's unit holds none of the waited pids any more, or once a
         steer its waited run did not see arrived; a unit that still holds processes is stopped first, and a stop that
-        cannot be queued keeps the card waiting. Neither round spends a failure or a backoff."""
+        cannot be queued keeps the card waiting, tried again on the next tick (one process_stop_failed per tick). A
+        queued stop is journalled even when the card moved meanwhile. Neither round spends a failure or a backoff."""
         n = 0
         for c in self.conn.execute('SELECT * FROM cards WHERE state=? AND wait_reason=?', ('blocked', api.WAIT_PROCESS)).fetchall():
             r, processes = self.process_wait(c['id'])
@@ -1432,12 +1436,17 @@ class Dispatcher:
             waited = {p['pid'] for p in processes}
             if not steers and any(p['pid'] in waited for p in found):
                 continue
+            if found and r['id'] in self._stop_failed:
+                continue
             error = self.stop_unit(r) if found else None
             now = self.clock()
             with store.tx(self.conn):
                 if error is not None:
+                    self._stop_failed.add(r['id'])
                     self.record_stop(c, r, found, error)
                     continue
+                if found:
+                    self.record_stop(c, r, found, None)
                 if steers:
                     queued = store.cas_card(self.conn, c, 'queued', wait_reason=None, block_reason=None, feedback=None)
                     kind, data = 'steer_round', {'round': c['round'], 'steers': steers}
@@ -1446,8 +1455,6 @@ class Dispatcher:
                                             feedback=self.process_context(r, processes, now))
                     kind, data = 'process_ended', {'run': r['id'], 'round': c['round'], 'at': now}
                 if queued:
-                    if found:
-                        self.record_stop(c, r, found, None)
                     store.event(self.conn, c['id'], kind, data)
                     n += 1
         return n
