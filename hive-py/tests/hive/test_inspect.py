@@ -127,6 +127,17 @@ def test_a_redirect_is_not_a_pull_request_number(env, tmp_path):
     assert [p[:2] for p in inspect.pulls(procs)] == [(261, 'org/r')]
 
 
+def test_each_command_of_a_line_keeps_its_own_repository():
+    # Issue #866: the second PR was taken as one of the first command's repository.
+    line = ('gh pr checks 1034 -R org/one --watch --interval 30; gh pr checks 862 -R org/two --watch && '
+            'gh pr view 5 && gh run watch 77 --repo org/three')
+    procs = [{'scan': line, 'cmdline': line, 'cwd': None, 'age_s': 1}]
+    assert [p[:2] for p in inspect.pulls(procs)] == [(1034, 'org/one'), (862, 'org/two'), (5, None)]
+    assert inspect.repo_of(line, line.index('gh run watch')) == 'org/three'
+    alone = 'cd x && gh pr checks 9 --watch; echo done -R org/r'
+    assert inspect.repo_of(alone, alone.index('gh pr')) == 'org/r'
+
+
 def test_rounds_carry_runs_reports_gate_and_verdicts(env, tmp_path):
     cfg, conn, _ = env
     cid = mk(conn, 'reviewed', review=True)

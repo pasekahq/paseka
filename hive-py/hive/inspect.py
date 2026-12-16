@@ -50,6 +50,7 @@ LOG_TAIL = 512 * 1024     # the bytes of a head's log read for its recent action
 MAX_REPOS = 4             # git repositories of a workspace described in a snapshot
 GIT_TIMEOUT_S = 5
 REPO_FLAG = re.compile(r'(?:--repo[= ]|-R\s+)([\w.-]+/[\w.-]+)')
+COMMAND_END = re.compile(r';|&&|\|\||\||\n')  # where one command of a shell line ends
 # A unit name as a word of its own: not part of a path (`/srv/name/x`) or of an `owner/name` repository.
 UNIT_TOKEN = re.compile(r'(?<![\w@.:/-])[A-Za-z0-9@_.:-]+(?![\w@.:/-])')
 
@@ -289,17 +290,28 @@ def named_units(probe, procs, own):
     return found[:MAX_LINKED_UNITS]
 
 
+def repo_of(line, start):
+    """owner/name from the --repo of the one command starting at `start` of the shell line (up to its `;`, `&&`, `||`,
+    `|` or newline); without one, the line's repository when it names only one, else None. Two `gh pr checks N -R
+    repo` of a line each keep their own repository (issue #866)."""
+    end = COMMAND_END.search(line, start)
+    own = REPO_FLAG.search(line, start, end.start() if end else len(line))
+    if own:
+        return own.group(1)
+    named = {m.group(1) for m in REPO_FLAG.finditer(line)}
+    return named.pop() if len(named) == 1 else None
+
+
 def pulls(procs):
     """[(number, repo or None, cwd, cmdline, age_s, unit or None)] of the pull requests the command lines wait on or
     name."""
     seen, out = set(), []
     for p in procs:
         line = p['scan']
-        repo = REPO_FLAG.search(line)
-        repo = repo.group(1) if repo else None
         for pattern in PULL:
             for m in pattern.finditer(line):
-                number, r = (int(m.group(1)), repo) if m.lastindex == 1 else (int(m.group(2)), m.group(1))
+                number, r = (int(m.group(1)), repo_of(line, m.start())) if m.lastindex == 1 \
+                    else (int(m.group(2)), m.group(1))
                 if (number, r) not in seen:
                     seen.add((number, r))
                     out.append((number, r, p['cwd'], p['cmdline'], p['age_s'], p.get('unit')))
@@ -388,9 +400,8 @@ def head_waits(probe, r, executor, looked=0, workdir=None):
     entry['pull_requests'] = waits
     runs_seen, wf = set(), []
     for p in procs:
-        flag = REPO_FLAG.search(p['scan'])
         for m in RUN_WATCH.finditer(p['scan']):
-            key = (int(m.group(1)), flag.group(1) if flag else None)
+            key = (int(m.group(1)), repo_of(p['scan'], m.start()))
             if key in runs_seen or looked >= MAX_PULLS:
                 continue
             runs_seen.add(key)
