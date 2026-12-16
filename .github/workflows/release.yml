@@ -60,7 +60,7 @@ jobs:
               echo "Assurance run $id on $sha passed in full on the tree of $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
-            echo "run $id on $sha passed but skipped: $(echo $skipped)"
+            echo "run $id on $sha passed but skipped: $(echo "$skipped" | tr "\n" " ")"
           done <<< "$runs"
           refuse "no Assurance run passed in full on the tree $tree of $TAG; run assurance.yml on the release branch and tag after it passes"
 
