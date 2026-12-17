@@ -2723,6 +2723,24 @@ account_profile() {
   echo "${said:-full}"
 }
 
+# Refuses profile system while another account holds the engine's system unit (ADR-0114): another
+# account's root record names profile system, or the installed unit's User= is another account.
+# Its uninstall must run first, else its record would list files this install replaces.
+system_owner_check() {
+  for other in "$rootdir"/bootstrap.*.record; do
+    if [ ! -f "$other" ] || [ "$other" = "$rrecord" ]; then continue; fi
+    if grep -qx 'profile system' "$other"; then
+      name=${other##*/bootstrap.}
+      name=${name%.record}
+      fail profile "$name runs the engine as a system unit (profile system); run bootstrap.sh --user $name --uninstall first, then --profile system for $user"
+    fi
+  done
+  owner=$(sed -n 's/^User=//p' "$system_unit" 2> /dev/null | head -n 1) || owner=""
+  if [ -n "$owner" ] && [ "$owner" != "$user" ]; then
+    fail profile "$system_unit runs the engine as $owner; run bootstrap.sh --user $owner --uninstall first, then --profile system for $user"
+  fi
+}
+
 # The install for the account $user, run as root.
 root_main() {
   case "$user" in
@@ -2768,6 +2786,7 @@ root_main() {
   if [ "$rprofile" = system ] && [ "$profile" != system ]; then
     fail profile "$user runs the engine as a system unit (profile system); run --uninstall first to change the profile"
   fi
+  if [ "$profile" = system ]; then system_owner_check; fi
   # --deny and --owner-full-access fill or widen the system unit's sandbox drop-ins.
   if { [ "$profile" != system ] || [ "$sandbox" -eq 0 ]; } && { [ -n "$deny" ] || [ "$full_access" -eq 1 ]; }; then usage; fi
   need sha256sum coreutils

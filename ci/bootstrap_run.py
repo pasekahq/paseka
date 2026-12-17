@@ -2869,6 +2869,18 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 f"the root record with its sums file removed; the bearer, the credential and "
                 f"{ACCOUNT} kept and named")
 
+    def system_second() -> str:
+        # Another account's profile system while ACCOUNT holds the engine's system unit: refused,
+        # naming ACCOUNT, with nothing written for the other account (ADR-0114).
+        other = "paseka-other"
+        done = sudo("sh", "-s", "--", "--user", other, "--profile", "system", stdin=SCRIPT.read_bytes(),
+                    cwd=cwd)
+        line = refused(done, ACCOUNT, "--uninstall", "--profile system")
+        if (sudo("test", "-e", f"/var/lib/paseka/bootstrap.{other}.record").returncode == 0
+                or f"User={ACCOUNT}" not in root_read(str(SYSTEM_DIR / "paseka-engine.service")).splitlines()):
+            raise Failure("the refused second account left a record or changed the system unit")
+        return f"second account refused: {line!r}"
+
     def system() -> str:
         done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--sandbox", "--deny", DENY,
                     *github, *answers, stdin=SCRIPT.read_bytes(), cwd=cwd)
@@ -3094,6 +3106,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             results.append(False)
         if results[-1] and notices.check(system_fold, "profile system", system):
             results += [
+                notices.check(system_fold, "a second account refused", system_second),
                 notices.check(system_fold, "the system manager's reloads under sshd", reloads),
                 notices.check(system_fold, "paseka doctor of the system engine", system_doctor),
                 notices.check(system_fold, "idempotent", again),
