@@ -5,6 +5,7 @@
 //! the unit with its Landlock.
 
 mod api;
+pub mod assistant;
 pub(crate) mod broker;
 mod cursor;
 mod daemon;

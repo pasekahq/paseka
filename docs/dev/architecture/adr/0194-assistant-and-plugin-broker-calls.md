@@ -114,14 +114,15 @@ tag; section 2 applies first, so a listed `calendar.events.insert` with attendee
 
 - `crates/core/src/connectors/policy.rs`: `decide` for every operation of the registry and each
   caller, against a written table of the expected answers.
-- `crates/core/src/connectors/broker.rs`: the body's matching of section 2; a body reaching the
-  fake Google; the gate's token: refused in the same turn, for another call or body, twice, after
-  its time, and sent once otherwise.
-- `crates/core/src/connectors/assistant.rs`, end to end on the fake Google over the socket of
-  section 3 with the real holder code: the assistant reads a message, creates a draft, its send
-  without confirmation is `gated` and nothing reaches Google, with the confirmation of a later
-  turn it reaches the fake once; a background run's write is `refused`.
-- `crates/core/src/plugins`: a manifest's `operations` checked at load, and a plugin run's grant.
+- `crates/core/src/connectors/broker.rs`, end to end on the fake Google with the real holder
+  code, each call on its own connection as the engine makes them: the assistant lists and reads
+  a message and creates a draft whose body reaches the fake; its send without confirmation is
+  `gated` and nothing reaches Google; the token is refused in the turn that was gated and for
+  another body, sends the same message once in a later turn, is refused when used again and
+  after its 15 minutes; a background caller's draft is `refused`; the body and query tell an own
+  event, an invite, a notice and a trash apart, and a plugin approved for an own event cannot
+  invite with it; a plugin makes only its approved operations and never sees the grant.
+- `crates/core/src/plugins/rights.rs`: a manifest's `operations` name one grant of the registry.
 - `crates/engine/tests/connectors.rs`: the tools over a fake assistant socket, the deterministic
   message, `confirm` refused outside a top-level owner turn.
 - The engine's evals gain the cases "send an email to X" and "find the bank's letter".

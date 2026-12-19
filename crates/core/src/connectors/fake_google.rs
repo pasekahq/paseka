@@ -62,7 +62,8 @@ struct State {
 }
 
 /// The fake on a loopback port: `POST /token` grants Gmail and Calendar with
-/// [`ACCESS_TOKEN`], the message list holds two ids, and each message answers a body of its id.
+/// [`ACCESS_TOKEN`], the message list holds two ids, each message answers a body of its id, and a
+/// draft and a sent message are answered with their new ids.
 pub(crate) struct FakeGoogle {
     pub(crate) addr: SocketAddr,
     state: Arc<Mutex<State>>,
@@ -185,6 +186,14 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
                 .clone()
                 .unwrap_or_else(|| (200, granted.to_string()));
             (status, body.into_bytes())
+        }
+        ("POST", "/gmail/v1/users/me/drafts") => {
+            let draft = json!({"id": "r-0001", "message": {"id": "18c0000000000009"}});
+            (200, draft.to_string().into_bytes())
+        }
+        ("POST", "/gmail/v1/users/me/messages/send") => {
+            let sent = json!({"id": "18c0000000000003", "labelIds": ["SENT"]});
+            (200, sent.to_string().into_bytes())
         }
         ("GET", MESSAGE) => {
             let list =
