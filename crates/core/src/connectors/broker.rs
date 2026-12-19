@@ -2032,9 +2032,9 @@ mod tests {
         assert_eq!(got[2].0["operation"], "gmail.messages.send");
         assert_eq!(starts, 1);
         let text = String::from_utf8_lossy(&received);
-        for secret in [ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET] {
-            assert!(!text.contains(secret), "the plugin never sees {secret}");
-        }
+        let held = [ACCESS_TOKEN, REFRESH_TOKEN, CLIENT_SECRET];
+        let seen = held.iter().filter(|secret| text.contains(**secret)).count();
+        assert_eq!(seen, 0, "the plugin never sees a secret of the grant");
         assert_eq!(
             google.take_lines(),
             [
