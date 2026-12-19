@@ -21,6 +21,7 @@ mod sandbox;
 mod schedule;
 mod stderr;
 mod stdio;
+mod tools;
 mod unit;
 
 use std::ffi::OsString;

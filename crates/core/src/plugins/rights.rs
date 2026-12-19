@@ -135,7 +135,7 @@ pub(super) fn grant_of(names: &[String]) -> Result<Option<&'static Connector>, S
                 .services
                 .iter()
                 .any(|s| s.operations.iter().any(|op| op.name == name.as_str())),
-            _ => false,
+            Check::Header(_) => false,
         }) else {
             return Err(format!(
                 "operation {name} is declared by no built-in grant of the registry"

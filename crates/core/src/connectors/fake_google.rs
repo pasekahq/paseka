@@ -58,6 +58,8 @@ impl Seen {
 struct State {
     token: Option<(u16, String)>,
     oversize: Option<String>,
+    /// Answers set by a test, by method and route, before the fake's own.
+    routes: BTreeMap<(String, String), (u16, String)>,
     seen: Vec<Seen>,
 }
 
@@ -87,6 +89,14 @@ impl FakeGoogle {
     /// The token endpoint answers `status` with `body`.
     pub(crate) fn token_answer(&self, status: u16, body: &str) {
         self.state.lock().expect("state").token = Some((status, body.to_owned()));
+    }
+
+    /// `method` on `route`, the path without its query, answers `status` with `body`, before
+    /// any answer of the fake's own.
+    pub(crate) fn route(&self, method: &str, route: &str, status: u16, body: &serde_json::Value) {
+        let key = (method.to_owned(), route.to_owned());
+        let answer = (status, body.to_string());
+        self.state.lock().expect("state").routes.insert(key, answer);
     }
 
     /// The message `id` answers one byte over the 16 MiB cap.
@@ -173,7 +183,11 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
         .path
         .split_once('?')
         .map_or(seen.path.as_str(), |(route, _)| route);
-    let answered = match (seen.method.as_str(), route) {
+    let set = state
+        .routes
+        .get(&(seen.method.clone(), route.to_owned()))
+        .cloned();
+    let own = match (seen.method.as_str(), route) {
         ("POST", "/token") => {
             let granted = json!({
                 "access_token": ACCESS_TOKEN,
@@ -211,6 +225,10 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
             None => (404, b"{}".to_vec()),
         },
         _ => (404, b"{}".to_vec()),
+    };
+    let answered = match set {
+        Some((status, body)) => (status, body.into_bytes()),
+        None => own,
     };
     state.seen.push(seen);
     answered

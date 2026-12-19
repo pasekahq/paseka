@@ -940,7 +940,7 @@ pub(crate) fn serve_assistant(conn: &UnixStream, grant: Grant, gate: &Gate) {
 /// Serves the calls of `conn` under `grant` and `gate` with the holder `start` starts. A
 /// `BrokerRequest` for a TCP connection is refused: the assistant reaches only declared
 /// operations.
-fn serve_gated<'a>(
+pub(super) fn serve_gated<'a>(
     conn: &UnixStream,
     grant: Grant,
     gate: &'a Gate,
@@ -1985,15 +1985,18 @@ mod tests {
         // Each allowed write is its own connection: one refresh and the write.
         let allowed = cases.iter().filter(|(_, want)| want.is_none()).count();
         assert_eq!(google.take_lines().len(), 2 * allowed);
+    }
 
-        // A plugin approved for an own event cannot invite with it.
+    #[test]
+    fn a_plugin_approved_for_an_own_event_cannot_invite_with_it() {
+        let google = FakeGoogle::start();
         let plugin = Caller::Plugin(vec!["calendar.events.insert".to_owned()]);
-        let invite = line(
-            "POST",
-            CALENDAR_HOST,
-            quiet(EVENTS),
-            json!({"attendees": [{"email": "a@example.invalid"}]}),
-        );
+        let invite = json!({
+            "method": "POST",
+            "host": CALENDAR_HOST,
+            "path": format!("{EVENTS}?sendUpdates=none"),
+            "body": {"attendees": [{"email": "a@example.invalid"}]},
+        });
         let (got, starts) = assistant_exchange(
             &google,
             &grant(plugin, Some(CALENDAR_SCOPE)),

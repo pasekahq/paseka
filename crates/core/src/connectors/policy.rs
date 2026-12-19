@@ -173,7 +173,7 @@ mod tests {
             .iter()
             .filter_map(|c| match &c.check {
                 Check::OAuth(oauth) => Some(oauth.services),
-                _ => None,
+                Check::Header(_) => None,
             })
             .flatten()
             .flat_map(|s| s.operations)
