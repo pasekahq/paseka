@@ -617,6 +617,9 @@ fn c10_fixtures_match_the_types() {
 #[test]
 fn c11_fixtures_match_the_types() {
     use paseka_contracts::generated::c11 as c;
+    roundtrip::<c::AssistantCall>("c11/valid/AssistantCall.send.json");
+    roundtrip::<c::AssistantReply>("c11/valid/AssistantReply.awaiting.json");
+    roundtrip::<c::AssistantReply>("c11/valid/AssistantReply.search.json");
     roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.confirmed_send.json");
     roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.draft_body.json");
     roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.list.json");
