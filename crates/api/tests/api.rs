@@ -112,7 +112,7 @@ struct Bed {
     server: Server,
     clock: Arc<AtomicU64>,
     seen: Arc<Mutex<Vec<Value>>>,
-    _dir: Scratch,
+    dir: Scratch,
 }
 
 fn bed(host_up: bool) -> Bed {
@@ -155,7 +155,7 @@ fn bed_of(answer: Option<fn(&Value) -> Value>, day_start: Option<&str>) -> Bed {
         server,
         clock,
         seen,
-        _dir: dir,
+        dir,
     }
 }
 
@@ -686,7 +686,7 @@ fn home_shows_the_goals_run_that_left_items_for_the_next_run() {
         "behind_from": "2027-01-14T09:00:00Z", "stopped": "night.aims_max_calls, 10 requests, reached",
         "shown": {"items": 300, "from": "2027-01-13T08:00:00Z", "to": "2027-01-14T08:59:00Z"},
         "calls": 10}});
-    fs::write(bed._dir.0.join("aims_run.json"), state.to_string()).unwrap();
+    fs::write(bed.dir.0.join("aims_run.json"), state.to_string()).unwrap();
 
     let home = body(&bed.server.handle(&request("GET", "/api/home", &c, "")));
 

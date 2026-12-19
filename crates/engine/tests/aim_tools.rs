@@ -285,10 +285,10 @@ fn aim_close_done_writes_the_state_and_the_closing_entry_and_the_goal_leaves_the
 
     owner_turn(&engine, "Anything else?", "telegram");
     let texts = last_user_texts(&fake, 4);
-    let context = texts.last().unwrap();
+    let block = texts.last().unwrap();
     assert!(
-        context.ends_with("\n\n- goal 3 [looks_done]: synthetic goal 3 is reached\n</goals-live>"),
-        "the closed goals are gone: {context}"
+        block.ends_with("\n\n- goal 3 [looks_done]: synthetic goal 3 is reached\n</goals-live>"),
+        "the closed goals are gone: {block}"
     );
     let kept = goals.lock().unwrap();
     assert_eq!(kept[0]["state"], "done");
@@ -396,7 +396,7 @@ fn aim_step_appends_an_entry_and_a_refusal_is_a_tool_error() {
     assert_eq!(append["aim"], 1);
     assert_eq!(append["entry"]["text"], "Called the synthetic bank.");
     assert!(turn_source(&append["entry"]["source"]), "{append}");
-    assert!(asked(&host, "aim_state").is_empty());
+    assert_eq!(asked(&host, "aim_state"), [] as [serde_json::Value; 0]);
     assert_eq!(goals.lock().unwrap()[0]["state"], "open");
 
     owner_turn(&engine, "Close goal 99.", "telegram");
@@ -423,5 +423,5 @@ fn aim_step_appends_an_entry_and_a_refusal_is_a_tool_error() {
         .filter(|r| r["aim"] == 1)
         .count();
     assert_eq!(written, 1, "nothing more was written");
-    assert!(asked(&host, "aim_edit").is_empty());
+    assert_eq!(asked(&host, "aim_edit"), [] as [serde_json::Value; 0]);
 }
