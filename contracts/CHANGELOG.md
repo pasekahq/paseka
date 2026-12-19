@@ -6,6 +6,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.37.0
+- `[night]` gains `aims_max_calls` (integer) and `aims_max_usd` (integer or decimal text), both
+  optional (additive, the amendment of 2026-12-19 to ADR-0189): the most model requests and USD
+  of one run of the goals' run `paseka-aims`, which reads its new items batch by batch until it
+  has read them all or meets either limit; defaults 10 and `"0.5"`. No existing key changes
+  meaning. Fixture `root.night_aims_limits`.
+
 ## C11 0.4.0
 - Calls through the broker with the owner's credential (ADR-0191). A connector whose manifest's
   `key` names a grant of the registry (`google`) writes `BrokerCall` lines (`method`, `host`,

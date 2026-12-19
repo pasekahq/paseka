@@ -2,6 +2,7 @@
 //! Tools the model may call: the [`Tool`] interface, the built-in tools, the [`Registry`] that
 //! dispatches a model tool call to them, and the error bodies the model sees.
 
+pub mod aims;
 pub(crate) mod archive;
 mod batch;
 mod difflib;
