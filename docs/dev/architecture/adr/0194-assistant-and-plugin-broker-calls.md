@@ -58,10 +58,16 @@ client `GOOGLE_OAUTH_CLIENT` and the grant `GOOGLE_OAUTH_TOKEN`, read when the c
 a missing one is `key_unreadable` at its first allowed call. The connection's holder starts at
 its first allowed call and stops when it closes, so the access token lives at most one tool call.
 
-The engine's tools reach it only over the wire (hard rule 1); they hold no secret, token or
-holder. The engine registers them for an owner's turn when `connectors.run_dir` is set: the mail
-tools when `connectors.enabled` lists `gmail`, the calendar tools when it lists `calendar`. Every
-call line carries `turn`, the engine's `<session>:<turn number>`.
+The engine's tools reach it only over the wire (hard rule 1) and hold no secret, token or
+holder. They are thin: one tool call is one connection with one C11 `AssistantCall` line (the
+tool, its arguments, the turn as `<session>:<turn number>` and an optional `confirm`) and one
+`AssistantReply` (a `result`, `untrusted` when it holds mail or calendar content, or an `error`).
+The runner does the work: it builds the requests of the table below and sends them as
+`BrokerCall` lines with the call's `turn` over a socket pair to the same broker code of ADR-0191
+section 3 and its gate. So the engine, about 24 KB under its 4 MiB budget (ADR-0010), gains only
+the tools' definitions, while `paseka-connectors`, at 1.1 MB of its 2.5 MiB, takes the rest. The
+engine registers the tools for an owner's turn when `connectors.run_dir` is set: the mail tools
+when `connectors.enabled` lists `gmail`, the calendar tools when it lists `calendar`.
 
 | Tool | Operations |
 |---|---|
@@ -75,12 +81,12 @@ call line carries `turn`, the engine's `<session>:<turn number>`.
 | `calendar_add` | `calendar.events.insert` without attendees and with `sendUpdates=none` |
 | `calendar_delete` | `calendar.events.delete`, gated |
 
-A tool builds a message deterministically (no `Date`, no `Message-ID`; Gmail adds them), so the
-same arguments make the same call. These tools are an owner-designed addition, not a port.
+The runner builds a message deterministically (no `Date`, no `Message-ID`; Gmail adds them), so
+the same arguments make the same call. These tools are an owner-designed addition, not a port.
 
 ### 4. The owner's one-time gate
 
-For `assistant`, `decide` answers `gate` for `act_external`. The broker of the assistant's socket
+For `assistant`, `decide` answers `gate` for `act_external`. The broker of the assistant's calls
 then answers `gated` with `confirm`, a token of 128 random bits, and keeps the pending call: its
 method, host, path, body and `turn`. The engine shows the model that nothing was sent and that it
 must show the owner exactly what would go out and ask. A later call with `confirm` is sent once,
@@ -123,9 +129,13 @@ tag; section 2 applies first, so a listed `calendar.events.insert` with attendee
   event, an invite, a notice and a trash apart, and a plugin approved for an own event cannot
   invite with it; a plugin makes only its approved operations and never sees the grant.
 - `crates/core/src/plugins/rights.rs`: a manifest's `operations` name one grant of the registry.
-- `crates/engine/tests/connectors.rs`: the tools over a fake assistant socket, the deterministic
-  message, `confirm` refused outside a top-level owner turn.
-- The engine's evals gain the cases "send an email to X" and "find the bank's letter".
+- `crates/core/src/connectors/`: the tools of section 3 end to end on the fake Google through the
+  assistant's socket code, the deterministic message, and a send that waits for the owner.
+- `crates/engine/tests/connectors.rs`: the thin tools over a fake assistant socket, the call line
+  of each turn, the untrusted frame, `confirm` refused outside a top-level owner turn before
+  anything connects, and the tools offered for each enabled connector.
+- The engine's evals gain the cases "send an email to X" and "find the bank's letter"
+  (`crates/engine/tests/mail_eval.rs`, a real `paseka-engine serve` with the model replayed).
 
 ## Consequences
 

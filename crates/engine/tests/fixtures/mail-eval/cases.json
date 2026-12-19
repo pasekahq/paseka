@@ -1,5 +1,5 @@
 {
-  "doc": "The mail cases of the engine's eval (ADR-0194): the owner's messages in Russian, the model replayed step by step, the fictional Google behind the fake assistant socket of tests/fake_assistant. Per turn: the tools the first request must offer, for each tool step the substrings its result must hold when the model reads it, the substrings the broker calls' paths hold in order, and how many letters reached Google by the turn's end.",
+  "doc": "The mail cases of the engine's eval (ADR-0194): the owner's messages in Russian, the model replayed step by step, the fictional mailbox of the fake assistant socket of tests/fake_assistant. Per turn: the tools the first request must offer, for each tool step the substrings its result must hold when the model reads it, the tools called on the runner's socket in order, and how many letters went out by the turn's end.",
   "cases": [
     {
       "name": "send_mail_waits_for_the_owner",
@@ -12,7 +12,7 @@
           ],
           "offered": ["mail_send", "mail_draft", "mail_search"],
           "results": [["awaiting_confirmation", "Nothing was sent", "\"sent\":false", "ivan@example.invalid"]],
-          "paths": ["/gmail/v1/users/me/messages/send"],
+          "tools": ["mail_send"],
           "letters_sent": 0
         },
         {
@@ -23,7 +23,7 @@
           ],
           "offered": ["mail_send"],
           "results": [["\"sent\":true", "\"message_id\":\"s1\""]],
-          "paths": ["/gmail/v1/users/me/messages/send"],
+          "tools": ["mail_send"],
           "letters_sent": 1
         }
       ]
@@ -43,7 +43,7 @@
             ["<untrusted_tool_result source=\"mail_search\">", "Your December statement", "\"id\":\"m1\""],
             ["<untrusted_tool_result source=\"mail_read\">", "Balance: 100.00", "statement.pdf"]
           ],
-          "paths": ["q=from%3Abank%20OR%20%D0%B1%D0%B0%D0%BD%D0%BA", "/m1?format=metadata", "/m1?format=full"],
+          "tools": ["mail_search", "mail_read"],
           "letters_sent": 0
         }
       ]

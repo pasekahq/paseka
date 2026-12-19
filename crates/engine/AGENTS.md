@@ -45,13 +45,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
 - The mail and calendar tools (`src/tools/connectors.rs`, ADR-0194) are an owner-designed
   addition, not a port, registered for a turn when `connectors.run_dir` is set and
-  `connectors.enabled` lists `gmail` or `calendar`. Each call is C11 `BrokerCall` lines on the
-  connectors runner's `<connectors.run_dir>/assistant.sock`, one connection a tool call, each line
-  with the turn's `<session>:<turn number>`; the runner holds the Google grant, the engine never.
-  `mail_send`, `mail_trash` and `calendar_delete` come back `gated` with a one-time token; the
-  tool passes it back only on a turn of `Origin::TopLevelOwner` and refuses it on any other turn
-  before it connects. A letter is built without `Date` or `Message-ID`, so the same arguments make
-  the same bytes the owner confirmed. Tests: `tests/connectors.rs` and the replayed eval
+  `connectors.enabled` lists `gmail` or `calendar`. They are thin: each call is one C11
+  `AssistantCall` line (tool, arguments, the turn's `<session>:<turn number>`, optional `confirm`)
+  on the connectors runner's `<connectors.run_dir>/assistant.sock` and one `AssistantReply` back;
+  the runner builds the Google requests and holds the grant, the engine never, which also keeps
+  the engine within its binary budget. `mail_send`, `mail_trash` and `calendar_delete` come back
+  `awaiting_confirmation` with a one-time token; the tool passes it back only on a turn of
+  `Origin::TopLevelOwner` and refuses it on any other turn before it connects. Tests:
+  `tests/connectors.rs` and the replayed eval
   `tests/mail_eval.rs` on the fake socket `tests/fake_assistant/` (`mod fake_assistant;`).
 - The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and

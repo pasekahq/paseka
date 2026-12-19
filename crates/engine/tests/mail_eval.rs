@@ -2,8 +2,9 @@
 //! letter and to find the bank's letter, `paseka-engine serve` runs the real turns with the
 //! model replayed from `fixtures/mail-eval/cases.json`, and the mail tools call the fake
 //! assistant socket of the connectors runner. Each turn is checked against the case: the tools
-//! offered, what each tool result shows the model, the broker calls made in order, and how many
-//! letters reached Google. A letter goes out only from the owner's next message with the token.
+//! offered, what each tool result shows the model, the tools called on the runner's socket in
+//! order, and how many letters went out. A letter goes out only from the owner's next message
+//! with the token.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -145,15 +146,11 @@ fn the_mail_cases_offer_the_tools_gate_the_send_and_find_the_letter() {
             }
 
             let calls = assistant.calls();
-            let paths: Vec<&str> = calls[seen_calls..]
+            let called: Vec<&str> = calls[seen_calls..]
                 .iter()
-                .map(|c| c["path"].as_str().unwrap())
+                .map(|c| c["tool"].as_str().unwrap())
                 .collect();
-            let wanted = strings(&turn["paths"]);
-            assert_eq!(paths.len(), wanted.len(), "{name} turn {t}: {paths:?}");
-            for (path, part) in paths.iter().zip(&wanted) {
-                assert!(path.contains(part), "{name} turn {t}: {part} not in {path}");
-            }
+            assert_eq!(called, strings(&turn["tools"]), "{name} turn {t}");
             for c in &calls[seen_calls..] {
                 assert_eq!(
                     c["turn"].as_str().unwrap().split_once(':').unwrap().1,
@@ -163,14 +160,14 @@ fn the_mail_cases_offer_the_tools_gate_the_send_and_find_the_letter() {
             }
 
             let letters = assistant
-                .sent()
+                .done()
                 .iter()
-                .filter(|c| c["path"] == "/gmail/v1/users/me/messages/send")
+                .filter(|c| c["tool"] == "mail_send")
                 .count();
             assert_eq!(
                 letters,
                 usize::try_from(turn["letters_sent"].as_u64().unwrap()).unwrap(),
-                "{name} turn {t}: letters that reached Google"
+                "{name} turn {t}: letters that went out"
             );
             asked += steps;
             seen_calls = calls.len();
