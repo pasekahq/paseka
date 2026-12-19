@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use paseka_contracts::generated::c12::{Refusal, RefusalCode};
-use paseka_contracts::plugin_client::{AimCause, AimEdit, AimNewEntry, AimNextStep};
+use paseka_contracts::plugin_client::{AimCause, AimEdit, AimNewEntry, AimNextStep, GoalsContext};
 use serde_json::{Map, Value, json};
 
 use super::{Host, lock, now, refusal};
@@ -260,14 +260,25 @@ pub fn tool_source(at: i64) -> String {
 }
 
 /// `refusal` of the write of `what` (`goal 3`, `the due of goal 3`) in words for the model.
-fn failed(what: &str, refusal: Refusal) -> Refusal {
+fn failed(what: &str, refusal: &Refusal) -> Refusal {
     Refusal {
+        code: refusal.code,
         message: format!("{what} not changed: {}", refusal.message),
-        ..refusal
     }
 }
 
 impl Host {
+    /// The answer of `goals_context` at `now` in `lang` with the `<goals-live>` block as its
+    /// `aims`; a store that fails is one stderr line and no block.
+    pub fn goals_context_with_aims(&self, now: i64, lang: &str) -> GoalsContext {
+        let mut context = self.goals_context(now, lang);
+        context.aims = self.aims_block().unwrap_or_else(|e| {
+            eprintln!("paseka-plugins: goals context: aims: {}", e.message);
+            None
+        });
+        context
+    }
+
     /// The `<goals-live>` block of the store's live goals, `None` without one.
     ///
     /// # Errors
@@ -304,7 +315,7 @@ impl Host {
                 }
                 let text = field_text("text", args.get("text"))?;
                 self.aim_state(id, state, &owner_cause(Some(&text)), at)
-                    .map_err(|e| failed(&format!("goal {id}"), e))?;
+                    .map_err(|e| failed(&format!("goal {id}"), &e))?;
                 if state == "done" {
                     let entry = AimNewEntry {
                         text,
@@ -348,7 +359,7 @@ impl Host {
                         Ok(_) => changed.push(field),
                         Err(e) if e.message.ends_with(ALREADY) => unchanged.push(field),
                         Err(e) => {
-                            let mut e = failed(&format!("the {field} of goal {id}"), e);
+                            let mut e = failed(&format!("the {field} of goal {id}"), &e);
                             if !changed.is_empty() {
                                 let _ = write!(
                                     e.message,
@@ -368,7 +379,7 @@ impl Host {
                     source: Some(tool_source(at)),
                 };
                 self.aim_append(id, &entry, at)
-                    .map_err(|e| failed(&format!("goal {id}"), e))?;
+                    .map_err(|e| failed(&format!("goal {id}"), &e))?;
                 Ok(json!({"success": true, "goal": id, "recorded": entry.text}))
             }
             _ => Err(invalid(format!("no goal tool {name}"))),
