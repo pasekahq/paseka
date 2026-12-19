@@ -1,6 +1,6 @@
 //! The assistant's socket (ADR-0194 section 3): `<connectors.run_dir>/assistant.sock`, on which
 //! the engine forwards each call of its mail and calendar tools as one C11 `AssistantCall` line
-//! and reads one `AssistantReply` line. The runner runs the tool ([`super::tools`]) against a
+//! and reads one `AssistantReply` line. The runner runs the tool (`connectors::tools`) against a
 //! broker of caller `assistant`, whose grant is the registry entry `google` with its stash
 //! secrets; it never leaves the runner and its holder. An operation the policy gates waits for
 //! the owner's one-time confirmation (section 4).
