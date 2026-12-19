@@ -144,7 +144,7 @@ pub fn line(goal: &Value) -> Option<Line> {
 }
 
 /// The block of `lines`: the rules, then the goals with a due day first, the nearest first, then
-/// the newest; at most [`MAX_LISTED`] lines in [`MAX_LINES_BYTES`], the rest counted. `None`
+/// the newest; at most [`MAX_LISTED`] lines in 6 KiB, the rest counted. `None`
 /// without a line.
 pub fn block(mut lines: Vec<Line>) -> Option<String> {
     if lines.is_empty() {
