@@ -5,6 +5,7 @@
 pub mod aims;
 pub(crate) mod archive;
 mod batch;
+pub mod connectors;
 mod difflib;
 mod files;
 mod forget;
