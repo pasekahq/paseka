@@ -1672,7 +1672,7 @@ pub fn last(dir: &Path) -> Result<Option<Value>, String> {
 
 /// The hive's series that runs `script` on `cron`, made through `cli` unless [`FILE`] of `dir`
 /// names one on the same schedule; its card id. A kept series on another schedule, or one kept
-/// without its schedule (made with [`OLD_CRON`]), is stopped first and replaced, so a rerun of the
+/// without its schedule (made with `0 7 * * *`), is stopped first and replaced, so a rerun of the
 /// install moves the series to the current schedule. Its idempotency key names the series stopped
 /// before, so a repeated `create` after a lost store answers the same card.
 ///

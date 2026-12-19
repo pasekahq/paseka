@@ -9,6 +9,8 @@ SQLite files), ADR-0187 (plugin days and the shared calendar's `goals` layer), A
 ADR-0177 (connectors and the plugin host's client socket), ADR-0056 (the connectors' runner and
 `connectors.log`), ADR-0186 (the night's walk of the archive)
 Amended by: ADR-0193 (section 12: the run proposes the recipes of explored custom connectors)
+Amended by: the amendments of 2026-12-19 below (the run reads forward until caught up from the
+  install on, more often and `partial` when behind; the goals in the secretary's turn)
 
 ## Context
 
@@ -342,7 +344,7 @@ the step's cadence reminds next after the reminder last used.
 ### 13. Eval
 
 - The set is `crates/engine/tests/fixtures/aims-eval/`: `set.json`, synthetic Gmail and Calendar
-  items and the owner's dialogue over six logical days; `gold.json`, per day the goals with state,
+  items and the owner's dialogue over seven logical days; `gold.json`, per day the goals with state,
   draft mark, due day, links, inferred-from line and journal, the closing lines, the items the
   model read and the run's counts and writes; `cassette.json`, the model's answer per day.
 - The cassette test `crates/engine/tests/aims_eval.rs`, in CI with the engine's tests, runs the
@@ -361,6 +363,62 @@ the step's cadence reminds next after the reminder last used.
 - Plugin goals are unchanged; the shared reminder budget is the reminders' card's change of
   `plugins/host/goals.rs`.
 - The host gains one more SQLite file in `<plugins.state>` when `Host::open` starts opening it.
+
+## Amendment of 2026-12-19: the run catches up, from the install on
+
+The first run on the owner's install took the 14-day window of section 10, 13,522 items, showed the
+model 281 of them (2%), the oldest, in its one request of at most 150,000 bytes, and ended `ok`; at
+about 950 dialogue messages a day and one run a day at 07:00 the backlog grew forever. The owner's
+decision for 0.1 (a hotfix): the goals work from the install on. Sections 10 and 11 change so:
+
+1. **No window.** A source the run meets for the first time (no state in `aim_sources.json`)
+   starts at the archive's end: `Ledger::begin` stores its cursor at once, the archive `seq` of the
+   source's newest entry (0 when the archive has none yet) at the run's start, and its `since`,
+   that start; an item whose own time is before `since` is never an item, so a connector's first
+   import of its history is not taken for new items either. No run reads history, and the prompt's
+   first-run question is gone. A state kept in its 14-day window by an earlier release (no cursor
+   time) keeps that window until a full read, as before.
+2. **Batches forward until caught up.** A run collects every source as before, then reads its new
+   items in batches of at most 150,000 bytes (at least one item each), the oldest head of the
+   sources first, each source's items in archive order. Before each batch it lists the goals again,
+   so the live goals with their journals, the reached and the rejected ones carry what the earlier
+   batches wrote; the prompt says which batch it is and whether more follow. After each batch's
+   writes the cursors move to what was read, so a later failure keeps the earlier batches. The run
+   stops starting batches when its requests reach `night.aims_max_calls` (default 10), its spend at
+   the night's prices `night.price_*` reaches `night.aims_max_usd` (default `"0.5"`, a second batch
+   whose estimate would pass it waits), or 1,000 s passed (`aim_run::RUN_TIME`); the series' script
+   timeout is 1,800 s.
+3. **`partial`.** A run that left items is `partial`, not `ok`, in `aims_run.json`, its printed
+   line and the dashboard: the outcome holds `shown` (the items read with the times of the first and
+   the last), `left_out`, `behind_from` (the time of the oldest item left), `stopped` (the limit met),
+   `batches` and `usd`. `paseka-api` reads `aims_run.json` beside `engine.journal` and answers its
+   last outcome as `goals_run` of `GET /api/home`; Home says under the goals how many items are
+   unread and since when, or that the run failed.
+4. **More often.** The series runs every ten minutes (`*/10 * * * *`). A run with new items waits,
+   reading nothing, writing nothing and keeping the last outcome, while the dialogue's newest new
+   message is less than 30 minutes old (`aim_run::QUIET`) or only the connectors have new items,
+   unless an hour (`aim_run::EVERY`) passed since the start of the last run that had items to read
+   (`asked_at` in `aims_run.json`). So the goals follow a conversation about 30 minutes after it
+   falls quiet and at least hourly. `register` keeps the series' schedule in `aims_run.json` and
+   replaces a series kept on another schedule (one kept without it was made on `0 7 * * *`):
+   `stop`, then `create` with the next idempotency key.
+5. **On from the install.** `deploy/bootstrap.sh`, once the hive is set up and `[hive_mcp]` is in
+   `paseka.toml`, runs `paseka-aims register` on every run that gets past its units; a failure is
+   one line saying how to make the series by hand and never fails the install.
+6. **Sources.** Unchanged: the dialogue and every connector of `connectors.enabled` and the
+   registered custom ones; with the Gmail and Calendar connectors of ADR-0191's amendment of the
+   same day profile full enables both, and each starts at the archive's end once its first run
+   stores anything.
+7. **aims-stale-done.** A new goal whose gist has the words of a reached (`done`) goal, or of a
+   live goal's next step, is dropped and counted as repeated, besides the live and rejected gists
+   of section 11; the system text says a goal is the outcome, never an intermediate step, and that a
+   goal the items show reached is a state of the live goal, never a new goal.
+
+Eval: `set.json` gains day 7, the reached bank goal proposed again as new and the insurance goal's
+next step proposed as a goal, both dropped while the fact reaches the goal's journal;
+`aims_eval.rs` also reads the whole set in one run batch by batch in time order, and a run limited
+to three requests ends `partial` and the next reads the rest. Tests: `crates/engine/tests/aim_run.rs`,
+`aim_sources.rs`, `aims_eval.rs`, `crates/api/tests/api.rs`.
 
 ## Amendment of 2026-12-19: goals in the secretary's turn
 
@@ -395,7 +453,7 @@ user's live goals and closes or updates them from the owner's message. One more 
   known while a tool runs. A state and an edit therefore name the actor `owner` with the reason
   `the owner said in chat: <text>` (the call's `text` for `aim_close`, the owner's message for
   `aim_update`, on one line and cut to 1,000 characters). That the closure names no source also
-  keeps the reminders from reporting back to the owner a closure he made himself (section 11). A
+  keeps the reminders from reporting back to the owner a closure they made themselves (section 11). A
   journal entry needs a source: it cites the turn whose input is the owner's message,
   `chat:owner_turn:<session>/<turn>` (the journal's session id and turn number), a kind of its own
   so that it never passes for an archive item of the dialogue in the run's checks.
