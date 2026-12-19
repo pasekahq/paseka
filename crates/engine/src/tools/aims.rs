@@ -20,7 +20,7 @@ use paseka_contracts::generated::c4g;
 use paseka_contracts::plugin_client::ClientOp;
 use serde_json::{Map, Value, json};
 
-use super::{Args, Context, DuplicateTool, Output, Registry, char_byte, object_schema, py_json};
+use super::{Args, Context, DuplicateTool, Output, Registry, char_byte, py_json};
 use crate::goals::one_line;
 use crate::journal::Turn;
 use crate::plugin_host;
@@ -82,6 +82,31 @@ const STEP_DESCRIPTION: &str = "Record in the journal of one of the owner's goal
     <goals-live> list) that a step toward it happened, when the owner says so (\"I called the \
     bank\"). text is one line. It leaves the goal's state as it is: when the goal itself is \
     reached or not needed, use aim_close.";
+
+/// The arguments of `aim_close`, a JSON Schema kept as text: parsed when the tool is listed, it
+/// costs the binary less than the same object built in code.
+const CLOSE_SCHEMA: &str = r#"{"type":"object","properties":{
+"goal":{"type":"integer","description":"The goal's id, as the <goals-live> list gives it."},
+"state":{"type":"string","enum":["done","rejected"],"description":"done: reached; rejected: not needed."},
+"text":{"type":"string","description":"One line: why, in the owner's terms."}},
+"required":["goal","state","text"]}"#;
+
+/// The arguments of `aim_update`.
+const UPDATE_SCHEMA: &str = r#"{"type":"object","properties":{
+"goal":{"type":"integer","description":"The goal's id, as the <goals-live> list gives it."},
+"next_step":{"type":["object","null"],"description":"The new next step, or null for none.",
+"properties":{"text":{"type":"string"},"owner":{"type":"string","enum":["owner","agent","third_party"]}},
+"required":["text","owner"]},
+"due":{"type":["string","null"],"description":"The new due day YYYY-MM-DD, or null for none."},
+"gist":{"type":"string","description":"The new state of the world to reach."},
+"done_when":{"type":"string","description":"The new condition that closes the goal."}},
+"required":["goal"]}"#;
+
+/// The arguments of `aim_step`.
+const STEP_SCHEMA: &str = r#"{"type":"object","properties":{
+"goal":{"type":"integer","description":"The goal's id, as the <goals-live> list gives it."},
+"text":{"type":"string","description":"One line: what happened."}},
+"required":["goal","text"]}"#;
 
 /// The answer to `request` of the host at `socket`, the whole exchange within `budget`.
 fn call(socket: &Path, request: &Value, budget: Duration) -> Result<Value, Error> {
@@ -268,7 +293,7 @@ impl Aims {
             "state": state,
             "cause": Self::cause(&text),
         }))
-        .map_err(|e| failed(id, &e))?;
+        .map_err(|e| failed(&format!("goal {id}"), &e))?;
         if state == "done" {
             self.append(id, &text).map_err(|e| {
                 format!("goal {id} is now done, but its closing entry was not written: {e}")
@@ -314,7 +339,10 @@ impl Aims {
                     } else {
                         format!(" (changed before it: {})", changed.join(", "))
                     };
-                    return Err(format!("{}{done}", failed_field(id, field, &e)));
+                    return Err(format!(
+                        "{}{done}",
+                        failed(&format!("the {field} of goal {id}"), &e)
+                    ));
                 }
             }
         }
@@ -324,7 +352,8 @@ impl Aims {
     fn step(&self, args: &Args<'_>) -> Result<Value, String> {
         let id = goal(args)?;
         let text = entry_text(args)?;
-        self.append(id, &text).map_err(|e| failed(id, &e))?;
+        self.append(id, &text)
+            .map_err(|e| failed(&format!("goal {id}"), &e))?;
         Ok(json!({"success": true, "goal": id, "recorded": text}))
     }
 }
@@ -337,67 +366,15 @@ struct AimTool {
 
 impl super::Tool for AimTool {
     fn definition(&self) -> c4g::Tool {
-        let goal = json!({
-            "type": "integer",
-            "description": "The goal's id, as the <goals-live> list gives it."
-        });
         let (name, description, schema) = match self.kind {
-            Kind::Close => (
-                AIM_CLOSE,
-                CLOSE_DESCRIPTION,
-                object_schema(
-                    json!({
-                        "goal": goal,
-                        "state": {"type": "string", "enum": ["done", "rejected"],
-                                  "description": "done: reached; rejected: not needed."},
-                        "text": {"type": "string",
-                                 "description": "One line: why, in the owner's terms."}
-                    }),
-                    &["goal", "state", "text"],
-                ),
-            ),
-            Kind::Update => (
-                AIM_UPDATE,
-                UPDATE_DESCRIPTION,
-                object_schema(
-                    json!({
-                        "goal": goal,
-                        "next_step": {
-                            "type": ["object", "null"],
-                            "description": "The new next step, or null for none.",
-                            "properties": {
-                                "text": {"type": "string"},
-                                "owner": {"type": "string",
-                                          "enum": ["owner", "agent", "third_party"]}
-                            },
-                            "required": ["text", "owner"]
-                        },
-                        "due": {"type": ["string", "null"],
-                                "description": "The new due day YYYY-MM-DD, or null for none."},
-                        "gist": {"type": "string",
-                                 "description": "The new state of the world to reach."},
-                        "done_when": {"type": "string",
-                                      "description": "The new condition that closes the goal."}
-                    }),
-                    &["goal"],
-                ),
-            ),
-            Kind::Step => (
-                AIM_STEP,
-                STEP_DESCRIPTION,
-                object_schema(
-                    json!({
-                        "goal": goal,
-                        "text": {"type": "string", "description": "One line: what happened."}
-                    }),
-                    &["goal", "text"],
-                ),
-            ),
+            Kind::Close => (AIM_CLOSE, CLOSE_DESCRIPTION, CLOSE_SCHEMA),
+            Kind::Update => (AIM_UPDATE, UPDATE_DESCRIPTION, UPDATE_SCHEMA),
+            Kind::Step => (AIM_STEP, STEP_DESCRIPTION, STEP_SCHEMA),
         };
         c4g::Tool {
             name: name.into(),
             description: description.into(),
-            input_schema: schema,
+            input_schema: serde_json::from_str(schema).unwrap_or_default(),
             native: None,
         }
     }
@@ -467,39 +444,42 @@ fn day(due: &Value) -> Result<Value, String> {
         return Ok(Value::Null);
     }
     let text = due.as_str().map(str::trim).unwrap_or_default();
-    let shaped = text.len() == 10
-        && text.bytes().enumerate().all(|(i, b)| {
-            if i == 4 || i == 7 {
-                b == b'-'
-            } else {
-                b.is_ascii_digit()
-            }
-        });
+    let b = text.as_bytes();
+    let shaped = b.len() == 10
+        && b.get(4) == Some(&b'-')
+        && b.get(7) == Some(&b'-')
+        && text.replace('-', "").bytes().all(|c| c.is_ascii_digit());
     if !shaped {
         return Err("due must be a day YYYY-MM-DD or null".to_owned());
     }
     Ok(Value::from(text))
 }
 
-/// A failed write of goal `id` in words for the model.
-fn failed(id: i64, e: &Error) -> String {
+/// A failed write of `what` (`goal 3`, `the due of goal 3`) in words for the model.
+fn failed(what: &str, e: &Error) -> String {
     match e {
-        Error::Timeout => format!("{e}; goal {id} may or may not have changed"),
-        e => format!("goal {id} not changed: {e}"),
-    }
-}
-
-/// A failed edit of `field` of goal `id` in words for the model.
-fn failed_field(id: i64, field: &str, e: &Error) -> String {
-    match e {
-        Error::Timeout => format!("{e}; the {field} of goal {id} may or may not have changed"),
-        e => format!("the {field} of goal {id} not changed: {e}"),
+        Error::Timeout => format!("{e}; {what} may or may not have changed"),
+        e => format!("{what} not changed: {e}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_tools_schema_text_is_an_object_schema() {
+        for schema in [CLOSE_SCHEMA, UPDATE_SCHEMA, STEP_SCHEMA] {
+            let parsed: Map<String, Value> = serde_json::from_str(schema).unwrap();
+            assert_eq!(parsed["type"], "object", "{schema}");
+            assert!(
+                parsed["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("goal"))
+            );
+        }
+    }
 
     fn goal(id: i64, state: &str, due: Option<&str>) -> Value {
         json!({"id": id, "gist": format!("synthetic goal {id}"), "done_when": "it is so",
