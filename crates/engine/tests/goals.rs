@@ -128,15 +128,6 @@ fn goals_line(engine: &mut Engine) -> String {
     engine.stderr_starting("paseka-engine: goals")
 }
 
-/// The goal nudges' ops the host got, in order; the read of the live goals (`aims_list`) runs
-/// beside `goals_context`, so it is left out.
-fn goal_ops(host: &FakeHost) -> Vec<String> {
-    host.ops()
-        .into_iter()
-        .filter(|op| op.starts_with("goals_"))
-        .collect()
-}
-
 /// The `goals_nudged` reports the host got.
 fn reports(host: &FakeHost) -> Vec<Value> {
     host.requests()
@@ -186,7 +177,7 @@ fn an_ordinary_reply_carries_exactly_one_goal_line_without_the_marker_and_the_li
         !context.contains("Tone:"),
         "no tone prompt in the block: {context}"
     );
-    assert_eq!(goal_ops(&host), ["goals_context", "goals_nudged"]);
+    assert_eq!(host.ops(), ["goals_context", "goals_nudged"]);
     assert_eq!(
         reports(&host),
         [json!({"op": "goals_nudged", "offer_id": "o-1", "used": true})]
@@ -208,7 +199,7 @@ fn an_ordinary_reply_carries_exactly_one_goal_line_without_the_marker_and_the_li
         "the kept line is history: {body}"
     );
     assert_eq!(
-        goal_ops(&host),
+        host.ops(),
         ["goals_context", "goals_nudged", "goals_context"],
         "no offer, no report"
     );
@@ -314,6 +305,38 @@ fn a_drafts_ask_is_a_question_and_a_closure_is_its_closing_line_with_the_link() 
     );
 }
 
+/// The core's live goals (ADR-0189, amendment of 2026-12-19): the host's `goals_context` answer
+/// carries the `<goals-live>` block, which reaches the model in the turn's context without an
+/// offer and without another call of the host.
+#[test]
+fn the_hosts_live_goals_block_reaches_the_model_in_the_same_call() {
+    let fake = FakeGateway::start(vec![text_step("Noted.")]);
+    let dir = Scratch::new();
+    let block = "<goals-live>\nrules\n\n- goal 3 [open]: a synthetic visa is issued\n</goals-live>";
+    let host = FakeHost::start(
+        &dir.0,
+        Duration::ZERO,
+        Box::new(move |asked, _| {
+            Some(match asked["op"].as_str() {
+                Some("goals_context") => {
+                    json!({"ok": true, "result": {"none": "no_gaps", "aims": block}})
+                }
+                _ => nudged(asked),
+            })
+        }),
+    );
+    let engine = serve(&fake, &dir, Some(&host.socket));
+
+    let (_, reply) = owner_turn(&engine, "Note this down.", "telegram");
+    assert_eq!(reply.as_deref(), Some("Noted."));
+    let sent = last_user_texts(&fake, 0);
+    let [_, context] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(context.ends_with(block), "{context}");
+    assert_eq!(host.ops(), ["goals_context"]);
+}
+
 #[test]
 fn no_offer_from_the_host_means_no_block_no_line_and_no_report() {
     for reason in [
@@ -334,7 +357,7 @@ fn no_offer_from_the_host_means_no_block_no_line_and_no_report() {
         let (_, reply) = owner_turn(&engine, "Столица Франции?", "telegram");
         assert_eq!(reply.as_deref(), Some("Париж."), "{reason}");
         assert_eq!(last_user_texts(&fake, 0), ["Столица Франции?"], "{reason}");
-        assert_eq!(goal_ops(&host), ["goals_context"], "{reason}");
+        assert_eq!(host.ops(), ["goals_context"], "{reason}");
     }
 }
 
@@ -441,17 +464,12 @@ fn only_a_top_level_owner_turn_asks_and_none_without_the_socket() {
 fn an_offer_after_the_old_150_ms_deadline_still_reaches_the_turn() {
     let fake = FakeGateway::start(vec![text_step("Берлин.\n\n⟦goal⟧ Белка ещё 15 г.")]);
     let dir = Scratch::new();
-    // Only `goals_context` is slow: the fake serves one connection at a time, and the read of
-    // the live goals beside it must not take its time.
     let host = FakeHost::start(
         &dir.0,
-        Duration::ZERO,
+        Duration::from_millis(250),
         Box::new(|asked, _| {
             Some(match asked["op"].as_str() {
-                Some("goals_context") => {
-                    std::thread::sleep(Duration::from_millis(250));
-                    offer("slow")
-                }
+                Some("goals_context") => offer("slow"),
                 _ => nudged(asked),
             })
         }),
@@ -464,7 +482,7 @@ fn an_offer_after_the_old_150_ms_deadline_still_reaches_the_turn() {
         panic!("{sent:?}")
     };
     assert!(context.contains("<goals-today>"), "{context}");
-    assert_eq!(goal_ops(&host), ["goals_context", "goals_nudged"]);
+    assert_eq!(host.ops(), ["goals_context", "goals_nudged"]);
     assert_eq!(
         reports(&host),
         [json!({"op": "goals_nudged", "offer_id": "slow", "used": true})]

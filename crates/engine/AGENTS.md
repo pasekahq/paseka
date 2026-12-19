@@ -172,17 +172,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   journal: the first marked line of a turn with an offer is kept, every other marked line is
   dropped, and then the client op `goals_nudged {offer_id, used}` is reported. Tests: `tests/goals.rs`
   (`serve` with a fake plugin host) and the unit tests of `goals`.
-- The core's goals in the owner turn (`src/tools/aims.rs`, ADR-0189, amendment of 2026-12-19)
-  are an owner-designed addition, not a port: only a top-level owner turn with `plugins.socket`
-  set reads the live goals (`aims_list` of `open`, `draft`, `looks_done`, within
-  `aims::CONTEXT_DEADLINE`, 400 ms, beside `goals_context` on a thread of its own) into the
-  `<goals-live>` block after `<goals-today>` in its ephemeral context, never journaled, at most 20
-  goals and 6 KiB, never a done or rejected one; a failed or late read is one stderr line. The same
-  turns get `aim_close` (`aim_state`, and for `done` the closing `aim_append`), `aim_update` (one
-  `aim_edit` per field given) and `aim_step` (`aim_append`); a host's refusal is a tool error. A
-  state or edit names the actor `owner`; an entry cites `chat:owner_turn:<session>/<turn>`, since
-  the owner's message has no journal `seq` until the turn ends. Tests: `tests/aim_tools.rs` and
-  the unit tests of `tools::aims`.
+- The core's goals in the owner turn (ADR-0189, amendment of 2026-12-19) are served by the
+  plugin host, not the engine: `goals_context`'s answer may carry `aims`, the `<goals-live>` block,
+  which `journaled` puts after `<goals-today>` in the ephemeral context, never journaled; the tools
+  `aim_close`, `aim_update` and `aim_step` come from the host's MCP face. Test: `tests/goals.rs`.
 - The product plugins for the agent (`src/tools/plugins.rs`, `src/prompt/plugins.rs`, ADR-0129,
   amendment of 2026-12-06) are an owner-designed addition, not a port: `plugins_list`,
   `plugin_enable` and `plugin_disable` over the client ops `plugins` and `toggle` on `plugins.socket`, the

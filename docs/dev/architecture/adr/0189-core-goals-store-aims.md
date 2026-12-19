@@ -423,39 +423,42 @@ to three requests ends `partial` and the next reads the rest. Tests: `crates/eng
 ## Amendment of 2026-12-19: goals in the secretary's turn
 
 The owner's decision for 0.1: the secretary (the owner turns of `paseka-engine serve`) knows the
-user's live goals and closes or updates them from the owner's message. One more consumer of section
-3, over the same client ops; no op, contract or dependency is added. The code is
-`crates/engine/src/tools/aims.rs`, wired in `journaled` of `crates/engine/src/main.rs`.
+user's live goals and closes or updates them from the owner's message. The plugin host serves it,
+over its store and the faces the engine already reads; no op, contract id or dependency is added.
+The host's code is `crates/core/src/plugins/host/aim_agent.rs`; the engine only reads one more
+field of an answer it already gets. The work sits in the host, not in the engine, because the
+engine's binary is at its size budget (ADR-0001) and the host already owns the store.
 
-- **The block.** A top-level owner turn (`Origin::TopLevelOwner`) with `plugins.socket` set asks
-  `aims_list` of `open`, `draft` and `looks_done`, the three calls together within 400 ms
-  (`aims::CONTEXT_DEADLINE`), on a thread of its own beside the goal nudges' `goals_context`, so the
-  turn waits for neither twice. The live goals become the `<goals-live>` block of the turn's
-  ephemeral context, after `<goals-today>` and before `<background-now>`, never journaled: its
-  rules (a goal is an outcome, never a step; which tool to call when; a goal not listed is done,
-  rejected or unknown and is never presented as active again), then one line per goal, its id,
-  state, gist (120 characters), next step with its owner (80 characters) and due day, the goals
-  with a due day first, the nearest first, then the newest; at most 20 lines and 6 KiB, the rest
-  counted. A goal of any other state is never listed, whatever the host answers. No live goal is
-  no block. A host that fails, refuses or is late is one stderr line (`paseka-engine: aims
-  context: ...`) and the turn runs without the block.
-- **The tools**, registered for the same turns only: `aim_close {goal, state: done|rejected,
-  text}` is `aim_state`, and for `done` then `aim_append` of `text`, the closing entry;
-  `aim_update {goal, next_step?, due?, gist?, done_when?}` is one `aim_edit` per field given, in
-  that order (`next_step` and `due` may be null for none), a field the store refuses as already
-  that value reported `unchanged`, every argument checked before the first write; `aim_step {goal,
-  text}` is `aim_append`. A refusal, an unknown id or a late host is the call's tool error with
-  the host's words, never a failed turn. The descriptions tell the model to use them when the
-  owner says a goal is reached, not needed or changed, that a goal is an outcome and never an
-  intermediate step, and never to re-open or propose a done goal again; no tool re-opens a goal.
-- **Cause and source.** The owner's message of the turn is appended to the journal when the turn
-  ends, so its `seq`, and its dialogue source `chat:owner:<session>/<seq>` (section 10), is not
-  known while a tool runs. A state and an edit therefore name the actor `owner` with the reason
-  `the owner said in chat: <text>` (the call's `text` for `aim_close`, the owner's message for
-  `aim_update`, on one line and cut to 1,000 characters). That the closure names no source also
-  keeps the reminders from reporting back to the owner a closure they made themselves (section 11). A
-  journal entry needs a source: it cites the turn whose input is the owner's message,
-  `chat:owner_turn:<session>/<turn>` (the journal's session id and turn number), a kind of its own
-  so that it never passes for an archive item of the dialogue in the run's checks.
-- Tests: `crates/engine/tests/aim_tools.rs` (`serve` with the fake gateway and a fake host keeping
-  synthetic goals) and the unit tests of `tools::aims`.
+- **The block.** The answer of the client op `goals_context`, which a top-level owner turn
+  (`Origin::TopLevelOwner`) with `plugins.socket` set already asks within 400 ms (ADR-0143 section
+  5), gains the optional field `aims` (`GoalsContext.aims`, wire types without a contract id,
+  ADR-0177 section 1): the `<goals-live>` block of the store's live goals. The engine puts it into
+  the turn's ephemeral context after `<goals-today>` and before `<background-now>`, never
+  journaled; without the field, or when the call fails or is late, the turn runs without it. The
+  block holds its rules (a goal is an outcome, never a step; which tool to call when; a goal not
+  listed is done, rejected or unknown and is never presented as active again), then one line per
+  goal, its id, state, gist (120 characters), next step with its owner (80 characters) and due
+  day, the goals with a due day first, the nearest first, then the newest; at most 20 lines and
+  6 KiB, the rest counted. Only `open`, `draft` and `looks_done` goals are listed; no live goal is
+  no field. A store that fails is one stderr line of the host and no field.
+- **The tools**, on the host's MCP face beside `goal_nudges` (the engine calls them
+  `mcp__plugins__aim_close` and so on): `aim_close {goal, state: done|rejected, text}` is
+  `aim_state`, and for `done` then `aim_append` of `text`, the closing entry; `aim_update {goal,
+  next_step?, due?, gist?, done_when?, text?}` is one `aim_edit` per field given, in that order
+  (`next_step` and `due` may be null for none), a field the store refuses as already that value
+  reported `unchanged`, every argument checked before the first write; `aim_step {goal, text}` is
+  `aim_append`. A refusal or an unknown id is the call's tool error with the host's words, never a
+  failed turn. The descriptions tell the model to use them when the owner says a goal is reached,
+  not needed or changed, that a goal is an outcome and never an intermediate step, and never to
+  re-open or propose a done goal again; no tool re-opens a goal.
+- **Cause and source.** The host knows neither the owner's message nor its turn, and the message
+  has no journal `seq`, so no dialogue source `chat:owner:<session>/<seq>` (section 10), while a
+  tool runs. A state and an edit therefore name the actor `owner` with the reason `the owner said
+  in chat: <text>` (the call's `text`, on one line and cut to 1,000 characters; `the owner said so
+  in chat` without one). That the closure names no source also keeps the reminders from
+  reporting back to the owner a closure they made themselves (section 11). A journal entry needs
+  a source: it cites the tool call, `chat:owner_tool:<unix seconds>`, a kind of its own so that it
+  never passes for an archive item of the dialogue in the run's checks.
+- Tests: `crates/core/tests/aim_agent.rs` (the host on its client socket and its MCP face), the
+  unit tests of `aim_agent`, and `crates/engine/tests/goals.rs` (the block reaches the model in
+  the same `goals_context` call).
