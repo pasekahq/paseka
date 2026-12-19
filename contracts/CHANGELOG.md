@@ -16,11 +16,16 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
 ## C11 0.5.0
 - `BrokerCall` gains the optional `body` (a JSON object, sent as `application/json`), `turn` and
   `confirm`; `BrokerCallReply` gains the optional `confirm` (additive, ADR-0194). `turn` and
-  `confirm` are used only on the assistant's socket `<connectors.run_dir>/assistant.sock`: a
-  `gated` answer there carries a one-time token, and the same call with that token from a later
-  owner turn is sent once. No existing message changes meaning. Fixtures `BrokerCall.draft_body`,
-  `BrokerCall.confirmed_send`, `BrokerCallReply.gated_confirm`, `BrokerCall.short_confirm` and
-  `BrokerCall.body_string`.
+  `confirm` are used only by the assistant's calls: a `gated` answer carries a one-time token,
+  and the same call with that token from a later owner turn is sent once.
+- New `AssistantCall` (`tool`, `args`, `turn`, optional `confirm`) and `AssistantReply`
+  (`result` with the optional `untrusted`, or `error`): the engine's mail and calendar tools on
+  the runner's socket `<connectors.run_dir>/assistant.sock`, one call per connection, which the
+  runner makes as caller `assistant`. No existing message changes meaning. Fixtures
+  `BrokerCall.draft_body`, `BrokerCall.confirmed_send`, `BrokerCallReply.gated_confirm`,
+  `AssistantCall.send`, `AssistantReply.awaiting`, `AssistantReply.search`,
+  `BrokerCall.short_confirm`, `BrokerCall.body_string`, `AssistantCall.no_turn` and
+  `AssistantReply.empty`.
 
 ## C11 0.4.0
 - Calls through the broker with the owner's credential (ADR-0191). A connector whose manifest's
