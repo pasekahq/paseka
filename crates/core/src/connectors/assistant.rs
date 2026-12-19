@@ -115,7 +115,7 @@ fn accept(
             .name("assistant-call".into())
             .spawn(move || {
                 answer(&conn, |runner| {
-                    broker::serve_assistant(runner, grant, &gate)
+                    broker::serve_assistant(runner, grant, &gate);
                 });
             });
     }

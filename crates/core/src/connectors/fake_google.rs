@@ -206,8 +206,8 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
             (200, draft.to_string().into_bytes())
         }
         ("POST", "/gmail/v1/users/me/messages/send") => {
-            let sent = json!({"id": "18c0000000000003", "labelIds": ["SENT"]});
-            (200, sent.to_string().into_bytes())
+            let message = json!({"id": "18c0000000000003", "labelIds": ["SENT"]});
+            (200, message.to_string().into_bytes())
         }
         ("GET", MESSAGE) => {
             let list =

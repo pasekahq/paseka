@@ -131,7 +131,7 @@ fn mail_send_is_gated_and_goes_once_with_the_token_from_the_owners_next_turn() {
         confirmed.clone(),
     );
     assert_eq!(parsed(&same)["status"], "awaiting_confirmation");
-    assert!(fake.done().is_empty());
+    assert_eq!(fake.done(), Vec::<Value>::new());
 
     let next = run(
         &tools(&fake.socket, 2, Origin::TopLevelOwner),
@@ -167,7 +167,7 @@ fn a_token_outside_the_owners_own_turn_is_refused_before_anything_connects() {
         bad,
     );
     assert!(output.is_error, "{}", output.content);
-    assert!(fake.calls().is_empty());
+    assert_eq!(fake.calls(), Vec::<Value>::new());
 }
 
 #[test]

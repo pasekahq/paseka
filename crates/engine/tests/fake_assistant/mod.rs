@@ -13,9 +13,9 @@ use std::thread;
 use serde_json::{Value, json};
 
 /// The token every gated answer carries.
-pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 /// The subject of the bank's letter.
-pub const BANK_SUBJECT: &str = "Your December statement";
+pub(crate) const BANK_SUBJECT: &str = "Your December statement";
 
 #[derive(Default)]
 struct State {
@@ -26,13 +26,13 @@ struct State {
 }
 
 /// The fake on `dir/assistant.sock`.
-pub struct FakeAssistant {
-    pub socket: PathBuf,
+pub(crate) struct FakeAssistant {
+    pub(crate) socket: PathBuf,
     state: Arc<Mutex<State>>,
 }
 
 impl FakeAssistant {
-    pub fn start(dir: &Path) -> Self {
+    pub(crate) fn start(dir: &Path) -> Self {
         let socket = dir.join("assistant.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let state = Arc::new(Mutex::new(State::default()));
@@ -44,7 +44,7 @@ impl FakeAssistant {
                     continue;
                 }
                 let call: Value = serde_json::from_str(&line).unwrap();
-                let reply = answer(&mut shared.lock().unwrap(), call);
+                let reply = answer(&mut shared.lock().unwrap(), &call);
                 let _ = writeln!(&conn, "{reply}");
             }
         });
@@ -52,18 +52,18 @@ impl FakeAssistant {
     }
 
     /// Every call line read, in order.
-    pub fn calls(&self) -> Vec<Value> {
+    pub(crate) fn calls(&self) -> Vec<Value> {
         self.state.lock().unwrap().calls.clone()
     }
 
     /// The gated calls that went through.
-    pub fn done(&self) -> Vec<Value> {
+    pub(crate) fn done(&self) -> Vec<Value> {
         self.state.lock().unwrap().done.clone()
     }
 }
 
 /// The runner's answer to `call`.
-fn answer(state: &mut State, call: Value) -> Value {
+fn answer(state: &mut State, call: &Value) -> Value {
     state.calls.push(call.clone());
     let tool = call["tool"].as_str().unwrap().to_owned();
     let (args, turn) = (

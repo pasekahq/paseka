@@ -1326,9 +1326,9 @@ mod tests {
         assert_eq!(google.take_lines(), [] as [String; 0]);
 
         let later = ("mail_send", &letter, "5:2");
-        let sent = result(&ask(&google, &gate, later, Some(&token)));
-        assert_eq!(sent["sent"], true);
-        assert_eq!(sent["message_id"], "18c0000000000003");
+        let went = result(&ask(&google, &gate, later, Some(&token)));
+        assert_eq!(went["sent"], true);
+        assert_eq!(went["message_id"], "18c0000000000003");
         let seen = google.take_seen();
         let lines: Vec<String> = seen.iter().map(Seen::line).collect();
         assert_eq!(
