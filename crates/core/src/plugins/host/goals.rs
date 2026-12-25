@@ -1050,11 +1050,14 @@ impl Host {
         })
     }
 
-    /// Whether an enabled plugin has a `[goals]`: the agent's `goal_nudges` tool is listed.
+    /// Whether the agent's `goal_nudges` tool is listed: there is something to pause, the core
+    /// goals' reminders or an enabled plugin with a `[goals]`.
     pub fn has_goals(&self) -> bool {
-        self.packages()
-            .iter()
-            .any(|p| p.manifest.goals.is_some() && self.enabled(p.name()))
+        self.core_value(AIM_REMINDERS) != "false"
+            || self
+                .packages()
+                .iter()
+                .any(|p| p.manifest.goals.is_some() && self.enabled(p.name()))
     }
 
     /// The tool [`GOAL_NUDGES_TOOL`]: stores the values of `args.set` (each checked before any

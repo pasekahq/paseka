@@ -7,6 +7,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use common::inbox::{inbox_event, serve_inbox};
 use common::{
@@ -19,7 +20,7 @@ use paseka_contracts::plugin_client::{
 };
 use paseka_core::plugins::aims::{Actor, Aims, By, NewAim, State, Step, Who};
 use paseka_core::plugins::host::now;
-use paseka_core::plugins::{Host, Settings};
+use paseka_core::plugins::{Host, Settings, mcp};
 use serde_json::{Value, json};
 
 const HOUR: i64 = 3_600;
@@ -1039,6 +1040,87 @@ fn the_morning_summary_keeps_the_pause_and_the_quiet_window_and_is_off_when_empt
             .code,
         RefusalCode::Invalid
     );
+}
+
+/// One JSON-RPC `method` of the session `id`, posted to `face`: the answer and its session id.
+fn post(
+    face: &mcp::Server,
+    id: Option<&str>,
+    method: &str,
+    params: &Value,
+) -> (Value, Option<String>) {
+    let mut headers = vec![
+        ("host".to_owned(), "127.0.0.1".to_owned()),
+        ("authorization".to_owned(), "Bearer token".to_owned()),
+        ("content-type".to_owned(), "application/json".to_owned()),
+    ];
+    headers.extend(id.map(|id| ("mcp-session-id".to_owned(), id.to_owned())));
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let answer = face.handle(&mcp::Request {
+        method: "POST".to_owned(),
+        path: "/mcp".to_owned(),
+        headers,
+        body: message.to_string().into_bytes(),
+    });
+    assert_eq!(answer.status, 200, "{method}");
+    let session = answer
+        .headers
+        .iter()
+        .find(|(name, _)| *name == "Mcp-Session-Id")
+        .map(|(_, id)| id.clone());
+    let body: Value = serde_json::from_slice(&answer.body).unwrap();
+    (body["result"].clone(), session)
+}
+
+/// The `goal_nudges` tool of the agent's face is there for the core goals alone.
+#[test]
+fn with_no_plugin_on_the_agent_has_the_pause_and_it_stops_the_core_goals() {
+    let scratch = Scratch::new();
+    // The tool's `today` is the day of the clock.
+    let t = now();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    let host = Arc::new(host);
+    let face = mcp::Server::new(Arc::clone(&host), "token".to_owned());
+    let (_, session) = post(&face, None, "initialize", &json!({}));
+    let ask = |method: &str, params: Value| post(&face, session.as_deref(), method, &params).0;
+    let listed = || {
+        let list = ask("tools/list", json!({}));
+        let tools = list["tools"].as_array().unwrap();
+        tools
+            .iter()
+            .any(|tool| tool["name"] == json!("goal_nudges"))
+    };
+    let today = host.day_of(t);
+    let due = NewAim {
+        due: Some(&today),
+        ..aim("a synthetic parcel is collected")
+    };
+    let owner = By::Actor(Actor::Owner);
+    store
+        .create(&due, &cause(owner, "the user set it", 0), None)
+        .unwrap();
+    assert!(listed());
+    let paused = ask(
+        "tools/call",
+        json!({"name": "goal_nudges", "arguments": {"pause_until": "today"}}),
+    );
+    assert_eq!(paused["isError"], json!(false), "{paused}");
+
+    assert_eq!(host.goals_context(t, "en").none, Some(GoalsNone::Paused));
+    let minute = host.moment(t).minute;
+    let time = format!("{:02}:{:02}", minute / 60, minute % 60);
+    host.set_core_setting("morning_summary_time", &time, "en")
+        .unwrap();
+    host.morning_summary(t);
+    assert_eq!(inbox_event(&root, &morning_event(&host, t)).1, 0);
+    assert_eq!(
+        core_audit(&host, "morning summary"),
+        [format!("morning summary of {today}: none (paused)")]
+    );
+    // With the core goals' reminders off too there is nothing to pause.
+    host.set_core_setting("aim_reminders", "false", "en")
+        .unwrap();
+    assert!(!listed());
 }
 
 #[test]

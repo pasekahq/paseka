@@ -157,7 +157,8 @@ counts as skipped. A later report still settles it (a used one counts, the owner
 second report changes nothing. A reply never holds more than one marker: the engine keeps the
 first and drops the others.
 
-**The agent's tool.** While any enabled plugin has `[goals]`, the host's MCP face lists one more
+**The agent's tool.** While any enabled plugin has `[goals]`, or the core goals' reminders
+(`aim_reminders`) are on, the host's MCP face lists one more
 host-owned `agent` tool, `goal_nudges {set?, pause_until?}`: it reads the settings of section 4
 and stores the values the owner named ("less often") by the path of `core_settings_set`.
 `pause_until` (`YYYY-MM-DD` or `today`) stops offers until that day ends ("not today", "leave me
