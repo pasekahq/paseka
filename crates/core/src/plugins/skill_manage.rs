@@ -1218,6 +1218,107 @@ mod tests {
     }
 
     #[test]
+    fn skill_md_by_its_path_is_never_removed_and_keeps_its_header() {
+        let s = Scratch::new("own-path");
+        create(&s);
+        let file = s.0.join("tidy-notes/SKILL.md");
+        for path in ["SKILL.md", "tidy-notes/SKILL.md"] {
+            let removed = s.call(&json!({"action": "remove_file", "name": "tidy-notes",
+                                         "file_path": path}));
+            assert!(error(&removed).contains("action='delete'"), "{removed}");
+            let patched = s.call(&json!({"action": "patch", "name": "tidy-notes",
+                                         "file_path": path, "old_string": "description:",
+                                         "new_string": "about:"}));
+            assert!(
+                error(&patched).starts_with("Patch would break SKILL.md structure: "),
+                "{patched}"
+            );
+            let written = s.call(&json!({"action": "write_file", "name": "tidy-notes",
+                                         "file_path": path, "file_content": "no header"}));
+            assert!(
+                error(&written).starts_with("SKILL.md must start with YAML frontmatter"),
+                "{written}"
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), GOOD);
+        }
+        let edited = GOOD.replace("Tidy the notes.", "Tidy the notes daily.");
+        ok(
+            &s.call(&json!({"action": "write_file", "name": "tidy-notes",
+                           "file_path": "SKILL.md", "file_content": edited})),
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    }
+
+    #[test]
+    fn a_category_named_like_a_supporting_directory_is_a_category() {
+        let s = Scratch::new("support-category");
+        for category in ALLOWED_SUBDIRS {
+            let name = format!("deploy-{category}");
+            let text = GOOD.replace("tidy-notes", &name);
+            let create = |content: &str| {
+                s.call(
+                    &json!({"action": "create", "name": name, "content": content,
+                               "category": category}),
+                )
+            };
+            ok(&create(&text));
+            assert_eq!(
+                error(&create(&text.replace("Tidy the notes.", "Other text."))),
+                format!("A skill named '{name}' already exists at {category}/{name}.")
+            );
+            let file = s.0.join(category).join(&name).join("SKILL.md");
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            ok(&s.call(&json!({"action": "patch", "name": name,
+                               "old_string": "Tidy the notes.", "new_string": "Deploy."})));
+            ok(&s.call(&json!({"action": "delete", "name": name})));
+            assert!(!file.exists());
+        }
+        // Inside a skill such a directory holds only its files.
+        create(&s);
+        ok(
+            &s.call(&json!({"action": "write_file", "name": "tidy-notes",
+                           "file_path": "scripts/inner/SKILL.md", "file_content": GOOD})),
+        );
+        assert_eq!(
+            error(&s.call(&json!({"action": "delete", "name": "inner"}))),
+            "Skill 'inner' not found. Use skills_list() to see available skills."
+        );
+    }
+
+    #[test]
+    fn a_skill_never_holds_another_and_is_not_archived_with_one() {
+        let s = Scratch::new("nested");
+        let text = |name: &str| GOOD.replace("tidy-notes", name);
+        ok(&s.call(&json!({"action": "create", "name": "mail-rules",
+                           "content": text("mail-rules"), "category": "mail"})));
+        assert_eq!(
+            error(&s.call(&json!({"action": "create", "name": "mail", "content": text("mail")}))),
+            "Directory mail already holds other skills (mail/mail-rules), and a skill cannot \
+             hold another one; choose another name."
+        );
+        assert!(!s.0.join("mail/SKILL.md").exists());
+        create(&s);
+        assert_eq!(
+            error(&s.call(
+                &json!({"action": "create", "name": "inner", "content": text("inner"),
+                                  "category": "tidy-notes"})
+            )),
+            "Category 'tidy-notes' is itself a skill, and a skill cannot hold another one; choose \
+             another category."
+        );
+        assert!(!s.0.join("tidy-notes/inner").exists());
+        // A tree an earlier release left like this.
+        fs::write(s.0.join("mail/SKILL.md"), text("mail")).unwrap();
+        let answer = s.call(&json!({"action": "delete", "name": "mail"}));
+        assert!(error(&answer).contains("(mail/mail-rules)"), "{answer}");
+        assert!(s.0.join("mail/SKILL.md").is_file());
+        assert!(s.0.join("mail/mail-rules/SKILL.md").is_file());
+        ok(&s.call(&json!({"action": "delete", "name": "mail-rules"})));
+        ok(&s.call(&json!({"action": "delete", "name": "mail"})));
+        assert!(!s.0.join("mail").exists());
+    }
+
+    #[test]
     fn a_link_out_of_the_skill_or_into_a_read_only_layer_is_refused() {
         let s = Scratch::new("links");
         create(&s);

@@ -993,6 +993,68 @@ mod tests {
         );
     }
 
+    /// One pass at `day` days after [`NOW`].
+    fn pass_on(s: &Scratch, day: i64) -> Report {
+        curate(&Pass {
+            skills_dir: &s.skills(),
+            state_dir: &s.state(),
+            tools: &[],
+            now: NOW + day * DAY,
+            since: 0,
+            dry_run: false,
+            trigger: Trigger::Night,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_restored_skill_starts_a_new_clock() {
+        for keep_note in [false, true] {
+            let s = Scratch::new(if keep_note {
+                "restored-note"
+            } else {
+                "restored"
+            });
+            s.skill("household/notes", "Notes steps.", 100);
+            let first = pass_on(&s, 0);
+            assert_eq!(names(&first), (vec![], vec!["notes"], vec![]));
+            // Moved back long after it was archived, as `docs/skills.md` says.
+            let archived = s.skills().join(&first.archived[0].to);
+            pass_on(&s, 199);
+            fs::rename(&archived, s.skills().join("household/notes")).unwrap();
+            if !keep_note {
+                fs::remove_file(s.skills().join("household/notes").join(NOTE)).unwrap();
+            }
+            for (day, stale) in [(200, false), (201, false), (229, false), (231, true)] {
+                let report = pass_on(&s, day);
+                assert!(
+                    report.archived.is_empty(),
+                    "day {day}, note kept: {keep_note}"
+                );
+                assert_eq!(!report.stale.is_empty(), stale, "day {day}");
+            }
+            let last = pass_on(&s, 290);
+            assert!(last.failures.is_empty(), "{:?}", last.failures);
+            assert_eq!(names(&last), (vec![], vec!["notes"], vec![]));
+            assert_eq!(last.archived[0].last_activity, NOW + 200 * DAY);
+        }
+    }
+
+    #[test]
+    fn a_skill_that_holds_other_skills_is_reported_and_stays() {
+        let s = Scratch::new("nested");
+        s.skill("mail", "Mail steps.", 100);
+        s.skill("mail/mail-rules", "Rules steps.", 1);
+        let before = s.tree();
+        let report = s.pass(&[], false);
+        assert!(report.archived.is_empty());
+        assert_eq!(
+            report.failures,
+            ["archive mail: left in place, its directory holds other skills: mail/mail-rules"]
+        );
+        assert_eq!(s.tree(), before);
+    }
+
     #[test]
     fn the_first_night_holds_every_clock() {
         let s = Scratch::new("since");
