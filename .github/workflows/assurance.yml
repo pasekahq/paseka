@@ -138,30 +138,24 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # Runner budget: the account runs 20 jobs at once, shared with CI, and 27 jobs at once
-      # queued a pull request's CI for over 10 minutes. The max-parallel of all matrices here sum
-      # to 14 (mutants-garden 5, mutants-infer 1, mutants-small 1, fuzz 2, sanitizer 1, miri 1,
-      # e2e 1, evals-long 2), so CI keeps 6 runners; mutants-neon, a single job, runs before
-      # mutants-small on its runner; evals-snapshot and night-replay add 2 for about a minute,
-      # mutants-survivors 7 once the mutants are done, 5 of them only to merge. The budget goes where
-      # the time is (times of run 50540392120): the garden's mutants, then in 12 shards of 92 to 207
-      # minutes, take over 31 hours one at a time, 8.3 hours 5 at a time; the 16 infer shards 7 to
-      # 25 minutes each, 5.2 hours one at a time; the 9 engine and pipe fuzz targets 47 minutes each and the 15
-      # parser targets, newer than that run, an estimated 17 (15 of fuzzing and the 2 of setup
-      # the others take), under 6 hours 2 at a time; the 6 evals-long jobs 14 minutes to 2
-      # hours, 4.3 hours 2 at a time; miri, the sanitizers and the e2e are done within 2.6
-      # hours, and their runners go idle. The runner of neon (16 minutes) then has the
-      # small crates, both shards of each one after the other: feedback 65 minutes, priv 53, intake
-      # 12 and stash 11 (times of run 51501117128), and the backup an estimated 2 to 3 hours. Its
-      # shard 0 of 8 took 14 minutes for 207 of about 1,650 mutants (run 51501732647). That makes
-      # 5 to 6 hours, so all of it ends before the garden; paseka-engine, an estimated 145 to
-      # 240 hours, has a workflow of its own (engine-mutants.yml). A full run takes about 11
-      # hours: the garden, then the garden survivors up to their limit of 160 minutes. Every job
-      # still runs. A run by hand without mutants and sanitizers gives the e2e what they leave: 10,
-      # or 7 beside fuzz; one without mutants, sanitizers and e2e runs the 6 evals-long jobs at once;
-      # one with `mutants_crates` small runs 7 of the 10 mutants-small jobs at once on what infer,
-      # garden and neon leave.
-      max-parallel: 1
+      # Runner budget: the organization runs 60 jobs at once (GitHub Team), shared with CI. The
+      # max-parallel of all matrices here sum to 49 (mutants-garden 20, mutants-infer 8,
+      # mutants-small 4, fuzz 6, sanitizer 1, miri 2, e2e 2, evals-long 6), so CI keeps 11 runners;
+      # mutants-neon, a single job, runs before mutants-small on its runners; evals-snapshot and
+      # night-replay add 2 for about a minute, mutants-survivors 7 once the mutants are done, 5 of
+      # them only to merge. The budget goes where the time is (times of runs 50539498315 and
+      # 51782094320): the garden's mutants, an estimated 38 to 50 hours one at a time, so all 20
+      # shards at once, the longest an estimated 3 to 4 hours; the 16 infer shards 7 to 25 minutes
+      # each, under an hour 8 at a time; the small crates about 5 hours one at a time, under 2 hours
+      # 4 at a time; the 9 engine and pipe fuzz targets up to 50 minutes and the 16 parser targets
+      # 17 minutes each, about 2.3 hours 6 at a time; the 6 evals-long jobs 14 minutes to 3 hours,
+      # all at once; miri, the sanitizers and the e2e are done within 1.5 hours. A full run takes an
+      # estimated 6 to 7 hours: the longest garden shard, then the garden survivors up to their
+      # limit of 160 minutes. paseka-engine, an estimated 145 to 240 hours, has a workflow of its
+      # own (engine-mutants.yml). Every job still runs. A run by hand without mutants and sanitizers
+      # gives the e2e 10 at once, or 7 beside fuzz; one with `mutants_crates` small runs 7 of the 10
+      # mutants-small jobs at once.
+      max-parallel: 8
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     env:
@@ -208,7 +202,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 5  # runner budget, see mutants-infer
+      max-parallel: 20  # runner budget, see mutants-infer
       matrix:
         # 20 shards keep each well under the 315 minutes below: of 12, with 235 mutants each, two
         # were still running after 240 minutes when run 51782094320 was cancelled.
@@ -312,7 +306,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.mutants_crates == 'small' && 7 || 1 }}  # runner budget, see mutants-infer
+      max-parallel: ${{ inputs.mutants_crates == 'small' && 7 || 4 }}  # runner budget, see mutants-infer
       matrix:
         crate: [backup, feedback, priv, intake, stash]
         shard: [0, 1]
@@ -458,7 +452,7 @@ jobs:
       issues: write
     strategy:
       fail-fast: false
-      max-parallel: 2  # runner budget, see mutants-infer
+      max-parallel: 6  # runner budget, see mutants-infer
       matrix:
         include:
           - { target: weight_file_raw, max_len: 262144 }
@@ -651,7 +645,7 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      max-parallel: 1  # runner budget, see mutants-infer
+      max-parallel: 2  # runner budget, see mutants-infer
       matrix:
         include:
           # Deterministic floats: Miri otherwise randomises NaN bits and adds error to library
@@ -763,10 +757,10 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      # Runner budget, see mutants-infer: one scenario at a time on a release pull request and in a full run
-      # by hand, so the e2e takes the sum of its scenarios; in a run by hand without mutants and
-      # sanitizers 10 at once (7 beside fuzz), so it takes about its longest scenario.
-      max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers) && (inputs.fuzz_minutes > 0 && 7 || 10) || 1 }}
+      # Runner budget, see mutants-infer: two scenarios at a time on a release pull request
+      # and in a full run by hand; in a run by hand without mutants and sanitizers 10 at once (7
+      # beside fuzz), so it takes about its longest scenario.
+      max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers) && (inputs.fuzz_minutes > 0 && 7 || 10) || 2 }}
       matrix:
         scenario: [index_query, index_query_1s, helper_kills, daemon_kills, corrupt_inplace, truncate_inplace,
                    replace_model, unusable_while_running, start_states, upgrade, disk_full,
@@ -874,9 +868,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      # Runner budget, see mutants-infer: two at a time on a release pull request and in a full
-      # run by hand; all 6 in a run by hand without mutants, sanitizers and e2e.
-      max-parallel: ${{ (github.event_name == 'workflow_dispatch' && !inputs.mutants && !inputs.sanitizers && !inputs.e2e) && 6 || 2 }}
+      max-parallel: 6  # all of them; runner budget, see mutants-infer
       matrix:
         k: [3, 10]
         dataset:
