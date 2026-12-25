@@ -297,18 +297,18 @@ fn reindent_replacement(file_region: &str, old: &str, new: &str) -> String {
 }
 
 /// `\t` and `\r` in `new` become a tab and a carriage return where the matched file text holds
-/// that control character.
+/// that control character, for a model that sent escapes in its place: not where that text also
+/// holds the escape itself, as source code does, or `new` also holds the control character.
 fn maybe_unescape_new_string(new: &str, content: &str, matches: &[Span]) -> String {
     if !new.contains("\\t") && !new.contains("\\r") {
         return new.to_owned();
     }
     let regions = matched_regions(content, matches);
     let mut out = new.to_owned();
-    if out.contains("\\t") && regions.contains('\t') {
-        out = out.replace("\\t", "\t");
-    }
-    if out.contains("\\r") && regions.contains('\r') {
-        out = out.replace("\\r", "\r");
+    for (escape, control) in [("\\t", "\t"), ("\\r", "\r")] {
+        if regions.contains(control) && !regions.contains(escape) && !new.contains(control) {
+            out = out.replace(escape, control);
+        }
     }
     out
 }
@@ -357,8 +357,9 @@ fn preserve_unicode_in_replacement(
     out
 }
 
-/// `content` with each span replaced from the last to the first, as Python slices strings by
-/// character; `reindent_from` re-indents `new` to each matched region.
+/// `content` with each span replaced: spans that do not overlap in one forward pass, overlapping
+/// ones from the last to the first, as Python slices strings by character. `reindent_from`
+/// re-indents `new` to each matched region.
 fn apply_replacements(
     content: &str,
     matches: &[Span],
@@ -367,12 +368,27 @@ fn apply_replacements(
 ) -> String {
     let mut sorted = matches.to_vec();
     crate::sort::sort_by(&mut sorted, |a, b| b.0.cmp(&a.0));
+    let adjusted = |start: usize, end: usize| match reindent_from {
+        Some(old) => reindent_replacement(&content[start..end], old, new),
+        None => new.to_owned(),
+    };
+    if sorted
+        .windows(2)
+        .all(|w| w[1].1 <= w[0].0 && w[1].0 < w[0].0)
+    {
+        let mut result = String::with_capacity(content.len());
+        let mut done = 0;
+        for &(start, end) in sorted.iter().rev() {
+            result.push_str(&content[done..start]);
+            result.push_str(&adjusted(start, end));
+            done = end;
+        }
+        result.push_str(&content[done..]);
+        return result;
+    }
     let mut result = content.to_owned();
     for (start, end) in sorted {
-        let adjusted = match reindent_from {
-            Some(old) => reindent_replacement(&content[start..end], old, new),
-            None => new.to_owned(),
-        };
+        let adjusted = adjusted(start, end);
         // Overlapping spans index the already edited text by character, as the reference does.
         let head = char_byte(&result, content[..start].chars().count());
         let tail = char_byte(&result, content[..end].chars().count());

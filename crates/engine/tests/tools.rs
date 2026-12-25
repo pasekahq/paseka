@@ -1981,7 +1981,8 @@ fn within(limit: Duration, call: impl FnOnce() -> Output + Send + 'static) -> Op
 #[test]
 fn patch_replaces_many_matches_in_linear_time() {
     let dir = Scratch::new();
-    let text: String = (0..100_000).map(|n| format!("{n};x\n")).collect();
+    let rows: Vec<String> = (0..100_000).map(|n| format!("{n};x\n")).collect();
+    let text = rows.concat();
     fs::write(dir.path("big.csv"), &text).unwrap();
     let root = dir.0.clone();
     let out = within(Duration::from_secs(60), move || {

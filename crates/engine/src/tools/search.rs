@@ -15,6 +15,7 @@ use regex_lite::Regex;
 use serde_json::{Map, Value, json};
 
 use super::glob::Pattern;
+use super::read::not_regular;
 use super::redact::{Flags, Redactor};
 use super::safety::read_block_error;
 use super::tracker::{Call, Shared};
@@ -38,8 +39,11 @@ const CONTEXT_EXTRA: usize = 200;
 const DENSIFY_MIN_MATCHES: usize = 5;
 /// A NUL byte in a file's first block marks it binary.
 const BLOCK: usize = 8 * 1024;
-/// Lines read between two looks at the interrupt handle.
-const LINES_PER_CHECK: usize = 4096;
+/// Bytes read between two looks at the interrupt handle, and most bytes of a line matched at once:
+/// the time of a match grows with the length and with the pattern.
+const PIECE: usize = 32 * 1024;
+/// Bytes a piece of a line over [`PIECE`] shares with the one before it.
+const PIECE_OVERLAP: usize = 4 * 1024;
 /// The `limit_reason` of a search stopped by the bytes or entries it may read.
 const SCAN_LIMIT: &str = "scan_limit";
 
@@ -215,7 +219,9 @@ impl<'a> Request<'a> {
         let Ok(meta) = fs::metadata(&root) else {
             return failure(&not_found(ctx.cwd, &shown), warning);
         };
-        let found = if self.files {
+        let found = if !self.files && !meta.is_dir() && !meta.is_file() {
+            Err(format!("Search failed: {}", not_regular(&shown)))
+        } else if self.files {
             self.find(&root, &shown, meta.is_dir(), ctx.interrupt)
         } else {
             self.grep(&root, &shown, meta.is_dir(), ctx.interrupt)
@@ -531,14 +537,18 @@ impl Scan<'_> {
             if n > left {
                 return Ok(Some(Halt::ScanLimit));
             }
+            let piece = |read: u64| read / PIECE as u64;
+            let due = piece(self.read) != piece(self.read + n);
             self.read += n;
             number += 1;
-            if number.is_multiple_of(LINES_PER_CHECK) && self.interrupt.is_interrupted() {
+            if due && self.interrupt.is_interrupted() {
                 return Ok(Some(Halt::Interrupted));
             }
             let line = String::from_utf8_lossy(&bytes);
             let line = line.strip_suffix('\n').unwrap_or(&line);
-            let hit = self.regex.is_match(line);
+            let Some(hit) = self.matches(line) else {
+                return Ok(Some(Halt::Interrupted));
+            };
             if !hit {
                 if after > 0 {
                     after -= 1;
@@ -575,6 +585,45 @@ impl Scan<'_> {
             return Ok(self.next_line());
         }
         Ok(None)
+    }
+
+    /// Whether the pattern matches in `line`; none when the interrupt fired first. A line over
+    /// [`PIECE`] is matched piece by piece. A hit is always one of the whole line, since a piece
+    /// keeps the text before it for the assertions that look back, and a match that ends with the
+    /// piece does not count for a pattern that may look ahead; a match longer than
+    /// [`PIECE_OVERLAP`] that crosses the end of a piece can be missed.
+    fn matches(&self, line: &str) -> Option<bool> {
+        if line.len() <= PIECE {
+            return Some(self.regex.is_match(line));
+        }
+        let boundary = |mut at: usize| {
+            while !line.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let pattern = self.regex.as_str();
+        let looks_ahead = ["$", "\\b", "\\B", "\\z", "\\>", "\\<"]
+            .iter()
+            .any(|assertion| pattern.contains(assertion));
+        let mut start = 0;
+        loop {
+            if self.interrupt.is_interrupted() {
+                return None;
+            }
+            let end = boundary(line.len().min(start + PIECE));
+            let last = end == line.len();
+            let hit = if last || !looks_ahead {
+                self.regex.is_match_at(&line[..end], start)
+            } else {
+                let found = self.regex.find_at(&line[..end], start);
+                found.is_some_and(|m| m.end() < end)
+            };
+            if hit || last {
+                return Some(hit);
+            }
+            start = boundary(end - PIECE_OVERLAP);
+        }
     }
 
     /// Shows one content line, after a `--` separator when it does not continue the group.
