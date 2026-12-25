@@ -3,7 +3,7 @@
 // usage: node settings_node.mjs <dir of the client's files>; exit 0 when every check holds.
 import assert from 'node:assert/strict';
 
-import { openClient, plugin, runTests, withAttr } from './dom.mjs';
+import { held, openClient, plugin, refusal, runTests, withAttr } from './dom.mjs';
 
 const TODAY = '2030-01-15';
 const PLUGINS = [plugin('alpha'), plugin('watch', { class: 'connector', tabs: ['settings'] })];
@@ -135,6 +135,81 @@ const tests = {
       select.dispatch('change');
       await p.press('Save');
     }), [['PUT', '/api/models/chat', { route: 'two' }]]);
+  },
+
+  async 'Models: the page left before the switch is answered is not drawn again over the new one'() {
+    const put = held();
+    const c = await openClient(process.argv[2], '#/settings/models', function (method, target) {
+      if (method === 'PUT') return put.answer;
+      return { body: structuredClone(ANSWERS[target]) };
+    });
+    const select = c.main.querySelector('select');
+    select.value = 'two';
+    select.dispatch('change');
+    await c.pressIn(c.main, 'Save');
+    await c.go('#/settings');
+    c.window.document.getElementById('quiet-start').value = '21:30';
+    put.release({ body: { current: 'two' } });
+    await c.settle();
+    await c.pass(1200);
+    const field = c.window.document.getElementById('quiet-start');
+    assert.ok(field, 'Settings stay on the page');
+    assert.equal(field.value, '21:30');
+    assert.equal(c.targets('/api/models').filter(function (x) { return x === '/api/models'; }).length, 1);
+  },
+
+  async 'Sign out: a failure keeps the page and says so, a success and an ended session show the sign-in page'() {
+    let result = refusal(502, 'internal', 'the service is down');
+    const c = await openClient(process.argv[2], '#/settings', function (method, target) {
+      return target === '/api/logout' ? result : { body: structuredClone(ANSWERS[target]) };
+    });
+    const signIn = function () { return c.main.querySelector('pre.command') !== null; };
+    for (const root of [c.main, c.window.document.getElementById('foot')]) {
+      await c.pressIn(root, 'Sign out');
+      assert.ok(!signIn(), 'the page stays');
+      assert.ok(root.textContent.includes('Signing out failed, the session goes on: the service is down'), root.textContent);
+    }
+    result = refusal(401, 'session', 'no session');
+    await c.pressIn(c.main, 'Sign out');
+    assert.ok(signIn(), 'an ended session leads to the sign-in page');
+  },
+
+  async 'a prompt: an unsaved edit outlives the answers to a proposal'() {
+    const base = '/api/core-prompts/persona';
+    const none = Object.assign({}, PROMPT.prompt, { pending: [] });
+    for (const [label, prompt, status] of [
+      ['Reject', none, 'The proposal is rejected.'],
+      ['Confirm', Object.assign({}, none, { version: 3, text: 'proposed' }),
+        'The agent\'s change is confirmed: it works in new conversations. The text in force changed; the field keeps your unsaved edit.'],
+    ]) {
+      const c = await openClient(process.argv[2], '#/settings/secretary/_core/persona', function (method, target) {
+        return { body: target === base + '/decide' ? { prompt, versions: PROMPT.versions } : structuredClone(ANSWERS[target]) };
+      });
+      const area = c.window.document.getElementById('prompt-text');
+      area.value = 'my edit';
+      area.dispatch('input');
+      await c.pressIn(c.main, label);
+      assert.equal(area.value, 'my edit', label);
+      assert.equal(c.main.querySelector('div.proposals').textContent, '', label);
+      assert.ok(c.main.querySelector('div.diff-box').textContent.includes('my edit'), label);
+      assert.equal(c.main.querySelector('p.form-status').textContent, status);
+    }
+  },
+
+  async 'a prompt: a save, the factory text and a field without an edit take the server\'s text'() {
+    const base = '/api/core-prompts/persona';
+    const saved = function (text) { return { prompt: Object.assign({}, PROMPT.prompt, { text, pending: [] }), versions: PROMPT.versions }; };
+    for (const [label, target, edit, text] of [
+      ['Save the change', base, 'mine ', 'mine'], ['Restore factory', base + '/restore', 'mine', 'seed'], ['Confirm', base + '/decide', null, 'proposed'],
+    ]) {
+      const c = await openClient(process.argv[2], '#/settings/secretary/_core/persona', function (method, path) {
+        return { body: method !== 'GET' && path === target ? saved(text) : structuredClone(ANSWERS[path]) };
+      });
+      const area = c.window.document.getElementById('prompt-text');
+      if (edit !== null) area.value = edit;
+      await c.pressIn(c.main, label);
+      assert.equal(area.value, text, label);
+    }
   },
 
   async 'a prompt: a new text, the factory text, an earlier version and both answers to a proposal'() {

@@ -201,6 +201,8 @@ fn agents_has_three_columns_and_plugins_a_tile_with_todays_number_each() {
 
 /// Settings: a change on each page sends exactly its requests: General, the plugins' list, a plugin's page and a
 /// connector package's, Connectors, Models, a core prompt and the search; the language and the week stay in the browser.
+/// A model switch answered late does not draw over another page, a failed "Sign out" keeps the page and says so, and an
+/// unsaved edit of a prompt outlives the answer to a proposal.
 /// Each page marks its sub-tab, and the prompts stand behind the warning.
 #[test]
 fn a_change_on_each_page_of_settings_sends_its_request() {

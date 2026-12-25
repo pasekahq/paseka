@@ -301,6 +301,16 @@ function hrefs(row) {
     const at = summary.querySelector('p.day-summary-at');
     check(at && at.textContent.indexOf('qb/night') >= 0 && at.textContent.indexOf('03:00') >= 0, 'when and by which route it was written, got ' + (at && at.textContent));
   }
+  const noticesOf = function () { return main.querySelector('section.blk-day-records').querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; }).join(' | '); };
+  check(noticesOf().indexOf('Sport and movement') >= 0 && noticesOf().indexOf('the store is busy') >= 0, 'a refused plugin of a past day is a line, got ' + noticesOf());
+  daysAnswer = function () { return { body: { plugins: [{ plugin: 'activity', title: 'Sport and movement', refusal: { code: 'internal', message: 'the store is busy' } }] } }; };
+  await go('#/day/2026-12-16');
+  const only = main.querySelector('section.blk-day-records');
+  check(noticesOf().indexOf('the store is busy') >= 0 && only.querySelector('p.empty') === null, 'a past day whose only plugin refused is not "no plugin keeps days", got ' + only.textContent);
+  daysAnswer = function () { return { body: { plugins: [] } }; };
+  await go('#/day/2026-12-16');
+  check(main.querySelector('section.blk-day-records').querySelector('p.empty') !== null, 'without any plugin the day says that none keeps days');
+  daysAnswer = null;
   await go('#/day/2026-12-15');
   const pending = main.querySelector('p.day-summary-pending');
   check(pending && pending.textContent.indexOf('being written') >= 0, 'a summary being written says so, got ' + (pending && pending.textContent));

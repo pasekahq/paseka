@@ -279,10 +279,11 @@ window.PasekaCalendar = (function () {
   // The link into a plugin's tab on `day`.
   function pluginHref(plugin, day) { return '#/tab/' + encodeURIComponent(plugin) + (day ? '?day=' + day : ''); }
 
-  // Each answered layer of the past day `day`: its value, its lines and the link into its plugin.
-  function dayRecords(day, rows, today) {
+  // Each answered layer of the past day `day`: its value, its lines and the link into its plugin. Without any, that no
+  // plugin keeps days, unless one `refused`.
+  function dayRecords(day, rows, today, refused) {
     const own = rows.filter(function (row) { return !row.place && DAY_PAGE_OFF.indexOf(row.id) < 0; });
-    if (!own.length) return h('p.empty', { text: t('cal_no_layers') });
+    if (!own.length) return refused ? null : h('p.empty', { text: t('cal_no_layers') });
     return h('ul.cal-recs', null, own.map(function (row) {
       const cell = row.cells[day];
       const text = cellText(cell);

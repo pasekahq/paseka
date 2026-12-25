@@ -317,7 +317,7 @@
     if (!state.session) return;
     V.append(foot, [
       h('span.foot-version', { text: t('version', { v: state.session.version }) }),
-      h('button.linkish', { type: 'button', text: t('logout'), onclick: logout }),
+      logoutButton('button.linkish'),
     ]);
   }
 
@@ -1500,7 +1500,7 @@
     api('GET', daysPath(day, day)).then(function (answer) {
       const merged = C.layers(answer);
       V.clear(recordsBox);
-      recordsBox.appendChild(C.dayRecords(day, merged.rows, today));
+      V.append(recordsBox, [C.dayRecords(day, merged.rows, today, merged.failed.length > 0), pluginRefusals(merged.failed)]);
     }, function (err) {
       if (err.status === 401) return;
       V.clear(recordsBox);
@@ -1911,7 +1911,7 @@
     ]);
 
     const session = block(t('set_session'), '.blk-session');
-    V.append(session, [h('p.muted', { text: t('set_session_text') }), h('button.btn', { type: 'button', text: t('logout'), onclick: logout })]);
+    V.append(session, [h('p.muted', { text: t('set_session_text') }), logoutButton('button.btn')]);
     main.appendChild(h('div.cols', null, h('div.col', null, time, goals), h('div.col', null, browser, server, session)));
   }
 
@@ -2648,7 +2648,7 @@
         note.textContent = t('mod_saving');
         api('PUT', '/api/models/chat', { route: select.value }).then(function (now) {
           note.textContent = t('mod_saved_chat', { m: label(now.current) });
-          window.setTimeout(redraw, 1200);
+          window.setTimeout(function () { if (modelsShown()) redraw(); }, 1200);
         }, function (err) {
           save.disabled = false;
           note.textContent = err.code === 'read_only' ? t('mod_read_only')
@@ -2690,6 +2690,8 @@
       windows.length ? h('div.wins', null, windows) : null);
   }
 
+  function modelsShown() { return route()[0] === 'settings' && route()[1] === 'models'; }
+
   function renderModels() {
     const main = settingsPage('models', 'models', t('mod_lead'));
     const models = block(t('mod_models'), '.blk-models');
@@ -2697,7 +2699,7 @@
     models.appendChild(h('p.muted', { text: t('loading') }));
     main.appendChild(h('div.cols', null, models, logins));
     api('GET', '/api/models').then(function (page_) {
-      if (route()[0] !== 'settings' || route()[1] !== 'models') return;
+      if (!modelsShown()) return;
       V.clear(models);
       models.appendChild(h('h2.h2', { text: t('mod_models') }));
       const chat = page_.chat;
@@ -2830,10 +2832,22 @@
     const history = h('div.history-box');
     const base = '/api/core-prompts/' + encodeURIComponent(id);
     const seen = { seed: '', text: '' };
-    const act = function (method, path, body, done) {
+    // `field` is the text in the field that the action replaces: a save sends it, and the factory text comes in its
+    // place. Any other edit the owner has not saved stays in the field, and the status says so when the text in force
+    // has changed under it.
+    const act = function (method, path, body, done, field) {
       status.textContent = t('loading');
-      return api(method, path, body).then(function (answer) { show(answer); status.textContent = t(done); },
-        function (err) { status.textContent = t('adv_failed', { m: err.message }); });
+      return api(method, path, body).then(function (answer) {
+        const before = seen.text;
+        const edit = area.value;
+        show(answer);
+        const kept = edit !== before && edit !== field && edit !== seen.text;
+        if (kept) {
+          area.value = edit;
+          drawDiff(diffBox, seen.seed, edit);
+        }
+        status.textContent = t(done) + (kept && seen.text !== before ? ' ' + t('adv_edit_kept') : '');
+      }, function (err) { status.textContent = t('adv_failed', { m: err.message }); });
     };
     function proposal(v) {
       const box = h('section.proposal-box', null,
@@ -2884,11 +2898,11 @@
     const off = h('p.small.muted', { text: t('adv_core_off_note'), hidden: true });
     area.addEventListener('input', function () { drawDiff(diffBox, seen.seed, area.value); });
     const save = h('button.btn.btn-primary', { type: 'button', text: t('adv_save'), onclick: function () {
-      act('PUT', base, { text: area.value }, 'adv_saved');
+      act('PUT', base, { text: area.value }, 'adv_saved', area.value);
     } });
     const restore = h('button.btn.btn-danger', { type: 'button', text: t('adv_restore'), onclick: function () {
       if (!window.confirm(t('adv_core_restore_confirm'))) return;
-      act('POST', base + '/restore', {}, 'adv_restored');
+      act('POST', base + '/restore', {}, 'adv_restored', area.value);
     } });
     main.setAttribute('data-page', 'core-prompt');
     main.appendChild(h('div.cols', null,
@@ -2929,8 +2943,19 @@
     });
   }
 
-  function logout() {
-    api('POST', '/api/logout', {}).then(function () { showLogin(); }, function () { showLogin(); });
+  // "Sign out" with its status line: the sign-in page comes only once the server has ended the session, or has none.
+  function logoutButton(spec) {
+    const note = h('span.small.form-status', { role: 'status' });
+    const button = h(spec, { type: 'button', text: t('logout'), onclick: function () {
+      button.disabled = true;
+      note.textContent = '';
+      api('POST', '/api/logout', {}).then(function () { showLogin(); }, function (err) {
+        if (err.status === 401) { showLogin(); return; }
+        button.disabled = false;
+        note.textContent = t('logout_failed', { m: err.message });
+      });
+    } });
+    return [button, ' ', note];
   }
 
   // ---------- routing ----------
