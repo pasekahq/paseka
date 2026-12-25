@@ -1211,7 +1211,7 @@ fn by_id(items: &mut [String]) {
             .and_then(|(n, _)| n.parse::<u64>().ok())
     };
     if items.iter().all(|item| id(item).is_some()) {
-        items.sort_by_key(|item| id(item).unwrap_or_default());
+        crate::sort::sort_by(items, |a, b| id(a).cmp(&id(b)));
     }
 }
 

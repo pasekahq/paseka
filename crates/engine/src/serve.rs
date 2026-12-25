@@ -122,6 +122,10 @@ pub const NO_ANSWER_TWICE: &str =
 pub const TITLE_CHARS: usize = 80;
 /// Most characters of the first-words description of a turn's card.
 pub const DESCRIPTION_CHARS: usize = 400;
+/// Most characters of the `goal` of a turn's card, the hive's limit of `hive_register_turn`.
+pub const GOAL_CHARS: usize = 8_000;
+/// The end of a `goal` cut to [`GOAL_CHARS`]; the owner session holds the whole message.
+pub const GOAL_CUT: &str = "\n[message cut; the whole of it is in the owner session]";
 /// Most tool names a turn's [`Progress`] keeps, the latest.
 pub const KEPT_TOOLS: usize = 32;
 /// The message of a C6 call refused because it would start a turn while the server drains
@@ -655,7 +659,7 @@ pub struct TurnCard {
     pub turn: TurnId,
     /// Its title.
     pub title: String,
-    /// The owner's words, verbatim.
+    /// The owner's words, verbatim up to [`GOAL_CHARS`], a longer message ending in [`GOAL_CUT`].
     pub goal: String,
     /// What the turn does.
     pub description: String,
@@ -671,11 +675,20 @@ impl TurnCard {
         Self {
             turn: turn.to_owned(),
             title: first_words(prompt, TITLE_CHARS),
-            goal: prompt.clone(),
+            goal: goal(prompt),
             description: first_words(prompt, DESCRIPTION_CHARS),
             details: format!("Owner session: {}\nTurn: {turn}", input.request.session),
         }
     }
+}
+
+/// The `goal` of a card for the owner's message `prompt`.
+fn goal(prompt: &str) -> String {
+    if prompt.chars().count() <= GOAL_CHARS {
+        return prompt.to_owned();
+    }
+    let kept = GOAL_CHARS - GOAL_CUT.chars().count();
+    prompt.chars().take(kept).chain(GOAL_CUT.chars()).collect()
 }
 
 /// The words of `text` from its first, one space apart, as many as fit `max` characters; a first

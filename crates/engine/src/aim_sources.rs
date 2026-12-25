@@ -463,7 +463,7 @@ pub fn registered(dir: &Path) -> io::Result<Vec<String>> {
             names.push(name);
         }
     }
-    names.sort();
+    crate::sort::sort(&mut names);
     Ok(names)
 }
 

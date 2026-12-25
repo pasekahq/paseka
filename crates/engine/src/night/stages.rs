@@ -1711,8 +1711,9 @@ impl Night<'_> {
                 .items;
             let Some(last) = page.last() else { break };
             after = Some(last.seq);
-            estimate.items += page.len() as u64;
-            for batch in judge::batches(&page, self.settings.judge_batch, budget) {
+            let (asked, _) = judge::screen(&page, self.settings.judge_min_cosine);
+            estimate.items += asked.len() as u64;
+            for batch in judge::batches(&asked, self.settings.judge_batch, budget) {
                 self.estimate_call(&mut estimate, JUDGE_SYSTEM, &judge::render(&batch));
             }
         }

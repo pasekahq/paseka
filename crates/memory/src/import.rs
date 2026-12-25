@@ -769,6 +769,10 @@ fn upload(client: &Client, line: &mut Prepared) -> Result<Result<Outcome, Refusa
         if body.len() <= MAX_BODY {
             break body;
         }
+        // The fields before the text do not fit by themselves.
+        if text.is_empty() {
+            return Ok(Err(Refusal::bare(ErrorCode::TooLarge)));
+        }
         text = head(text, text.len() / 2);
     };
     let begun: c10::PutBeginResponse = match call(client, "put_begin", &opening, false)? {

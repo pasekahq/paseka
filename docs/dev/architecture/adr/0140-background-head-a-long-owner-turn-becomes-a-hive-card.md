@@ -196,7 +196,8 @@ is it going" from it and steers the turn through the card (section 6).
   run belonging to the executor `engine` with the detached turn's id as the run's job id and holding
   that slot until the run ends. The overload rule of section 3 then applies to it as to any urgent
   start. Unlike the run of any other external executor, a `turn` card's run holds a slot.
-- Card fields: `goal` is the owner's words verbatim; `details` names the owner session and the
+- Card fields: `goal` is the owner's words verbatim, a message over the 8,000 characters of the
+  hive's limit cut to it with a line that says so, so that its turn detaches too; `details` names the owner session and the
   detached turn's id. The card is registered with the first words of the owner's message as its
   title and description; the cheapest model tier of the qb gateway then writes the title and the
   description from the owner's message and the steps done so far, and they replace the first words

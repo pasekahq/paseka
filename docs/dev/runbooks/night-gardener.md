@@ -103,8 +103,9 @@ PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine night --
 Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` the seedbed
 records and the calls they make, `c` the units of the history not yet sorted (`sessions`), their
 messages and calls, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
-`d` the facts already hinted for the judge and its calls (ADR-0096), with no wait for the
-hints of new facts (section 6); `e` the pairs of entities
+`d` the facts already hinted for the judge and its calls (ADR-0096), without those whose hints
+are all under the cosine 0.90 (ADR-0186 section 8), which a run settles without a call, and with no wait for
+the hints of new facts (section 6); `e` the pairs of entities
 one `merge_take` offers and the merge judge's calls over them (ADR-0178); `g` the people due a
 summary and the calls for them (section 6d).
 Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
