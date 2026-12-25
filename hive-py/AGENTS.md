@@ -333,24 +333,31 @@ condition could not check (`skipped`) is one stderr line `hive: watchdog: skippe
 (`finished_at`, else `updated_at`, then id) through the index `cards_finished` (`store.ROTATION_INDEXES`), on a
 read-only connection (`store.connect_readonly`), each after its own cursor in the state file (`--state`,
 default `<rotation_log without suffix>.state.json` beside the log, `{"cards": [finish, id], "series_runs": [finish,
-id]}`). Only an applied run moves a cursor, and a card is looked at once (`--reset-cursor` starts over). After
-`--max-seconds` (600) it takes no new card and the cursors stop before the first card it did not finish.
+id]}`). Only an applied run moves a cursor, and a card is looked at once (`--reset-cursor` starts over). It takes final
+cards for the first half of `--max-seconds` (600), the rest is for their checkouts and the series runs, and the cursors
+stop before the first card it did not finish, one whose checkouts it had no time for included (`deadline_hit`).
+
+A done card whose rechecks are not over keeps its workspace in both batches: once the cursor passes it, its id is in
+`held` of the state file (`{"cards": [id], "series_runs": [id]}`, absent when empty) and a later run takes it when no
+recheck is to come. Before any removal the directory is searched for a `.git` entry at every depth
+(`hidden_checkout`); one the run did not check itself keeps the directory, and the log names its path.
 
 - `cards`: final cards (`done`, `cancelled`, `blocked` without `wait_reason`) finished `--min-age-hours` (6) ago. Their
   workspace `<workspaces>/<id>` is walked `--max-depth` (4) levels down, never through a symlink, `.git`, `target`,
   `node_modules`, `venv` or `.venv`. Build output (`target`, `venv`, `.venv`, `node_modules`) is removed, inside a
   checkout only when `git ls-files` lists nothing in it (even when the checkout stays). A checkout below the root is
   removed when clean, pushed, without a stash, hosting no other worktree and lending its objects to no clone under the
-  workspaces root; a linked worktree through `git worktree remove`.
+  workspaces root, and when no other checkout lies in it (one in an ignored directory, which `git status` does not
+  show); a linked worktree through `git worktree remove`.
 - `series_runs`: cards of class `series_run`, not `owner_visible`, `done` or `cancelled` `--series-age-hours` (24) ago,
   with no `[NEWS]` or `[SERIES-STOPPED]` in `result` or any run's `report`, no `series_stopped` and no `loop_stopped`
-  event. The whole workspace is removed when it holds no git checkout. Their reports stay in `runs.report`; `inspect`
+  event. The whole workspace is removed when it holds no git checkout at any depth. Their reports stay in `runs.report`; `inspect`
   shows the workspace as not existing and `hive.py file` refuses with "no longer exists".
 
 A workspace must be a real directory directly inside the workspaces root; a symlink or anything resolving outside is
 skipped and logged. Each removal or skip is one JSON line in `rotation_log` (`what`: `checkout`, `build`,
 `workspace`); stdout is one summary `{apply, skipped_window, cards, series_runs, removed, skipped, build_removed,
-build_skipped, workspaces_removed, workspaces_skipped, more, deadline_hit, freed_bytes, elapsed_s, cursor,
+build_skipped, workspaces_removed, workspaces_skipped, held, more, deadline_hit, freed_bytes, elapsed_s, cursor,
 skip_reasons}` (`removed`/`skipped` count checkouts; `more` means the next run has cards waiting).
 
 ## Disputes
