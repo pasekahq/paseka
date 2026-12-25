@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import store, wait_nudge
+from . import heads, store, wait_nudge
 
 
 ACTIVE_RUN_SQL = """SELECT 1 FROM runs r JOIN cards c ON c.id=r.card_id WHERE r.id=?
@@ -25,6 +25,10 @@ ACTIVE_RUN_SQL = """SELECT 1 FROM runs r JOIN cards c ON c.id=r.card_id WHERE r.
 # A Claude head whose background task ended after its turn gets a new turn with the task's notification; when no
 # turn starts within this many seconds, the head is done.
 WAKE_GRACE_S = 60
+
+
+# A pipe holds 64 KiB until its other end reads, so a longer prompt waits this long for a CLI that is still starting.
+FIRST_READ_S = 120
 
 
 class ProtocolError(Exception):
@@ -63,9 +67,9 @@ class Session:
         finally:
             self.messages.put(None)
 
-    def send(self, msg):
+    def send(self, msg, timeout=5):
         data = memoryview((json.dumps(msg, ensure_ascii=False) + '\n').encode())
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + timeout
         while data:
             if self.stopping.is_set() or time.monotonic() >= deadline:
                 raise ProtocolError('head is not accepting stdin')
@@ -164,19 +168,19 @@ class Session:
             self.error = p['turn']['status'] != 'completed'
         elif (method == 'item/completed' and p.get('turnId') == self.turn
               and p.get('item', {}).get('type') == 'agentMessage'):
-            (Path(self.row['run_dir']) / 'last-message.txt').write_text(p['item']['text'])
+            (Path(self.row['run_dir']) / 'last-message.txt').write_text(heads.storable(p['item']['text']))
         elif method == 'thread/tokenUsage/updated':
             u = p['tokenUsage']['total']
             # Keep the existing usage parser contract. Totals replace previous totals.
             self.usage = {'input_tokens': u.get('inputTokens', 0), 'output_tokens': u.get('outputTokens', 0)}
 
-    def user_message(self, text, message_id):
+    def user_message(self, text, message_id, timeout=5):
         self.send({'type': 'user', 'uuid': message_id, 'session_id': self.thread or '',
-                   'parent_tool_use_id': None, 'message': {'role': 'user', 'content': text}})
+                   'parent_tool_use_id': None, 'message': {'role': 'user', 'content': text}}, timeout)
 
     def start(self):
         if self.job['vendor'] == 'claude':
-            self.user_message(self.job['prompt'], str(uuid.uuid4()))
+            self.user_message(self.job['prompt'], str(uuid.uuid4()), FIRST_READ_S)
             return
         self.rpc('initialize', {'clientInfo': {'name': 'secretary_hive', 'version': '1'}}, timeout=30)
         self.send({'method': 'initialized', 'params': {}})

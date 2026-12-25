@@ -2,12 +2,15 @@
 head; the secretary claims it, then sends or withdraws it; unclaimed or silent, the hive sends the original text through
 `paseka-tg notify` and tells the secretary. Delivered only with a Telegram receipt."""
 import json
+import re
+import time
+from pathlib import Path
 
 import pytest
 from fake_delivery import FakeAdapter
 from test_delivery_adapter import c1, paseka_keys  # noqa: F401
 from test_hive import env, fake_time, mk, mk_series, record_spawns  # noqa: F401
-from hive import api, delivery, dispatcher, store
+from hive import api, delivery, dispatcher, reminder, store
 
 TEXT = '  Synthetic reminder: water the plants «ёлки» ✓\n'
 START = 1000.0
@@ -162,6 +165,43 @@ def test_failed_send_is_not_delivered_and_is_retried_on_a_later_tick(hive, tmp_p
     sent = api.get(conn, cid)['reminder_state']
     assert (sent['state'], sent['attempts'], sent['error'], sent['receipt']) == ('delivered', 1, None, receipt(102))
     assert len(events(adapter, 'reminder_fallback')) == 1
+
+
+def test_a_hanging_telegram_holds_a_tick_for_one_send_and_no_reminder_is_passed_over(hive, tmp_path):
+    cfg, conn, d, now, adapter = hive
+    cfg['reminders']['notify_timeout_s'] = 1
+    working = cfg['reminders']['tg_binary']
+    hangs = tmp_path / 'hangs'
+    hangs.write_text('#!/bin/sh\necho call >> "$0.calls"\nexec sleep 10\n')
+    hangs.chmod(0o755)
+    cfg['reminders']['tg_binary'] = str(hangs)
+    spawned = record_spawns(d)
+    ids = [remind(conn, text=f'synthetic {n}') for n in range(4)]
+    at(d, now, START)
+    mk(conn, 'waits for a head')
+    started = time.monotonic()
+    at(d, now, START + 180)
+    assert time.monotonic() - started < 2.5 and len(spawned) == 1
+    assert len((tmp_path / 'hangs.calls').read_text().splitlines()) == 1
+    for tick in range(1, 4):  # the ones not tried yet come before one that is due again
+        at(d, now, START + 180 + 60 * tick)
+    assert [api.get(conn, cid)['reminder_state']['attempts'] for cid in ids] == [1] * 4
+    cfg['reminders']['tg_binary'] = working
+    at(d, now, START + 600)
+    assert sorted(c['stdin'] for c in tg_calls(tmp_path)) == [f'synthetic {n}' for n in range(4)]
+    assert len(events(adapter, 'reminder_fallback')) == 4
+
+
+def test_the_timeouts_a_send_passes_through_are_in_order():
+    """ADR-0101: the server that runs a send outwaits the send, and the engine outwaits the server."""
+    deploy = Path(__file__).resolve().parents[3] / 'deploy'
+    paseka = (deploy / 'paseka.toml.in').read_text()
+    server = int(re.search(r'\[hive_mcp\][^\[]*?\btimeout = (\d+)', paseka)[1])
+    engine = int(re.search(r'\[engine\.mcp\.hive\][^\[]*?\btimeout = (\d+)', paseka)[1])
+    template = int(re.search(r'notify_timeout_s = (\d+)', (deploy / 'hive.toml.in').read_text())[1])
+    default = int(re.search(r'DEFAULT_TIMEOUT_SECS: u64 = (\d+)',
+                            (deploy.parent / 'crates/hive-mcp/src/config.rs').read_text())[1])
+    assert template < server < engine and reminder.DEFAULTS['notify_timeout_s'] < default
 
 
 def test_reminder_failing_max_attempts_blocks_the_card_and_tells_the_secretary(hive, tmp_path):
@@ -352,6 +392,6 @@ def test_reminders_table_is_checked_at_load(env, tmp_path, keys, error):  # noqa
 def test_reminder_timings_default_when_absent(env, tmp_path):  # noqa: F811
     timings = {k: v for k, v in store.load_config(reminders_config(tmp_path))['reminders'].items()
                if not k.startswith('tg_')}
-    assert timings == {'unclaimed_s': 180, 'claim_silence_s': 300, 'retry_s': 60, 'max_attempts': 20, 'notify_timeout_s': 120}
+    assert timings == {'unclaimed_s': 180, 'claim_silence_s': 300, 'retry_s': 60, 'max_attempts': 20, 'notify_timeout_s': 90}
     timings = store.load_config(reminders_config(tmp_path, unclaimed_s='60', max_attempts='3'))['reminders']
     assert (timings['unclaimed_s'], timings['max_attempts'], timings['retry_s']) == (60, 3, 60)

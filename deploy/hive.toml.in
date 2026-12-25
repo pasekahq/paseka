@@ -72,7 +72,7 @@ unclaimed_s = 180
 claim_silence_s = 300
 retry_s = 60
 max_attempts = 20
-notify_timeout_s = 120
+notify_timeout_s = 90
 
 [watchdog]
 stall_s = 900

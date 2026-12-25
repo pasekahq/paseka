@@ -258,7 +258,8 @@ installed, no hive.toml` without either; a hive of another release, or a `hive.t
 hive, is a `FAIL` naming the install to run; ADR-0158; while `engine.detach_after` is on, as by
 default, a line without `hive.toml` adds that no long owner turn moves to the background, and a
 `hive.toml` without `[executors.engine]` is a `FAIL` naming the table to add, ADR-0140) and its services run that release (an
-`ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+`ok rollout` warning per one that does not, [Hive](#hive)), a reminder send of the hive is shorter than the tools call that runs it (an
+`ok reminders` warning when it is not), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
 asked of GitHub's release API with `curl`, or of `PASEKA_GITHUB_API` when set; for stable the

@@ -607,6 +607,33 @@ fn a_slow_or_flooding_cli_is_cut_off() {
 }
 
 #[test]
+fn a_program_the_cli_started_ends_with_it_at_the_timeout() {
+    let dir = Scratch::new();
+    let server = fake(&dir, "timeout = 1\n");
+    let session = server.session();
+    let slow = server.call(
+        &session,
+        "hive_create",
+        &create_arguments(&[("title", json!("slow child"))]),
+    );
+    assert_eq!(
+        slow["content"][0]["text"],
+        "the hive CLI did not finish within 1 s"
+    );
+    let pid = fs::read_to_string(dir.0.join("hive.toml.child")).unwrap();
+    // Killed, it is gone or a zombie until whoever adopted it reaps it.
+    let runs = || {
+        fs::read_to_string(format!("/proc/{pid}/stat"))
+            .is_ok_and(|stat| !stat.rsplit(')').next().unwrap().starts_with(" Z"))
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while runs() {
+        assert!(std::time::Instant::now() < deadline, "{pid} still runs");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
 fn a_refused_config_exits_2_naming_the_key() {
     let dir = Scratch::new();
     let hive_config = dir.0.join("hive.toml");

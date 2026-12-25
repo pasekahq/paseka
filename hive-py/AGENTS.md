@@ -38,7 +38,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 | Path | What |
 |---|---|
-| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
+| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
@@ -222,10 +222,13 @@ card's move to `blocked` with `wait_reason` `reminder`, the event `reminder_due`
   TEXT` makes a claimed one `withdrawn` and cancels its card, sending nothing. The actor (`--by`) is `secretary` or
   `owner_actor`. Each verb holds the dispatcher's lock file; a refusal (not a reminder, not due, wrong state, card no
   longer waiting) is one stderr line and exit 2, a failed send exit 1.
-- The fallback: every tick, a `due` reminder `[reminders] unclaimed_s` (180) after it fell due, or a `claimed` one
+- The fallback: once a tick, after the finished results went to the inbox, a `due` reminder `[reminders] unclaimed_s` (180) after it fell due, or a `claimed` one
   `claim_silence_s` (300) after its claim, is sent with its original text, `[tg_binary, "notify", "--config",
   tg_config]` with the text on stdin; once delivered the secretary gets a `reminder_fallback` event naming the text,
-  why, and the receipt.
+  why, and the receipt. The tick holds the dispatcher's lock meanwhile, so a pass starts no further send once its sends
+  took `reminder.PASS_S` (20 s, or `notify_timeout_s` if less); the next tick goes on, the least tried reminders first.
+- `notify_timeout_s` (90) stays below `hive_mcp.timeout` of `paseka.toml` (120), so that a verb called through the tools
+  server records its send before the server ends it; `paseka doctor` warns when it does not.
 - Delivered means a receipt with a message id: the row keeps who sent what and the receipt, the card is `done` with the
   text as its result, and no `task_result` is written. A failed send (any non-zero exit, a timeout after
   `notify_timeout_s`, exit 0 without a receipt) keeps the state, counts an attempt and is retried by the fallback after
@@ -285,6 +288,8 @@ A watch tick (`hive/watch.py`) runs its job's collector, a script at the configu
 (ADR-0068 section 3). The tick runs it with this tree's root first on `PYTHONPATH` (`watch.collector_environment`),
 so such a collector imports `hive.watch_collect`, the store and the API of the very release that runs the tick, with
 no `sys.path` entry of its own. A `.py` collector without the executable bit runs on the release's own interpreter.
+A tick card reports its result to nobody: it is routed to `owner-inbox` from its first moment and back once its signals
+are taken, so a collector that fails, hangs or dies is an ordinary failed script card and an alert, never silence.
 
 ## Watchdog
 
