@@ -365,6 +365,35 @@ fn resolve_existing(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(probe)
 }
 
+/// The directories below `dir` that hold a `SKILL.md`, in path order, `dir` itself left out:
+/// outside hidden directories and, as the engine's index, outside the supporting directories
+/// ([`ALLOWED_SUBDIRS`]) of a skill, never following a link. A directory with one of those names
+/// that is not inside a skill is a category like any other.
+pub(super) fn skills_below(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(next) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&next) else {
+            continue;
+        };
+        let in_skill = next.join("SKILL.md").is_file();
+        if in_skill && next != dir {
+            found.push(next);
+        }
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let file_name = file_name.to_string_lossy();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            let supporting = in_skill && ALLOWED_SUBDIRS.contains(&&*file_name);
+            if is_dir && !file_name.starts_with('.') && !supporting {
+                stack.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// The skills directory the tool works on.
 struct Skills<'a> {
     dir: &'a Path,
@@ -380,31 +409,17 @@ impl Skills<'_> {
     }
 
     /// Every directory of a skill named `name` (a directory of that name holding a `SKILL.md`)
-    /// in path order, outside hidden directories and skills' supporting directories, never
-    /// following a link.
+    /// in path order, as [`skills_below`] finds them.
     fn find_all(&self, name: &str) -> Vec<PathBuf> {
-        let mut found = Vec::new();
-        let mut stack = vec![self.dir.to_path_buf()];
-        while let Some(next) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&next) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let file_name = entry.file_name();
-                let file_name = file_name.to_string_lossy();
-                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-                if !is_dir || file_name.starts_with('.') || ALLOWED_SUBDIRS.contains(&&*file_name) {
-                    continue;
-                }
-                let path = entry.path();
-                if file_name == name && path.join("SKILL.md").is_file() {
-                    found.push(path.clone());
-                }
-                stack.push(path);
-            }
-        }
-        found.sort();
+        let mut found = skills_below(self.dir);
+        found.retain(|dir| dir.file_name().is_some_and(|n| n == name));
         found
+    }
+
+    /// The directories of the skills below `dir`, relative to the skills directory, in one line.
+    fn listed_below(&self, dir: &Path) -> Option<String> {
+        let below: Vec<String> = skills_below(dir).iter().map(|d| self.shown(d)).collect();
+        (!below.is_empty()).then(|| below.join(", "))
     }
 
     /// The read-only layer `path` is in: the first directory under the skills directory when it
@@ -500,6 +515,20 @@ impl Skills<'_> {
         );
         if let Err(error) = self.inside(&skill_dir) {
             return failure(error);
+        }
+        // A skill inside another one would be archived with it.
+        if let Some(category) = category.filter(|c| self.dir.join(c).join("SKILL.md").is_file()) {
+            return failure(format!(
+                "Category '{category}' is itself a skill, and a skill cannot hold another one; \
+                 choose another category."
+            ));
+        }
+        if let Some(below) = self.listed_below(&skill_dir) {
+            return failure(format!(
+                "Directory {} already holds other skills ({below}), and a skill cannot hold \
+                 another one; choose another name.",
+                self.shown(&skill_dir)
+            ));
         }
         let skill_md = skill_dir.join("SKILL.md");
         if let Err(e) =
@@ -645,7 +674,7 @@ impl Skills<'_> {
         if let Some(error) = validate_content_size(&patched, label) {
             return failure(error);
         }
-        if file_path.is_none()
+        if target == skill_dir.join("SKILL.md")
             && let Some(error) = validate_frontmatter(&patched, false)
         {
             return failure(format!("Patch would break SKILL.md structure: {error}"));
@@ -684,6 +713,11 @@ impl Skills<'_> {
             Ok(target) => target,
             Err(error) => return failure(error),
         };
+        if target == skill_dir.join("SKILL.md")
+            && let Some(error) = validate_frontmatter(file_content, false)
+        {
+            return failure(error);
+        }
         let written = target
             .parent()
             .map_or(Ok(()), fs::create_dir_all)
@@ -711,6 +745,14 @@ impl Skills<'_> {
             Ok(target) => target,
             Err(error) => return failure(error),
         };
+        if target == skill_dir.join("SKILL.md") {
+            return failure(format!(
+                "SKILL.md is the skill itself; remove_file removes only files under: {}. To \
+                 remove the whole skill, use skill_manage(action='delete', name='{name}'), which \
+                 moves it to the archive.",
+                ALLOWED_SUBDIRS.join(", ")
+            ));
+        }
         if fs::symlink_metadata(&target).is_err() {
             let available = supporting_files(&skill_dir);
             let available = if available.is_empty() {
@@ -755,6 +797,13 @@ impl Skills<'_> {
                      skill first, then retry the delete."
                 ));
             }
+        }
+        if let Some(below) = self.listed_below(&skill_dir) {
+            return failure(format!(
+                "Skill '{name}' was not archived: its directory {} also holds other skills \
+                 ({below}), which would go with it. Delete those first, or keep the skill.",
+                self.shown(&skill_dir)
+            ));
         }
         let archive = self.dir.join(ARCHIVE);
         let mut dest = archive.join(format!("{name}-{now}"));

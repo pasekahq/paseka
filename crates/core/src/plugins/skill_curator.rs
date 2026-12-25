@@ -7,13 +7,15 @@
 //! stale, for [`ARCHIVE_AFTER_DAYS`] it moves into [`ARCHIVE`] with a note [`NOTE`]. Two own
 //! skills with one name or one body are joined: the one with the newer activity stays, the other
 //! moves into the archive with an `absorbed_into` note. A skill the lint finds an error in is
-//! reported and left as it is. Nothing is ever deleted: a skill only moves, and only the usage
+//! reported and left as it is. A skill whose directory holds other skills stays where it is, with
+//! a line of the report. A skill that came back from the archive ([`RESTORED`]) starts a new
+//! clock. Nothing is ever deleted: a skill only moves, and only the usage
 //! log's lines older than [`ARCHIVE_AFTER_DAYS`] are dropped. Each pass appends one metrics line
 //! of counts to [`METRICS`] in `plugins.state`. The plugin host's loop runs it once a logical day
 //! at [`NIGHT_AT`], after the night gardener ([`nightly`]); `paseka-plugins skills-curate` runs it
 //! by hand.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write as _};
@@ -27,6 +29,7 @@ use super::core_skills;
 use super::host::date_of_days;
 use super::manifest::Package;
 use super::skill_lint::{self, Known, Severity};
+use super::skill_manage::skills_below;
 
 /// Days without activity after which an own skill is reported stale.
 pub const STALE_AFTER_DAYS: i64 = 30;
@@ -45,6 +48,9 @@ pub const METRICS: &str = "skills-curator.jsonl";
 pub const REPORT: &str = "skills-curator.report";
 /// The curator's state in `plugins.state`: its first night and the last logical day it ran.
 pub const STATE: &str = "skills-curator.state";
+/// What the last pass found in the archive and which own skills came back from it, in
+/// `plugins.state`: a skill moved back from the archive starts a new clock.
+pub const RESTORED: &str = "skills-curator.restored";
 /// The lock of a pass that changes something, in `plugins.state`.
 const LOCK: &str = "skills-curator.lock";
 /// The local time of the nightly pass in minutes after midnight: after the night gardener's
@@ -400,6 +406,92 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&temporary, path)
 }
 
+/// How the curator sees that the owner moved a skill back from the archive: moving a directory
+/// changes neither the use nor the mtime of its `SKILL.md`, so each pass keeps what lies in the
+/// archive, and a skill that left it for its place counts as restored in the next pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Restored {
+    /// The archived skills with a note: directory name in the archive to the note's `from`.
+    archived: BTreeMap<String, String>,
+    /// The own skills that came back, by directory relative to `engine.skills_dir`, with the Unix
+    /// time of the pass that saw it.
+    since: BTreeMap<String, i64>,
+}
+
+impl Restored {
+    /// What the last pass wrote into `state_dir`; empty for a missing or unreadable file.
+    fn read(state_dir: &Path) -> Self {
+        let value = fs::read(state_dir.join(RESTORED))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or_default();
+        let entries = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+        };
+        Self {
+            archived: entries("archived")
+                .filter_map(|(to, from)| Some((to.clone(), from.as_str()?.to_owned())))
+                .collect(),
+            since: entries("since")
+                .filter_map(|(rel, at)| Some((rel.clone(), at.as_i64()?)))
+                .collect(),
+        }
+    }
+
+    /// The archive as it lies in `skills_dir` now.
+    fn in_archive(skills_dir: &Path) -> BTreeMap<String, String> {
+        let Ok(entries) = fs::read_dir(skills_dir.join(ARCHIVE)) else {
+            return BTreeMap::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let note = fs::read(entry.path().join(NOTE)).ok()?;
+                let note: Value = serde_json::from_slice(&note).ok()?;
+                let from = note.get("from")?.as_str()?.to_owned();
+                Some((entry.file_name().to_string_lossy().into_owned(), from))
+            })
+            .collect()
+    }
+
+    /// Takes in what `skills_dir` with its `own` skills holds at `now`: a skill at the place of an
+    /// archived one that left the archive is restored now, and so is one that still carries the
+    /// archive's note, once; one that is gone is forgotten.
+    fn update(&mut self, skills_dir: &Path, own: &[Skill], now: i64) {
+        let archived = Self::in_archive(skills_dir);
+        self.since
+            .retain(|rel, _| own.iter().any(|s| s.rel == *rel));
+        for skill in own {
+            let left = self
+                .archived
+                .iter()
+                .any(|(to, from)| *from == skill.rel && !archived.contains_key(to));
+            if left {
+                self.since.insert(skill.rel.clone(), now);
+            } else if skill.dir.join(NOTE).is_file() {
+                self.since.entry(skill.rel.clone()).or_insert(now);
+            }
+        }
+        self.archived = archived;
+    }
+
+    /// Writes it into `state_dir` with the archive as the pass left it.
+    fn write(&mut self, pass: &Pass<'_>) -> io::Result<()> {
+        self.archived = Self::in_archive(pass.skills_dir);
+        self.since
+            .retain(|rel, _| pass.skills_dir.join(rel).join("SKILL.md").is_file());
+        let text = format!(
+            "{}\n",
+            json!({"archived": self.archived, "since": self.since})
+        );
+        replace(&pass.state_dir.join(RESTORED), text.as_bytes())
+    }
+}
+
 /// A skill found in `engine.skills_dir`.
 #[derive(Debug, Clone)]
 struct Skill {
@@ -574,10 +666,13 @@ pub fn curate(pass: &Pass<'_>) -> Result<Report, String> {
         .map(|name| ((*name).to_owned(), uses.get(name).copied().unwrap_or(0)))
         .collect();
 
+    let mut restored = Restored::read(pass.state_dir);
+    restored.update(pass.skills_dir, &own, pass.now);
+    // Which duplicate stays is decided by use alone; a restore only starts the clock again.
     let kept = join_duplicates(pass, &own, &activity, &mut report);
     let mut left = Vec::new();
     for skill in kept {
-        let at = activity(&skill);
+        let at = activity(&skill).max(restored.since.get(&skill.rel).copied().unwrap_or(0));
         if at <= pass.now - ARCHIVE_AFTER_DAYS * DAY {
             let moved = Moved {
                 name: skill.name.clone(),
@@ -598,6 +693,11 @@ pub fn curate(pass: &Pass<'_>) -> Result<Report, String> {
     report.broken = broken(pass, &skills, &left);
     compact(pass, &usage, malformed, &mut report);
     if !pass.dry_run {
+        if let Err(e) = restored.write(pass) {
+            report
+                .failures
+                .push(format!("{}: {e}", pass.state_dir.join(RESTORED).display()));
+        }
         write_outputs(pass, &report);
     }
     Ok(report)
@@ -650,9 +750,24 @@ fn join_duplicates(
 }
 
 /// Moves `skill` into the archive as `<dir name>-<now>` (a free name with a counter when that is
-/// taken) and leaves the note there; a dry run only names the target. None when the move failed,
-/// with a line in the report's failures.
+/// taken) and leaves the note there; a dry run only names the target. None when the move failed or
+/// the directory holds other skills, which would go with it, with a line in the report's failures.
 fn archive(pass: &Pass<'_>, skill: &Skill, mut moved: Moved, report: &mut Report) -> Option<Moved> {
+    let below: Vec<String> = skills_below(&skill.dir)
+        .iter()
+        .map(|dir| {
+            let rel = dir.strip_prefix(pass.skills_dir).unwrap_or(dir);
+            rel.to_string_lossy().into_owned()
+        })
+        .collect();
+    if !below.is_empty() {
+        report.failures.push(format!(
+            "archive {}: left in place, its directory holds other skills: {}",
+            skill.rel,
+            below.join(", ")
+        ));
+        return None;
+    }
     let root = pass.skills_dir.join(ARCHIVE);
     let base = skill
         .dir
@@ -690,13 +805,8 @@ fn archive(pass: &Pass<'_>, skill: &Skill, mut moved: Moved, report: &mut Report
         "absorbed_into": moved.absorbed_into,
         "restore": "move this directory back to `from` and remove this note",
     });
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(target.join(NOTE))
-        .and_then(|mut file| file.write_all(format!("{note:#}\n").as_bytes()));
-    if let Err(e) = written {
+    // A restored skill may still carry the note of its first time in the archive.
+    if let Err(e) = replace(&target.join(NOTE), format!("{note:#}\n").as_bytes()) {
         report
             .failures
             .push(format!("note {}: {e}", target.join(NOTE).display()));
@@ -1047,7 +1157,7 @@ mod tests {
         s.skill("mail/mail-rules", "Rules steps.", 1);
         let before = s.tree();
         let report = s.pass(&[], false);
-        assert!(report.archived.is_empty());
+        assert_eq!(report.archived, [] as [Moved; 0]);
         assert_eq!(
             report.failures,
             ["archive mail: left in place, its directory holds other skills: mail/mail-rules"]

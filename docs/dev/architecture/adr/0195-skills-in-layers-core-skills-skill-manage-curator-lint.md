@@ -103,7 +103,15 @@ Deviations from `tools/skill_manager_tool.py`:
   answer carries the file's first 500 characters, as there).
 - `delete` archives instead of deleting (above); the reference deletes outside its curator.
 - `SKILL.md` and `<any>/SKILL.md` as `file_path` name the skill's own `SKILL.md`; the reference
-  joins the second form under the skill directory.
+  joins the second form under the skill directory. By that path `patch` and `write_file` check the
+  header as `edit` does, and `remove_file` refuses it and names `delete`: the reference checks
+  only a `patch` without a path and removes the file, which loses the skill for good.
+- A directory named `assets`, `references`, `scripts` or `templates` is left out of the search for
+  a skill only inside a skill, as the engine's index does; the reference leaves it out everywhere,
+  so `create` would overwrite a skill in a category of that name.
+- `create` refuses a category that is itself a skill and a skill whose directory already holds
+  skills, and `delete` refuses a skill whose directory holds others: they would go to the archive
+  with it.
 - The not-found text names no profile, and the schema's description names no product path,
   pinning or curator command: it says that new skills go into the agent's own skills and that
   `core/` and `plugin-*/` are read-only.
@@ -152,7 +160,9 @@ model-driven consolidation stays out: it is off by default there too.
   its `SKILL.md` (the reference's `created_at` and `last_patched_at`) and the curator's first
   night. Not used for 30 days, it is reported stale; for 90 days, it moves into
   `.archive/<directory name>-<unix seconds>/` (a counter appended when taken) with a note
-  `.curator.json`: the reason `unused`, when, its last activity and where it was. The
+  `.curator.json`: the reason `unused`, when, its last activity and where it was. A skill whose
+  directory holds other skills is not moved, for this reason or as a duplicate; the report names
+  them in a `failed` line. The
   reference's states `active`, `stale` and `archived` are not stored: stale is recomputed each
   night, archived is the directory's place. There is no pin and no cron protection: the
   reference's pins live in its usage file and its cron jobs name skills; paseka has neither.
@@ -169,14 +179,18 @@ model-driven consolidation stays out: it is off by default there too.
   curator knows what CI knows) and of every installed plugin package. An own skill with an error
   is reported with its rule ids and never changed.
 - **Never deletes.** A skill only moves; to restore one, move its directory back to the note's
-  `from` (the reference's `restore_skill` does that move). The usage log alone loses lines: each
+  `from` (the reference's `restore_skill` does that move). Moving a directory changes neither use
+  nor mtime, so each pass keeps in `skills-curator.restored` what lies in the archive; a skill
+  that left it for its `from`, or still carries the note, counts as active at the pass that first
+  sees it, for the stale and archive clocks only, not for which duplicate stays. The usage log alone loses lines: each
   pass drops those older than 90 days and malformed ones (a temporary file and a rename), so it
   never grows without bound; a line the engine appends between the read and the rename is lost.
 - **Outputs**, in `plugins.state`: one JSON line per pass in `skills-curator.jsonl` (`time`,
   `trigger`, skills per layer, `uses_30d` with its total and the count of each own skill, and the
   counts `stale`, `archived`, `duplicates_joined`, `broken`), the last pass's report
   `skills-curator.report` (the reference's run report, one file), the state
-  `skills-curator.state` (its first night, the last logical day of its nightly pass) and the lock
+  `skills-curator.state` (its first night, the last logical day of its nightly pass),
+  `skills-curator.restored` (above; absent before the first pass that writes it) and the lock
   `skills-curator.lock` of a pass that changes something. The host says one stderr line of
   counts per pass.
 - **When.** The plugin host's loop runs it once a logical day (`engine.timezone`,
