@@ -12,6 +12,44 @@ from .c4g import UnixConnection
 KEY_LEN = 32
 # Per socket operation, as the other C1 producers of the repository.
 TIMEOUT_S = 5
+# Most UTF-8 bytes of a C1 packet's payload; the inbox refuses a longer one for good.
+MAX_PAYLOAD = 65536
+CUT_TEXT = 200  # a text this short is not cut any further
+
+
+def texts(value, path=''):
+    """(container, key, path) of every string in `value`, a JSON object or list, and in what it holds."""
+    for key, item in (value.items() if isinstance(value, dict) else enumerate(value)):
+        where = f'{path}.{key}' if path else str(key)
+        if isinstance(item, str):
+            yield value, key, where
+        elif isinstance(item, (dict, list)):
+            yield from texts(item, where)
+
+
+def bounded(payload):
+    """`payload` as JSON text of at most MAX_PAYLOAD bytes. One over it loses the last quarter of its longest text, again
+    until it fits, each cut text ending with an ellipsis; when only short texts are left, the older half of its longest
+    list. `cut` then lists the paths of what was cut; the whole stays in the card, which `how_to_read` shows."""
+    text = json.dumps(payload, ensure_ascii=False)
+    if len(text.encode()) <= MAX_PAYLOAD:
+        return text
+    payload = json.loads(text)
+    cut = payload['cut'] = []
+    while len(text.encode()) > MAX_PAYLOAD:
+        holder, key, where = max(texts(payload), key=lambda found: len(found[0][found[1]].encode()))
+        value = holder[key]
+        if len(value) > CUT_TEXT:
+            holder[key] = value.rstrip('\u2026')[:len(value) * 3 // 4] + '\u2026'
+        else:
+            where = max((k for k, v in payload.items() if isinstance(v, list)), key=lambda k: len(payload[k]))
+            if len(payload[where]) < 2:
+                break  # nothing left to cut: the inbox refuses it, and `observe` shows that
+            payload[where] = payload[where][len(payload[where]) // 2:]
+        if where not in cut:
+            cut.append(where)
+        text = json.dumps(payload, ensure_ascii=False)
+    return text
 
 
 class Event(NamedTuple):

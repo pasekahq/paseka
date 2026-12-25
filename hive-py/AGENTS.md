@@ -192,7 +192,7 @@ do not count.
 | State | Events |
 |---|---|
 | `created` | `created`, `dependency_cleared` |
-| `queued` | `queued`, `retry`, `deferred`, `assignee_provider_wait`, `provider_outage_wait`, `provider_failover`, `external_unsent`, `steer_handoff`, `steer_round`, `process_ended`, `dispute_resolved`, `owner_answered` |
+| `queued` | `queued`, `retry`, `deferred`, `assignee_provider_wait`, `provider_outage_wait`, `provider_failover`, `external_unsent`, `steer_handoff`, `steer_round`, `process_ended`, `dispute_resolved`, `owner_answered`, `overload_requeue` |
 | `running` | `claimed`, `run_reaped`, `run_finished`, `panel_report`, `retry` |
 | `review` | `review_requested`, `claimed`, `run_reaped`, `run_finished` |
 | `check` | `run_finished`, `panel_synthesized`, `children_done`, `gate`, `judge`, and `process_wait` (a card parked on its head's processes after an exit 0 goes on to `check` without an event) |

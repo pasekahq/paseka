@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from hive import api, classification, delivery, store
+from hive import api, classification, delivery, dispatcher, store
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
@@ -158,6 +158,13 @@ def test_a_store_older_than_alpha9_is_refused_naming_the_file_and_left_as_it_is(
 def test_config_example_loads_with_every_required_key():
     cfg = store.load_config(EXAMPLE)
     assert set(store.REQUIRED_KEYS) <= set(cfg) and set(cfg['texts']) == set(store.TEXTS)
+
+
+def test_config_example_shows_the_keys_a_hive_reads_with_a_default_of_its_own():
+    cfg = store.load_config(EXAMPLE)
+    assert cfg['provider_cooldown'] == {'base_s': 60, 'max_s': 3600}
+    assert cfg['live_steer_grace_s'] == dispatcher.LIVE_STEER_GRACE_S
+    assert {name: vendor['live_input'] for name, vendor in cfg['vendors'].items()} == {'claude': True, 'codex': True}
 
 
 def test_a_config_from_the_alpha9_template_loads(tmp_path):

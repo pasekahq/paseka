@@ -8,7 +8,7 @@ from test_audit345 import report_run
 from test_hive import before_next_lock, env, hive_cli, mk  # noqa: F401
 from test_run_handling import journaled
 from test_turn_card import inbox, turns  # noqa: F401
-from hive import api, store
+from hive import api, delivery, store
 
 
 def finished_card(conn, destination='owner-inbox', stdout='', state='done', script=None):
@@ -168,3 +168,53 @@ def test_the_secretary_gets_the_bounded_summary_the_report_and_who_may_see_the_c
     assert json.loads(event.payload) == {
         'state': 'done', 'result_line': 'r' * 2000, 'report_excerpt': 'e' * 2500, 'card_class': 'system',
         'owner_visible': True, 'text': 't' * 8000, 'text_truncated': truncated}
+
+
+def long_card(conn, text):
+    """A card that waits for the owner's answer to `text`, its goal as long as `hive_create` takes."""
+    cid = finished_card(conn, stdout='RESULT: needs-owner ' + text)
+    conn.execute('UPDATE cards SET goal=? WHERE id=?', ('\u0436' * 8000, cid))
+    return cid
+
+
+def test_a_question_and_a_goal_over_the_wire_limit_are_cut_and_published(env):
+    _, conn, d = env
+    question = '\u0436' * 24000
+    cid = long_card(conn, question)
+    with store.tx(conn):
+        event_id = d.ask_owner(api.card_row(conn, cid), question, 'worker', 1)
+    assert d.publish() == 1
+    row = conn.execute('SELECT error, payload FROM outbox WHERE event_id=?', (event_id,)).fetchone()
+    assert row['error'] is None and json.loads(row['payload'])['owner_question']['question'] == question
+    sent = d.adapter().inbox.packets[event_id]['payload']
+    assert len(sent.encode()) <= delivery.MAX_PAYLOAD
+    payload = json.loads(sent)
+    cut = payload['owner_question']['question']
+    assert cut.endswith('\u2026') and question.startswith(cut[:-1]) and len(cut) > 8000
+    assert payload['cut'] == ['owner_question.question']
+    assert payload['goal'] == '\u0436' * 8000 and payload['how_to_read'] == f'hive.py show {cid}'
+
+
+def test_a_goal_over_the_wire_limit_is_cut_and_the_result_published(env):
+    _, conn, d = env
+    cid = finished_card(conn, stdout='RESULT: done')
+    conn.execute('UPDATE cards SET goal=? WHERE id=?', ('g' * 200_000, cid))
+    d.finish(api.card_row(conn, cid), 'done', 'judge done')
+    assert d.publish() == 1
+    payload = json.loads(d.adapter().inbox.packets[f'hive:{cid}:done']['payload'])
+    assert payload['cut'] == ['goal'] and set(payload['goal'][:-1]) == {'g'} and len(payload['goal']) > 40_000
+
+
+def test_a_payload_within_the_limit_is_handed_over_as_it_is():
+    payload = {'goal': 'g', 'text': '\u0436' * 10}
+    assert delivery.bounded(payload) == json.dumps(payload, ensure_ascii=False)
+    exact = {'goal': 'g' * (delivery.MAX_PAYLOAD - len('{"goal": ""}'))}
+    assert delivery.bounded(exact) == json.dumps(exact)
+    assert json.loads(delivery.bounded({'goal': exact['goal'] + 'g'}))['cut'] == ['goal']
+
+
+def test_a_payload_of_many_short_texts_keeps_the_latest_of_its_longest_list():
+    heads = [f'worker:model/effort:exited {n}' for n in range(5000)]
+    payload = json.loads(delivery.bounded({'card_id': 'h_1', 'heads': heads}))
+    assert payload['cut'] == ['heads'] and payload['card_id'] == 'h_1'
+    assert payload['heads'] == heads[-len(payload['heads']):] and len(payload['heads']) >= 1000

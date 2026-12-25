@@ -58,6 +58,10 @@ on and the attempt not spent. Either records a `gate_unknown` event (`round` or
 unknown in a row of the same round or attempt, or when the next ask would fall at or past
 `recheck_until`.
 
+A card's first recheck is due one `recheck_every` after it became `done`, and each next one that
+long after the last ran, so a check that is late, after a dispatcher's outage for example, stands
+for the ones it missed. A card done less than one interval before `recheck_until` has none.
+
 An acceptance that cannot be started, because the card's workspace is gone for example, is a
 failure with exit 126 and the error as its output: it spends the round or the recheck attempt like
 any other false answer and is never asked again on every tick.

@@ -1268,7 +1268,8 @@ def placement(conn, card, now, alive):
 WAITING_SINCE_EVENTS = {
     'created': ('created', 'dependency_cleared'),
     'queued': ('queued', 'retry', 'deferred', 'dispute_resolved', 'owner_answered', 'assignee_provider_wait',
-               'provider_outage_wait', 'provider_failover', 'external_unsent', 'steer_handoff', 'steer_round', 'process_ended'),
+               'provider_outage_wait', 'provider_failover', 'external_unsent', 'steer_handoff', 'steer_round', 'process_ended',
+               'overload_requeue'),
     'running': ('claimed', 'run_reaped', 'run_finished', 'panel_report', 'retry'),
     'review': ('review_requested', 'claimed', 'run_reaped', 'run_finished'),
     # process_wait: a card parked on processes after its head exited 0 goes on to check without an event of its own.
