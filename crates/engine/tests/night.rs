@@ -3495,6 +3495,46 @@ fn a_dry_run_estimates_the_judge_and_sends_nothing() {
     assert_eq!(rig.state.lock().unwrap().judged.len(), 0);
 }
 
+/// The dry run screens the hinted facts as the run does, so it counts no call for a fact that is
+/// far from all its hints.
+#[test]
+fn a_dry_run_of_the_judge_leaves_out_what_the_screen_settles() {
+    let rig = Rig::new(vec![], Vec::new());
+    three_hinted(&rig);
+    for item in &mut rig.state.lock().unwrap().hinted {
+        for hint in &mut item.hints {
+            hint.score = 0.5;
+        }
+    }
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::Judge],
+        limit_sessions: None,
+    };
+    let estimate = |min_cosine: f64| -> Value {
+        let settings = Settings {
+            judge_min_cosine: min_cosine,
+            ..rig.settings()
+        };
+        let mut out = Vec::new();
+        let (stop, _, _) = night::run(&settings, &options, None, &mut out);
+        assert_eq!(stop, Stop::Done);
+        serde_json::from_slice(&out).unwrap()
+    };
+    let whole = estimate(0.0);
+    assert_eq!((&whole["items"], &whole["calls"]), (&json!(3), &json!(1)));
+    let none = estimate(0.9);
+    assert_eq!((&none["items"], &none["calls"]), (&json!(0), &json!(0)));
+    rig.state.lock().unwrap().hinted[0].hints[0].score = 0.96;
+    let close = estimate(0.9);
+    assert_eq!((&close["items"], &close["calls"]), (&json!(1), &json!(1)));
+    assert!(
+        close["tokens_in"].as_u64().unwrap() < whole["tokens_in"].as_u64().unwrap(),
+        "only the close fact is in the call: {close} {whole}"
+    );
+    assert_eq!(rig.turns(), 0);
+}
+
 /// The judge's prompt lines are the ones `ci/judge_eval.py` renders for the judge eval: both
 /// sides are checked against the same golden file, so the eval scores the prompt the night
 /// sends (ADR-0096).

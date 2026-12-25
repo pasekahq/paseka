@@ -437,7 +437,18 @@ fn answer(seen: &Seen, shared: &Shared) -> Option<Vec<u8>> {
 fn tools_call(seen: &Seen, shared: &Shared, id: &str) -> Option<Vec<u8>> {
     let spec = &shared.spec;
     let name = seen.body["params"]["name"].as_str().unwrap_or_default();
+    let goal = seen.body["params"]["arguments"]["goal"].as_str();
     let answer = match spec.calls.iter().find(|(tool, _)| tool == name) {
+        // The limit of the hive's tool, whatever reply is scripted.
+        Some(_)
+            if name == "hive_register_turn" && goal.is_some_and(|g| g.chars().count() > 8_000) =>
+        {
+            let refused = json!({
+                "content": [{"type": "text", "text": "goal must be 1 to 8000 characters"}],
+                "isError": true,
+            });
+            json_answer(200, id, &result(&seen.body, &refused))
+        }
         Some((_, Reply::Json(value))) => json_answer(200, id, &result(&seen.body, value)),
         Some((_, Reply::Stream(value))) => event_stream(&seen.body, value),
         Some((_, Reply::Stray(value))) => {

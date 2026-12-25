@@ -376,3 +376,49 @@ fn a_wrong_id_or_a_missing_file_refuses_the_line_and_stores_nothing() {
     assert_eq!(items(&scratch.socket()), 0);
     assert_eq!(count(&scratch, "uploads"), 0);
 }
+
+#[test]
+fn a_line_whose_metadata_alone_is_over_the_body_cap_is_refused_and_the_next_one_stored() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let with = |key: &str| {
+        let mut wide: serde_json::Value =
+            serde_json::from_str(&line("n-wide", "delta meadow", b"wide")).unwrap();
+        wide[key] = "w".repeat(MAX_BODY + 1).into();
+        wide.to_string()
+    };
+    let input = [
+        with("who"),
+        with("kind"),
+        with("external_id"),
+        line("n-4", "epsilon meadow", b"note four"),
+    ]
+    .join("\n");
+    let file = scratch.0.join("wide.jsonl");
+    fs::write(&file, input).unwrap();
+    let mut child = Command::new(MEMORY)
+        .args(["import", "--config"])
+        .arg(scratch.config())
+        .stdin(fs::File::open(&file).unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the import does not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stderr(&out),
+        "import: line 1: refused too_large\nimport: line 2: refused too_large\nimport: line 3: \
+         refused too_large\nimport: 4 lines, 1 stored, 0 duplicate, 3 refused\n"
+    );
+    assert_eq!(found(&scratch.socket(), "epsilon"), ["n-4"]);
+}

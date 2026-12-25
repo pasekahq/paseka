@@ -1015,6 +1015,37 @@ mod tests {
     }
 
     #[test]
+    fn the_input_limit_counts_characters_in_any_script() {
+        let records = |letter: &str, count: usize| -> Vec<Record> {
+            (0..count)
+                .map(|n| Record {
+                    at: Some(i64::try_from(n).unwrap() * 60),
+                    kind: DaySourceKind::Chat,
+                    label: "chat".into(),
+                    who: None,
+                    text: letter.repeat(400),
+                })
+                .collect()
+        };
+        for letter in ["a", "\u{436}"] {
+            // About 42,000 characters, over 60,000 bytes in Cyrillic.
+            let all = render(&Zone::utc(), &records(letter, 100));
+            assert_eq!(all.lines().count(), 100, "{letter}");
+            assert!(!all.contains("left out"), "{letter}");
+            let cut = render(&Zone::utc(), &records(letter, 200));
+            let (kept, last) = cut.trim_end().rsplit_once('\n').unwrap();
+            assert!(
+                (59_500..=60_000).contains(&kept.chars().count()),
+                "{letter}"
+            );
+            assert!(
+                last.ends_with(" more records of the day left out)"),
+                "{last}"
+            );
+        }
+    }
+
+    #[test]
     fn a_summary_keeps_at_most_five_short_events() {
         let events: Vec<String> = (0..9)
             .map(|n| format!("{{\"text\": \"Item {n}.\"}}"))

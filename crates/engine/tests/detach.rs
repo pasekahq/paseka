@@ -885,6 +885,31 @@ fn a_detached_turn_is_registered_once_as_a_card_with_the_owner_s_words_and_its_c
 }
 
 #[test]
+fn a_turn_on_a_message_over_the_card_s_limit_detaches_with_its_goal_cut() {
+    for (length, cut) in [(8_000, false), (8_001, true), (20_000, true)] {
+        let (fake, _dir, engine, hive) = engine(vec![held("There are 42.")], "", |_| {});
+        let s = &engine.socket;
+        // Two bytes a character: the limit counts characters.
+        let prompt = "\u{436}".repeat(length);
+
+        let turn = owner(s, &prompt);
+        until_detached(s, SESSION, &turn);
+        fake.release();
+        ended(s, SESSION, &turn);
+
+        let calls = hive_calls(&hive, "hive_register_turn");
+        let goal = calls[0]["goal"].as_str().unwrap();
+        assert_eq!(goal.chars().count(), 8_000, "{length}");
+        let kept = goal.trim_start_matches('\u{436}');
+        assert_eq!(
+            kept.is_empty(),
+            !cut,
+            "{length}: the cut is marked: {kept:?}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_registration_keeps_the_turn_attached_to_its_end() {
     let fake = FakeGateway::start(vec![held("There are 42.")]);
     let refused = json!({
