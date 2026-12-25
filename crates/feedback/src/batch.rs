@@ -134,15 +134,16 @@ pub struct Built {
     pub sha256: String,
 }
 
-/// Builds the pending batch of the days since the last decided one, replacing an older pending
-/// one; none when the period holds no turn and no case. Runs `collect` first.
+/// Builds the pending batch of the finished UTC days since the last decided one, replacing an
+/// older pending one; none when the period holds no turn and no case. Today is left to a later
+/// batch: once decided, a batch ends its last day for good. Runs `collect` first.
 pub fn digest(
     store: &mut Store,
     settings: &Settings,
     now_ms: i64,
 ) -> Result<Option<Built>, String> {
     collect::collect(store, settings, now_ms)?;
-    let today = time::day_of(now_ms);
+    let yesterday = time::day_of(now_ms) - 1;
     let last_to: Option<String> = store
         .conn
         .query_row(
@@ -161,12 +162,12 @@ pub fn digest(
         None => first_day
             .as_deref()
             .and_then(time::day_of_date)
-            .unwrap_or(today),
+            .unwrap_or(yesterday),
     };
-    if from > today {
+    if from > yesterday {
         return Ok(None);
     }
-    let (from_date, to_date) = (time::date_of_day(from), time::date_of_day(today));
+    let (from_date, to_date) = (time::date_of_day(from), time::date_of_day(yesterday));
     let mut days: Vec<c13::Day> = Vec::new();
     {
         let mut stmt = store

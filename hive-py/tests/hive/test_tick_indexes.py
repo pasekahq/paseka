@@ -1,37 +1,49 @@
 """The dispatcher tick reads hive.db through indexes, not full table scans."""
 import re
 
+from test_hive import env, mk  # noqa: F401
 from hive import store
 
 
-def plan(conn, sql, args=()):
-    return ' | '.join(r[3] for r in conn.execute('EXPLAIN QUERY PLAN ' + sql, args))
+# Read once per started head to weigh the vendors, not in every tick; no index has their columns.
+HEAD_PICK = ('SELECT count(*) FROM runs WHERE vendor=', "SELECT vendor FROM runs WHERE role='worker' ORDER BY id DESC LIMIT")
 
 
-def test_hot_tick_queries_use_indexes(tmp_path):
+def plans(conn, work):
+    """{statement: its query plan} of every read and write by condition that `work` sends over `conn`, values filled in;
+    without those of the tests' own journal_watch."""
+    sent = []
+    conn.set_trace_callback(sent.append)
+    try:
+        work()
+    finally:
+        conn.set_trace_callback(None)
+    return {sql: [row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + sql)] for sql in sent
+            if re.match(r'\s*(SELECT|UPDATE|DELETE|WITH)\b', sql) and 'journal_watch' not in sql}
+
+
+def test_every_statement_of_a_tick_uses_an_index(env, monkeypatch):  # noqa: F811
+    """Two ticks over a new card, a waiting one and a finished run: the statements the dispatcher really sends."""
+    _, conn, d = env
+    monkeypatch.setattr(d, 'spawn', lambda *args: None)
+    first = mk(conn, '[ok] first')
+    d.tick()
+    conn.execute("UPDATE runs SET status='exited', exit_code=0, ended_at=started_at, report='RESULT: done'")
+    mk(conn, '[ok] new')
+    mk(conn, '[ok] waiting', blocked_by=[first])
+    seen = plans(conn, lambda: (d.tick(), d.tick()))
+    # A partial index may be walked ("SCAN outbox USING INDEX ..."); a bare table scan may not.
+    scans = {sql: plan for sql, plan in seen.items() if any(re.fullmatch(r'SCAN \w+', step) for step in plan)}
+    assert [sql for sql in scans if not sql.startswith(HEAD_PICK)] == []
+    used = ' '.join(step for plan in seen.values() for step in plan)
+    assert {name for name in ('cards_by_state', 'cards_recheck_due', 'runs_by_card', 'runs_by_status', 'runs_unhandled',
+                              'outbox_unpublished', 'events_card') if name not in used} == set()
+
+
+def test_the_instances_of_a_series_are_read_from_their_covering_index(tmp_path):
     conn = store.connect(tmp_path / 'hive.db')
-    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
-    assert {'cards_by_state', 'cards_recheck_due', 'cards_series_member', 'runs_by_card',
-            'runs_by_status', 'runs_unhandled', 'outbox_unpublished'} <= names
-    hot = {
-        "SELECT * FROM runs WHERE handled=0 AND status IN ('exited','timeout') ORDER BY id": 'runs_unhandled',
-        "SELECT 1 FROM runs WHERE card_id='x' LIMIT 1": 'runs_by_card',
-        "SELECT * FROM outbox WHERE published_at IS NULL ORDER BY created_at": 'outbox_unpublished',
-        "SELECT * FROM cards WHERE state='created'": 'cards_by_state',
-        "SELECT * FROM cards WHERE state='done' AND recheck_due IS NOT NULL AND recheck_due<=1": 'cards_recheck_due',
-        """SELECT count(*) FROM runs r JOIN cards c ON c.id=r.card_id
-           WHERE r.status IN ('starting','running') AND r.vendor IS NOT c.executor""": 'runs_by_status',
-    }
-    for sql, index in hot.items():
-        p = plan(conn, sql)
-        # A partial index may be walked ("SCAN outbox USING INDEX ..."); a bare table scan may not.
-        assert index in p and not re.search(r'SCAN \w+( AS \w+)?( \||$)', p), (sql, p)
-    p = plan(conn, """SELECT id, card_id FROM events WHERE card_id=(SELECT card_id FROM runs WHERE id=1)
-                      AND kind='claimed' AND json_extract(data, '$.run')=1""")
-    assert 'events_card' in p
-    p = plan(conn, """SELECT c.id FROM links l JOIN cards c INDEXED BY cards_series_member ON c.id=l.card_id
-                      WHERE l.target_id='s' AND l.kind='series' ORDER BY c.series_period""")
-    assert 'COVERING INDEX cards_series_member' in p
+    [plan] = plans(conn, lambda: store.instance_states(conn, 's')).values()
+    assert 'COVERING INDEX cards_series_member' in ' '.join(plan)
 
 
 def test_instance_states_match_instances(tmp_path):

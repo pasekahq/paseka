@@ -11,7 +11,7 @@ from test_hive import env, hive_cli, mk, run_of, events_of, ticks_before  # noqa
 from test_judge import in_check, settle, waiting
 from test_turn_card import (turns, register, reply, engine_state, worker_runs, client_calls,  # noqa: F401
                             calls)
-from hive import api
+from hive import api, inspect
 
 QUESTION = 'Which of the two synthetic ledgers should the totals use?'
 ANSWER = 'Use the ledger named alpha.'
@@ -50,7 +50,6 @@ def test_a_running_head_asks_and_its_card_waits_for_the_owner_with_one_inbox_eve
     assert "waiting for the owner's answer" in capsys.readouterr().out
     card = api.card_row(conn, cid)
     assert (card['state'], card['wait_reason'], card['block_reason'], card['round']) == ('blocked', 'owner', WAITS, 1)
-    assert waiting(conn, cid, time.time()) == {'badge': 'external', 'cause': 'owner', 'reason': WAITS, 'until': None}
     [asked] = [e['data'] for e in events_of(conn, cid, 'owner_question')]
     assert asked == {'round': 1, 'run': rid, 'by': 'worker', 'question': QUESTION}
     [(event_id, (kind, payload))] = inbox_events(d, cid).items()
@@ -64,6 +63,61 @@ def test_a_running_head_asks_and_its_card_waits_for_the_owner_with_one_inbox_eve
     conn.execute('UPDATE outbox SET published_at=NULL WHERE event_id=?', (event_id,))
     assert d.publish() == 1
     assert list(inbox_events(d, cid)) == [event_id]
+
+
+def board_places(conn, cid, alive):
+    """Every (column, entry) of the card on the board while its runs' probe answers `alive`."""
+    b = api.board(conn, time.time(), alive=lambda run, cgroup_root: alive)
+    return [(name, e) for name, entries in b['columns'].items() for e in entries if e['id'] == cid]
+
+
+def facts(row):
+    return row['working'], (row['owner_question'] or {}).get('question')
+
+
+def listed(conn, cid, alive):
+    """The facts of `list`, the same by its filters (`inspect.find`)."""
+    [row] = [r for r in api.listing(conn, alive=lambda run, cgroup_root: alive) if r['id'] == cid]
+    [found] = [r for r in inspect.find(conn, alive=lambda run, cgroup_root: alive) if r['id'] == cid]
+    assert facts(found) == facts(row)
+    return facts(row)
+
+
+def shown(conn, cid, alive):
+    return facts(api.get(conn, cid, alive=lambda run, cgroup_root: alive))
+
+
+def test_a_working_head_with_a_question_is_in_progress_and_asks_at_once(env):
+    cfg, conn, d = env
+    cid, _ = running_head(cfg, conn, d)
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, *facts(entry)) == ('in_progress', True, None)
+    before = time.time()
+    d.ask(cid, QUESTION + '\nThe second line.', 'worker')
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, *facts(entry)) == ('in_progress', True, QUESTION + '\nThe second line.')
+    assert before - 1 <= entry['owner_question']['asked_at'] <= time.time() and 'cause' not in entry
+    assert listed(conn, cid, True) == shown(conn, cid, True) == (True, QUESTION + '\nThe second line.')
+    # The answer takes the question away, the head works on.
+    d.answer(cid, ANSWER)
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, *facts(entry)) == ('in_progress', True, None)
+    assert listed(conn, cid, True) == shown(conn, cid, True) == (True, None)
+
+
+def test_a_head_that_stopped_without_its_answer_leaves_the_card_waiting_for_the_owner(env):
+    cfg, conn, d = env
+    cid, rid = running_head(cfg, conn, d)
+    d.ask(cid, QUESTION, 'worker')
+    [(column, entry)] = board_places(conn, cid, alive=False)  # its process is gone, the reaper has not come yet
+    assert (column, entry['cause'], *facts(entry)) == ('waiting', 'owner', False, QUESTION)
+    end_run(conn, rid, 'RESULT: partial')
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, entry['cause'], entry['reason'], *facts(entry)) == ('waiting', 'owner', WAITS, False, QUESTION)
+    assert listed(conn, cid, True) == shown(conn, cid, True) == (False, QUESTION)
+    d.answer(cid, ANSWER)
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, entry['cause'], *facts(entry)) == ('waiting', 'queue', False, None)
 
 
 def test_a_needs_owner_report_asks_with_its_question_and_the_answer_is_the_next_rounds_instructions(env, monkeypatch):

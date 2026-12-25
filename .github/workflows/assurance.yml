@@ -144,9 +144,9 @@ jobs:
       # e2e 1, evals-long 2), so CI keeps 6 runners; mutants-neon, a single job, runs before
       # mutants-small on its runner; evals-snapshot and night-replay add 2 for about a minute,
       # mutants-survivors 7 once the mutants are done, 5 of them only to merge. The budget goes where
-      # the time is (times of run 50540392120): the 12 garden shards take 92 to 207 minutes each,
-      # over 31 hours one at a time, 8.3 hours 5 at a time; the 16 infer shards 7 to 25 minutes each,
-      # 5.2 hours one at a time; the 9 engine and pipe fuzz targets 47 minutes each and the 15
+      # the time is (times of run 50540392120): the garden's mutants, then in 12 shards of 92 to 207
+      # minutes, take over 31 hours one at a time, 8.3 hours 5 at a time; the 16 infer shards 7 to
+      # 25 minutes each, 5.2 hours one at a time; the 9 engine and pipe fuzz targets 47 minutes each and the 15
       # parser targets, newer than that run, an estimated 17 (15 of fuzzing and the 2 of setup
       # the others take), under 6 hours 2 at a time; the 6 evals-long jobs 14 minutes to 2
       # hours, 4.3 hours 2 at a time; miri, the sanitizers and the e2e are done within 2.6
@@ -210,7 +210,9 @@ jobs:
       fail-fast: false
       max-parallel: 5  # runner budget, see mutants-infer
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        # 20 shards keep each well under the 315 minutes below: of 12, with 235 mutants each, two
+        # were still running after 240 minutes when run 51782094320 was cancelled.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       CARGO_BUILD_JOBS: "2"
@@ -244,12 +246,12 @@ jobs:
           cargo test -p paseka-garden -p paseka-garden-embed --features native --lib --bins
           --test worker --test embed_native --test embed_pipe --test embed_verify
           --test embed_convert --test embed_backends --test serve --test store
-      - name: Shard ${{ matrix.shard }} of 12
+      - name: Shard ${{ matrix.shard }} of 20
         run: |
           rc=0
           timeout 315m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
             --test-package paseka-garden-embed --features native --in-diff "$RUNNER_TEMP/garden.diff" \
-            --shard "${{ matrix.shard }}/12" --jobs 2 --baseline skip --timeout 120 \
+            --shard "${{ matrix.shard }}/20" --jobs 2 --baseline skip --timeout 120 \
             --output mutants-out -- --lib --bins --test worker --test embed_native --test embed_pipe \
             --test embed_verify --test embed_convert --test embed_backends --test serve --test store || rc=$?
           echo "cargo mutants exit $rc"

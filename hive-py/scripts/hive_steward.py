@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Daily model steward. Default is a model dry-run; --digest reads cached owner questions."""
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
 import time
 from zoneinfo import ZoneInfo
 
+TIMER = 'paseka-hive-steward.timer'
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from hive import delivery, heads, steward, store
@@ -55,6 +57,29 @@ def alert(cfg, stamp, error):
         adapter.deliver(delivery.Event('task_result', event_id, text, time.time()))
 
 
+def in_window(local):
+    return 7 <= local.hour < 12
+
+
+def next_starts(tz):
+    """The next start of each calendar of the steward's timer, in `tz`; none when systemd does not say. It is computed
+    from the calendars: while the timer's own service runs, the timer has no next start yet."""
+    def said(*argv):
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=30, env={**os.environ, 'LC_ALL': 'C'})
+        except (OSError, subprocess.TimeoutExpired):
+            return ''
+        return r.stdout if r.returncode == 0 else ''
+    timer = said('systemctl', '--user', 'show', TIMER, '--property=TimersCalendar', '--value')
+    starts = []
+    for spec in re.findall(r'OnCalendar=(.*?) ;', timer):
+        # The start is printed in the host's zone and, unless that is UTC, once more in UTC.
+        at = re.search(r': \w{3} (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC$', said('systemd-analyze', 'calendar', spec), re.M)
+        if at:
+            starts.append(datetime.fromisoformat(at[1]).replace(tzinfo=timezone.utc).astimezone(tz))
+    return starts
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group()
@@ -82,7 +107,15 @@ def main(argv=None):
         return 0
     # Persistent timers may catch up at night. Do no writes outside morning.
     local = datetime.now(tz)
-    if not 7 <= local.hour < 12:
+    if not in_window(local):
+        starts = next_starts(tz)
+        if starts and not any(map(in_window, starts)):
+            # Not a catch-up: the host's zone and owner_tz differ, and every start is skipped. Fail, so the unit alerts.
+            zone = cfg['owner_tz']
+            print(f'steward: {TIMER} starts outside 07:00–12:00 {zone} (next at {starts[0]:%H:%M} there), so the daily '
+                  f'review never runs; run systemctl --user edit {TIMER} and write three lines into the drop-in it opens: '
+                  f'[Timer], OnCalendar= and OnCalendar=*-*-* 07:30:00 {zone}', file=sys.stderr)
+            return 1
         print(f"steward: outside 07:00–12:00 {cfg['owner_tz']}; skipped")
         return 0
     a.output.mkdir(parents=True, exist_ok=True, mode=0o700)

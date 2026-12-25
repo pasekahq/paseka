@@ -6,6 +6,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C2 0.14.0
+- `CardStatus` (`hive_list`, `hive_show`) and `HiveInspectOutput` gain the optional `working`, whether a head of the
+  card runs now, and `owner_question`, the question the card asks the owner (additive, ADR-0140 section 11): two
+  independent facts, since a head that asked goes on working while its card is `blocked`. `HiveAskInput`'s
+  description says where the board shows such a card. No existing field changes meaning. Fixture
+  `CardStatus.asking`.
+
 ## C6 0.26.0
 - New method `day_meetings` (additive, ADR-0194 section 3): `DayMeetingsRequest` (`date`,
   `YYYY-MM-DD`, midnight to midnight in `engine.timezone`) answered by `DayMeetings` (`date`,

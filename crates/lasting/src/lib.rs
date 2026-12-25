@@ -1,5 +1,6 @@
-//! Which attributes of a person last and which change, by the words of the attribute's name, and
-//! the age at which a statement of a changing one is stale (ADR-0199).
+//! Which attributes of a person last and which change, by the words of the attribute's name, the
+//! age at which a statement of a changing one is stale, and which attributes are rules of the
+//! assistant's work and say nothing of the person (ADR-0199).
 
 #![forbid(unsafe_code)]
 
@@ -50,6 +51,108 @@ const CHANGING: [&str; 20] = [
     "level",
     "age",
 ];
+
+/// Words that name a rule or a setting.
+const RULES: [&str; 19] = [
+    "policy",
+    "policies",
+    "rule",
+    "rules",
+    "convention",
+    "conventions",
+    "guideline",
+    "guidelines",
+    "instruction",
+    "instructions",
+    "workflow",
+    "process",
+    "protocol",
+    "format",
+    "retention",
+    "routing",
+    "authorization",
+    "default",
+    "defaults",
+];
+
+/// Words of the assistant's work: its tools, its talk, code and infrastructure. A word that is as
+/// much of a person's own life (`card`, `chat`, `test`, `reminder`) is not one.
+const WORKINGS: [&str; 48] = [
+    "agent",
+    "agents",
+    "assistant",
+    "secretary",
+    "bot",
+    "bots",
+    "hive",
+    "prompt",
+    "prompts",
+    "code",
+    "coding",
+    "task",
+    "tasks",
+    "issue",
+    "issues",
+    "sprint",
+    "repo",
+    "repository",
+    "git",
+    "branch",
+    "commit",
+    "merge",
+    "ci",
+    "cron",
+    "deploy",
+    "deployment",
+    "release",
+    "server",
+    "servers",
+    "infrastructure",
+    "backup",
+    "backups",
+    "log",
+    "logs",
+    "logging",
+    "notification",
+    "notifications",
+    "attachment",
+    "attachments",
+    "files",
+    "question",
+    "questions",
+    "answer",
+    "answers",
+    "reply",
+    "replies",
+    "response",
+    "outreach",
+];
+
+/// Neighbouring words that name a setting of the assistant's work by themselves: the hour its
+/// counts of a day end, the city its trial requests ask about.
+const SETTINGS: [[&str; 2]; 3] = [["logical", "day"], ["day", "boundary"], ["test", "city"]];
+
+/// Whether `attribute` is by its whole words, as in [`nature`], a rule or a setting of the
+/// assistant's work, `code_tasks_policy`, and so says nothing of the person it stands on. A rule
+/// alone does not tell: `insurance_policy` and `morning_no_chats_rule` are the person's own.
+pub fn working_rule(attribute: &str) -> bool {
+    let words = || {
+        attribute
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+    };
+    let has = |list: &[&str]| {
+        words().any(|word| list.iter().any(|known| word.eq_ignore_ascii_case(known)))
+    };
+    let setting = || {
+        words().zip(words().skip(1)).any(|(a, b)| {
+            SETTINGS
+                .iter()
+                .any(|[c, d]| a.eq_ignore_ascii_case(c) && b.eq_ignore_ascii_case(d))
+        })
+    };
+    has(&RULES) && has(&WORKINGS) || setting()
+}
 
 /// What the name of an attribute says of its values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -194,7 +194,7 @@ const REASONS = {
   state: 'The consent took more than 10 minutes or came from another tab, so nothing was connected. Press a checkbox again.',
   client: 'There is no usable OAuth client in the stash. Send its JSON to the bot with /secret, as the guide says, then press a checkbox again.',
   exchange: 'Google did not exchange the consent for access: check that the client is of type Web application with the Authorized redirect URI the guide shows, then press a checkbox again.',
-  session: 'Your dashboard session ended during the consent. Sign in again with a new link (paseka login), then press a checkbox again.',
+  session: 'Your dashboard session ended during the consent. Sign in again with a new link (paseka-api login), then press a checkbox again.',
   unavailable: 'The plugin service did not answer, so nothing was connected. Try again later: press a checkbox again.',
   'never-heard-of': 'The connection did not complete. Press a checkbox again.',
 };

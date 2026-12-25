@@ -25,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, store, heads, reminder, resources, wait_nudge
+from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, store, heads, reminder, resources, wait_nudge
 
 REPO = Path(__file__).resolve().parents[1]
 EXCERPT = 2500
@@ -65,6 +65,15 @@ HEADS_SLICE = 'hive-heads.slice'
 URGENT_SLICE = 'hive-urgent.slice'
 # The workspace rule for a long step: start it detached, write no result line and end the turn.
 RESULT_LINE_RE = re.compile(r'[\s\ufeff*#>_`]*RESULT\s*:', re.I)
+MARKDOWN = '*#>_`'
+
+
+def result_token(line, token):
+    """Whether `line` is a RESULT line with the word `token` ([NEWS], [SERIES-STOPPED]), Markdown marks around it
+    aside."""
+    return bool(RESULT_LINE_RE.match(line)) and token in (word.strip(MARKDOWN) for word in line.split())
+
+
 # «RESULT: disputed ...»: the worker says the task itself is wrong (its premise, a required artifact, its acceptance)
 # and shows why. Neither the gate nor the judge fails such a round; the card waits for its author (api.WAIT_DISPUTED).
 DISPUTED_RE = re.compile(r'(?:disputed|оспорено)\b', re.I)
@@ -209,6 +218,10 @@ class Dispatcher:
             summary['advanced'] += self.advance()   # a just-finished fast fake/gate may complete in the same tick
             summary['nudged'] = self.nudge_waits()
             summary['published'] = self.publish()
+            # Last, once a tick: a hanging Telegram holds up only what the next tick would do.
+            if sent := reminder.fallback(self):
+                summary['advanced'] += sent
+                summary['published'] += self.publish()
             with store.tx(self.conn):
                 store.meta_set(self.conn, 'dispatcher_tick', summary)
             return summary
@@ -320,7 +333,6 @@ class Dispatcher:
                 if store.cas_card(self.conn, c, 'queued'):
                     store.event(self.conn, c['id'], 'queued')
                     n += 1
-        n += reminder.fallback(self)
         n += self.stop_for_steers()
         n += self.poll_external(now)
         n += self.wake_after_processes()
@@ -758,27 +770,21 @@ class Dispatcher:
         for key in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'):
             if os.environ.get(key):
                 env[key] = os.environ[key]
-        # A separate session lets the timeout kill all descendants, including background children.
+        # A separate session lets the timeout kill the descendants, background children among them. One in a session of its
+        # own is out of its reach and not waited for: the exit code of the command counts (pipes.communicate).
         try:
             workdir = c['workdir'] or str(heads.prepare_workspace(self.cfg, c))
             p = subprocess.Popen(['bash', '-c', c['acceptance']], cwd=workdir, env=env,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
-                                 stdin=subprocess.DEVNULL, start_new_session=True)
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as e:
             return UNSTARTED_EXIT, f'acceptance not started: {type(e).__name__}: {e}', started
-        try:
-            out, _ = p.communicate(timeout=store.gate_timeout(self.cfg, c))
-            code = p.returncode
-            if len(out) > 4000:
-                out = '[sha256:' + hashlib.sha256(out.encode()).hexdigest() + ']\n' + out[-4000:]
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            p.communicate()
-            code, out = 124, 'gate timeout'
-        return code, out, started
+        raw, _, timed_out = pipes.communicate(p, store.gate_timeout(self.cfg, c))
+        if timed_out:
+            return 124, 'gate timeout', started
+        out = raw.decode('utf-8', 'replace').replace('\r\n', '\n').replace('\r', '\n')
+        if len(out) > 4000:
+            out = '[sha256:' + hashlib.sha256(out.encode()).hexdigest() + ']\n' + out[-4000:]
+        return p.returncode, out, started
 
     def schedule_gate(self, c, mode):
         """Persist a claim, then detach a gate process; never wait under dispatcher.lock.
@@ -1189,7 +1195,10 @@ class Dispatcher:
         passed = code == 0
         attempt = c['recheck_attempts'] + 1
         gate_round = c['round'] + attempt
-        next_due = c['recheck_due'] + c['recheck_every']
+        # A check that is late, after a dispatcher's outage for example, stands for all it missed: the next one waits a
+        # whole interval from now, or the missed ones would run back to back and use up recheck_max.
+        base = max(c['recheck_due'], self.clock())
+        next_due = base + c['recheck_every']
         with store.tx(self.conn):
             cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
             if (cur['state'] != 'done' or cur['version'] != c['version'] or cur['recheck_due'] != c['recheck_due']
@@ -1197,7 +1206,7 @@ class Dispatcher:
                     or cur['recheck_max'] is not None and cur['recheck_attempts'] >= cur['recheck_max']):
                 return 0
             if code == UNKNOWN_EXIT and self.gate_unknown(cur, out, {'recheck_attempt': attempt}, 'done', 'recheck_due',
-                                                         c['recheck_due']):
+                                                         base):
                 return 1
             self.conn.execute('INSERT OR REPLACE INTO gates(card_id,round,command,exit_code,passed,output,at,duration_s) VALUES(?,?,?,?,?,?,?,?)',
                               (c['id'], gate_round, c['acceptance'], code, int(passed), out, self.clock(),
@@ -1805,6 +1814,9 @@ class Dispatcher:
             run = self.conn.execute("SELECT report FROM runs WHERE card_id=? AND role='worker' ORDER BY id DESC LIMIT 1", (c['id'],)).fetchone()
             result = run['report'] if state == 'done' and run is not None else reason
         fields = {'finished_at': now, 'result': result, **fields}
+        if state == 'done' and c['state'] != 'done' and c['recheck_due'] is not None:
+            due = now + c['recheck_every']  # the watch starts when the card is done, not when it was created
+            fields.setdefault('recheck_due', due if c['recheck_until'] is None or due < c['recheck_until'] else None)
         if state == 'blocked':
             fields['block_reason'] = reason
         if not store.cas_card(self.conn, c, state, **fields):
@@ -1837,12 +1849,12 @@ class Dispatcher:
         last = workers[-1] if workers else None
         gate = self.conn.execute('SELECT * FROM gates WHERE card_id=? ORDER BY id DESC LIMIT 1', (card_id,)).fetchone()
         report = (last['report'] or '') if last else ''
-        result_line = report.splitlines()[0] if report else ''
+        result_line = (report.strip().splitlines() or [''])[0]  # as the other readers of the RESULT line find it
+        news = result_token(result_line, '[NEWS]')
         payload = {
             'result_line': result_line,
-            'result': {'news': result_line.startswith('RESULT:') and '[NEWS]' in result_line.split(),
-                       'series_stopped': bool(c['series_stopped']) or (
-                           result_line.startswith('RESULT:') and '[SERIES-STOPPED]' in result_line.split())},
+            'result': {'news': news, 'series_stopped': bool(c['series_stopped'])
+                       or result_token(result_line, '[SERIES-STOPPED]')},
             'card_class': c['card_class'], 'owner_visible': bool(c['owner_visible']),
             'loop_stopped': bool(self.conn.execute("SELECT 1 FROM events WHERE card_id=? AND kind='loop_stopped'", (card_id,)).fetchone()),
             'source': 'hive', 'card_id': card_id, 'state': state, 'reason': reason, 'title': c['title'],
@@ -1855,9 +1867,7 @@ class Dispatcher:
             'steers': [{k: s[k] for k in ('id', 'by', 'delivery', 'run')} for s in api.steer_deliveries(self.conn, card_id)],
             'workdir': c['workdir'], 'next_actor': 'secretary',
             'how_to_read': f"{self.cfg['card_show_command']} {card_id}",
-            'note': (self.cfg['texts']['series_news_note'] if c['card_class'] == 'series_run'
-                     and result_line.startswith('RESULT:') and '[NEWS]' in result_line.split() else
-                     self.cfg['texts']['result_note'])}
+            'note': self.cfg['texts']['series_news_note' if c['card_class'] == 'series_run' and news else 'result_note']}
         if state == 'done':
             row = self.conn.execute("SELECT data FROM events WHERE card_id=? AND kind='judge' ORDER BY id DESC LIMIT 1",
                                     (card_id,)).fetchone()
@@ -2812,12 +2822,12 @@ class Dispatcher:
 
     def deliver(self, o):
         """Hand outbox row `o` to the delivery adapter: its payload with the card's class and visibility, the
-        summaries bounded and the last worker report as `text`."""
+        summaries bounded and the last worker report as `text`, the whole cut to the wire limit (delivery.bounded)."""
         payload = json.loads(o['payload'])
         card = self.conn.execute('SELECT card_class,owner_visible FROM cards WHERE id=?', (o['card_id'],)).fetchone()
         if card is not None:
             payload.update(card_class=card['card_class'], owner_visible=bool(card['owner_visible']))
-        # Bound duplicated summary fields before adding worker text (64 KiB wire limit).
+        # Bound duplicated summary fields before adding worker text.
         for field, limit in (('result_line', 2000), ('report_excerpt', 2500)):
             if isinstance(payload.get(field), str):
                 payload[field] = payload[field][:limit]
@@ -2826,8 +2836,7 @@ class Dispatcher:
             if run is not None and run['report']:
                 payload['text'] = run['report'][:8000]
                 payload['text_truncated'] = len(run['report']) > 8000
-        self.adapter().deliver(delivery.Event(o['kind'], o['event_id'], json.dumps(payload, ensure_ascii=False),
-                                              o['source_ts']))
+        self.adapter().deliver(delivery.Event(o['kind'], o['event_id'], delivery.bounded(payload), o['source_ts']))
 
 
 COOLDOWN_KINDS = (('provider', 'provider_cooldown:'), ('executor', 'executor_cooldown:'))

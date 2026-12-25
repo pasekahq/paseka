@@ -89,6 +89,35 @@ fn settings(root: &Path, release: &str) -> Settings {
     }
 }
 
+/// The `paseka.toml` of `settings` in `root`, whose state directory is made.
+fn write_config(root: &Path, settings: &Settings) -> PathBuf {
+    fs::create_dir_all(&settings.state).unwrap();
+    let config = root.join("paseka.toml");
+    fs::write(
+        &config,
+        format!(
+            "[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nenv_file = \"{}\"\n",
+            settings.dir.display(),
+            settings.state.display(),
+            settings.socket.display(),
+            settings.env_file.display(),
+        ),
+    )
+    .unwrap();
+    config
+}
+
+/// `paseka-plugins` of `settings` run with `args` and `config`.
+fn cli(settings: &Settings, config: &Path, args: &[&str]) -> Output {
+    Command::new(&settings.launcher)
+        .args(args)
+        .arg("--config")
+        .arg(config)
+        .env_remove("PASEKA_CONFIG")
+        .output()
+        .unwrap()
+}
+
 fn context(host: &Host) -> serde_json::Value {
     host.call("mine", "fake_context", Map::new(), Face::Client, "en")
         .unwrap()
@@ -168,28 +197,8 @@ fn an_archive_installs_a_release_name_is_refused_and_remove_takes_it_away() {
         .unwrap();
     assert!(made.success());
     let settings = settings(root, "release");
-    fs::create_dir_all(&settings.state).unwrap();
-    let config = root.join("paseka.toml");
-    fs::write(
-        &config,
-        format!(
-            "[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nenv_file = \"{}\"\n",
-            settings.dir.display(),
-            settings.state.display(),
-            settings.socket.display(),
-            settings.env_file.display(),
-        ),
-    )
-    .unwrap();
-    let cli = |args: &[&str]| -> Output {
-        Command::new(&settings.launcher)
-            .args(args)
-            .arg("--config")
-            .arg(&config)
-            .env_remove("PASEKA_CONFIG")
-            .output()
-            .unwrap()
-    };
+    let config = write_config(root, &settings);
+    let cli = |args: &[&str]| cli(&settings, &config, args);
     let text = |out: &Output| String::from_utf8_lossy(&out.stdout).into_owned();
     let archive_arg = archive.to_str().unwrap();
 
@@ -255,6 +264,52 @@ fn an_archive_installs_a_release_name_is_refused_and_remove_takes_it_away() {
     let out = cli(&["remove", "mine", "--yes"]);
     assert!(!out.status.success());
     assert!(release.join("plugin.toml").is_file());
+}
+
+/// The package is in place, but the plugin does not run it: the reason on stderr and exit 1.
+#[test]
+fn an_install_that_cannot_ask_the_host_or_turn_the_plugin_on_again_fails() {
+    let scratch = Scratch::new("unasked");
+    let root = &scratch.0;
+    let source = package(root);
+    let settings = settings(root, "release");
+    let config = write_config(root, &settings);
+    let source_arg = source.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = cli(&settings, &config, args);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    assert_eq!(run(&["install", source_arg]).0, Some(0));
+    let (code, _, err) = run(&["enable", "mine"]);
+    assert_eq!(code, Some(0), "{err}");
+
+    // A host that is starting: it holds the registry and does not answer yet.
+    let version = |n: &str| {
+        let toml = TOML.replace("version = \"0.1.0\"", &format!("version = \"{n}\""));
+        fs::write(source.join("plugin.toml"), toml).unwrap();
+    };
+    version("0.1.1");
+    let lock = fs::File::create(settings.state.join("host.lock")).unwrap();
+    lock.lock().unwrap();
+    let (code, shown, err) = run(&["install", source_arg]);
+    drop(lock);
+    assert_eq!(code, Some(1), "{shown}{err}");
+    assert!(shown.starts_with("updated mine 0.1.1 sha256 "), "{shown}");
+    assert!(!shown.contains("it is o"), "{shown}");
+    assert!(err.contains("the host holds the registry"), "{err}");
+
+    // The new package's migration fails.
+    version("0.1.2");
+    fs::write(source.join("bin/paseka-plugin-mine"), "#!/bin/sh\nexit 1\n").unwrap();
+    let (code, shown, err) = run(&["install", source_arg]);
+    assert_eq!(code, Some(1), "{shown}{err}");
+    assert!(shown.starts_with("updated mine 0.1.2 sha256 "), "{shown}");
+    assert!(!shown.contains("it is o"), "{shown}");
+    assert!(err.contains("turning it on again failed"), "{err}");
 }
 
 #[test]

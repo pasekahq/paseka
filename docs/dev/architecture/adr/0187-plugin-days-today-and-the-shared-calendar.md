@@ -73,7 +73,9 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
    matrix. A refused plugin, a failed `days`, refused questions, refused proposals and refused goals are
    each a line of their own that leaves the other blocks. Calendar (`#/calendar/week/<day>`,
    `#/calendar/month/<YYYY-MM>`) is the matrix and the month grid with a layer filter, arrows and
-   "Today"; a past day opens the day page (`#/day/<day>`), which shows each layer's cell and lines with a link into the plugin's page on
+   "Today"; a cell of a plugin's row up to today opens the plugin's page on that day
+   (`#/tab/<plugin>?day=<day>`), and a past date of the matrix's head, a past cell of a row without a plugin
+   and a past day of the month grid open the day page (`#/day/<day>`), which shows each layer's cell and lines with a link into the plugin's page on
    that day. Plugins shows the first layer of each plugin as Today's tiles do (ADR-0130 section 5), and
    Agents (`#/agents`) is the hive's board with "done today" and "next" (ADR-0130 section 8). The week's
    start is a setting of the browser (`paseka.week`): `rolling` (default, the 7 days ending

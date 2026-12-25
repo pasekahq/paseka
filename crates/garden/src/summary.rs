@@ -53,14 +53,14 @@ fn usable() -> String {
 
 /// The facts a summary of the live person `id` may rest on at `now`, newest first: the current ones
 /// the owner's readers see, without those waiting in the forget queue and those of an attribute the
-/// card labels `unconfirmed`.
+/// card labels `unconfirmed` or leaves out as a rule of the assistant's work.
 fn grounds(store: &Store, id: &EntityId, now: UnixTime) -> Result<Vec<FactId>, ApiError> {
     let sql = format!(
         "SELECT f.id FROM facts f WHERE f.entity = ?3 AND {} ORDER BY {NEWEST}",
         usable()
     );
     let mut facts = person::ids(store, &sql, params![now, now, id.0])?;
-    let doubtful = person::unconfirmed_facts(store, &id.0, now)?;
+    let doubtful = person::doubtful_facts(store, &id.0, now)?;
     facts.retain(|f| !doubtful.contains(f));
     Ok(facts)
 }

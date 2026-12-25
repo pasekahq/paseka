@@ -14,9 +14,6 @@ use paseka_contracts::config::Language;
 use super::outbound::Outbox;
 use crate::ingress::FeedbackRequest;
 
-/// Longest reply text, under Telegram's 4,096 characters of a message.
-const REPLY_CHARS: usize = 3800;
-
 /// The `paseka-feedback` beside this binary.
 fn binary() -> Option<PathBuf> {
     std::env::current_exe()
@@ -38,15 +35,6 @@ fn run(args: &[&str]) -> Result<String, String> {
     } else {
         Err(text(&out.stderr))
     }
-}
-
-fn cut(text: &str) -> String {
-    if text.chars().count() <= REPLY_CHARS {
-        return text.to_owned();
-    }
-    let mut out: String = text.chars().take(REPLY_CHARS).collect();
-    out.push('…');
-    out
 }
 
 /// The Russian of [`undelivered`] with `{why}` and `{hash}`, a locale file.
@@ -87,7 +75,8 @@ fn export_parts(out: &str) -> (String, String) {
     (path, lines.collect::<Vec<_>>().join("\n"))
 }
 
-/// The reply of `request`, sent to `chat_id` in reply to `message_id`, in `language`.
+/// The reply of `request`, sent to `chat_id` in reply to `message_id`, in `language`. A long one
+/// goes whole, in several messages: the owner approves a report by the hash at its end.
 fn answer(
     outbox: &Outbox,
     chat_id: i64,
@@ -96,7 +85,7 @@ fn answer(
     language: Language,
 ) {
     let reply = |text: String| {
-        if let Err(e) = outbox.plain(chat_id, Some(message_id), cut(&text), None) {
+        if let Err(e) = outbox.plain(chat_id, Some(message_id), text, None) {
             eprintln!("paseka-tg: feedback reply to chat {chat_id} dropped: {e}");
         }
     };

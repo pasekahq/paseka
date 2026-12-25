@@ -258,7 +258,8 @@ installed, no hive.toml` without either; a hive of another release, or a `hive.t
 hive, is a `FAIL` naming the install to run; ADR-0158; while `engine.detach_after` is on, as by
 default, a line without `hive.toml` adds that no long owner turn moves to the background, and a
 `hive.toml` without `[executors.engine]` is a `FAIL` naming the table to add, ADR-0140) and its services run that release (an
-`ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+`ok rollout` warning per one that does not, [Hive](#hive)), a reminder send of the hive is shorter than the tools call that runs it (an
+`ok reminders` warning when it is not), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
 asked of GitHub's release API with `curl`, or of `PASEKA_GITHUB_API` when set; for stable the
@@ -521,7 +522,8 @@ To turn the hive on by hand, write `~/.config/paseka/hive.toml` from
 value to replace, and `hive-py/AGENTS.md` ("Config") lists them. Its `[texts]` paths are relative to
 `hive.toml`, so copy the directory `texts/` beside the example too. Then run the bootstrap command
 again. While `hive.toml` exists it enables and starts the dispatcher `paseka-hive.service` and the
-timers of the daily steward `paseka-hive-steward.timer` (07:30 host time) and of the worktree
+timers of the daily steward `paseka-hive-steward.timer` (07:30 host time, which must lie between 07:00 and
+12:00 of `owner_tz`: after a change of either zone move the timer) and of the worktree
 rotation `paseka-hive-rotation.timer` (every 4 hours from 07:10). With `install.sh` alone:
 
 ```sh

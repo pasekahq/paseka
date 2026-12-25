@@ -63,8 +63,8 @@ pub const NAME_CHARS: usize = 80;
 pub const NOTE_CHARS: usize = 200;
 /// Most characters of one record's text the model reads.
 pub const RECORD_CHARS: usize = 500;
-/// Most bytes of all the records the model reads.
-pub const INPUT_BYTES: usize = 60_000;
+/// Most characters of all the records the model reads.
+pub const INPUT_CHARS: usize = 60_000;
 /// Output tokens of the model's request.
 pub const MAX_TOKENS: u64 = 2_000;
 /// The longest the model's request may take.
@@ -525,9 +525,10 @@ fn kinds(records: &[Record]) -> Vec<DaySourceKind> {
 }
 
 /// The records as the model reads them, one line each with its local time, kind, source,
-/// author and text, at most [`INPUT_BYTES`]; the lines left out are counted in a last line.
+/// author and text, at most [`INPUT_CHARS`]; the lines left out are counted in a last line.
 fn render(zone: &Zone, records: &[Record]) -> String {
     let mut out = String::new();
+    let mut chars = 0_usize;
     let mut left = 0_usize;
     for record in records {
         let time = record
@@ -538,9 +539,11 @@ fn render(zone: &Zone, records: &[Record]) -> String {
             let _ = write!(line, " {}:", cut(who, NAME_CHARS));
         }
         let _ = writeln!(line, " {}", record.text);
-        if out.len() + line.len() > INPUT_BYTES {
+        let length = line.chars().count();
+        if chars + length > INPUT_CHARS {
             left += 1;
         } else {
+            chars += length;
             out.push_str(&line);
         }
     }
@@ -1012,6 +1015,37 @@ mod tests {
         assert!(parse("no json", Vec::new(), 7, None).is_none());
         assert!(parse("{\"text\": \"  \"}", Vec::new(), 7, None).is_none());
         assert!(parse("{\"text\": \"t\", \"events\": 3}", Vec::new(), 7, None).is_none());
+    }
+
+    #[test]
+    fn the_input_limit_counts_characters_in_any_script() {
+        let records = |letter: &str, count: usize| -> Vec<Record> {
+            (0..count)
+                .map(|n| Record {
+                    at: Some(i64::try_from(n).unwrap() * 60),
+                    kind: DaySourceKind::Chat,
+                    label: "chat".into(),
+                    who: None,
+                    text: letter.repeat(400),
+                })
+                .collect()
+        };
+        for letter in ["a", "\u{436}"] {
+            // About 42,000 characters, over 60,000 bytes in Cyrillic.
+            let all = render(&Zone::utc(), &records(letter, 100));
+            assert_eq!(all.lines().count(), 100, "{letter}");
+            assert!(!all.contains("left out"), "{letter}");
+            let cut = render(&Zone::utc(), &records(letter, 200));
+            let (kept, last) = cut.trim_end().rsplit_once('\n').unwrap();
+            assert!(
+                (59_500..=60_000).contains(&kept.chars().count()),
+                "{letter}"
+            );
+            assert!(
+                last.ends_with(" more records of the day left out)"),
+                "{last}"
+            );
+        }
     }
 
     #[test]

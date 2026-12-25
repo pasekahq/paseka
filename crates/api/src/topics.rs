@@ -41,16 +41,11 @@ const WORDS: [(&str, &[&str]); 5] = [
         &[
             "passport",
             "visa",
-            "id",
             "identity",
             "document",
             "documents",
-            "license",
-            "licence",
-            "certificate",
             "permit",
             "insurance",
-            "policy",
             "snils",
             "inn",
         ],
@@ -65,7 +60,6 @@ const WORDS: [(&str, &[&str]); 5] = [
             "diagnosis",
             "disease",
             "illness",
-            "condition",
             "medicine",
             "medicines",
             "medication",
@@ -77,7 +71,6 @@ const WORDS: [(&str, &[&str]); 5] = [
             "vaccination",
             "height",
             "weight",
-            "vision",
         ],
     ),
     (
@@ -111,7 +104,6 @@ const WORDS: [(&str, &[&str]); 5] = [
             "movie",
             "book",
             "sport",
-            "size",
         ],
     ),
     (
@@ -180,6 +172,57 @@ const WORDS: [(&str, &[&str]); 5] = [
     ),
 ];
 
+/// The words that mean a topic only beside one of their companions: a `policy` is as often a rule
+/// as a paper of insurance, an `id` an account as a document. Alone such a word tells nothing.
+const AMBIGUOUS: [(&str, &str, &[&str]); 7] = [
+    ("policy", "documents", &["insurance", "medical"]),
+    (
+        "id",
+        "documents",
+        &[
+            "tax",
+            "national",
+            "personal",
+            "state",
+            "foreigner",
+            "card",
+            "passport",
+        ],
+    ),
+    ("license", "documents", &DRIVING),
+    ("licence", "documents", &DRIVING),
+    (
+        "certificate",
+        "documents",
+        &[
+            "birth", "marriage", "divorce", "death", "medical", "tax", "school",
+        ],
+    ),
+    (
+        "condition",
+        "health",
+        &["medical", "chronic", "heart", "skin"],
+    ),
+    (
+        "size",
+        "tastes",
+        &[
+            "shoe", "shoes", "clothes", "clothing", "shirt", "dress", "jacket", "trousers",
+            "pants", "ring", "hat", "glove",
+        ],
+    ),
+];
+
+/// The companions of a personal licence.
+const DRIVING: [&str; 6] = [
+    "driving",
+    "driver",
+    "drivers",
+    "marriage",
+    "medical",
+    "professional",
+];
+
 /// Gives each of the attributes of `card`, a C7 `PersonResponse`, its `topic`.
 pub fn mark(card: &mut Value) {
     let attributes = card.get_mut("attributes").and_then(Value::as_array_mut);
@@ -193,7 +236,8 @@ pub fn mark(card: &mut Value) {
 }
 
 /// The topic of the attribute `name` whose fact is of `domain`; a domain outside [`DOMAINS`] says
-/// nothing, and a word of the name, a run of letters and digits in any case, counts only whole.
+/// nothing, and a word of the name, a run of letters and digits in any case, counts only whole and
+/// one of [`AMBIGUOUS`] only beside a companion.
 fn topic(name: &str, domain: Option<&str>) -> &'static str {
     let by_domain = DOMAINS
         .iter()
@@ -206,7 +250,12 @@ fn topic(name: &str, domain: Option<&str>) -> &'static str {
     let by_words = || {
         WORDS
             .iter()
-            .find(|(_, words)| has(words))
+            .find(|(topic, words)| {
+                let paired = |(word, of, beside): &(&str, &str, &[&str])| {
+                    of == topic && has(&[*word]) && has(beside)
+                };
+                has(words) || AMBIGUOUS.iter().any(paired)
+            })
             .map(|(topic, _)| *topic)
     };
     by_domain.or_else(by_words).unwrap_or(OTHER)

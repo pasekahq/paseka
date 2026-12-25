@@ -527,10 +527,10 @@ impl Server {
 
     /// The `tools/list` result: the `agent` tools of the enabled plugins, the host's
     /// [`SETTINGS_TOOL`] while an enabled plugin has settings, and its [`GOAL_NUDGES_TOOL`]
-    /// while an enabled plugin has a `[goals]` (ADR-0143 section 5), and the core goals' tools
-    /// `aim_close`, `aim_update` and `aim_step` (ADR-0189, amendment of 2026-12-19), and the
-    /// agent's own skill writer `skill_manage` while `engine.skills_dir` is set (ADR-0195 section
-    /// 2).
+    /// while an enabled plugin has a `[goals]` or `aim_reminders` is on (ADR-0143 section 5), and
+    /// the core goals' tools `aim_close`, `aim_update` and `aim_step` (ADR-0189, amendment of
+    /// 2026-12-19), and the agent's own skill writer `skill_manage` while `engine.skills_dir` is
+    /// set (ADR-0195 section 2).
     pub fn list(&self) -> Value {
         let lang = self.host.settings().lang;
         let mut tools = self.host.agent_tools(|package, tool| {

@@ -856,6 +856,8 @@ def card(conn, cfg, card_id, now, probe=None, adapter=None, view='full'):
                                      'block_reason', 'result', 'assignee', 'executor', 'model', 'effort', 'workdir')}
     out['card']['goal'] = cut(c['goal'], GOAL_CHARS)
     out['card']['feedback'] = cut(c['feedback'], REPORT_CHARS)
+    out['working'] = api.head_works(conn, c, lambda run: liveness.alive(run, probe.cgroup_root))
+    out['owner_question'] = api.owner_question(conn, c)
     out['links'] = links(conn, card_id)
     out['rounds'] = rounds(conn, card_id)
     out['heads'] = pulse(conn, c, probe, now, workspace_state=full)
@@ -1119,7 +1121,7 @@ PLACEMENTS = ('board', 'hidden')
 
 
 def find(conn, *, states=None, card_class=None, parent=None, created_by=None, placement=None, query=None,
-         followup_of=None, limit=20):
+         followup_of=None, limit=20, alive=liveness.alive, cgroup_root=liveness.CGROUP_ROOT):
     """Cards newest first, filtered by state, class, parent epic, followup, creator, board placement (`board`: on
     the board or in its archive; `hidden`: a schedule's rule or a series run without a followup link) and a text
     `query` in the title or goal (case-insensitive substring). Cancelled cards only when `states` names them."""
@@ -1153,9 +1155,10 @@ def find(conn, *, states=None, card_class=None, parent=None, created_by=None, pl
         like = '%' + query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
         where.append("(c.title LIKE ? ESCAPE '\\' OR c.goal LIKE ? ESCAPE '\\')")
         args += [like, like]
-    q = f"""SELECT c.id, c.state, c.wait_reason, c.round, c.title, c.kind, c.card_class, c.created_by, c.created_at,
+    q = f"""SELECT c.id, c.state, c.wait_reason, c.round, c.title, c.kind, c.card_class, c.executor, c.created_by, c.created_at,
                    c.updated_at, c.result,
                    (SELECT target_id FROM links p WHERE p.card_id=c.id AND p.kind='parent') AS parent,
                    (SELECT target_id FROM links f WHERE f.card_id=c.id AND f.kind='followup') AS followup_of
             FROM cards c WHERE {' AND '.join(where)} ORDER BY c.created_at DESC LIMIT ?"""
-    return [dict(r, result=cut(r['result'], 500)) for r in conn.execute(q, args + [int(limit)])]
+    return [dict(r, result=cut(r['result'], 500), **api.two_facts(conn, r, alive, cgroup_root))
+            for r in conn.execute(q, args + [int(limit)]).fetchall()]

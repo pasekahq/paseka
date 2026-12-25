@@ -1601,11 +1601,17 @@ fn nutrition_goals_follow_the_writes_with_the_numbers_of_nutrition_day() {
     let eaten = day["stats"]["protein_g"]["value"].as_f64().unwrap();
     assert!(p.value > 0.0 && p.value < 120.0, "{p:?}");
     assert_eq!(p.remaining, Some((120.0 - eaten).round()));
-    // Off: the row is dropped, and the agent's tool goes with the last plugin with goals.
+    // Off: the row is dropped, and the agent's tool goes with the last plugin with goals while
+    // the core goals' reminders are off too.
+    host.set_core_setting("aim_reminders", "false", "en")
+        .unwrap();
     assert!(host.has_goals());
     host.disable("nutrition", "en").unwrap();
     assert_eq!(host.goal_states(&today), []);
     assert!(!host.has_goals());
+    host.set_core_setting("aim_reminders", "true", "en")
+        .unwrap();
+    assert!(host.has_goals());
 }
 
 #[test]

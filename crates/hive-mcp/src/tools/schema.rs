@@ -101,7 +101,7 @@ pub fn input_schemas() -> [(&'static str, Value); 16] {
 fn ask_schema() -> Value {
     json!({
         "type": "object",
-        "description": "A head asks the owner a clarifying question on its card while it runs (`hive.py ask`, ADR-0140 section 11): the card waits for the owner in state `blocked`, wait `owner`, shown in the board's column `waiting` as waiting for the owner's answer, while the head goes on; the question reaches the owner inbox once, as a `task_blocked` event of the card with `owner_question`. Refused for a card without a running head. The asker is not an input: the server sets it from its config.",
+        "description": "A head asks the owner a clarifying question on its card while it runs (`hive.py ask`, ADR-0140 section 11): the card waits for the owner in state `blocked`, wait `owner`, while the head goes on, and on the board it stays in progress marked with the question until the head stops, then waits for the owner's answer in the column `waiting`; the question reaches the owner inbox once, as a `task_blocked` event of the card with `owner_question`. Refused for a card without a running head. The asker is not an input: the server sets it from its config.",
         "properties": {
             "card_id": card_id_schema(),
             "question": {"type": "string", "description": "The question for the owner, one or two sentences. Not blank.", "minLength": 1, "maxLength": 4000, "pattern": "\\S"}

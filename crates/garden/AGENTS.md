@@ -79,7 +79,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   at the read and nothing is written. `edge::stated_at` is the one time a value was last said: the
   sources of the fact and `edge_proposal.said_at` of its duplicates, over the versions it carries
   on. Whoever writes a `duplicate` row sets `said_at`. Which attributes last is `paseka-lasting`'s
-  alone.
+  alone, and so is which are rules of the assistant's work: the owner's card, parts, counts,
+  contradictions and summary leave those out, and `search` does not.
 - `summary` answers C7 `summary_take` and `summary_done` and keeps `person_summaries` (ADR-0199
   section 7). `summary::grounds` is the one rule of which facts a summary may rest on: the take
   offers them, their set is the `basis` the done checks, and `summary::shown`, the one read behind

@@ -81,6 +81,38 @@ pub fn parse(text: &str) -> Result<i64, String> {
     Ok(milli)
 }
 
+/// `text` with the thousands spaces of its numbers taken out (`10 000` is `10000`, also with a
+/// no-break space): one to three digits, then groups of exactly three.
+pub fn groups_joined(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    // The digits of the number so far; none inside a fraction.
+    let mut digits = Some(0_usize);
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        let group = chars.get(i + 1..i + 4).filter(|next| {
+            matches!(c, ' ' | '\u{a0}' | '\u{202f}')
+                && matches!(digits, Some(1..=3))
+                && next.iter().all(char::is_ascii_digit)
+                && !chars.get(i + 4).is_some_and(char::is_ascii_digit)
+        });
+        if let Some(next) = group {
+            out.extend(next);
+            digits = Some(3);
+            i += 4;
+            continue;
+        }
+        digits = match c {
+            '0'..='9' => digits.map(|n| n + 1),
+            '.' | ',' if digits != Some(0) => None,
+            _ => Some(0),
+        };
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// The thousandths of an amount given as text or a JSON number.
 ///
 /// # Errors
@@ -152,6 +184,21 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert!(parse_value(&json!(true)).is_err());
+    }
+
+    #[test]
+    fn only_thousands_groups_are_joined() {
+        assert_eq!(groups_joined("10 000"), "10000");
+        assert_eq!(
+            groups_joined("1\u{a0}200\u{202f}300 steps"),
+            "1200300 steps"
+        );
+        assert_eq!(groups_joined("12 500,5 m"), "12500,5 m");
+        for apart in [
+            "3 12", "1234 567", "12.5 100", "1, 200", "10 0000", "3 x 120",
+        ] {
+            assert_eq!(groups_joined(apart), apart);
+        }
     }
 
     #[test]

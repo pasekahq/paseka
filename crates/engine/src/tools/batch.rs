@@ -133,7 +133,10 @@ fn scope_paths(name: &str, input: &Map<String, Value>, cwd: &Path) -> Vec<PathBu
     let raw: Vec<&str> =
         if name == PATCH && input.get("mode").and_then(Value::as_str) == Some("patch") {
             match input.get("patch") {
-                Some(Value::String(body)) => v4a::header_paths(body),
+                Some(Value::String(body)) => v4a::header_paths(body)
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect(),
                 _ => Vec::new(),
             }
         } else {

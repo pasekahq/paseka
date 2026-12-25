@@ -1397,8 +1397,14 @@ fn take(
         verdict = Verdict::Duplicate;
     }
     let g = stock.groups.of(&key.group);
-    let at = entry.at.unwrap_or(entry.put_at);
-    stock.groups.list[g].count(source, verdict, tokens, entry.at);
+    // A chat export is as old as its messages, not as its file.
+    let own = if key.shape == Shape::Message {
+        None
+    } else {
+        inventory::chat_at(&entry.external_id, &entry.text)
+    };
+    let at = own.or(entry.at).unwrap_or(entry.put_at);
+    stock.groups.list[g].count(source, verdict, tokens, own.or(entry.at));
     let row = stock.rows.len();
     stock.rows.push(Row {
         seq: entry.seq,
@@ -1907,36 +1913,35 @@ fn transcript_marked(
     (text, kept)
 }
 
-/// The lines of a document's text as messages of its item: a chat export one line per message,
-/// any other text in blocks of at most [`LINE_CHARS`] characters at line ends.
+/// The lines of a document's text as messages of its item: a chat export one line per message, any
+/// other text in blocks of at most [`LINE_CHARS`] characters at line ends, each block at `at`, the
+/// file's time. The file of a chat is saved long after its messages, so its time is never theirs:
+/// a line without a time of its own is dated by [`undated_from`], else not at all.
 fn lines_of(text: &str, seq: u64, id: &str, at: Option<f64>, name: &str) -> Vec<Message> {
-    let compact = inventory::compact_chat(text);
-    let body = compact.as_deref().unwrap_or(text);
-    let who = name.rsplit('/').next().unwrap_or(name).to_owned();
+    let message = |who: &str, at, text| Message {
+        seq,
+        id: id.to_owned(),
+        who: who.to_owned(),
+        at,
+        text,
+    };
+    if let Some(lines) = inventory::compact_chat(text) {
+        let undated = undated_from(name, &lines);
+        return lines
+            .into_iter()
+            .map(|line| message("", line.at.or(undated), line.text))
+            .collect();
+    }
+    let who = name.rsplit('/').next().unwrap_or(name);
     let mut out: Vec<Message> = Vec::new();
     let mut block = String::new();
     let mut flush = |block: &mut String| {
         if !block.trim().is_empty() {
-            out.push(Message {
-                seq,
-                id: id.to_owned(),
-                who: if compact.is_some() {
-                    String::new()
-                } else {
-                    who.clone()
-                },
-                at,
-                text: block.trim().to_owned(),
-            });
+            out.push(message(who, at, block.trim().to_owned()));
         }
         block.clear();
     };
-    for line in body.lines() {
-        if compact.is_some() {
-            block.push_str(line);
-            flush(&mut block);
-            continue;
-        }
+    for line in text.lines() {
         if !block.is_empty() && block.chars().count() + line.chars().count() > LINE_CHARS {
             flush(&mut block);
         }
@@ -1945,6 +1950,20 @@ fn lines_of(text: &str, seq: u64, id: &str, at: Option<f64>, name: &str) -> Vec<
     }
     flush(&mut block);
     out
+}
+
+/// The time of the lines of the chat export `name` that give none: the start of the month or day
+/// the file is named for, unless a dated line of `lines` lies over a day outside it, which shows
+/// that the name is no period of the messages.
+fn undated_from(name: &str, lines: &[inventory::ChatLine]) -> Option<f64> {
+    const DAY: f64 = 86_400.0;
+    let (from, to) = inventory::name_period(name)?;
+    let within = |at: f64| (from - DAY..=to + DAY).contains(&at);
+    lines
+        .iter()
+        .filter_map(|l| l.at)
+        .all(within)
+        .then_some(from)
 }
 
 /// The units earlier nights marked done, from [`DONE`].
@@ -2257,5 +2276,32 @@ mod tests {
         let docs = lines_of("# Title\nline\n\nmore", 7, "id", None, "notes/a.md");
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].who, "a.md");
+    }
+
+    /// The time of a chat export's file is the day it was unpacked, never the day of a message.
+    #[test]
+    fn a_chat_line_is_dated_by_itself_or_its_files_period_and_never_by_the_file() {
+        let (file, february) = (1_792_497_600.0, 1_675_209_600.0);
+        let dated = r#"{"d":"2023-02-11T09:30:00","from":"Bo","t":"one"}"#;
+        let undated = r#"{"from":"Bo","t":"two"}"#;
+        let text = format!("{dated}\n{undated}");
+        let times = |text: &str, name: &str| -> Vec<Option<f64>> {
+            lines_of(text, 7, "id", Some(file), name)
+                .iter()
+                .map(|m| m.at)
+                .collect()
+        };
+        let own = Some(1_676_107_800.0);
+        assert_eq!(times(&text, "chats/7/2023-02.jsonl"), [own, Some(february)]);
+        assert_eq!(times(&text, "chats/7/result.jsonl"), [own, None]);
+        // The dated line shows that this name is no period of the messages.
+        assert_eq!(times(&text, "chats/7/2024-02.jsonl"), [own, None]);
+        // A part of a long file starts inside a line.
+        let part = format!("rest\"}}\n{text}");
+        assert_eq!(
+            times(&part, "chats/7/2023-02.jsonl#p2"),
+            [own, own, Some(february)]
+        );
+        assert_eq!(times("A note.", "2023-02.md"), [Some(file)]);
     }
 }

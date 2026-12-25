@@ -191,7 +191,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ops `goals_context` (the gate and filters on the stored rows only, at most one offer, recorded in
   `goal_offer`) and `goals_nudged` count a used offer toward N and M and pause 30 minutes after a
   skipped one (an offer unreported for 10 minutes is skipped); the MCP face lists the host's
-  `goal_nudges` tool while an enabled plugin has `[goals]`. The gate is the pure `goals::gate`,
+  `goal_nudges` tool while an enabled plugin has `[goals]` or `aim_reminders` is on. The gate is the pure `goals::gate`,
   tested with a fake clock. A plugin turned on during a logical day (`core_state`
   `goal_nudges.turned_on.<plugin>`, stored by the first refresh of its goals after it was off)
   takes no part in that day's offers or lone message (ADR-0143, amendment of 2026-12-06). With the

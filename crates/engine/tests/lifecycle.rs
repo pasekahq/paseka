@@ -178,6 +178,8 @@ fn kill_and_pkill_naming_the_own_unit_or_the_executable_are_blocked() {
         "pkill -f paseka-engine-other; pkill -f paseka-engine",
         "pkill -f other; echo paseka-engine-secretary",
         "pkill -f \\\n  paseka-engine",
+        "cat skills/deploy/SKILL.md; pkill paseka-engine",
+        "/usr/bin/pkill paseka-engine",
     ] {
         host.assert_blocked(command, None);
     }
@@ -257,6 +259,18 @@ fn the_same_commands_naming_another_unit_pass_and_run() {
     ];
     for (command, want) in cases {
         assert_eq!(host.assert_runs(command, None), want, "{command}");
+    }
+}
+
+#[test]
+fn a_word_that_only_ends_in_kill_is_no_kill() {
+    let host = Host::new();
+    for command in [
+        "cat skills/deploy/SKILL.md; systemctl --user status paseka-engine-secretary",
+        "echo skills/ops/SKILL.md && echo \"ops skill: how paseka-engine drains\"",
+        "echo paseka-engine | cat - skills/ops/SKILL.md",
+    ] {
+        host.assert_runs(command, None);
     }
 }
 

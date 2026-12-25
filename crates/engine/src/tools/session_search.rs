@@ -650,7 +650,7 @@ fn focus_start(content: &[char], terms: &[String], max: usize) -> usize {
             .take(FOCUS_OCCURRENCES);
         hits.extend(found);
     }
-    hits.sort_unstable();
+    crate::sort::sort(&mut hits);
     let reach = max * 3 / 4;
     let mut best: Option<(usize, usize)> = None;
     for &(at, _) in &hits {
@@ -659,7 +659,7 @@ fn focus_start(content: &[char], terms: &[String], max: usize) -> usize {
             .filter(|(other, _)| (at..at + reach).contains(other))
             .map(|(_, t)| *t)
             .collect();
-        covered.sort_unstable();
+        crate::sort::sort(&mut covered);
         covered.dedup();
         if best.is_none_or(|(_, count)| covered.len() > count) {
             best = Some((at, covered.len()));

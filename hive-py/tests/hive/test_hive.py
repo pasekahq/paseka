@@ -1,4 +1,5 @@
 """Hive engine tests with fake heads (no model calls, no live DB/inbox)."""
+import concurrent.futures
 import contextlib
 import json
 import datetime as dt
@@ -437,18 +438,23 @@ def test_recheck_skips_before_due_at_deadline_and_while_initial_card_is_held(env
     assert api.get(conn, held)['runs'] == []
 
 
+def in_threads(work, count):
+    """What `work` returned in each of `count` threads at once; the error of one that raised is raised here, where a bare
+    thread would lose it."""
+    with concurrent.futures.ThreadPoolExecutor(count) as pool:
+        return [f.result() for f in [pool.submit(work) for _ in range(count)]]
+
+
 def test_idempotency_race(env):
     cfg, _, _ = env
-    results, barrier = [], threading.Barrier(8)
+    barrier = threading.Barrier(8)
 
     def worker():
         c = store.connect(cfg['db'])
         barrier.wait()
-        results.append(api.create(c, title='[ok] same', goal='g', acceptance='true', step=1, source='system:test',
-                                  created_by='secretary', idem_key='k-1'))
-    ts = [threading.Thread(target=worker) for _ in range(8)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
+        return api.create(c, title='[ok] same', goal='g', acceptance='true', step=1, source='system:test',
+                          created_by='secretary', idem_key='k-1')
+    results = in_threads(worker, 8)
     ids = {r[0] for r in results}
     assert len(ids) == 1 and sum(1 for r in results if r[1]) == 1
     conn = store.connect(cfg['db'])
@@ -925,9 +931,7 @@ def test_double_dispatch_no_duplicate_heads(env):
         barrier.wait()
         x.advance()
         x.launch()
-    ts = [threading.Thread(target=go) for _ in range(4)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
+    in_threads(go, 4)
     assert conn.execute('SELECT count(*) FROM runs WHERE card_id=?', (cid,)).fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM events WHERE card_id=? AND kind='claimed'", (cid,)).fetchone()[0] == 1
     d = dispatcher.Dispatcher(cfg, conn)

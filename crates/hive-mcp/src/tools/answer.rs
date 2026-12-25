@@ -220,6 +220,8 @@ fn inspected(snap: Value) -> Option<HiveInspectOutput> {
     let waiting_on = snap["heads"]["heads"]
         .as_array()
         .and_then(|heads| heads.iter().find_map(|h| waiting_line(&h["waiting_on"])));
+    let working = snap["working"].as_bool();
+    let owner_question = asked(&snap);
     let Value::Object(snapshot) = snap else {
         return None;
     };
@@ -228,11 +230,20 @@ fn inspected(snap: Value) -> Option<HiveInspectOutput> {
         state,
         round,
         title,
+        working,
+        owner_question,
         result_line,
         report_line,
         waiting_on,
         snapshot,
     })
+}
+
+/// The question a card row or an inspect snapshot says it asks the owner.
+fn asked(card: &Value) -> Option<String> {
+    card["owner_question"]["question"]
+        .as_str()
+        .map(|q| cut(q, MAX_LINE_CHARS))
 }
 
 /// One line of a head's `waiting_on`: the command, how long it has run, the pull requests and
@@ -296,6 +307,8 @@ fn status(row: &Value) -> Option<CardStatus> {
         state: cut(row["state"].as_str()?, 32),
         round: row["round"].as_u64()?,
         title: row["title"].as_str().map(|t| cut(t, MAX_TITLE_CHARS)),
+        working: row["working"].as_bool(),
+        owner_question: asked(row),
         result_line: None,
         report_line: None,
     })

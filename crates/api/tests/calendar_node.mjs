@@ -193,6 +193,10 @@ function tones(row) {
     return ['cal-met', 'cal-missed', 'cal-none', 'cal-open', 'cal-today', 'cal-future'].find(function (c) { return td.classList.contains(c); }) || '?';
   }).join(' ');
 }
+// The links of a row's cells in their order, `-` for a cell without one.
+function hrefs(row) {
+  return row.querySelectorAll('td.cal-c').map(function (td) { const a = td.querySelector('a'); return a ? a.getAttribute('href') : '-'; }).join(' ');
+}
 {
   const last = asked[asked.length - 1];
   check(last && last.from === '2026-12-11' && last.to === TODAY, 'the default week asks the host for the last 7 days, got ' + JSON.stringify(last));
@@ -211,9 +215,17 @@ function tones(row) {
     check(foodAgg[0] === '12,093' || foodAgg[0] === '12093', 'the sum is the plugin\'s, got ' + foodAgg[0]);
     check(foodAgg[1].indexOf('met 3/6') >= 0, 'the average cell says how many days met, got ' + foodAgg[1]);
     check(rowOf('important').classList.contains('is-place'), 'the important days hold their place before any source');
-    const pastLink = rowOf('food').querySelectorAll('td.cal-c')[0].querySelector('a');
-    check(pastLink && pastLink.getAttribute('href') === '#/day/2026-12-11', 'a past day\'s cell opens its day page');
-    check(rowOf('food').querySelectorAll('td.cal-c')[6].querySelector('a') === null, 'today has no day page yet');
+    const week = ['11', '12', '13', '14', '15', '16', '17'].map(function (d) { return '2026-12-' + d; });
+    const plugged = week.map(function (day) { return '#/tab/nutrition?day=' + day; }).join(' ');
+    check(hrefs(rowOf('food')) === plugged, 'each cell of a plugin\'s row, today\'s too, opens the plugin on its day, got ' + hrefs(rowOf('food')));
+    check(hrefs(rowOf('sleep')) === plugged, 'a past cell without data opens the plugin too, got ' + hrefs(rowOf('sleep')));
+    const cellLink = rowOf('food').querySelector('a');
+    check(cellLink && cellLink.getAttribute('title') === 'Open this day in “Nutrition”', 'a cell\'s link says where it leads, got ' + (cellLink && cellLink.getAttribute('title')));
+    const heads = t.querySelectorAll('th.cal-dh');
+    check(heads.slice(0, 6).every(function (th, i) { const a = th.querySelector('a'); return a && a.getAttribute('href') === '#/day/' + week[i] && a.getAttribute('title') === 'Day summary'; }), 'a past date of the head opens the day summary');
+    check(heads[6].querySelector('a') === null, 'today has no day summary yet');
+    const hint = main.querySelector('span.cal-hint');
+    check(hint && hint.textContent === 'Click a past date for the day\'s summary, a cell for that day in its plugin', 'the hint tells the two apart, got ' + (hint && hint.textContent));
   }
   const failed = main.querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; }).join(' | ');
   check(failed.indexOf('Sport and movement') >= 0 && failed.indexOf('the store is busy') >= 0, 'a plugin\'s refusal is a note, got ' + failed);
@@ -234,6 +246,7 @@ function tones(row) {
   check(last.from === '2026-12-14' && last.to === '2026-12-20', 'from Monday: Mon 14 to Sun 20, got ' + JSON.stringify(last));
   const future = rowOf('food') ? tones(rowOf('food')).split(' ') : [];
   check(future.slice(4).join(' ') === 'cal-future cal-future cal-future', 'later days stay plain, got ' + future.join(' '));
+  check(rowOf('goals') && hrefs(rowOf('goals')).split(' ').slice(4).join(' ') === '- - -', 'a later day is no link, even with a value');
   store['paseka.week'] = 'sunday';
   await go('#/calendar/week/2026-12-10');
   last = asked[asked.length - 1];
@@ -288,6 +301,16 @@ function tones(row) {
     const at = summary.querySelector('p.day-summary-at');
     check(at && at.textContent.indexOf('qb/night') >= 0 && at.textContent.indexOf('03:00') >= 0, 'when and by which route it was written, got ' + (at && at.textContent));
   }
+  const noticesOf = function () { return main.querySelector('section.blk-day-records').querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; }).join(' | '); };
+  check(noticesOf().indexOf('Sport and movement') >= 0 && noticesOf().indexOf('the store is busy') >= 0, 'a refused plugin of a past day is a line, got ' + noticesOf());
+  daysAnswer = function () { return { body: { plugins: [{ plugin: 'activity', title: 'Sport and movement', refusal: { code: 'internal', message: 'the store is busy' } }] } }; };
+  await go('#/day/2026-12-16');
+  const only = main.querySelector('section.blk-day-records');
+  check(noticesOf().indexOf('the store is busy') >= 0 && only.querySelector('p.empty') === null, 'a past day whose only plugin refused is not "no plugin keeps days", got ' + only.textContent);
+  daysAnswer = function () { return { body: { plugins: [] } }; };
+  await go('#/day/2026-12-16');
+  check(main.querySelector('section.blk-day-records').querySelector('p.empty') !== null, 'without any plugin the day says that none keeps days');
+  daysAnswer = null;
   await go('#/day/2026-12-15');
   const pending = main.querySelector('p.day-summary-pending');
   check(pending && pending.textContent.indexOf('being written') >= 0, 'a summary being written says so, got ' + (pending && pending.textContent));
@@ -381,7 +404,9 @@ function tones(row) {
   check(tones(rowOf('food')) === 'cal-missed cal-met cal-missed cal-met cal-missed cal-met cal-today', 'the table has the calendar\'s colours, got ' + tones(rowOf('food')));
   check(rowOf('sleep') !== null, 'the calendar\'s layer filter does not hide a row of Today');
   const past = rowOf('food').querySelectorAll('td.cal-c')[0].querySelector('a');
-  check(past && past.getAttribute('href') === '#/day/2026-12-11', 'a past day opens its page');
+  check(past && past.getAttribute('href') === '#/tab/nutrition?day=2026-12-11', 'a cell opens its plugin on that day');
+  const date = matrix().querySelector('th.cal-dh').querySelector('a');
+  check(date && date.getAttribute('href') === '#/day/2026-12-11', 'a date of the head opens the day summary');
   const blocks = main.querySelectorAll('section.blk').map(function (b) { return ['blk-waiting', 'blk-week', 'blk-meetings', 'blk-today-goals'].find(function (c) { return b.classList.contains(c); }); }).join(' ');
   check(blocks === 'blk-waiting blk-week blk-meetings blk-today-goals', 'the questions come before the table, got ' + blocks);
   store['paseka.week'] = 'rolling';
@@ -468,6 +493,8 @@ function tones(row) {
   const cells = imp ? imp.querySelectorAll('td.cal-c') : [];
   check(cells[3] && cells[3].textContent === 'Ada Example 🎂' && cells[3].classList.contains('cal-mark'), 'an important day is a mark, got ' + (cells[3] && cells[3].textContent));
   check(cells[5] && cells[5].textContent === 'Launch of the example app +1', 'a day of two shows the first and the count, got ' + (cells[5] && cells[5].textContent));
+  const summaries = ['11', '12', '13', '14', '15', '16'].map(function (d) { return '#/day/2026-12-' + d; }).join(' ') + ' -';
+  check(imp && hrefs(imp) === summaries, 'a row without a plugin opens the day summary, got ' + (imp && hrefs(imp)));
   const goal = rowOf('goals') ? rowOf('goals').querySelectorAll('td.cal-c')[4] : null;
   check(goal && goal.classList.contains('cal-met') && !goal.classList.contains('cal-mark'), 'a deadline met keeps its green, not the mark\'s colour');
   await go('#/calendar/month/2026-12');

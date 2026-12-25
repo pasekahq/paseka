@@ -1251,15 +1251,14 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"exit {done.returncode}, removed {removed(done)}, want the files {files}: "
                           f"{done.stdout[-1500:]} {done.stderr.strip()}")
         garmin = share / "plugins/garmin"
-        shipped = released(nxt)
-
-        def emptied(path: Path) -> bool:
-            """Whether ``path`` is a directory under ``share`` the release ships no file under."""
-            rel = path.relative_to(share).as_posix() if path.is_relative_to(share) else None
-            return rel is not None and not any(name.startswith(f"{rel}/") for name in shipped)
-
-        if str(garmin / "schema") not in dirs or any(Path(p).exists() or not emptied(Path(p)) for p in dirs):
-            raise Failure(f"the removed directories {dirs} are not the emptied ones the release no longer ships")
+        # Of the removed files' directories, those that hold neither a file of the release nor one kept.
+        left = {share / name for name in released(nxt)} | set(owner)
+        plugins = share / "plugins"
+        emptied = {str(p) for name in files for p in Path(name).parents
+                   if plugins in p.parents and not any(p in kept.parents for kept in left)}
+        if str(garmin / "evals") not in emptied or sorted(dirs) != sorted(emptied) \
+                or any(Path(p).exists() for p in dirs):
+            raise Failure(f"the removed directories {dirs} are not the emptied ones {sorted(emptied)}")
         expect_installed(nxt, other, units, done, owner=owner)
         migrate = migrated(nxt, other, work / "store-alpha9")
         return (f"no manifest: the {len(files)} files of install-alpha9.manifest with its bytes "

@@ -93,6 +93,31 @@ const tests = {
     assert.ok(c.main.querySelector('p.board-status').textContent.includes('2 h'), 'the age of the snapshot');
   },
 
+  async 'a card whose agent works and asks stays in progress with its question, and one count covers both kinds'() {
+    const board = JSON.parse(JSON.stringify(BOARD));
+    const both = card('both', 'blocked');
+    both.owner_question = { question: 'Which ledger?', asked_local: TODAY + ' 10:00' };
+    board.columns[1].cards.push(both);
+    board.columns[1].count = 2;
+    board.columns[2].cards[2].owner_question = { question: 'Tuesday or Thursday?', asked_local: TODAY + ' 09:00' };
+    const c = await agents({ body: board }, { body: HOME });
+    assert.deepEqual(column(c, 'working'), { ids: ['running', 'both', 'check', 'review'], count: '4', owners: ['both'] });
+    assert.deepEqual(column(c, 'waiting').owners, ['asked']);
+    const text = withAttr(c.main, 'data-card', 'both').map(function (el) { return el.textContent; });
+    assert.equal(text.length, 1, 'the card is on the board once');
+    for (const part of ['An agent is working on it', 'Has a question for you', 'Which ledger?']) assert.ok(text[0].includes(part), text[0]);
+    assert.ok(!text[0].includes('Waiting'), text[0]);
+    assert.equal(c.main.querySelector('span.board-questions').textContent, '2 questions for you');
+    // The owner answered both: the mark and the count go, the card works on.
+    delete both.owner_question;
+    both.state = 'running';
+    board.columns[2].cards.pop();
+    const after = await agents({ body: board }, { body: HOME });
+    assert.deepEqual(column(after, 'working').owners, []);
+    assert.equal(withAttr(after.main, 'data-card', 'both')[0].querySelector('p.bcard-asks'), null);
+    assert.equal(after.main.querySelector('span.board-questions').hidden, true);
+  },
+
   async 'what the owner had done today leads the done column, also a card the board no longer lists'() {
     const c = await agents({ body: BOARD }, { body: HOME });
     assert.deepEqual(column(c, 'done'), { ids: ['mine', 'cut', 'housekeeping'], count: '41', owners: [] });

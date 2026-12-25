@@ -5,8 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read as _};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
 use super::files::{BOM, write};
@@ -173,14 +175,15 @@ fn is_marker(line: &str, word: &str) -> bool {
 }
 
 /// The header paths of the patch `text` in the order the tool checks them: those of the Update,
-/// Add and Delete headers, then the source and destination of each Move.
-pub(super) fn header_paths(text: &str) -> Vec<&str> {
+/// Add and Delete headers, then the source and destination of each Move. Each with whether the
+/// operation takes the directory entry of that name itself, not the file a link there points to.
+pub(super) fn header_paths(text: &str) -> Vec<(&str, bool)> {
     let mut paths = Vec::new();
     let mut moves = Vec::new();
     for line in text.split('\n') {
         match header(line) {
-            Some(Header::File(_, path)) => paths.push(path),
-            Some(Header::Move(src, dst)) => moves.extend([src, dst]),
+            Some(Header::File(kind, path)) => paths.push((path, kind == Kind::Delete)),
+            Some(Header::Move(src, dst)) => moves.extend([(src, true), (dst, true)]),
             None => {}
         }
     }
@@ -189,8 +192,8 @@ pub(super) fn header_paths(text: &str) -> Vec<&str> {
 }
 
 /// The operations between the last `Begin Patch` marker before the first `End Patch` marker
-/// and that marker, their paths passed through `resolve`.
-fn parse(text: &str, resolve: &dyn Fn(&str) -> String) -> Result<Vec<Operation>, String> {
+/// and that marker, their paths passed through `resolve` as [`patch_v4a`] says.
+fn parse(text: &str, resolve: &dyn Fn(&str, bool) -> String) -> Result<Vec<Operation>, String> {
     let lines: Vec<&str> = text
         .split('\n')
         .map(|line| line.strip_suffix('\r').unwrap_or(line))
@@ -205,15 +208,32 @@ fn parse(text: &str, resolve: &dyn Fn(&str) -> String) -> Result<Vec<Operation>,
         }
     }
     let mut operations = Vec::new();
+    // Entries an earlier Delete or Move takes away: a later header of that name is a new file, not
+    // the target of the link that was there.
+    let mut gone: Vec<String> = Vec::new();
+    let followed = |path: &str, gone: &[String]| {
+        let entry = resolve(path, true);
+        if gone.contains(&entry) {
+            entry
+        } else {
+            resolve(path, false)
+        }
+    };
     let mut current: Option<Operation> = None;
     let mut hunk: Option<Hunk> = None;
     for line in &lines[start..end] {
         if let Some(found) = header(line) {
             finish(&mut operations, &mut current, &mut hunk);
             let (kind, path, new_path) = match found {
-                Header::File(kind, path) => (kind, resolve(path), String::new()),
-                Header::Move(src, dst) => (Kind::Move, resolve(src), resolve(dst)),
+                Header::File(Kind::Delete, path) => {
+                    (Kind::Delete, resolve(path, true), String::new())
+                }
+                Header::File(kind, path) => (kind, followed(path, &gone), String::new()),
+                Header::Move(src, dst) => (Kind::Move, resolve(src, true), followed(dst, &gone)),
             };
+            if matches!(kind, Kind::Delete | Kind::Move) {
+                gone.push(path.clone());
+            }
             let op = Operation {
                 kind,
                 path,
@@ -265,9 +285,10 @@ fn finish(
     }
 }
 
-/// Applies the V4A patch `text` whose header paths `resolve` turns into the paths of the files:
-/// every operation is validated before the first one is applied.
-pub(super) fn patch_v4a(text: &str, resolve: &dyn Fn(&str) -> String) -> PatchResult {
+/// Applies the V4A patch `text` whose header paths `resolve` turns into the paths of the files,
+/// following links in the last component too unless its second argument is set, as for a Delete and
+/// the source of a Move: every operation is validated before the first one is applied.
+pub(super) fn patch_v4a(text: &str, resolve: &dyn Fn(&str, bool) -> String) -> PatchResult {
     let operations = match parse(text, resolve) {
         Ok(operations) => operations,
         Err(e) => return PatchResult::failed(format!("Failed to parse patch: {e}")),
@@ -349,6 +370,12 @@ impl Overlay {
         }
         read_raw(path, edit)
     }
+
+    /// Whether something of any kind, readable or not, is at `path`.
+    fn occupied(&self, path: &str) -> bool {
+        self.pending.contains_key(path)
+            || (!self.removed.contains(path) && fs::symlink_metadata(path).is_ok())
+    }
 }
 
 /// The errors of every operation checked against the contents the earlier ones leave, hunks of
@@ -426,15 +453,15 @@ fn validate(operations: &[Operation]) -> Vec<String> {
                 if source.is_err() {
                     errors.push(format!("{path}: source file not found for move"));
                 }
-                let destination_free = overlay.read(&op.new_path, false).is_err();
+                let target = move_target(path, &op.new_path).display().to_string();
+                let destination_free = !overlay.occupied(&target);
                 if !destination_free {
                     errors.push(format!(
-                        "{}: destination already exists \u{2014} move would overwrite",
-                        op.new_path
+                        "{target}: destination already exists \u{2014} move would overwrite"
                     ));
                 }
                 if let (Ok(content), true) = (source, destination_free) {
-                    overlay.pending.insert(op.new_path.clone(), content);
+                    overlay.pending.insert(target, content);
                     overlay.pending.remove(path);
                     overlay.removed.insert(path.clone());
                 }
@@ -480,7 +507,10 @@ fn apply_add(op: &Operation) -> Result<String, String> {
     ))
 }
 
+/// Removes the entry at `path`; the diff that empties the file, or only a note for a link, whose
+/// target stays.
 fn apply_delete(path: &str) -> Result<String, String> {
+    let is_link = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
     let content =
         read_raw(path, false).map_err(|_| format!("Cannot delete {path}: file not found"))?;
     match fs::remove_file(path) {
@@ -495,41 +525,65 @@ fn apply_delete(path: &str) -> Result<String, String> {
     }
     let lines: Vec<&str> = py_splitlines(&content, true).collect();
     let diff = difflib::unified_diff(&lines, &[], &format!("a/{path}"), "/dev/null");
-    Ok(if diff.is_empty() {
+    Ok(if is_link || diff.is_empty() {
         format!("# Deleted: {path}")
     } else {
         diff
     })
 }
 
-/// Moves `src` to `dst`, or into `dst` when it is a directory, as `mv` does.
-fn move_file(src: &str, dst: &str) -> Result<(), String> {
-    let failed = |e: String| format!("Failed to move {src} -> {dst}: {e}");
+/// Where a Move of `src` to `dst` puts it: `dst`, or the same name in `dst` when that is a
+/// directory, as `mv` does.
+fn move_target(src: &str, dst: &str) -> PathBuf {
     let mut target = PathBuf::from(dst);
     if target.is_dir() {
         target.push(file_name(Path::new(src)));
     }
-    if let (Ok(from), Ok(to)) = (fs::canonicalize(src), fs::canonicalize(&target))
-        && from == to
-    {
-        return Err(failed(format!(
-            "mv: '{src}' and '{}' are the same file\n",
-            target.display()
-        )));
-    }
-    match fs::rename(src, &target) {
-        Err(e) if Errno::from_io_error(&e) == Some(Errno::XDEV) => {
-            fs::copy(src, &target).and_then(|_| fs::remove_file(src))
-        }
-        moved => moved,
-    }
-    .map_err(|e| {
-        failed(format!(
-            "mv: cannot move '{src}' to '{}': {}\n",
+    target
+}
+
+/// Moves the entry `src` to its [`move_target`], never over anything there.
+fn move_file(src: &str, dst: &str) -> Result<(), String> {
+    let target = move_target(src, dst);
+    rename_new(Path::new(src), &target).map_err(|e| {
+        format!(
+            "Failed to move {src} -> {dst}: mv: cannot move '{src}' to '{}': {}\n",
             target.display(),
             strerror(&e)
-        ))
+        )
     })
+}
+
+/// Renames `src` to `target`, copying across file systems; fails when `target` exists.
+fn rename_new(src: &Path, target: &Path) -> io::Result<()> {
+    match renameat_with(CWD, src, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => return Ok(()),
+        Err(Errno::XDEV) => {}
+        // A file system or kernel without the flag.
+        Err(Errno::INVAL | Errno::NOSYS) => {
+            if fs::symlink_metadata(target).is_ok() {
+                return Err(Errno::EXIST.into());
+            }
+            match fs::rename(src, target) {
+                Err(e) if Errno::from_io_error(&e) == Some(Errno::XDEV) => {}
+                moved => return moved,
+            }
+        }
+        Err(e) => return Err(e.into()),
+    }
+    if fs::symlink_metadata(src)?.is_symlink() {
+        symlink(fs::read_link(src)?, target)?;
+    } else {
+        let mut from = File::open(src)?;
+        let mut to = File::create_new(target)?;
+        let copied = io::copy(&mut from, &mut to)
+            .and_then(|_| to.set_permissions(from.metadata()?.permissions()));
+        if let Err(e) = copied {
+            let _ = fs::remove_file(target);
+            return Err(e);
+        }
+    }
+    fs::remove_file(src)
 }
 
 /// The hunks applied in order to the file, written in its line endings; the unified diff.

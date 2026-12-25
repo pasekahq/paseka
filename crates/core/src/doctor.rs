@@ -10,7 +10,8 @@
 //! file (ADR-0121); the hive check compares the build identity of the hive release
 //! `deploy/install.sh` made current with these binaries' own (ADR-0158), and an `ok rollout` line
 //! warns of each of the hive's dispatcher and tools units whose process still runs another
-//! release than the installed one, naming the restart; each connector of the
+//! release than the installed one, naming the restart; an `ok reminders` line warns of a hive whose
+//! reminder sends may outlast the call of its tools server that runs them (ADR-0101); each connector of the
 //! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159), and one
 //! that is not connected also what it adds and how the owner connects it. The update check asks
 //! the release API with `curl` for the newest release of the channel `deploy/bootstrap.sh`
@@ -93,8 +94,8 @@ impl Line {
 }
 
 /// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
-/// systemd, units, sockets, qb, hive, one per hive unit still running another release, bot and
-/// update, one per refused plugin package, web when it warns, then one per connector of the
+/// systemd, units, sockets, qb, hive, one per hive unit still running another release, reminders
+/// when it warns, bot and update, one per refused plugin package, web when it warns, then one per connector of the
 /// registry, in that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
@@ -137,6 +138,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
         hive_check(config.as_ref().ok()),
     ];
     lines.extend(rollout_check());
+    lines.extend(config.as_ref().ok().and_then(reminders));
     lines.push(bot(tg_config));
     lines.push(update_check(tg_config));
     if let Ok(config) = &config {
@@ -352,6 +354,55 @@ pub fn engine_executor(text: &str) -> bool {
             .filter(|c| !c.is_whitespace())
             .eq("[executors.engine]".chars())
     })
+}
+
+/// The default of `hive_mcp.timeout` (`DEFAULT_TIMEOUT_SECS` of `paseka-hive-mcp`).
+const HIVE_MCP_TIMEOUT: i64 = 120;
+
+/// An `ok reminders` warning when `[reminders] notify_timeout_s` of the hive's config is not below
+/// `hive_mcp.timeout` of `config` (ADR-0101): the tools server then ends a slow reminder send that
+/// nobody has recorded yet, and the hive sends the text once more. None in the right order,
+/// without the hive's tools, and for a hive config that cannot be read or leaves the key to its
+/// default, which is below the server's.
+#[must_use]
+pub fn reminders(config: &Config) -> Option<Line> {
+    use paseka_contracts::config::Value as Setting;
+    let hive = string(config, "hive_mcp.hive_config").ok()?;
+    let server = match config.get("hive_mcp.timeout").map(|entry| &entry.value) {
+        Some(Setting::Integer(seconds)) => *seconds,
+        _ => HIVE_MCP_TIMEOUT,
+    };
+    let send = notify_timeout(&fs::read_to_string(&hive).ok()?)?;
+    #[allow(clippy::cast_precision_loss)] // the server refuses a timeout above 3600
+    let ordered = send < server as f64;
+    (!ordered).then(|| {
+        Line::ok(
+            "reminders",
+            &format!(
+                "[reminders] notify_timeout_s = {send} in {hive} is not below hive_mcp.timeout = \
+                 {server} in {}, so a slow reminder send is cut off unrecorded and the owner may \
+                 get it twice; set notify_timeout_s = 90",
+                config.path.display()
+            ),
+        )
+    })
+}
+
+/// The number `notify_timeout_s` of the table `[reminders]` in the hive's config `text`.
+fn notify_timeout(text: &str) -> Option<f64> {
+    let mut table = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            table = line.chars().filter(|c| !c.is_whitespace()).collect();
+        } else if table == "[reminders]"
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "notify_timeout_s"
+        {
+            return value.trim().replace('_', "").parse().ok();
+        }
+    }
+    None
 }
 
 /// The base directory of the XDG variable `var`, else `$HOME/<fallback>`; `None` without either.

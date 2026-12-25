@@ -1147,18 +1147,25 @@ fn a_final_that_is_a_silence_marker_sends_nothing_and_typing_stops() {
     let mut h = Harness::new(Duration::from_secs(2));
     let engine = h.engine();
     script_sends(&h.bot, 1);
-    let finals = ["NO_REPLY", "[SILENT]", "no reply", "*NO_REPLY*", "готово"];
+    let finals = [
+        "NO_REPLY",
+        "[silent]",
+        "NO REPLY",
+        " SILENT\n",
+        "*no_reply*",
+        "готово",
+    ];
     for (n, answer) in (0..).zip(finals) {
         engine.script("submit_turn", accepted(n));
         engine.script("turn_events", answered(&format!("t-{n}"), answer));
     }
-    for message_id in 7..12 {
+    for message_id in 7..13 {
         h.turn(message_id, "сделай", None);
     }
-    // The turns are read in order, so the last one's answer comes after the four markers.
+    // The turns are read in order, so the last one's answer comes after the five markers.
     h.bot.wait_sent(1);
     assert!(typing_calls(&h.bot.requests(), CHAT) >= 1);
-    assert_eq!(h.finish_with_typing_stopped(), [sent(11, "готово")]);
+    assert_eq!(h.finish_with_typing_stopped(), [sent(12, "готово")]);
 }
 
 #[test]
@@ -1502,8 +1509,7 @@ fn session_storage_and_context_lines_keep_their_replies() {
     let storage = "⚠️ Session storage was temporarily unavailable, so this turn was stopped to \
                    protect your conversation history. Your message should already be saved — \
                    please send it again in a moment.";
-    let context = "⚠️ Session too large for the model's context window.\n\
-                   Use /compact to compress the conversation, or /reset to start fresh.";
+    let context = en(FailureReply::ContextExhausted);
     let cases = [
         (
             "session storage write failed: database is locked",
@@ -1515,12 +1521,48 @@ fn session_storage_and_context_lines_keep_their_replies() {
             "context_exhausted",
             context,
         ),
+        // The words of another failure do not make it one of the context.
+        (
+            "the login's token is too long",
+            "failed",
+            en(FailureReply::Provider),
+        ),
     ];
     for (line, outcome, reply) in cases {
         assert_eq!(
             shown_for(&[end(2, outcome, Some(line))]),
             [sent(7, reply)],
             "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_context_reply_names_only_commands_the_channel_knows() {
+    let line = "Context length exceeded (210,000 tokens). Cannot compress further.";
+    for language in [Language::Ru, Language::En] {
+        let shown = shown_in(language, &[end(2, "context_exhausted", Some(line))]);
+        assert_eq!(shown.len(), 1, "{language:?}");
+        let text = &shown[0].1;
+        let commands: Vec<&str> = text
+            .split_whitespace()
+            .filter(|word| word.starts_with('/'))
+            .map(|word| word.trim_end_matches([',', '.']))
+            .collect();
+        assert!(!commands.is_empty(), "{text}");
+        for command in commands {
+            assert!(Command::parse(command).is_some(), "{command} in {text}");
+        }
+    }
+}
+
+#[test]
+fn an_answer_in_the_words_of_a_marker_is_delivered() {
+    for answer in ["No reply.", "Silent.", "no reply", "SILENT."] {
+        assert_eq!(
+            shown_for(&[text(2, "final", answer), end(3, "completed", None)]),
+            [sent(7, answer)],
+            "{answer}"
         );
     }
 }

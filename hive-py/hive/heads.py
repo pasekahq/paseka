@@ -281,6 +281,11 @@ def root_events(vendor, log_text):
         yield d
 
 
+def storable(text):
+    """`text` with each half of a surrogate pair, which JSON can spell and UTF-8 cannot, as U+FFFD."""
+    return re.sub('[\ud800-\udfff]', '\ufffd', text)
+
+
 def parse_usage(vendor, log_text, run_dir):
     """Tokens + fallback report from the head's own output. Best effort."""
     tin = tout = None

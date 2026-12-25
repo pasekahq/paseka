@@ -722,6 +722,41 @@ fn the_engine_executor_is_a_header_line_of_the_hive_config() {
     assert!(!doctor::engine_executor("[executors.engine.extra]\n"));
 }
 
+#[test]
+fn a_reminder_send_that_may_outlast_its_tools_call_gets_a_warning() {
+    let dir = Scratch::new();
+    let hive = dir.0.join("hive.toml");
+    let on = |server: &str, reminders: &str| {
+        fs::write(&hive, reminders).expect("hive config");
+        let text = format!("[hive_mcp]\nhive_config = \"{}\"\n{server}", hive.display());
+        doctor::reminders(&config(&dir.0, &text))
+    };
+    let warning = |send: &str, server: &str| {
+        Some(ok(&format!(
+            "ok reminders: [reminders] notify_timeout_s = {send} in {} is not below \
+             hive_mcp.timeout = {server} in {}, so a slow reminder send is cut off unrecorded and \
+             the owner may get it twice; set notify_timeout_s = 90",
+            hive.display(),
+            dir.0.join("paseka.toml").display()
+        )))
+    };
+    let equal = "[reminders]\nretry_s = 60\nnotify_timeout_s = 120  # one send\n\n[watchdog]\n";
+    assert_eq!(on("timeout = 120\n", equal), warning("120", "120"));
+    assert_eq!(on("", equal), warning("120", "120"));
+    assert_eq!(on("timeout = 60\n", equal), warning("120", "60"));
+    assert_eq!(on("timeout = 121\n", equal), None);
+    assert_eq!(on("", "[reminders]\nnotify_timeout_s = 90\n"), None);
+    assert_eq!(on("", "[reminders]\nretry_s = 60\n"), None);
+    assert_eq!(
+        on("", "[other]\nnotify_timeout_s = 500\n[reminders]\n"),
+        None
+    );
+    fs::remove_file(&hive).expect("remove");
+    let text = format!("[hive_mcp]\nhive_config = \"{}\"\n", hive.display());
+    assert_eq!(doctor::reminders(&config(&dir.0, &text)), None);
+    assert_eq!(doctor::reminders(&config(&dir.0, "[engine]\n")), None);
+}
+
 /// The hive line of `paseka doctor` on the `paseka.toml` `text` under the scratch `HOME` `dir`.
 fn hive_line_on(dir: &Path, text: &str) -> String {
     let path = dir.join("paseka.toml");

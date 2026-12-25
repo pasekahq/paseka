@@ -1700,10 +1700,12 @@ mod tests {
             json!({"card_id": "h_0123abcd", "state": "done", "round": 2, "title": "T", "result_line": "All good", "report_line": "# last"})
         );
         let list = parse("hive_list", &json!({"limit": 1})).unwrap().unwrap();
-        let rows = json!([{"id": "h_0123abcd", "state": "queued", "round": 0, "title": "A"}, {"id": "h_4567abcd", "state": "done", "round": 1, "title": "B"}]);
+        let rows = json!([{"id": "h_0123abcd", "state": "queued", "round": 0, "title": "A",
+            "working": true, "owner_question": {"question": "Which one?", "asked_at": 5.0}}, {"id": "h_4567abcd", "state": "done", "round": 1, "title": "B"}]);
         assert_eq!(
             answer(&list, &exit(0, &rows.to_string(), "")).unwrap(),
-            json!({"cards": [{"card_id": "h_0123abcd", "state": "queued", "round": 0, "title": "A"}]})
+            json!({"cards": [{"card_id": "h_0123abcd", "state": "queued", "round": 0, "title": "A",
+                "working": true, "owner_question": "Which one?"}]})
         );
         let steer = parse("hive_steer", &json!({"card_id": "h_0123abcd", "note": "n"}))
             .unwrap()
@@ -1825,7 +1827,8 @@ mod tests {
         let inspect = parse("hive_inspect", &json!({"card_id": "h_0123abcd"}))
             .unwrap()
             .unwrap();
-        let snap = json!({"version": 2, "card_id": "h_0123abcd",
+        let snap = json!({"version": 2, "card_id": "h_0123abcd", "working": true,
+            "owner_question": {"question": "Which one?", "asked_at": 5.0},
             "card": {"state": "running", "round": 2, "title": "T", "result": null},
             "rounds": [{"runs": [{"report": "RESULT: first"}]}, {"runs": [{"report": null}]}],
             "heads": {"heads": [{"waiting_on": {"command": "until gh pr checks 7;\n  do sleep 30; done",
@@ -1835,6 +1838,8 @@ mod tests {
         assert_eq!(out["state"], "running");
         assert_eq!(out["round"], 2);
         assert_eq!(out["report_line"], "RESULT: first");
+        assert_eq!(out["working"], true);
+        assert_eq!(out["owner_question"], "Which one?");
         assert_eq!(
             out["waiting_on"],
             "900 s: until gh pr checks 7; do sleep 30; done PR #7 run 55"

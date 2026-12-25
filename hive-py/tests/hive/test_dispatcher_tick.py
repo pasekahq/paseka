@@ -253,8 +253,8 @@ def due_recheck(world, tmp_path, monkeypatch):  # noqa: F811
 
 @pytest.mark.parametrize('due,count', [
     (script_past_its_window, 1), (stopped_series, 1), (cleared_dependency, 1), (finished_children, 1),
-    (due_reminder_before_a_new_card, 2), (unclaimed_reminder, 1), (steered_head, 1), (external_job_to_poll, 1),
-    (ended_processes, 1), (failed_run, 1), (due_gate, 1), (due_judge, 1), (due_recheck, 1)])
+    (due_reminder_before_a_new_card, 2), (steered_head, 1), (external_job_to_poll, 1), (ended_processes, 1),
+    (failed_run, 1), (due_gate, 1), (due_judge, 1), (due_recheck, 1)])
 def test_advance_adds_what_each_step_did_to_the_runs_it_stops(world, tmp_path, monkeypatch, due, count):  # noqa: F811
     """A cancelled card whose head has not exited yet is stopped again, and counted, in every pass."""
     _, conn, d, _ = world
@@ -264,6 +264,13 @@ def test_advance_adds_what_each_step_did_to_the_runs_it_stops(world, tmp_path, m
     d.kill = lambda run: None
     due(world, tmp_path, monkeypatch)
     assert d.advance() == 1 + count
+
+
+def test_a_tick_counts_the_unclaimed_reminder_it_sends_itself_once(world, tmp_path, monkeypatch):  # noqa: F811
+    _, conn, d, _ = world
+    unclaimed_reminder(world, tmp_path, monkeypatch)
+    assert d.tick()['advanced'] == 1
+    assert conn.execute('SELECT state FROM reminders').fetchone()['state'] == 'delivered'
 
 
 @pytest.mark.parametrize('due', [due_gate, due_judge])

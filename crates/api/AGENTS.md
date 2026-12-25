@@ -54,8 +54,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The client computes dates only: the week is the 7 days ending on its day by default, or the calendar
   week from Monday or Sunday by the browser's setting `paseka.week`; a month grid is whole weeks, at most 42 days.
   The agents' board is the section Agents (`#/agents`), not Today: `agentColumns` puts every card of the answer
-  in one of three columns, a column it does not know among the waiting, and only the wait cause `owner` counts as
-  waiting for the owner; Home's `next` is folded under them.
+  in one of three columns, a column it does not know among the waiting, and a card asks the owner by its
+  `owner_question` (or the wait cause `owner`), in progress as well as waiting; Home's `next` is folded under them.
 - **The goals** (ADR-0189 section 3): `/api/goals` passes the host's `aims_heads`, `aim_get`, `aim_state` and `aim_edit`
   through whole; the routes and bodies are in ADR-0130 section 4. It adds only `at_local` of the journal's entries and
   `people_now`, who the raw ids of `people` are now (`src/goals.rs`). A change's cause is always the actor `owner`, never

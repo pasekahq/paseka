@@ -25,7 +25,6 @@ Restart=always
 RestartSec=5
 Nice=5
 IOSchedulingClass=idle
-IOWeight=10
 KillMode=process
 
 [Install]

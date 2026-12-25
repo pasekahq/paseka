@@ -125,7 +125,7 @@ fn create_list_show_steer_cancel_on_the_real_hive_without_a_dispatcher() {
     let listed = ok("hive_list", json!({}));
     assert_eq!(
         listed,
-        json!({"cards": [{"card_id": id, "state": "created", "round": 0, "title": "--synthetic delegation"}]})
+        json!({"cards": [{"card_id": id, "state": "created", "round": 0, "title": "--synthetic delegation", "working": false}]})
     );
     assert_eq!(
         ok("hive_list", json!({"state": "done"})),
@@ -134,7 +134,7 @@ fn create_list_show_steer_cancel_on_the_real_hive_without_a_dispatcher() {
     let shown = ok("hive_show", json!({"card_id": id}));
     assert_eq!(
         shown,
-        json!({"card_id": id, "state": "created", "round": 0, "title": "--synthetic delegation"})
+        json!({"card_id": id, "state": "created", "round": 0, "title": "--synthetic delegation", "working": false})
     );
 
     // The read-only snapshots of the real CLI.
@@ -671,6 +671,11 @@ fn ask_and_answer_carry_a_question_to_the_owner_and_back_on_the_real_hive() {
             &json!("owner"),
             &json!("waiting for the owner's answer: --by=owner Which synthetic ledger?")
         )
+    );
+    let listed = call("hive_show", json!({"card_id": id}));
+    assert_eq!(
+        listed["structuredContent"]["owner_question"], "--by=owner Which synthetic ledger?",
+        "{listed}"
     );
     let [question] = &events(&id, "owner_question")[..] else {
         panic!("one owner_question")

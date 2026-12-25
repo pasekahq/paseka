@@ -15,7 +15,7 @@ use paseka_lasting::STALE_SECONDS;
 use support::{
     T0, accept, ask_forget, attributed, bulk_import, cand, card, clear_forgotten, done, entity,
     entity_id, fact, facts_page, hint, lexical, lexical_garden, merge, observed, owner_garden,
-    repeat, settle, verdict,
+    repeat, searched, settle, verdict,
 };
 
 const DAY: i64 = 86_400;
@@ -370,6 +370,108 @@ fn a_card_answers_the_survivor_the_owner_and_refuses_what_is_no_person() {
     for answer in ask("p-rob") {
         answer.unwrap();
     }
+}
+
+/// A rule of the assistant's work that an earlier night put on the owner is on no part of their
+/// page, while `search` still finds it; the owner's own rules stay, and another person's page
+/// leaves nothing out.
+#[test]
+fn the_owners_page_leaves_out_the_rules_of_the_assistants_work_and_search_finds_them() {
+    let said = |id: &str, e: &str, attribute: &str, text: &str, from: i64| {
+        attributed(attribute, fact(id, e, text, from, T0))
+    };
+    let ended = |f: Fact| Fact {
+        valid_to: Some(T0 - 5),
+        ..f
+    };
+    let rule = "Coding tasks are kept on the synthetic board.";
+    let mut g = owner_garden();
+    g.store_mut()
+        .upsert_entity(&entity("p-bob", EntityKind::Person, "Bob Sample", &[]))
+        .unwrap();
+    g.store_mut()
+        .insert_facts(&[
+            said("f-rule", OWNER, "code_tasks_policy", rule, T0 - 9),
+            ended(said(
+                "f-was",
+                OWNER,
+                "code_tasks_rule",
+                "Tasks were elsewhere.",
+                T0 - 90,
+            )),
+            said(
+                "f-next",
+                OWNER,
+                "question_format",
+                "Questions come as text.",
+                T0 + 900,
+            ),
+            said(
+                "f-policy",
+                OWNER,
+                "insurance_policy",
+                "Ada has a synthetic policy.",
+                T0 - 8,
+            ),
+            said(
+                "f-own",
+                OWNER,
+                "morning_no_chats_rule",
+                "Ada opens no chats early.",
+                T0 - 7,
+            ),
+            fact("f-plain", OWNER, "Ada keeps bees.", T0 - 6, T0),
+            said(
+                "f-bob",
+                "p-bob",
+                "code_tasks_policy",
+                "Bob keeps his tasks on paper.",
+                T0 - 9,
+            ),
+        ])
+        .unwrap();
+    let (owner, agent) = (c7::SourceKind::Owner, c7::SourceKind::Agent);
+    let kept = says(
+        OWNER,
+        "deploy_process",
+        "The assistant deploys at noon.",
+        owner,
+    );
+    accept(&mut g, &kept, T0);
+    let other = says(
+        OWNER,
+        "deploy_process",
+        "The assistant deploys at night.",
+        agent,
+    );
+    dispute(&mut g, &other, T0 + 1);
+    let now = T0 + 2;
+
+    let page = card(&g, OWNER, now);
+    let shown: Vec<&str> = page
+        .attributes
+        .iter()
+        .map(|a| a.attribute.as_str())
+        .collect();
+    assert_eq!(shown, ["insurance_policy", "morning_no_chats_rule"]);
+    assert_eq!((page.current, page.past, page.upcoming), (3, 0, 0));
+    assert_eq!(page.contradictions, []);
+    let current = [
+        "Ada keeps bees.",
+        "Ada opens no chats early.",
+        "Ada has a synthetic policy.",
+    ];
+    for (part, want) in [
+        (c7::FactsPart::Current, &current[..]),
+        (c7::FactsPart::Past, &[]),
+        (c7::FactsPart::Upcoming, &[]),
+    ] {
+        assert_eq!(walk(&g, OWNER, part, 1, now), want);
+    }
+    let found = searched(&mut g, None, "synthetic board", None, None, None, now);
+    assert!(found.iter().any(|f| f.fact == rule), "{found:?}");
+    let bob = card(&g, "p-bob", now);
+    assert_eq!((bob.current, bob.attributes.len()), (1, 1));
 }
 
 /// `who`'s `attribute` in the words `text`, as `kind` said it.

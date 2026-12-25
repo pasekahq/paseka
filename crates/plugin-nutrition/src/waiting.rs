@@ -139,6 +139,19 @@ pub(crate) fn ask_defaulted(
     Ok(asked)
 }
 
+/// What `applied` holds on a question closed because its meal was deleted.
+const MEAL_DELETED: &str = "meal deleted";
+
+/// Closes the open questions about the deleted `meal`: they have no meal left to change.
+pub(crate) fn close_questions(conn: &Connection, ctx: &Ctx, meal: i64) -> Result<(), Fail> {
+    conn.execute(
+        "UPDATE waiting SET answer = '', answered_at = ?1, applied = ?2
+         WHERE meal_id = ?3 AND answer IS NULL",
+        params![ctx.now, MEAL_DELETED, meal],
+    )?;
+    Ok(())
+}
+
 /// The grams a free-text answer names: a positive number alone or followed by a gram or
 /// millilitre unit ("150", "150g", "200 ml", in either language); none for anything else.
 fn grams_in(text: &str) -> Option<f64> {
@@ -242,6 +255,12 @@ fn apply_grams(
         "UPDATE meal SET revision = ?1 WHERE id = ?2",
         params![revision, meal],
     )?;
+    // The items are the same ones, so the meal's other questions still hold.
+    conn.execute(
+        "UPDATE waiting SET meal_revision = ?1
+         WHERE meal_id = ?2 AND meal_revision = ?3 AND answer IS NULL",
+        params![revision, meal, asked_revision],
+    )?;
     // The meal's fingerprint follows its new amount, as a correction's does.
     if let Some(key) = source
         .strip_prefix("catalogue:")
@@ -285,7 +304,7 @@ fn open_questions(conn: &Connection) -> Result<Vec<Value>, Fail> {
 }
 
 /// One stored question as the answer needs it: options, the answer given, the meal and item it
-/// is about and the grams of each option.
+/// is about, the grams of each option, the meal's revision and what the answer applied.
 type Asked = (
     String,
     Option<String>,
@@ -293,6 +312,7 @@ type Asked = (
     Option<i64>,
     String,
     Option<i64>,
+    Option<String>,
 );
 
 pub(crate) fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done, Fail> {
@@ -321,7 +341,7 @@ pub(crate) fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> R
         .ok_or_else(|| invalid("answer.id is a question id"))?;
         let row: Option<Asked> = tx
             .query_row(
-                "SELECT options, answer, meal_id, item_id, grams, meal_revision FROM waiting WHERE id = ?1",
+                "SELECT options, answer, meal_id, item_id, grams, meal_revision, applied FROM waiting WHERE id = ?1",
                 params![id],
                 |r| {
                     Ok((
@@ -331,16 +351,21 @@ pub(crate) fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> R
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
+                        r.get(6)?,
                     ))
                 },
             )
             .optional()?;
-        let (options, given, meal, item, amounts, revision) =
+        let (options, given, meal, item, amounts, revision, closed) =
             row.ok_or_else(|| not_found(format!("no question {id}")))?;
         if given.is_some() {
             return Err(Fail {
                 code: RefusalCode::Conflict,
-                message: format!("question {id} is already answered"),
+                message: if closed.as_deref() == Some(MEAL_DELETED) {
+                    format!("question {id} is closed: its meal was deleted")
+                } else {
+                    format!("question {id} is already answered")
+                },
             });
         }
         let options: Vec<String> = serde_json::from_str(&options).unwrap_or_default();

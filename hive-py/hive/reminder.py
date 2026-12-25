@@ -5,11 +5,14 @@ import contextlib
 import fcntl
 import json
 import subprocess
+import time
 from pathlib import Path
 
 from . import api, store
 
-DEFAULTS = {'unclaimed_s': 180, 'claim_silence_s': 300, 'retry_s': 60, 'max_attempts': 20, 'notify_timeout_s': 120}
+DEFAULTS = {'unclaimed_s': 180, 'claim_silence_s': 300, 'retry_s': 60, 'max_attempts': 20, 'notify_timeout_s': 90}
+# A pass of the fallback starts no further send once its sends took this long, or notify_timeout_s if that is less.
+PASS_S = 20
 DUE_NOTE = ('A reminder is due: tell the owner `text`. First claim it with `hive.py reminder claim CARD`, then send it as '
             'is (`hive.py reminder send CARD`) or edited (`--text TEXT`), or withdraw it with `hive.py reminder withdraw '
             'CARD --reason TEXT`. Unclaimed after `unclaimed_s`, or claimed and silent for `claim_silence_s`, the hive '
@@ -83,18 +86,22 @@ def make_due(d, c, kind='reminder_due', fields=None, **card):
 
 def fallback(d, actor='dispatcher', created_by=None):
     """Send every open reminder past its deadline (unclaimed_s after due_at, or claim_silence_s after claimed_at) and
-    past its retry_at, as `actor`; with `created_by`, only the reminders that actor created. Returns the number of
-    sends tried."""
+    past its retry_at, as `actor`; with `created_by`, only the reminders that actor created. Its caller holds the
+    dispatcher's lock, so a slow Telegram gets PASS_S and the send then running; the rest waits for the next pass, the
+    reminders tried least often first. Returns the number of sends tried."""
     now, rc = d.clock(), d.cfg['reminders']
+    stop = time.monotonic() + min(PASS_S, rc['notify_timeout_s'])
     n = 0
     for r in d.conn.execute("""SELECT r.* FROM reminders r JOIN cards c ON c.id=r.card_id
                                WHERE r.state IN ('due', 'claimed') AND c.state='blocked' AND c.wait_reason=?
-                               AND (? IS NULL OR c.created_by=?)""",
+                               AND (? IS NULL OR c.created_by=?) ORDER BY r.attempts, r.due_at, r.card_id""",
                             (api.WAIT_REMINDER, created_by, created_by)).fetchall():
         claimed = r['state'] == 'claimed'
         deadline = r['claimed_at'] + rc['claim_silence_s'] if claimed else r['due_at'] + rc['unclaimed_s']
         if now < deadline or r['retry_at'] is not None and now < r['retry_at']:
             continue
+        if n and time.monotonic() >= stop:
+            break
         n += 1
         c = api.card_row(d.conn, r['card_id'])
         try:

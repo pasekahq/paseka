@@ -320,6 +320,20 @@ pub fn age(request: &mut ProposeRequest, stated: Option<f64>, now: f64) -> bool 
     false
 }
 
+/// Ends `request`, a state its message, written at `stated`, tells as over, at that time when it has
+/// no end; one that would start no earlier starts a day before it. So "lived there" is history the
+/// day it is said and never the present. Whether it was given an end.
+pub fn end_past(request: &mut ProposeRequest, stated: Option<f64>) -> bool {
+    let Some(stated) = stated.filter(|_| request.valid_to.is_none()) else {
+        return false;
+    };
+    request.valid_to = Some(stated);
+    if request.valid_from.is_none_or(|from| from >= stated) {
+        request.valid_from = Some(stated - 86_400.0);
+    }
+    true
+}
+
 /// Whether a fact of the owner with `attribute` and type `topic` is a changing state: by the
 /// [`nature`] of the attribute, else by the type `preference` or `state`.
 fn changes(attribute: Option<&str>, topic: Option<&str>) -> bool {
@@ -457,6 +471,26 @@ mod tests {
         ledger.write(&dir).unwrap();
         assert_eq!(Ledger::read(&dir).unwrap(), ledger);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_state_told_as_over_ends_at_the_latest_when_it_was_told() {
+        let (day, stated) = (86_400.0, 1_676_107_800.0);
+        for (span, ended) in [
+            ([None, None], [stated - day, stated]),
+            ([Some(stated + day), None], [stated - day, stated]),
+            ([Some(1e9), None], [1e9, stated]),
+        ] {
+            let mut lived = request("Ada lived in Sample Town.");
+            [lived.valid_from, lived.valid_to] = span;
+            assert!(end_past(&mut lived, Some(stated)));
+            assert_eq!([lived.valid_from, lived.valid_to], ended.map(Some));
+        }
+        let mut dated = request("Ada lived in Sample Town until 2020.");
+        dated.valid_to = Some(1.6e9);
+        assert!(!end_past(&mut dated, Some(stated)));
+        assert_eq!(dated.valid_to, Some(1.6e9));
+        assert!(!end_past(&mut request("Ada lived in Sample Town."), None));
     }
 
     #[test]

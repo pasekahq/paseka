@@ -277,19 +277,43 @@ const tests = {
     assert.deepEqual(counts, [['All facts', '5'], ['Other versions of a value', '2'], ['Open contradictions', '1'], ['Not confirmed for long', '2']]);
     const facts = await c.unfold('facts');
     assert.deepEqual(['current', 'upcoming', 'past'].map(function (part) { return texts(facts.querySelector('section.facts-' + part).children); }), [
-      ['Current 3', 'Bob lives in Sampleton.from Fri, Mar 2 2029 · https://example.invalid/bobBob repairs clocks.from Fri, Mar 2 2029 · javascript:alert(1)Bob lives in Exampleville.from Fri, Mar 2 2029 · msg:f4', '', '2 more are under “Not confirmed for long”.'],
-      ['Upcoming 1', 'Bob moves in spring.from Mon, Apr 1 · msg:u1', ''],
-      ['Past 1', 'Bob studied in Testburg.Wed, Sep 1 2010 – Tue, Jun 30 2015 · msg:p1', ''],
+      ['Current 3', 'Bob lives in Sampleton.from Fri, Mar 2 2029 · https://example.invalid/bobBob repairs clocks.from Fri, Mar 2 2029 · javascript:alert(1)Bob lives in Exampleville.from Fri, Mar 2 2029 · message f4', '', '2 more are under “Not confirmed for long”.'],
+      ['Upcoming 1', 'Bob moves in spring.from Mon, Apr 1 · message u1', ''],
+      ['Past 1', 'Bob studied in Testburg.Wed, Sep 1 2010 – Tue, Jun 30 2015 · message p1', ''],
     ]);
-    assert.equal((await c.unfold('versions')).querySelector('div.fold-body').textContent, 'CityBob lives in Exampleville.from Fri, Mar 2 2029 · msg:f41 more version is no longer among the current facts.');
+    assert.equal((await c.unfold('versions')).querySelector('div.fold-body').textContent, 'CityBob lives in Exampleville.from Fri, Mar 2 2029 · message f41 more version is no longer among the current facts.');
     assert.equal((await c.unfold('conflicts')).querySelector('div.fold-body').textContent,
-      'New: Bob lives in Mocktown.from Wed, Jan 2 · msg:51The garden holds: Bob lives in Sampleton.Reason: two cities at onceWaits for a decision since Thu, Jan 10');
+      'New: Bob lives in Mocktown.from Wed, Jan 2 · message 51The garden holds: Bob lives in Sampleton.Reason: two cities at onceWaits for a decision since Thu, Jan 10');
     const old = await c.unfold('unconfirmed');
     assert.equal(old.querySelector('ul.person-list').textContent,
-      'PhoneBob has a synthetic phone.as of Tue, May 5 2026 · msg:f3Other versions:Bob has an older synthetic phone.from Fri, Mar 2 2029 · msg:f5');
+      'PhoneBob has a synthetic phone.as of Tue, May 5 2026 · message f3Other versions:Bob has an older synthetic phone.from Fri, Mar 2 2029 · message f5');
     for (const said of [PHONE, OLD_PHONE]) assert.equal(c.main.textContent.split(said.fact).length, 2, 'stands only in its fold: ' + said.fact);
     const buttons = c.main.querySelectorAll('button').filter(function (b) { return !b.classList.contains('star'); });
     assert.deepEqual([buttons, c.main.querySelectorAll('input')], [[], []], 'a fact has no control');
+  },
+
+  async 'a source is said in words, never by a hash'() {
+    const hash = '3d04'.repeat(16);
+    for (const [ref, words] of [
+      ['archive:' + hash, 'a record of the archive'],
+      ['archive:' + hash + '; archive:' + hash + '; checked by hive:h_0123abcd', 'a record of the archive, an agent\'s card'],
+      ['archive:' + hash + '; undo:h_0123abcd', 'a record of the archive'],
+      ['chat:chatgpt/67e6d8f2', 'a chat with ChatGPT'],
+      ['chat:somebot/' + hash, 'a chat with somebot'],
+      ['msg:42', 'message 42'],
+      ['telegram msg 42', 'message 42'],
+      ['notes/sample-goals.md#Every day (sleep)', 'note “sample-goals”, Every day (sleep)'],
+      ['notes/sample-talk.md.part-02.md', 'note “sample-talk”'],
+      ['a letter ' + hash, 'a letter'],
+      [hash, 'a record of the archive'],
+      ['said at the table', 'said at the table'],
+    ]) {
+      const bob = person('bob', 'Bob Sample', { attributes: [value('city', fact('f1', 'Bob lives in Sampleton.', { source_ref: ref }))] });
+      const c = await open('#/people/bob', [bob]);
+      const line = c.main.querySelector('section.person-values').querySelector('p.small').textContent;
+      assert.equal(line, 'as of Sat, Dec 1 2029 · ' + words, ref);
+      assert.ok(!/[0-9a-f]{16}/.test(c.main.textContent), ref);
+    }
   },
 
   async 'facts load page by page, and a version is found on a later page'() {

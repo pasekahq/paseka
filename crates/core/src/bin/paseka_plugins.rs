@@ -454,7 +454,8 @@ fn print(text: &str) -> ExitCode {
 
 /// Installs the own plugin of `source` (ADR-0177 section 12) and prints what it did, the rights
 /// the package asks for and how to turn it on; a plugin that was on stays on, and when its
-/// package changed it is turned on again, which runs its migrations.
+/// package changed it is turned on again, which runs its migrations. When the host cannot say
+/// whether it is on, or that turn fails, the package stays in place and the exit code is 1.
 fn install_package(flag: Option<&Path>, source: &Path) -> ExitCode {
     let settings = match settings(flag) {
         Ok(settings) => settings,
@@ -488,29 +489,42 @@ fn install_package(flag: Option<&Path>, source: &Path) -> ExitCode {
     let on = console(settings.clone(), &request)
         .and_then(|v| serde_json::from_value::<Vec<PluginEntry>>(v).map_err(|e| e.to_string()))
         .map(|entries| entries.iter().any(|e| e.name == name && e.enabled));
-    match on {
+    let failure = match on {
         Ok(true) if installed.changed => {
             let request = console_request(ClientOp::Toggle, Some(name), Some(true));
             match console(settings, &request) {
-                Ok(_) => text.push_str("it is on and runs this package now\n"),
-                Err(e) => {
-                    let _ = writeln!(
-                        text,
-                        "it was on, and turning it on again failed: {e}; fix the package and \
-                         install it again"
-                    );
+                Ok(_) => {
+                    text.push_str("it is on and runs this package now\n");
+                    None
                 }
+                Err(e) => Some(format!(
+                    "{name} was on, and turning it on again failed: {e}; fix the package and \
+                     install it again"
+                )),
             }
         }
-        Ok(true) => text.push_str("it is on\n"),
-        Ok(false) | Err(_) => {
+        Ok(true) => {
+            text.push_str("it is on\n");
+            None
+        }
+        Ok(false) => {
             let _ = writeln!(
                 text,
                 "it is off; turn it on with: paseka plugin enable {name}"
             );
+            None
         }
+        Err(e) => Some(format!(
+            "the package is in place, but whether {name} is on is not known: {e}; when the host \
+             answers, see it with: paseka plugin list, and run its migrations with: paseka plugin \
+             enable {name}"
+        )),
+    };
+    let printed = print(&text);
+    match failure {
+        Some(line) => fail(&line),
+        None => printed,
     }
-    print(&text)
 }
 
 /// The line of a removal's answer.

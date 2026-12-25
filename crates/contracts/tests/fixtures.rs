@@ -153,6 +153,7 @@ fn c1_fixtures_match_the_types() {
 #[test]
 fn c2_fixtures_match_the_types() {
     use paseka_contracts::generated::c2 as c;
+    roundtrip::<c::CardStatus>("c2/valid/CardStatus.asking.json");
     roundtrip::<c::CardStatus>("c2/valid/CardStatus.reported.json");
     roundtrip::<c::GardenSearchOutput>("c2/valid/GardenSearchOutput.one.json");
     roundtrip::<c::HiveAcceptReviewInput>("c2/valid/HiveAcceptReviewInput.criteria.json");

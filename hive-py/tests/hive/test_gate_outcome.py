@@ -200,6 +200,47 @@ def test_the_last_recheck_journals_its_attempt_and_ends_the_schedule(env, tmp_pa
         ('done', {'reason': 'recheck passed', 'round': 1})])
 
 
+def test_a_recheck_overdue_by_several_intervals_runs_once_and_waits_a_whole_one(env, monkeypatch, tmp_path):
+    _, conn, d = env
+    now = fake_time(monkeypatch, d)
+    cid = due(conn, tmp_path, 'recheck', recheck_max=3)
+    now[0] = api.card_row(conn, cid)['recheck_due'] + 5 * 60
+    assert d.advance() == 1
+    for _ in range(3):
+        d.tick()
+    assert api.get(conn, cid)['recheck_state'] == {'due': now[0] + 60, 'attempts': 1}
+
+
+def test_an_unknown_recheck_overdue_by_several_intervals_asks_again_a_whole_one_later(env, monkeypatch, tmp_path):
+    _, conn, d = env
+    now = fake_time(monkeypatch, d)
+    cid = due(conn, tmp_path, 'recheck', acceptance='exit 75', recheck_max=3)
+    now[0] = api.card_row(conn, cid)['recheck_due'] + 5 * 60
+    assert d.advance() == 1 and d.advance() == 0
+    assert api.get(conn, cid)['recheck_state'] == {'due': now[0] + 60, 'attempts': 0}
+
+
+@pytest.mark.parametrize('late,due_at', [(500, 1000 + 500 + 60), (3540, None)])
+def test_the_first_recheck_is_due_one_interval_after_the_card_is_done(env, monkeypatch, late, due_at):
+    """A card done less than one interval before recheck_until has no recheck to come."""
+    _, conn, d = env
+    now = fake_time(monkeypatch, d)
+    cid = mk(conn, '[ok] watched', recheck_every=60, recheck_until=1000 + 3600)
+    assert api.card_row(conn, cid)['recheck_due'] == 1060
+    now[0] += late
+    d.finish(api.card_row(conn, cid), 'done', 'judge done')
+    assert api.card_row(conn, cid)['recheck_due'] == due_at
+
+
+def test_a_blocked_card_keeps_the_time_of_its_first_recheck(env, monkeypatch):
+    _, conn, d = env
+    now = fake_time(monkeypatch, d)
+    cid = mk(conn, '[ok] watched', recheck_every=60, recheck_max=3)
+    now[0] += 500
+    d.finish(api.card_row(conn, cid), 'blocked', 'no result')
+    assert api.card_row(conn, cid)['recheck_due'] == 1060
+
+
 # ── the processes a round left ───────────────────────────────────────────
 
 def handed_off(world, monkeypatch):  # noqa: F811

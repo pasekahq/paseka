@@ -51,6 +51,12 @@ def test_a_worker_without_a_report_leaves_the_result_empty(env):
     assert (payload['result_line'], payload['report_excerpt']) == ('', '')
 
 
+def test_the_result_line_is_the_first_line_that_is_not_blank(env):
+    _, conn, d = env
+    payload = d.result_payload(reported(conn, '\n  \n**RESULT: done**, it adds up.\nmore'), 'done', 'gate passed')
+    assert payload['result_line'] == '**RESULT: done**, it adds up.'
+
+
 def test_a_stopped_series_says_so_without_a_marker_in_the_report(env):
     _, conn, d = env
     cid = reported(conn, 'RESULT: done')
@@ -67,7 +73,7 @@ def test_a_report_over_2500_characters_is_its_first_line_and_its_stored_end(env)
 
 
 @pytest.mark.parametrize('series,line,note', [
-    (True, 'RESULT: done [NEWS]', NEWS), (True, 'RESULT: done', RESULT), (True, 'done [NEWS]', RESULT),
+    (True, 'RESULT: done [NEWS]', NEWS), (True, '\n**RESULT: done [NEWS]** a fact', NEWS), (True, 'RESULT: done', RESULT), (True, 'done [NEWS]', RESULT),
     (False, 'RESULT: done [NEWS]', RESULT)])
 def test_only_news_of_a_series_come_with_the_note_about_news(env, series, line, note):
     cfg, conn, d = env

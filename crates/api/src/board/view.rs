@@ -39,6 +39,19 @@ pub fn column_of(column: &str, state: &str, cause: Option<&str>) -> Option<&'sta
     }
 }
 
+/// What a card or an inspect snapshot of the hive says it asks the owner: the question and when, as
+/// the install's wall time. A card can ask while a head works on it.
+fn owner_question(from: &Value, local: &dyn Fn(i64) -> String) -> Option<Value> {
+    let q = from["owner_question"].as_object()?;
+    let q = Value::Object(q.clone());
+    let mut out = Map::new();
+    if let Some(v) = text(&q["question"], MAX_LINE) {
+        out.insert("question".into(), v);
+    }
+    time(&mut out, "asked_local", &q, "asked_at", local);
+    Some(Value::Object(out))
+}
+
 /// The client's entry of one card of the hive's board.
 fn entry(card: &Value, column: &str, now: i64, local: &dyn Fn(i64) -> String) -> Value {
     let mut out = Map::new();
@@ -80,6 +93,9 @@ fn entry(card: &Value, column: &str, now: i64, local: &dyn Fn(i64) -> String) ->
         if let Some(start) = created {
             out.insert("took_s".into(), json!((at - start).max(0)));
         }
+    }
+    if let Some(question) = owner_question(card, local) {
+        out.insert("owner_question".into(), question);
     }
     if let Some(cause) = card["cause"].as_str() {
         let mut wait = Map::new();
@@ -456,6 +472,20 @@ pub fn card_view(read: &CardRead, now: i64, local: &dyn Fn(i64) -> String) -> Va
         out.insert("age_s".into(), json!((end - start).max(0)));
     }
 
+    if let Some(question) = owner_question(ins, local) {
+        out.insert("owner_question".into(), question);
+        // The ask gives the hive's row an end and a result; a card whose head works on has neither.
+        if ins["working"] == true {
+            for key in ["finished_local", "result", "block_reason"] {
+                out.remove(key);
+            }
+            out.insert("working".into(), json!(true));
+            if let Some(start) = int(&c["created_at"]) {
+                out.insert("age_s".into(), json!((now - start).max(0)));
+            }
+        }
+    }
+
     out.insert("wait".into(), wait_view(&ins["queue"], now, local));
 
     out.insert("links".into(), links_view(&ins["links"]));
@@ -667,6 +697,68 @@ mod tests {
         let board = columns(&snap, 1000, &local);
         assert_eq!(board["columns"][1]["cards"][0]["privileged"], true);
         assert!(board["columns"][3]["cards"][0].get("privileged").is_none());
+    }
+
+    #[test]
+    fn a_working_card_with_a_question_stays_in_working_and_a_stopped_one_waits() {
+        let mut snap = snapshot();
+        let asked = json!({"question": "Which ledger?", "asked_at": 950.0});
+        let card = &mut snap["columns"]["in_progress"][0];
+        card["state"] = json!("blocked");
+        card["owner_question"] = asked.clone();
+        snap["columns"]["waiting"][3]["cause"] = json!("owner");
+        snap["columns"]["waiting"][3]["owner_question"] = asked;
+        let board = columns(&snap, 1000, &local);
+        let working = &board["columns"][1]["cards"][0];
+        assert_eq!(working["id"], "h_00000001");
+        let shown = json!({"question": "Which ledger?", "asked_local": "T950"});
+        assert_eq!(working["owner_question"], shown);
+        assert!(working.get("wait").is_none());
+        let waiting = &board["columns"][2]["cards"][2];
+        assert_eq!(waiting["id"], "h_00000006");
+        assert_eq!(waiting["owner_question"], shown);
+        assert_eq!(waiting["wait"]["cause"], "owner");
+        // Each card is on the board once, and one that asks nothing has no question.
+        assert_eq!(board.to_string().matches("h_00000001\",\"").count(), 1);
+        assert!(
+            board["columns"][3]["cards"][0]
+                .get("owner_question")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_open_card_that_works_and_asks_has_both_and_no_end() {
+        let mut inspect = inspected();
+        inspect["card"]["state"] = json!("blocked");
+        inspect["card"]["wait_reason"] = json!("owner");
+        inspect["card"]["block_reason"] = json!("waiting for the owner's answer: Which ledger?");
+        inspect["card"]["result"] = inspect["card"]["block_reason"].clone();
+        inspect["card"]["finished_at"] = json!(950.0);
+        inspect["owner_question"] = json!({"question": "Which ledger?", "asked_at": 950.0});
+        let view = |working: bool| {
+            let mut inspect = inspect.clone();
+            inspect["working"] = json!(working);
+            card_view(
+                &CardRead {
+                    inspect,
+                    report: None,
+                },
+                1000,
+                &local,
+            )
+        };
+        let v = view(true);
+        assert_eq!(v["working"], true);
+        assert_eq!(v["owner_question"]["question"], "Which ledger?");
+        assert_eq!(v["age_s"], 900);
+        for key in ["finished_local", "result", "block_reason"] {
+            assert!(v.get(key).is_none(), "{key}");
+        }
+        let v = view(false);
+        assert!(v.get("working").is_none());
+        assert_eq!(v["owner_question"]["question"], "Which ledger?");
+        assert!(v["block_reason"].is_string());
     }
 
     #[test]

@@ -289,6 +289,43 @@ fn a_missing_amount_or_currency_is_a_question_never_a_guess() {
 }
 
 #[test]
+fn an_answer_with_a_thousands_space_is_one_amount_and_two_numbers_are_none() {
+    let store = Store::new("grouped");
+    let ask = |words: &str| {
+        let asked = store.ok(
+            "finances_log",
+            json!({"words": words, "category": "транспорт"}),
+        );
+        value(&asked, "/asked/id")
+    };
+    for (words, text, amount, currency) in [
+        ("такси", "35 000 динаров", "35000.00", "RSD"),
+        ("поезд", "1 200 евро", "1200.00", "EUR"),
+        ("автобус", "1\u{a0}300 евро", "1300.00", "EUR"),
+    ] {
+        let id = ask(words);
+        let answered = store.ok(
+            "finances_waiting",
+            json!({"answer": {"id": id, "text": text}}),
+        );
+        assert_eq!(value(&answered, "/answered/logged/amount"), json!(amount));
+        assert_eq!(
+            value(&answered, "/answered/logged/currency"),
+            json!(currency)
+        );
+    }
+    let id = ask("метро");
+    let (code, _) = store.refused(
+        "finances_waiting",
+        json!({"answer": {"id": id, "text": "в 14:30, 12 евро"}}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let open = store.ok("finances_waiting", json!({}));
+    assert_eq!(value(&open, "/open/0/id"), id);
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 3);
+}
+
+#[test]
 fn deposits_and_debts_are_balances_never_expenses() {
     let store = Store::new("balances");
     store.ok(

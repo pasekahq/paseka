@@ -128,7 +128,8 @@ part 7. With the hive of the release, `HIVE_CLI` is `<home>/.local/bin/paseka-hi
 `deploy/install.sh` made current (ADR-0158). It runs in `paseka.slice` with `Nice=5`, the idle IO
 class and `KillMode=process`: each head runs in a transient unit of its own in `hive-heads.slice` or
 `hive-urgent.slice`, so a restart stops no head. `paseka-hive-steward.service` (`paseka-hive steward
---apply`, its timer every morning at 07:30 host time) and `paseka-hive-rotation.service`
+--apply`, its timer every morning at 07:30 host time; it works from 07:00 to 12:00 of `owner_tz`, and a run
+outside these hours fails, naming the drop-in to write, when no start of its timer falls into them) and `paseka-hive-rotation.service`
 (`paseka-hive rotation --apply`, its timer every 4 hours from 07:10) are oneshots in
 `background.slice`. All three read `HIVE_CONFIG=$XDG_CONFIG_HOME/paseka/hive.toml`, start only
 while that file exists, and have no sandbox: the hive runs the cards' gates, scripts, git and model

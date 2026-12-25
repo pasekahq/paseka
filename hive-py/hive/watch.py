@@ -6,14 +6,12 @@ passed and its task_result outbox row is published without error; any other chil
 items stay owed to the next wake.
 """
 import argparse
-import contextlib
 import json
 import math
 import os
 import re
 import secrets
 import shlex
-import signal
 import subprocess
 import sys
 import time
@@ -21,7 +19,7 @@ from dataclasses import dataclass
 from datetime import time as clock
 from pathlib import Path
 
-from . import api, head_liveness, heads, script, store
+from . import api, head_liveness, heads, pipes, script, store
 from . import watch_gate as wg
 
 REPO = Path(__file__).resolve().parents[1]
@@ -141,14 +139,9 @@ def collect(job, cfg, card_id, workdir):
     env = collector_environment(cfg, card_id)
     process = subprocess.Popen(list(job.collector), cwd=workdir, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        out, err = process.communicate(timeout=job.collector_timeout)
-        failure = None if process.returncode == 0 else f'collector exited with status {process.returncode}'
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        out, err = process.communicate()
-        failure = f'collector timed out after {job.collector_timeout:g}s'
+    out, err, timed_out = pipes.communicate(process, job.collector_timeout)
+    failure = (f'collector timed out after {job.collector_timeout:g}s' if timed_out else
+               None if process.returncode == 0 else f'collector exited with status {process.returncode}')
     wg._atomic_write(workdir / 'collector.stderr.log', redact(err.decode('utf-8', 'replace'), env,
                                                               Path(cfg['script_env_file'])))
     if failure is None:
@@ -454,6 +447,17 @@ def _absolute(value, name):
     return Path(value)
 
 
+def route(conn, card_id, deliver):
+    """Deliver the result of the running tick card `card_id` to `deliver`; returns where it went before. Nothing without a
+    card or for one that no longer runs."""
+    if card_id is None or deliver is None:
+        return None
+    with store.tx(conn):
+        row = conn.execute("SELECT deliver FROM cards WHERE id=? AND state='running'", (card_id,)).fetchone()
+        conn.execute("UPDATE cards SET deliver=? WHERE id=? AND state='running'", (deliver, card_id))
+    return row['deliver'] if row is not None else None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='python -P -m hive.watch')
     sub = ap.add_subparsers(dest='action', required=True)
@@ -473,15 +477,15 @@ def main(argv=None):
             return 1
         return 0
     conn = store.connect(cfg['db'])
+    # A failed tick reports to the secretary, one killed by its script timeout too, which runs no handler: its card goes
+    # to the inbox from the start, and back to where it was, local for a silent series, once the tick ended well.
+    deliver = route(conn, card_id, 'owner-inbox')
     try:
         print(json.dumps(tick(load(a.config, cfg['owner_tz']), cfg, conn, card_id, Path.cwd()), ensure_ascii=False))
     except Exception as e:
-        # A failed tick reports to the secretary; the series stays local for silent ticks.
-        if card_id is not None:
-            with store.tx(conn):
-                conn.execute("UPDATE cards SET deliver='owner-inbox' WHERE id=? AND state='running'", (card_id,))
         print(f'watch tick failed: {type(e).__name__}; see the run stderr log')
         raise
+    route(conn, card_id, deliver)
     return 0
 
 

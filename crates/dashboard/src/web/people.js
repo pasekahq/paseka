@@ -16,6 +16,8 @@ window.PasekaPeople = function (app) {
   const SHOWN = 12;
   // The refusals another try would get again.
   const FINAL = ['not_configured', 'not_found', 'invalid', 'invalid_request', 'unknown_method', 'forbidden'];
+  // The names of the chats a source comes from.
+  const CHATS = { chatgpt: 'ChatGPT', claude: 'Claude', gemini: 'Gemini' };
   // The id of the owner's own entity.
   const OWNER = 'owner';
   // The topics of the owner's values in the order of their page; the last holds a topic not listed here.
@@ -236,8 +238,30 @@ window.PasekaPeople = function (app) {
   // An attribute's name as the facts carry it, `birth_date`, in words.
   function attributeName(name) { return app.capitalize(name.replace(/[_-]+/g, ' ').trim()) || name; }
 
+  // One reference of a source in words, or none for a mark of the garden's own; an id says nothing to a reader.
+  function sourcePart(ref) {
+    const chat = /^chat:([^/]+)/.exec(ref);
+    const message = /^(?:telegram )?msg[: ]\s*(\w+)/i.exec(ref);
+    const note = /([^/#]+?)\.md(?:\.part-\d+\.md)?(?:#(.+))?$/.exec(ref);
+    if (/^archive:/.test(ref)) return t('source_archive');
+    if (chat) return t('source_chat', { n: CHATS[chat[1]] || chat[1] });
+    if (message) return t('source_message', { n: message[1] });
+    if (/\bhive:/.test(ref)) return t('source_agent');
+    if (/^undo:/.test(ref)) return '';
+    if (note) return t('source_note', { n: note[1] }) + (note[2] ? ', ' + note[2].trim() : '');
+    return ref;
+  }
+
+  // The references `ref` of a fact, apart by `;`, in words, each once and without a hash.
+  function sourceText(ref) {
+    const parts = ref.split(';').map(function (part) {
+      return sourcePart(part.trim()).replace(/(?:\w+:)?[0-9a-f]{16,}/gi, '').trim();
+    });
+    return Array.from(new Set(parts)).filter(Boolean).join(', ') || t('source_archive');
+  }
+
   // Where a fact comes from, after the words of its dates.
-  function origin(when, ref) { return app.sourceLine(when, { link: ref, source: ref }); }
+  function origin(when, ref) { return app.sourceLine(when, { link: ref, source: sourceText(ref) }); }
 
   function factDates(fact) {
     return fact.valid_to_local ? t('person_from_to', { a: dayOf(fact.valid_from_local), b: dayOf(fact.valid_to_local) }) : t('person_from', { d: dayOf(fact.valid_from_local) });

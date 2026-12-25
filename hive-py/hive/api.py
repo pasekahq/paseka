@@ -1070,11 +1070,11 @@ def get_schedule(conn, c, created=None):
     return out
 
 
-def get(conn, card_id):
+def get(conn, card_id, alive=liveness.alive, cgroup_root=liveness.CGROUP_ROOT):
     c = conn.execute('SELECT * FROM cards WHERE id=?', (card_id,)).fetchone()
     if c is None:
         return None
-    out = dict(c)
+    out = dict(c, **two_facts(conn, c, alive, cgroup_root))
     out['panel'] = json.loads(out['panel']) if out['panel'] else None
     out['deny_tools'] = json.loads(out['deny_tools'])
     out['executor_wait'] = json.loads(out['executor_wait']) if out['executor_wait'] else None
@@ -1109,7 +1109,7 @@ def get(conn, card_id):
     return out
 
 
-def listing(conn, states=None, limit=200):
+def listing(conn, states=None, limit=200, alive=liveness.alive, cgroup_root=liveness.CGROUP_ROOT):
     q = """SELECT c.id,c.kind,c.card_class,c.owner_visible,c.urgent,c.state,c.wait_reason,c.step,c.review,c.round,c.title,c.created_by,c.source,
                   c.assignee,c.executor,c.on_unavailable,c.model,c.effort,c.panel,c.tag,c.created_at,c.updated_at,l.target_id AS parent,
                   ls.target_id AS series,c.series_period
@@ -1122,7 +1122,8 @@ def listing(conn, states=None, limit=200):
     else:
         q += " WHERE c.state != 'cancelled'"
     q += ' ORDER BY c.created_at DESC LIMIT ?'
-    return [dict(r, panel=json.loads(r['panel']) if r['panel'] else None) for r in conn.execute(q, args + [limit])]
+    return [dict(r, panel=json.loads(r['panel']) if r['panel'] else None, **two_facts(conn, r, alive, cgroup_root))
+            for r in conn.execute(q, args + [limit]).fetchall()]
 
 
 DONE_WINDOW_S = 2 * 86400
@@ -1178,20 +1179,48 @@ def waiting(badge, cause, reason=None, cards=(), until=None):
     return 'waiting', {'badge': badge, 'cause': cause, 'reason': reason, 'cards': list(cards), 'until': until}
 
 
+def owner_question(conn, card):
+    """The question the card asks the owner, `{question, asked_at}`, from its ask to its answer, whether or not the
+    head that asked still runs; None for a card that asks nothing."""
+    if card['state'] != 'blocked' or card['wait_reason'] != WAIT_OWNER:
+        return None
+    row = conn.execute("SELECT at, data FROM events WHERE card_id=? AND kind='owner_question' ORDER BY id DESC LIMIT 1",
+                       (card['id'],)).fetchone()
+    return {'question': json.loads(row['data'])['question'] if row else None, 'asked_at': row['at'] if row else None}
+
+
+def head_works(conn, card, alive):
+    """Whether a head of the card runs now: a run whose process `alive(run)` finds, or a `turn` card's engine run, not
+    probed. A card whose question waits for the owner has such a head until it stops; an external executor's job is none."""
+    if card['state'] not in ('running', 'review') and (card['state'], card['wait_reason']) != ('blocked', WAIT_OWNER):
+        return False
+    runs = conn.execute("SELECT * FROM runs WHERE card_id=? AND status IN ('starting','running')", (card['id'],)).fetchall()
+    if any(run['vendor'] == card['executor'] for run in runs):
+        return card['card_class'] == TURN
+    return any(alive(run) for run in runs)
+
+
+def two_facts(conn, card, alive, cgroup_root):
+    """`working` and `owner_question` of a card for `list` and `show`: independent, so both can hold. `working` is None
+    on a host whose user manager cannot be read."""
+    try:
+        working = head_works(conn, card, lambda run: alive(run, cgroup_root))
+    except FileNotFoundError:
+        working = None
+    return {'working': working, 'owner_question': owner_question(conn, card)}
+
+
 def placement(conn, card, now, alive):
     """(column, wait) of a card on the board at `now`, column None for the archive; wait is set only in 'waiting'.
     `alive(run)` is the process probe. The mapping is the board table of hive-py/AGENTS.md; a combination outside it
     raises ValueError."""
     state, reason = card['state'], card['wait_reason']
+    if head_works(conn, card, alive):
+        return 'in_progress', None
     if state in ('running', 'review'):
-        runs = conn.execute("SELECT * FROM runs WHERE card_id=? AND status IN ('starting','running')",
-                            (card['id'],)).fetchall()
-        if any(run['vendor'] == card['executor'] for run in runs):
-            if card['card_class'] == TURN:  # the engine runs the turn: a head slot's work, not a wait
-                return 'in_progress', None
+        if conn.execute("SELECT 1 FROM runs WHERE card_id=? AND vendor=? AND status IN ('starting','running')",
+                        (card['id'], card['executor'])).fetchone():
             return waiting('external', 'executor', card['executor'])
-        if any(alive(run) for run in runs):
-            return 'in_progress', None
         if card['retry_at'] is not None and card['retry_at'] > now:
             return waiting('external', 'retry', until=card['retry_at'])
         return waiting('slot', 'queue')
@@ -1239,7 +1268,8 @@ def placement(conn, card, now, alive):
 WAITING_SINCE_EVENTS = {
     'created': ('created', 'dependency_cleared'),
     'queued': ('queued', 'retry', 'deferred', 'dispute_resolved', 'owner_answered', 'assignee_provider_wait',
-               'provider_outage_wait', 'provider_failover', 'external_unsent', 'steer_handoff', 'steer_round', 'process_ended'),
+               'provider_outage_wait', 'provider_failover', 'external_unsent', 'steer_handoff', 'steer_round', 'process_ended',
+               'overload_requeue'),
     'running': ('claimed', 'run_reaped', 'run_finished', 'panel_report', 'retry'),
     'review': ('review_requested', 'claimed', 'run_reaped', 'run_finished'),
     # process_wait: a card parked on processes after its head exited 0 goes on to check without an event of its own.
@@ -1276,7 +1306,8 @@ def finish_time(card):
 def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness.CGROUP_ROOT):
     """The board at `now`: each card not off the board in one of BOARD_COLUMNS, queue order in 'in_progress', longest
     waiting first in 'waiting' (waiting_since, then age, then id), newest finish first in 'done'; 'archive' holds the
-    `archive_limit` newest archived cards.
+    `archive_limit` newest archived cards. Every entry says whether a head works on it (`working`) and what it asks the
+    owner (`owner_question`), two facts that do not exclude each other.
     `alive(run, cgroup_root)` is the process probe of active runs. 'series' lists the open series off the board
     (board_series)."""
     columns = {name: [] for name in BOARD_COLUMNS}
@@ -1285,6 +1316,8 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
         column, wait = placement(conn, card, now, lambda run: alive(run, cgroup_root))
         entry = {k: card[k] for k in BOARD_FIELDS}
         entry['finished_at'] = finish_time(card) if column in ('done', None) else None
+        entry['working'] = column == 'in_progress' and card['state'] != 'check'  # check: a gate or judge, no head
+        entry['owner_question'] = owner_question(conn, card)
         if wait is not None:
             entry.update(wait, waiting_since=waiting_since(conn, card, now))
         (archive if column is None else columns[column]).append(entry)

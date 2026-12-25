@@ -58,6 +58,12 @@ family the owner only discussed, helped with a document or read about, with no s
 owner. A fact about someone else's relatives, age or plans is written on that person's entity, \
 never on the owner's entity.
 
+A rule or an agreement of the owner on how the assistant, its tools, code work, tasks, servers \
+or other infrastructure operate (where code tasks are kept, how to deploy, how to word a \
+question) says nothing of the owner as a person: it is never written on the owner's entity and has \
+no attribute. Write it on the entity of the assistant, tool or project it governs, about world. A \
+rule of the owner's own life (no screens after ten, no sugar) stays the owner's.
+
 Give an empty candidates list for a record that holds no lasting fact (a greeting, a passing \
 remark, a question, a finished errand) or that only repeats another record of the input. \
 Phone numbers, e-mail and street addresses and other contacts are ordinary facts: write them \
@@ -138,6 +144,9 @@ owner: family, a partner, a close friend, a colleague or boss the owner works wi
 birthday, employer, partner or home_city, only when a newer value replaces the old one.
 - valid_from, valid_to (optional): YYYY-MM-DD when the unit says when the fact starts or ends; a \
 relative date counts from the line's time. A day without its year is no date: leave them out.
+- ended (optional): true when the line tells a state as over by then, in the past tense or in \
+other words (lived there, used to work there, an ex-wife, sold the car); give valid_to too when \
+the unit says when it ended. An event of the past, such as a birth or a move, is not ended.
 - ttl_kind (optional): for a fact that goes stale, one of weather, fx_rate, duty_pharmacy, news, \
 price, availability, timetable, opening_hours, contacts, product, law, place.
 - confidence: from 0 to 1, how sure the unit is of the fact.
@@ -156,6 +165,12 @@ and errands; code for what a piece of code, a script, a config or a program does
 Keep the subject of each clause: a vacancy, offer, plan or option is a fact about itself, never \
 a current-state fact about the owner. A fact about someone else's relatives, age or plans goes \
 on that person's entity. Never write a password, token, key or card number into a fact.
+
+A rule or an agreement of the owner on how the assistant, its tools, code work, tasks, servers \
+or other infrastructure operate (where code tasks are kept, how to deploy, how to word a \
+question) says nothing of the owner as a person: it is never written on the owner's entity and has \
+no attribute. Write it on the entity of the assistant, tool or project it governs, about world. A \
+rule of the owner's own life (no screens after ten, no sugar) stays the owner's.
 
 Also write summary: what the unit is about in two to four sentences, at most 600 characters, in \
 its main language, without secret values.
@@ -207,6 +222,8 @@ pub struct Candidate {
     pub matters: Option<u8>,
     /// Stage c, a fact about a person: the unit plainly shows the person matters to the owner.
     pub close: bool,
+    /// Stage c: the message tells the fact as over by its time.
+    pub ended: bool,
 }
 
 /// The types of a fact stage c asks for (`type`).
@@ -444,9 +461,9 @@ fn required_text(map: &Map<String, Value>, key: &str) -> Result<String, Dropped>
         .ok_or_else(|| Dropped::new("candidate lacks entity, kind or fact", Some(key), None))
 }
 
-/// The keys of a candidate; `message`, `retold`, `type`, `mine`, `matters` and `close` only in
-/// stage c.
-const CANDIDATE_KEYS: [&str; 15] = [
+/// The keys of a candidate; `message`, `retold`, `type`, `mine`, `matters`, `close` and `ended` only
+/// in stage c.
+const CANDIDATE_KEYS: [&str; 16] = [
     "entity",
     "kind",
     "fact",
@@ -462,6 +479,7 @@ const CANDIDATE_KEYS: [&str; 15] = [
     "mine",
     "matters",
     "close",
+    "ended",
 ];
 
 /// A candidate of `value`; `messages` is the number of transcript messages in stage c, `None` in
@@ -550,6 +568,7 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Droppe
             .and_then(Value::as_u64)
             .map(|n| u8::try_from(n.min(3)).unwrap_or(3)),
         close: map.get("close").and_then(Value::as_bool) == Some(true),
+        ended: map.get("ended").and_then(Value::as_bool) == Some(true),
     })
 }
 

@@ -987,6 +987,84 @@ fn an_amount_not_given_opens_a_question_whose_first_answer_corrects_the_meal() {
 }
 
 #[test]
+fn both_questions_about_one_meal_apply_their_answers() {
+    let store = Store::new("sisters");
+    let logged = store.ok(
+        "nutrition_log",
+        json!({"words": "an apple and rice", "items": [
+            {"product": "apple", "unit": "piece"}, {"product": "rice"}]}),
+    );
+    let first = value(&logged, "/asked/0/id");
+    let second = value(&logged, "/asked/1/id");
+    for (id, grams) in [(first, "150 g"), (second, "100 g")] {
+        let answered = store.ok(
+            "nutrition_waiting",
+            json!({"answer": {"id": id, "text": grams}}),
+        );
+        assert_eq!(
+            value(&answered, "/answered/applied"),
+            json!(true),
+            "{grams}"
+        );
+    }
+    let day = store.ok("nutrition_day", json!({}));
+    assert_eq!(value(&day, "/meals/0/items/0/grams"), json!(150.0));
+    assert_eq!(value(&day, "/meals/0/items/1/grams"), json!(100.0));
+    assert_eq!(store.count("SELECT COUNT(*) FROM meal_revision"), 2);
+}
+
+#[test]
+fn a_deleted_meal_closes_its_questions_and_its_id_is_not_given_again() {
+    let store = Store::new("gone");
+    let apple = store.ok(
+        "nutrition_log",
+        json!({"words": "an apple", "items": [{"product": "apple", "unit": "piece"}]}),
+    );
+    let question = value(&apple, "/asked/0/id");
+    let gone = value(&apple, "/meal/meal_id");
+    store.ok(
+        "nutrition_correct",
+        json!({"meal_id": gone, "reason": "it was not eaten", "delete": true}),
+    );
+    let open = store.ok("nutrition_waiting", json!({}));
+    assert_eq!(value(&open, "/open"), json!([]));
+    let rice = store.ok(
+        "nutrition_log",
+        json!({"words": "rice", "items": [{"product": "rice", "amount": 300}]}),
+    );
+    assert_ne!(value(&rice, "/meal/meal_id"), gone);
+    let (code, message) = store.refused(
+        "nutrition_waiting",
+        json!({"answer": {"id": question, "text": "110 g"}}),
+    );
+    assert_eq!(code, RefusalCode::Conflict);
+    assert!(message.contains("deleted"), "{message}");
+    let day = store.ok("nutrition_day", json!({}));
+    assert_eq!(value(&day, "/meals/0/items/0/grams"), json!(300.0));
+}
+
+#[test]
+fn the_owners_product_wins_over_a_built_in_one_of_the_same_name() {
+    let store = Store::new("own");
+    store.ok(
+        "nutrition_product_upsert",
+        json!({"name": "Гречка", "source": "label", "per_100": {
+            "energy_kcal": 100, "protein_g": 4, "fat_g": 1, "carbs_g": 20, "sat_fat_g": 0,
+            "free_sugar_g": 0, "fibre_g": 3}}),
+    );
+    let logged = store.ok(
+        "nutrition_log",
+        json!({"words": "гречка", "items": [{"product": "гречка", "amount": 200}]}),
+    );
+    assert_eq!(
+        value(&logged, "/meal/totals/energy_kcal/value"),
+        json!(200.0)
+    );
+    let found = store.ok("nutrition_find", json!({"query": "гречка"}));
+    assert_eq!(value(&found, "/candidates/0/name"), json!("Гречка"));
+}
+
+#[test]
 fn nutrition_goals_are_the_targets_of_the_day_as_a_goal_state() {
     // ADR-0143 section 1: the targets of nutrition_day with the same numbers, rounded for
     // display; energy a range, protein and fibre minimums, the shares maximums.

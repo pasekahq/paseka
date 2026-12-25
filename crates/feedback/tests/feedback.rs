@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 /// 2026-11-30 12:00 UTC.
 const NOON: i64 = 20_787 * time::DAY_MS + 12 * 3_600_000;
+/// The noon before: a batch holds only finished UTC days.
+const YESTERDAY: i64 = NOON - time::DAY_MS;
 
 fn fresh(name: &str) -> (PathBuf, Settings) {
     let dir = std::env::temp_dir().join(format!("paseka-feedback-{name}-{}", std::process::id()));
@@ -247,7 +249,7 @@ fn store_with_cases(name: &str) -> (PathBuf, Settings, Store) {
         &turn(
             4,
             1,
-            NOON,
+            YESTERDAY,
             json!({"end": "error", "error": "timeout"}),
             &[
                 ("mcp__canary-bank-server__list_accounts", true),
@@ -257,13 +259,13 @@ fn store_with_cases(name: &str) -> (PathBuf, Settings, Store) {
     );
     append(
         &events,
-        &turn(4, 2, NOON + 60_000, ok_end(), &[("web_search", false)]),
+        &turn(4, 2, YESTERDAY + 60_000, ok_end(), &[("web_search", false)]),
     );
     spool::write(
         &s.spool(),
         &Mark {
             id: "bug1".to_owned(),
-            at_ms: NOON + 5_000,
+            at_ms: YESTERDAY + 5_000,
             kind: "bug".to_owned(),
             turn: None,
             comment: Some("CANARY-COMMENT call me at +44 20 7946 0958".to_owned()),
@@ -354,6 +356,97 @@ fn the_batch_carries_no_canary_and_its_consent_is_bound_to_the_bytes() {
             .unwrap()
             .is_none()
     );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// What happens after the answer of a day is in the next batch.
+#[test]
+fn a_batch_ends_with_the_last_finished_day_and_the_next_one_holds_the_rest() {
+    let (dir, s, mut store) = store_with_cases("finished-days");
+    let events = s.events.clone().unwrap();
+    // A turn of the day on which the batch is built and answered.
+    append(&events, &turn(4, 3, NOON - 3_600_000, ok_end(), &[]));
+    let first = batch::digest(&mut store, &s, NOON).unwrap().unwrap();
+    assert_eq!(
+        first.batch.header.period_to,
+        time::date_of_day(time::day_of(YESTERDAY))
+    );
+    batch::answer(&mut store, &first.sha256, Answer::Reject, NOON + 1_000).unwrap();
+    append(
+        &events,
+        &turn(
+            4,
+            4,
+            NOON + 3_600_000,
+            json!({"end": "error", "error": "timeout"}),
+            &[],
+        ),
+    );
+    assert!(
+        batch::digest(&mut store, &s, NOON + 7_200_000)
+            .unwrap()
+            .is_none()
+    );
+    let next = batch::digest(&mut store, &s, NOON + time::DAY_MS)
+        .unwrap()
+        .unwrap();
+    let today = time::date_of_day(time::day_of(NOON));
+    assert_eq!(next.batch.header.period_from, today);
+    assert_eq!(next.batch.header.period_to, today);
+    assert_eq!(next.batch.days.iter().map(|d| d.turns).sum::<u64>(), 2);
+    assert_eq!(next.batch.cases.len(), 1);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The lines of the turns before never push out those of the reported turn.
+#[test]
+fn a_report_after_two_long_turns_holds_the_failing_turns_lines_and_error() {
+    let (dir, s) = fresh("long-turns");
+    let events = s.events.clone().unwrap();
+    let many = vec![("web_search", false); 120];
+    append(&events, &turn(4, 1, NOON, ok_end(), &many));
+    append(&events, &turn(4, 2, NOON + 60_000, ok_end(), &many));
+    append(
+        &events,
+        &turn(
+            4,
+            3,
+            NOON + 120_000,
+            json!({"end": "error", "error": "timeout"}),
+            &[("web_search", true)],
+        ),
+    );
+    spool::write(
+        &s.spool(),
+        &Mark {
+            id: "bug1".to_owned(),
+            at_ms: NOON + 125_000,
+            kind: "bug".to_owned(),
+            turn: None,
+            comment: None,
+        },
+    )
+    .unwrap();
+    let mut store = Store::open(&s.dir).unwrap();
+    let (_, r) = report::draft(
+        &mut store,
+        &s,
+        "latest",
+        &report::Input::default(),
+        NOON + 180_000,
+    )
+    .unwrap();
+    assert_eq!(r.context.journal.len(), 200);
+    let own = r
+        .context
+        .journal
+        .iter()
+        .filter(|l| l.get("rel") == Some(&json!(0)))
+        .count();
+    assert_eq!(own, 4, "{:?}", r.context.journal.last());
+    assert_eq!(r.context.errors.len(), 1, "{:?}", r.context.errors);
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
@@ -698,7 +791,7 @@ fn a_finances_record_leaves_nothing_but_mcp() {
     let mut first = turn(
         5,
         1,
-        NOON,
+        YESTERDAY,
         json!({"end": "error", "error": "timeout"}),
         &[("mcp__plugins__finances_log", true)],
     );
@@ -715,7 +808,7 @@ fn a_finances_record_leaves_nothing_but_mcp() {
         &turn(
             5,
             2,
-            NOON + 60_000,
+            YESTERDAY + 60_000,
             ok_end(),
             &[("mcp__plugins__finances_month", false)],
         ),

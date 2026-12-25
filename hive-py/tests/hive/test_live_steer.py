@@ -270,6 +270,30 @@ def tasks_changed(*ids):
             'tasks': [{'task_id': i, 'task_type': 'local_bash'} for i in ids]}
 
 
+def test_a_large_prompt_waits_for_a_cli_that_starts_slowly(env, live, tmp_path):
+    cfg, conn, d = env
+    enable(cfg, 'claude')
+    slow = tmp_path / 'slow_peer.py'
+    slow.write_text('import runpy, sys, time\ntime.sleep(6)\nsys.argv = sys.argv[1:]\n'
+                    "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    cfg['vendors']['claude']['binary'] = [f'{sys.executable} {slow} {FAKE}']
+    # Well over the 64 KiB a pipe holds until its other end reads; with this heading the fake ends its first turn.
+    cid = mk(conn, '[ok] large', body='## Owner clarifications\n' + 'x' * 90_000, assignee='claude',
+             executors=heads.executors(cfg))
+    d.tick()
+    live.finish(run_of(conn, cid, 1)['id'])
+    [worker] = workers(api.get(conn, cid))
+    assert (worker['outcome'], worker['error']) == ('ok', None) and not events_of(conn, cid, 'steer_live_failed')
+
+
+def test_a_codex_message_with_half_of_a_surrogate_pair_is_kept(tmp_path):
+    s = object.__new__(live_session.Session)
+    s.job, s.row, s.thread, s.turn = {'vendor': 'codex'}, {'run_dir': str(tmp_path)}, 'thread', 'turn'
+    s.observe({'method': 'item/completed', 'params': {'threadId': 'thread', 'turnId': 'turn', 'item': {
+        'type': 'agentMessage', 'text': json.loads('"cut \\ud83d, whole \\ud83d\\udc1d"')}}})
+    assert (tmp_path / 'last-message.txt').read_text() == 'cut \ufffd, whole \U0001f41d'
+
+
 def test_claude_session_waits_for_the_turn_a_finished_task_starts():
     s = claude_session()
     s.observe(tasks_changed('bg-1'))

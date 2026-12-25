@@ -38,8 +38,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   as invalid, with none of them it makes no request. Each type's last fetched day and whether its
   history was read live in the store's `fetched`; `tools.rs` `reach` picks a type's days: its
   history once after the owner's import, else the span widened back to its last fetched day, read
-  again, at most `history_days`. A failed weigh-in request is the status's `weight_trouble`
-  and stops no other data. New Russian texts go to
+  again, at most `history_days`. A failed weigh-in request is the status's `weight_trouble`, a
+  failed one for nights its `sleep_trouble`, and neither stops other data. New Russian texts go to
   `src/locale.ru.txt` (`Ctx::say`) or `plugins/garmin/locale.json` (`Ctx::word`), never into a
   `.rs`.
 - The store changes only by a new migration in `plugins/garmin/schema/NNNN-<slug>.sql`. The store of

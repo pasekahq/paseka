@@ -323,6 +323,155 @@ def test_a_run_past_its_time_takes_no_card_and_keeps_the_cursor(world):
     assert paths(res['workspaces_removed']) == {quiet}
 
 
+def unpushed(path):
+    """`path`, a clone of the world's, with one commit that is nowhere else."""
+    (path / 'only-here').write_text('work')
+    run('add', 'only-here', cwd=path)
+    run('commit', '-qm', 'only here', cwd=path)
+    return path
+
+
+@pytest.mark.parametrize('place', ['target', 'node_modules/lib', '.venv/src/tool'])
+def test_a_checkout_inside_build_output_keeps_it(world, place):
+    w = world
+    hidden = unpushed(w['clone']('h_build', name=place))
+    build = w['cards'] / 'h_build' / Path(place).parts[0]
+
+    res = rotate(w)
+
+    assert (hidden / 'only-here').read_text() == 'work'
+    assert not res['build_removed']
+    assert {Path(i['path']): i['reason'] for i in res['build_skipped']} == {build: f'holds a git checkout: {hidden}'}
+
+
+@pytest.mark.parametrize('linked', [False, True])
+def test_a_checkout_in_an_ignored_directory_of_a_clean_one_keeps_both(world, linked):
+    w = world
+    outer = w['worktree']('h_outer', 'b1') if linked else w['clone']('h_outer')
+    (w['seed'] / '.git' / 'info' / 'exclude').write_text('scratch/\n')
+    if not linked:
+        (outer / '.git' / 'info' / 'exclude').write_text('scratch/\n')
+    hidden = unpushed(w['clone']('h_outer', name='repo/scratch/deep/inner'))
+
+    res = rotate(w)
+
+    assert (hidden / 'only-here').read_text() == 'work'
+    assert not res['removed']
+    assert {Path(i['path']): i['reason'] for i in res['skipped']} == {outer: f'holds another git checkout: {hidden}'}
+
+
+def test_a_checkout_at_any_depth_keeps_the_workspace_of_a_quiet_series_run(world):
+    w = world
+    w['card']('h_deep', cls='series_run', finished=DAY_OLD, report='RESULT: done')
+    hidden = unpushed(w['clone']('h_deep', name='a/b/c/d/e/repo'))
+
+    res = rotate(w)
+
+    assert (hidden / 'only-here').read_text() == 'work'
+    assert not res['workspaces_removed']
+    assert [i['reason'] for i in res['workspaces_skipped']] == [f'holds a git checkout: {hidden}']
+
+
+def test_a_directory_that_cannot_be_listed_is_kept(world, monkeypatch):
+    w = world
+    build = w['card']('h_locked') / 'target'
+    (build / 'locked').mkdir(parents=True)
+    scandir = rotation.os.scandir
+
+    def refusing(path):
+        if Path(path).name == 'locked':
+            raise PermissionError(13, 'Permission denied', str(path))
+        return scandir(path)
+    monkeypatch.setattr(rotation.os, 'scandir', refusing)
+
+    res = rotate(w)
+
+    assert build.exists()
+    assert [i['reason'] for i in res['build_skipped']] == [
+        f"cannot look for git checkouts in {build / 'locked'}: Permission denied"]
+
+
+def test_clones_a_run_had_no_time_for_keep_the_cursor_before_their_cards(world, monkeypatch):
+    w = world
+    clones = [w['clone'](f'h_late{n}', finished=OLD + n) for n in range(2)]
+    clock = [0.0]
+    monkeypatch.setattr(rotation.time, 'monotonic', lambda: clock[0])
+    walk = rotation.walk
+
+    def slow(root, *args):
+        clock[0] += 400
+        return walk(root, *args)
+    monkeypatch.setattr(rotation, 'walk', slow)
+
+    res = rotate(w, max_seconds=600)
+
+    assert all(c.exists() for c in clones) and not res['removed']
+    assert res['deadline_hit'] and res['more']
+    assert json.loads(rotation.state_path(w['log']).read_text())['cards'] == rotation.START
+
+    monkeypatch.setattr(rotation, 'walk', walk)
+    res = rotate(w, max_seconds=600)
+    assert paths(res['removed']) == set(clones) and not any(c.exists() for c in clones)
+    assert not res['deadline_hit']
+    assert json.loads(rotation.state_path(w['log']).read_text())['cards'] == [OLD + 1, 'h_late1']
+
+
+def test_half_of_the_time_is_left_for_the_checkouts_of_the_cards_taken(world, monkeypatch):
+    w = world
+    clones = [w['clone'](f'h_late{n}', finished=OLD + n) for n in range(3)]
+    clock = [0.0]
+    monkeypatch.setattr(rotation.time, 'monotonic', lambda: clock[0])
+    walk = rotation.walk
+
+    def slow(root, *args):
+        clock[0] += 40
+        return walk(root, *args)
+    monkeypatch.setattr(rotation, 'walk', slow)
+
+    res = rotate(w, max_seconds=300)  # past 150 s after the walk of no card, so each scan for lenders fits too
+
+    assert paths(res['removed']) == set(clones) and not res['deadline_hit']
+    w['clone']('h_more0', finished=OLD + 10), w['clone']('h_more1', finished=OLD + 11)
+    res = rotate(w, max_seconds=79)
+    assert {i['card'] for i in res['items']} == {'h_more0'} and res['deadline_hit']
+
+
+@pytest.mark.parametrize('cls', ['system', 'series_run'])
+def test_a_card_with_rechecks_to_come_keeps_its_workspace_until_they_are_over(world, cls):
+    w = world
+    if cls == 'system':
+        kept = w['clone']('h_recheck', finished=DAY_OLD)
+    else:
+        kept = w['card']('h_recheck', cls=cls, finished=DAY_OLD, report='RESULT: done')
+    w['conn'].execute("UPDATE cards SET recheck_every=86400, recheck_due=?, recheck_until=? WHERE id='h_recheck'",
+                      (NOON + 3600, NOON + 7200))
+    later = w['clone']('h_later', finished=DAY_OLD + 60)
+
+    res = rotate(w)
+    assert kept.exists() and not later.exists() and res['held'] == 1
+    assert json.loads(rotation.state_path(w['log']).read_text())['cards'][1] == 'h_later'  # the cursor went past it
+    assert rotate(w, now=NOON + 3600)['held'] == 1 and kept.exists()
+
+    # The last recheck never ran: nothing finishes the card again, so only the held list brings it back.
+    res = rotate(w, now=NOON + 7200)
+    assert not kept.exists() and res['held'] == 0
+    assert 'held' not in json.loads(rotation.state_path(w['log']).read_text())
+    assert not rotate(w, now=NOON + 7200)['items']
+
+
+def test_a_held_card_whose_last_recheck_finished_it_again_goes_by_its_new_finish(world):
+    w = world
+    kept = w['clone']('h_recheck')
+    w['conn'].execute("UPDATE cards SET recheck_every=60, recheck_due=?, recheck_max=1 WHERE id='h_recheck'", (NOON,))
+    assert rotate(w)['held'] == 1
+
+    w['conn'].execute("UPDATE cards SET recheck_due=NULL, recheck_attempts=1, finished_at=? WHERE id='h_recheck'", (NOON,))
+    res = rotate(w, now=NOON + 3600)
+    assert kept.exists() and res['held'] == 0
+    res = rotate(w, now=NOON + 7 * 3600)
+    assert paths(res['removed']) == {kept}
+
+
 def test_batches_are_index_ranges(world):
     conn = world['conn']
     for sql in (rotation.CARDS_SQL, rotation.SERIES_SQL):

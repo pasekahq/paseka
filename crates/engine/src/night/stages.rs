@@ -23,6 +23,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use paseka_lasting::working_rule;
 use serde_json::{Value, json};
 
 use crate::config::{self, Setting};
@@ -182,6 +183,10 @@ pub struct Totals {
     /// Candidates the model marked as mattering too little in a year (`matters` under the
     /// threshold, a stricter one for a retold fact), dropped before the garden.
     pub screened_minor: u64,
+    /// Candidates of stage c dropped because neither they nor their message have a date.
+    pub screened_undated: u64,
+    /// Candidates of stage c their message told as over, ended at its time.
+    pub ended: u64,
     /// Proposals marked as retold, with the agent as their source kind.
     pub retold: u64,
     /// Facts about a person without a card yet, held in the night's ledger of people instead of
@@ -337,11 +342,16 @@ impl Totals {
                 self.screened_minor += 1;
                 None
             }
+            Err(Screened::Undated) => {
+                self.screened_undated += 1;
+                None
+            }
         }
     }
 
-    /// Ages `request`, the proposal of `candidate` stated at `stated`, when it is a changing state
-    /// of the owner ([`people::age_owner`]), and counts one given an end.
+    /// Ends `request`, the proposal of `candidate` stated at `stated`, when it is told as over
+    /// ([`people::end_past`]) and ages it when it is a changing state of the owner
+    /// ([`people::age_owner`]); counts one given an end by each.
     fn age_owner(
         &mut self,
         candidate: &Candidate,
@@ -349,6 +359,7 @@ impl Totals {
         stated: Option<f64>,
         now: f64,
     ) {
+        self.ended += u64::from(candidate.ended && people::end_past(request, stated));
         self.owner_aged += u64::from(people::age_owner(candidate, request, stated, now));
     }
 
@@ -498,6 +509,8 @@ impl Totals {
         total["screened_code"] = self.screened_code.into();
         total["screened_foreign"] = self.screened_foreign.into();
         total["screened_minor"] = self.screened_minor.into();
+        total["screened_undated"] = self.screened_undated.into();
+        total["ended"] = self.ended.into();
         total["people_held"] = self.people_held.into();
         total["people_cards"] = self.people_cards.into();
         total["people_released"] = self.people_released.into();
@@ -1711,8 +1724,9 @@ impl Night<'_> {
                 .items;
             let Some(last) = page.last() else { break };
             after = Some(last.seq);
-            estimate.items += page.len() as u64;
-            for batch in judge::batches(&page, self.settings.judge_batch, budget) {
+            let (asked, _) = judge::screen(&page, self.settings.judge_min_cosine);
+            estimate.items += asked.len() as u64;
+            for batch in judge::batches(&asked, self.settings.judge_batch, budget) {
                 self.estimate_call(&mut estimate, JUDGE_SYSTEM, &judge::render(&batch));
             }
         }
@@ -1800,21 +1814,30 @@ pub enum Screened {
     Foreign,
     /// The fact will matter too little in a year.
     Minor,
+    /// Neither the fact nor the message that states it has a date.
+    Undated,
 }
 
 /// The C7 id of the owner's entity.
 const OWNER_ENTITY: &str = "owner";
 
+/// The name of the entity that takes a rule of the assistant's work the model put on the owner.
+const ASSISTANT_ENTITY: &str = "Assistant";
+
 /// The proposal of `candidate` with `source_ref` as its evidence and the model's typing; the
 /// screen of both stages: a fact about the assistant or an outsider never reaches the garden.
 /// A fact about the owner names the entity [`OWNER_ENTITY`] as a person, whatever name and kind
-/// the model gave it.
+/// the model gave it, but a rule of the assistant's work ([`working_rule`]) is no fact of the owner:
+/// it goes without its attribute to [`ASSISTANT_ENTITY`], where `search` finds it.
 fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest, Screened> {
+    let rule =
+        candidate.about == About::Owner && candidate.attribute.as_deref().is_some_and(working_rule);
     let (entity, kind) = match candidate.about {
         About::Assistant => return Err(Screened::Assistant),
         About::Outsider => return Err(Screened::Outsider),
         About::Moment => return Err(Screened::Moment),
         About::Code => return Err(Screened::Code),
+        About::Owner if rule => (ASSISTANT_ENTITY.to_owned(), EntityKind::Item),
         About::Owner => (OWNER_ENTITY.to_owned(), EntityKind::Person),
         About::Person | About::World => (candidate.entity.clone(), candidate.kind),
     };
@@ -1825,7 +1848,7 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
         valid_from: candidate.valid_from,
         kind: Some(kind),
         domain: None,
-        attribute: candidate.attribute.clone(),
+        attribute: candidate.attribute.clone().filter(|_| !rule),
         valid_to: candidate.valid_to,
         source_kind: None,
         observed_at: None,
@@ -1861,11 +1884,14 @@ pub fn seed_proposal(
     Ok(request)
 }
 
-/// The proposal of `candidate` from the archive item `id` written at `at`: raw material with
-/// the item as its evidence (ADR-0055 section 6).
+/// The proposal of `candidate` from the archive item `id`, whose message was written at `at`: raw
+/// material with the item as its evidence (ADR-0055 section 6). The garden dates a proposal without
+/// times by its clock, so a fact of a message without a time counts as observed when it starts, and
+/// one without a start of its own is dropped rather than given a date no source names.
 ///
 /// # Errors
 /// [`Screened`] when the screen drops the candidate.
+#[allow(clippy::cast_precision_loss, reason = "the clock's seconds")]
 pub fn history_proposal(
     candidate: &Candidate,
     id: &str,
@@ -1873,6 +1899,8 @@ pub fn history_proposal(
 ) -> Result<ProposeRequest, Screened> {
     let mut request = proposal(candidate, format!("archive:{id}"))?;
     request.source_kind = Some(SourceKind::Raw);
-    request.observed_at = at;
+    let now = crate::journal::unix_now() as f64;
+    let starts = request.valid_from.map(|from| from.min(now));
+    request.observed_at = Some(at.or(starts).ok_or(Screened::Undated)?);
     Ok(request)
 }

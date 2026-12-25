@@ -103,8 +103,9 @@ PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine night --
 Expected: exit 0 and one JSON line per stage: `b` the forget rows waiting, `a` the seedbed
 records and the calls they make, `c` the units of the history not yet sorted (`sessions`), their
 messages and calls, each with `tokens_in`, `tokens_out` (taken as a quarter of the input) and `usd`;
-`d` the facts already hinted for the judge and its calls (ADR-0096), with no wait for the
-hints of new facts (section 6); `e` the pairs of entities
+`d` the facts already hinted for the judge and its calls (ADR-0096), without those whose hints
+are all under the cosine 0.90 (ADR-0186 section 8), which a run settles without a call, and with no wait for
+the hints of new facts (section 6); `e` the pairs of entities
 one `merge_take` offers and the merge judge's calls over them (ADR-0178); `g` the people due a
 summary and the calls for them (section 6d).
 Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
@@ -233,6 +234,8 @@ last `total` line:
   whether that wait ran out and `hint_waiting` the facts still waiting then (else 0);
   `deferred` the facts left for the next night (`null` without stage d, or when the count failed
   for the reason in `deferred_error`);
+  `screened_undated` counts the facts of stage c dropped because neither they nor their message
+  have a date, `ended` those a message told as over, kept as history;
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
   the owner's life (ADR-0078 section 3).

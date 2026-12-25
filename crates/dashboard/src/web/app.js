@@ -317,7 +317,7 @@
     if (!state.session) return;
     V.append(foot, [
       h('span.foot-version', { text: t('version', { v: state.session.version }) }),
-      h('button.linkish', { type: 'button', text: t('logout'), onclick: logout }),
+      logoutButton('button.linkish'),
     ]);
   }
 
@@ -429,8 +429,9 @@
   const AGENT_COLUMNS = ['working', 'waiting', 'done'];
   const AGENT_COLUMN_OF = { working: 'working', check: 'working', done: 'done' };
 
-  // The hive waits for the owner's answer only by this cause; every other wait is the agents' own.
-  function waitsForOwner(card) { return Boolean(card.wait) && card.wait.cause === 'owner'; }
+  // The card asks the owner a question, whether its agent works on or stopped for the answer; every other wait is the
+  // agents' own.
+  function asksOwner(card) { return Boolean(card.owner_question) || (Boolean(card.wait) && card.wait.cause === 'owner'); }
 
   // The cards of the board's answer in `AGENT_COLUMNS`, each with the key of its own column, and the server's counts.
   // First come the cards that wait for the owner, last those that only wait for a free agent; among the done ones,
@@ -444,7 +445,7 @@
     });
     const waiting = columns[1];
     const done = columns[2];
-    const rank = function (x) { return waitsForOwner(x.card) ? 0 : x.key === 'queue' ? 2 : 1; };
+    const rank = function (x) { return asksOwner(x.card) ? 0 : x.key === 'queue' ? 2 : 1; };
     waiting.cards.sort(function (x, y) { return rank(x) - rank(y); });
     const idOf = function (x) { return x.card.id; };
     const open = columns[0].cards.concat(waiting.cards).map(idOf);
@@ -460,12 +461,14 @@
 
   // A card of the board, `key` its column in the board's answer.
   function boardCard(card, key) {
-    const own = waitsForOwner(card);
+    const own = asksOwner(card);
+    const works = AGENT_COLUMN_OF[key] === 'working';
     const doing = key === 'working' ? t('board_doing_running')
       : key === 'check' ? t(card.state === 'review' ? 'board_doing_review' : 'board_doing_check')
         : key === 'done' ? t('board_doing_done')
           : waitText(card.wait) || (key === 'queue' ? t('board_doing_queue') : cardStateText(card.state));
-    const reason = card.wait && card.wait.reason ? card.wait.reason : '';
+    const question = card.owner_question && card.owner_question.question;
+    const reason = question || (card.wait && card.wait.reason ? card.wait.reason : '');
     const waitsFor = card.wait && Array.isArray(card.wait.cards) && card.wait.cards.length ? card.wait.cards.join(', ') : '';
     let time = '';
     if (key === 'done') time = [card.finished_local ? t('board_finished', { t: whenText(card.finished_local) }) : '', card.took_s !== undefined ? t('board_took', { d: duration(card.took_s) }) : ''].filter(Boolean).join(', ');
@@ -473,7 +476,8 @@
     const meta = [card.step ? t('board_step', { s: card.step }) : '', card.round ? t('board_round', { r: card.round }) : '', card.id].filter(Boolean).join(' · ');
     return h('li.bcard' + (own ? '.is-owner' : AGENT_COLUMN_OF[key] ? '.bcard-' + key : ''), { 'data-card': card.id },
       h('p.bcard-title', null, h('a.bcard-open', { href: '#/board/' + encodeURIComponent(card.id), text: card.title || card.id })),
-      h('p.bcard-doing' + (own ? '.bcard-label' : ''), { text: doing }),
+      h('p.bcard-doing' + (own && !works ? '.bcard-label' : ''), { text: doing }),
+      own && works ? h('p.bcard-label.bcard-asks', { text: t('board_asks') }) : null,
       reason ? h('p.bcard-reason.small.muted', { text: reason, title: reason }) : null,
       waitsFor ? h('p.bcard-reason.small.muted', { text: waitsFor }) : null,
       time ? h('p.bcard-time.small', { text: time }) : null,
@@ -501,8 +505,8 @@
     const w = card.wait || {};
     const parts = [];
     if (w.cause) parts.push(waitText(w));
-    else if (card.wait_reason) parts.push(t('wait_other', { c: card.wait_reason }));
-    if (w.reason) parts.push(w.reason);
+    else if (card.wait_reason && !card.working) parts.push(t('wait_other', { c: card.wait_reason }));
+    if (w.reason && !card.owner_question) parts.push(w.reason);
     if (Array.isArray(w.cards) && w.cards.length) parts.push(t('card_waits_cards', { c: w.cards.join(', ') }));
     if (w.position) parts.push(t('card_queue_pos', { n: w.position, of: w.queue_length || w.position }));
     if (w.retry_local) parts.push(t('wait_retry', { t: whenText(w.retry_local) }));
@@ -564,15 +568,17 @@
       if (route()[0] !== 'board' || route()[1] !== id) return;
       main.querySelector('.h1').textContent = card.title || card.id;
       V.clear(body);
-      const status = [cardStateText(card.state), card.step ? t('board_step', { s: card.step }) : '', card.round ? t('board_round', { r: card.round }) : '', card.id].filter(Boolean).join(' · ');
+      const asks = card.owner_question;
+      const status = [cardStateText(card.working ? 'running' : card.state), card.step ? t('board_step', { s: card.step }) : '', card.round ? t('board_round', { r: card.round }) : '', card.id].filter(Boolean).join(' · ');
       const when = [card.created_local ? t('card_created', { t: whenText(card.created_local) }) : '', card.finished_local ? t('board_finished', { t: whenText(card.finished_local) }) : '', card.age_s !== undefined ? t(card.finished_local ? 'board_took' : 'board_for', { d: duration(card.age_s) }) : ''].filter(Boolean).join(', ');
       const waits = cardWaitText(card);
       const head = block(t('card_status'), '.card-status');
       V.append(head, [
         h('p', { text: status }),
         when ? h('p.small.muted', { text: when }) : null,
+        asks ? h('p.notice.notice-warn.card-asks', null, h('strong', { text: t('board_asks') }), asks.question ? ': ' + asks.question : '') : null,
         waits ? h('p', null, h('strong', { text: t('card_waits') + ' ' }), waits) : null,
-        card.block_reason ? h('p.notice.notice-warn', { text: card.block_reason }) : null,
+        card.block_reason && !asks ? h('p.notice.notice-warn', { text: card.block_reason }) : null,
         card.result ? h('p', null, h('strong', { text: t('card_result') + ' ' }), card.result) : null,
       ]);
       const links = card.links || {};
@@ -691,7 +697,8 @@
     const status = h('p.small.muted.board-status', { role: 'status' });
     const head = main.querySelector('.page-head');
     head.classList.add('has-link');
-    head.appendChild(status);
+    const questions = h('span.due.due-today.board-questions', { hidden: true });
+    V.append(head, [questions, status]);
     const grid = h('div.board', null, h('p.muted', { text: t('loading') }));
     main.appendChild(grid);
     let board = null;
@@ -699,12 +706,15 @@
     const show = function () {
       if (!board) return;
       V.clear(grid);
-      agentColumns(board, doneToday).forEach(function (col) {
+      const drawn = agentColumns(board, doneToday);
+      // One count of the questions, whichever column their cards are in.
+      const asked = drawn.reduce(function (n, col) { return n + col.cards.filter(function (x) { return asksOwner(x.card); }).length; }, 0);
+      questions.hidden = !asked;
+      questions.textContent = asked ? t('board_questions', { n: asked }) : '';
+      drawn.forEach(function (col) {
         const cards = col.cards.map(function (x) { return boardCard(x.card, x.key); });
-        const own = col.cards.filter(function (x) { return waitsForOwner(x.card); }).length;
         grid.appendChild(h('section.bcol.bcol-' + col.key, { 'aria-label': t('board_col_' + col.key) },
           h('h2.bcol-head', null, h('span', { text: t('board_col_' + col.key) }),
-            own ? h('span.due.due-today', { text: t('board_for_owner', { n: own }) }) : null,
             h('span.bcol-count', { text: String(col.count) })),
           cards.length ? V.fold(h('ul.bcol-list'), cards, col.key === 'done' ? 8 : 30) : h('p.empty.small', { text: t('board_empty') })));
       });
@@ -723,6 +733,7 @@
         if (err.status === 401) return;
         board = null;
         status.textContent = '';
+        questions.hidden = true;
         V.clear(grid);
         grid.appendChild(h('p.notice', { text: err.code === 'not_configured' ? t('board_not_configured') : t('board_unavailable') }));
       });
@@ -1489,7 +1500,7 @@
     api('GET', daysPath(day, day)).then(function (answer) {
       const merged = C.layers(answer);
       V.clear(recordsBox);
-      recordsBox.appendChild(C.dayRecords(day, merged.rows, today));
+      V.append(recordsBox, [C.dayRecords(day, merged.rows, today, merged.failed.length > 0), pluginRefusals(merged.failed)]);
     }, function (err) {
       if (err.status === 401) return;
       V.clear(recordsBox);
@@ -1746,7 +1757,7 @@
       : api('GET', viewPath(name)).then(function (spec) { state.views[viewKey] = spec; return spec; });
     view.then(function (spec) {
       const today = logicalToday();
-      // A link from the calendar's day page names its day: `#/tab/<plugin>?day=YYYY-MM-DD`.
+      // A link from the calendar names its day: `#/tab/<plugin>?day=YYYY-MM-DD`.
       const asked = routeQuery().day;
       if (!state.day && C.isDay(asked) && asked <= today) state.day = asked;
       if (!state.day) state.day = today;
@@ -1900,7 +1911,7 @@
     ]);
 
     const session = block(t('set_session'), '.blk-session');
-    V.append(session, [h('p.muted', { text: t('set_session_text') }), h('button.btn', { type: 'button', text: t('logout'), onclick: logout })]);
+    V.append(session, [h('p.muted', { text: t('set_session_text') }), logoutButton('button.btn')]);
     main.appendChild(h('div.cols', null, h('div.col', null, time, goals), h('div.col', null, browser, server, session)));
   }
 
@@ -2637,7 +2648,7 @@
         note.textContent = t('mod_saving');
         api('PUT', '/api/models/chat', { route: select.value }).then(function (now) {
           note.textContent = t('mod_saved_chat', { m: label(now.current) });
-          window.setTimeout(redraw, 1200);
+          window.setTimeout(function () { if (modelsShown()) redraw(); }, 1200);
         }, function (err) {
           save.disabled = false;
           note.textContent = err.code === 'read_only' ? t('mod_read_only')
@@ -2679,6 +2690,8 @@
       windows.length ? h('div.wins', null, windows) : null);
   }
 
+  function modelsShown() { return route()[0] === 'settings' && route()[1] === 'models'; }
+
   function renderModels() {
     const main = settingsPage('models', 'models', t('mod_lead'));
     const models = block(t('mod_models'), '.blk-models');
@@ -2686,7 +2699,7 @@
     models.appendChild(h('p.muted', { text: t('loading') }));
     main.appendChild(h('div.cols', null, models, logins));
     api('GET', '/api/models').then(function (page_) {
-      if (route()[0] !== 'settings' || route()[1] !== 'models') return;
+      if (!modelsShown()) return;
       V.clear(models);
       models.appendChild(h('h2.h2', { text: t('mod_models') }));
       const chat = page_.chat;
@@ -2819,10 +2832,22 @@
     const history = h('div.history-box');
     const base = '/api/core-prompts/' + encodeURIComponent(id);
     const seen = { seed: '', text: '' };
-    const act = function (method, path, body, done) {
+    // `field` is the text in the field that the action replaces: a save sends it, and the factory text comes in its
+    // place. Any other edit the owner has not saved stays in the field, and the status says so when the text in force
+    // has changed under it.
+    const act = function (method, path, body, done, field) {
       status.textContent = t('loading');
-      return api(method, path, body).then(function (answer) { show(answer); status.textContent = t(done); },
-        function (err) { status.textContent = t('adv_failed', { m: err.message }); });
+      return api(method, path, body).then(function (answer) {
+        const before = seen.text;
+        const edit = area.value;
+        show(answer);
+        const kept = edit !== before && edit !== field && edit !== seen.text;
+        if (kept) {
+          area.value = edit;
+          drawDiff(diffBox, seen.seed, edit);
+        }
+        status.textContent = t(done) + (kept && seen.text !== before ? ' ' + t('adv_edit_kept') : '');
+      }, function (err) { status.textContent = t('adv_failed', { m: err.message }); });
     };
     function proposal(v) {
       const box = h('section.proposal-box', null,
@@ -2873,11 +2898,11 @@
     const off = h('p.small.muted', { text: t('adv_core_off_note'), hidden: true });
     area.addEventListener('input', function () { drawDiff(diffBox, seen.seed, area.value); });
     const save = h('button.btn.btn-primary', { type: 'button', text: t('adv_save'), onclick: function () {
-      act('PUT', base, { text: area.value }, 'adv_saved');
+      act('PUT', base, { text: area.value }, 'adv_saved', area.value);
     } });
     const restore = h('button.btn.btn-danger', { type: 'button', text: t('adv_restore'), onclick: function () {
       if (!window.confirm(t('adv_core_restore_confirm'))) return;
-      act('POST', base + '/restore', {}, 'adv_restored');
+      act('POST', base + '/restore', {}, 'adv_restored', area.value);
     } });
     main.setAttribute('data-page', 'core-prompt');
     main.appendChild(h('div.cols', null,
@@ -2918,8 +2943,19 @@
     });
   }
 
-  function logout() {
-    api('POST', '/api/logout', {}).then(function () { showLogin(); }, function () { showLogin(); });
+  // "Sign out" with its status line: the sign-in page comes only once the server has ended the session, or has none.
+  function logoutButton(spec) {
+    const note = h('span.small.form-status', { role: 'status' });
+    const button = h(spec, { type: 'button', text: t('logout'), onclick: function () {
+      button.disabled = true;
+      note.textContent = '';
+      api('POST', '/api/logout', {}).then(function () { showLogin(); }, function (err) {
+        if (err.status === 401) { showLogin(); return; }
+        button.disabled = false;
+        note.textContent = t('logout_failed', { m: err.message });
+      });
+    } });
+    return [button, ' ', note];
   }
 
   // ---------- routing ----------
@@ -3021,7 +3057,8 @@
   window.addEventListener('hashchange', function () {
     const parts = route();
     if (parts[0] === 'login') { render(); return; }
-    if (parts[0] !== 'tab') state.day = null;
+    // A link that names its day wins over the day chosen before it; `renderTab` reads it once, so the day bar moves on from it.
+    if (parts[0] !== 'tab' || routeQuery().day) state.day = null;
     prefetchPage(parts);
     // Today, the goals, a person's card, the calendar and a day page read the logical today, which the shell's settings give.
     if (!parts.length || parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || parts[0] === 'goals' || (parts[0] === 'people' && parts[1]) || parts[0] === 'calendar' || parts[0] === 'day' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {

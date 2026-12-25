@@ -414,6 +414,38 @@ pub fn currency_word(word: &str) -> Option<&'static str> {
         })
 }
 
+/// `text` with the thousands spaces of its numbers taken out (`10 000` is `10000`, also with a
+/// no-break space): one to three digits, then groups of exactly three.
+pub fn groups_joined(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    // The digits of the number so far; none inside a fraction.
+    let mut digits = Some(0_usize);
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        let group = chars.get(i + 1..i + 4).filter(|next| {
+            matches!(c, ' ' | '\u{a0}' | '\u{202f}')
+                && matches!(digits, Some(1..=3))
+                && next.iter().all(char::is_ascii_digit)
+                && !chars.get(i + 4).is_some_and(char::is_ascii_digit)
+        });
+        if let Some(next) = group {
+            out.extend(next);
+            digits = Some(3);
+            i += 4;
+            continue;
+        }
+        digits = match c {
+            '0'..='9' => digits.map(|n| n + 1),
+            '.' | ',' if digits != Some(0) => None,
+            _ => Some(0),
+        };
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// The amount and the currency an answer such as `12 euro`, `12.50 EUR`, `€12` or `350` names,
 /// each when present: the first number and the first currency word.
 pub fn money_in(text: &str) -> (Option<String>, Option<&'static str>) {
@@ -421,7 +453,7 @@ pub fn money_in(text: &str) -> (Option<String>, Option<&'static str>) {
     let mut code = None;
     let mut spaced = String::new();
     let mut last: Option<bool> = None;
-    for c in text.chars() {
+    for c in groups_joined(text).chars() {
         let digit = c.is_ascii_digit() || ((c == '.' || c == ',') && last == Some(true));
         let kind = if c.is_whitespace() { None } else { Some(digit) };
         if kind.is_some() && last.is_some() && kind != last {
@@ -510,6 +542,14 @@ mod tests {
         assert_eq!(
             money_in("12,5 RSD."),
             (Some("12,5".to_owned()), Some("RSD"))
+        );
+        assert_eq!(
+            money_in("35 000 динаров"),
+            (Some("35000".to_owned()), Some("RSD"))
+        );
+        assert_eq!(
+            money_in("1\u{a0}200,50 евро"),
+            (Some("1200,50".to_owned()), Some("EUR"))
         );
         assert_eq!(money_in("350"), (Some("350".to_owned()), None));
         assert_eq!(money_in("в евро"), (None, Some("EUR")));

@@ -119,7 +119,10 @@ fn drafted_by(value: Option<&str>) -> String {
     }
 }
 
-/// The projected journal lines of `turns` (oldest first, the case's own last), at most 200.
+/// The most journal lines a report holds (C14).
+const JOURNAL_LINES: usize = 200;
+
+/// The projected journal lines of `turns` (oldest first, the case's own last).
 fn journal_lines(
     events: &Path,
     turns: &[(i64, i64, i64)],
@@ -153,7 +156,6 @@ fn journal_lines(
             }
         }
     }
-    out.truncate(200);
     out
 }
 
@@ -200,7 +202,7 @@ pub fn draft(
     };
     turns.reverse();
     turns.push((session, number, turn.at_ms));
-    let journal = settings
+    let mut journal = settings
         .events
         .as_deref()
         .map(|e| journal_lines(e, &turns, turn.at_ms))
@@ -239,6 +241,9 @@ pub fn draft(
             _ => {}
         }
     }
+    // The errors above come from every line of the turn; the report keeps the last lines, the
+    // case's own.
+    journal.drain(..journal.len().saturating_sub(JOURNAL_LINES));
     if input.no_error_texts {
         errors.clear();
     }

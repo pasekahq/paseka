@@ -36,6 +36,8 @@ pub enum FailureReply {
     /// The turn failed with a transient gateway error (`unavailable`, `overloaded` other than
     /// qb's busy answer) after the engine's resends of the step.
     Transient,
+    /// The session no longer fits the model's context window.
+    ContextExhausted,
 }
 
 /// The Russian of [`FailureReply::Auth`], a locale file.
@@ -105,6 +107,11 @@ impl FailureReply {
             (Self::Transient, Language::En) => {
                 "⚠️ Could not answer: the connection to the model broke several times in a row. \
                  It is a temporary provider failure; send the message again in a minute."
+            }
+            (Self::ContextExhausted, Language::Ru) => russian("context_exhausted"),
+            (Self::ContextExhausted, Language::En) => {
+                "⚠️ This session is too large for the model's context window. Send /new to start \
+                 a fresh one."
             }
         }
     }

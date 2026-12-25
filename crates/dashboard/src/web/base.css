@@ -363,6 +363,7 @@ button.card-face:hover .card-title { text-decoration: underline; text-underline-
 
 /* ---------- the agents' board ---------- */
 .board { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.board-questions { margin-left: auto; }
 .bcol { min-width: 0; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
 .bcol-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .bcol-count { margin-left: auto; color: var(--muted); font-weight: 500; }

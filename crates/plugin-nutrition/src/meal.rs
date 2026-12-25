@@ -11,7 +11,7 @@ use crate::catalogue::{Product, product_by_id, resolve_product, valid_source};
 use crate::report::day_view;
 use crate::tools::{Ctx, Done, Fail, internal, invalid, json_text, not_found};
 use crate::values::{self, Total, Values};
-use crate::waiting::ask_defaulted;
+use crate::waiting::{ask_defaulted, close_questions};
 use crate::{layer, time};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -486,9 +486,13 @@ pub(crate) fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Do
             });
         }
     }
+    // The id of a deleted meal, which its revisions keep, is never given to another one: the
+    // published records and the questions name meals by id.
     tx.execute(
-        "INSERT INTO meal (at, local_at, logged_at, day, words, origin, archive_ids, fingerprint)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO meal (id, at, local_at, logged_at, day, words, origin, archive_ids, fingerprint)
+         VALUES (1 + max((SELECT ifnull(max(id), 0) FROM meal),
+                         (SELECT ifnull(max(meal_id), 0) FROM meal_revision)),
+                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             when.at,
             when.local,
@@ -554,6 +558,7 @@ pub(crate) fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> R
         published = Some(layer::one(gone)?);
         delete_items(&tx, args.meal_id)?;
         tx.execute("DELETE FROM meal WHERE id = ?1", params![args.meal_id])?;
+        close_questions(&tx, ctx, args.meal_id)?;
     } else {
         if let Some(at) = args.at.as_deref() {
             let when = time::when(Some(at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;

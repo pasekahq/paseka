@@ -344,7 +344,7 @@ impl super::Tool for ArchiveSearch {
                     },
                     "source": {
                         "type": "string",
-                        "description": "Archive only: items of this source, dialogue or a connector's name."
+                        "description": "Forest and archive: summaries and items of this source, dialogue or a connector's name."
                     },
                     "who": {
                         "type": "string",
@@ -356,11 +356,11 @@ impl super::Tool for ArchiveSearch {
                     },
                     "since": {
                         "type": "string",
-                        "description": "Only history messages and archive items not before this UTC time, RFC 3339 or YYYY-MM-DD."
+                        "description": "Only forest summaries, history messages and archive items not before this UTC time, RFC 3339 or YYYY-MM-DD."
                     },
                     "until": {
                         "type": "string",
-                        "description": "Only history messages and archive items not after this UTC time, RFC 3339 or YYYY-MM-DD."
+                        "description": "Only forest summaries, history messages and archive items not after this UTC time, RFC 3339 or YYYY-MM-DD."
                     },
                     "limit": {
                         "type": "integer",

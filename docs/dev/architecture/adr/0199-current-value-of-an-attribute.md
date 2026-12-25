@@ -39,6 +39,16 @@ were private to the night, which the garden may not link.
    lasting. Else a changing word (`city`, `employer`, `role` and the like) makes it changing. Else
    `name` or `surname` makes it lasting, so `full_name` is and `employer_name` is not. Else the
    name does not tell, and each user decides: the night asks the fact's type (ADR-0186 section 8).
+   *Rules of the assistant's work* (amendment of 2026-12-25). An attribute is one when its name holds
+   a word of a rule (`policy`, `rule`, `format`, `retention` and the like) beside a word of the
+   assistant's work (`code`, `task`, `agent`, `server`, `attachment` and the like), or names a setting
+   of it (`logical_day`, `day_boundary`, `test_city`): `code_tasks_policy` is, `insurance_policy` and
+   `morning_no_chats_rule` are not. `working_rule` of the same library holds the words. It says nothing
+   of the owner as a person, so `person` and `person_facts` of the owner leave its facts out of the
+   attributes, the parts, their counts and the contradictions, and no summary rests on one. Nothing is
+   deleted: `search` finds the facts as before, and another person's card leaves nothing out. The
+   night's prompts put such a rule on the entity it governs; one the model still gives to the owner
+   goes to the entity `Assistant` without its attribute.
 5. **The label `unconfirmed`** stands on a value whose `stated_at` is more than two years ago (730.5
    days, the library's one constant, which the night's ageing uses too) unless its attribute is
    lasting. An attribute whose name does not tell gets the label. It is a label only: no pass ages

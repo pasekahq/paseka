@@ -11,13 +11,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
 
-use super::read::DEDUP_STATUS_MESSAGE;
+use super::read::{DEDUP_STATUS_MESSAGE, check_regular};
 use super::repr::repr;
 use super::tracker::Shared;
 use super::{
-    Args, Context, Output, PATCH, Tool, WRITE_FILE, difflib, fuzzy, is_py_space, json_array,
-    json_object, json_str, object_schema, py_splitlines, py_strip, realpath, resolve, type_name,
-    v4a,
+    Args, Context, Interrupt, Output, PATCH, Tool, WRITE_FILE, difflib, fuzzy, is_py_space,
+    json_array, json_object, json_str, normalize, object_schema, py_splitlines, py_strip, realpath,
+    resolve, type_name, v4a,
 };
 
 /// `write_file`; a write makes the next `read_file` of the path return its content again.
@@ -184,7 +184,7 @@ impl Tool for Patch {
                 old,
                 new,
                 replace_all,
-            }) => self.replace(path, old, new, replace_all, ctx.cwd),
+            }) => self.replace(path, (old, new, replace_all), ctx),
             Ok(Request::V4a { path, body }) => self.v4a(path, body, ctx.cwd),
             Err(e) => Output::error(e),
         }
@@ -192,10 +192,10 @@ impl Tool for Patch {
 }
 
 impl Patch {
-    fn replace(&self, path: &str, old: &str, new: &str, replace_all: bool, cwd: &Path) -> Output {
-        let resolved = realpath(&resolve(cwd, path));
+    fn replace(&self, path: &str, edit: (&str, &str, bool), ctx: Context<'_>) -> Output {
+        let resolved = realpath(&resolve(ctx.cwd, path));
         let shown = resolved.display().to_string();
-        match patch_replace(&resolved, &shown, old, new, replace_all) {
+        match patch_replace(&resolved, &shown, edit, ctx.interrupt) {
             Ok(patched) => {
                 self.tracker.lock().written(&resolved);
                 self.failures().retain(|(p, _)| *p != resolved);
@@ -230,8 +230,8 @@ impl Patch {
     /// Applies the V4A patch `body` whose header paths resolve against `cwd`; `path`, when
     /// given, counts among the files it reports.
     fn v4a(&self, path: Option<&str>, body: &str, cwd: &Path) -> Output {
-        let mut paths: Vec<&str> = path.into_iter().collect();
-        for header in v4a::header_paths(body) {
+        let mut paths: Vec<(&str, bool)> = path.into_iter().map(|path| (path, false)).collect();
+        for (header, entry) in v4a::header_paths(body) {
             if header.split('/').any(|part| part == "..") {
                 return Output::error(format!(
                     "V4A patch header contains '..' traversal: {}. Use the agent's cwd-relative \
@@ -240,13 +240,24 @@ impl Patch {
                     repr(header)
                 ));
             }
-            paths.push(header);
+            paths.push((header, entry));
         }
-        let resolved_of = |raw: &str| realpath(&resolve(cwd, raw)).display().to_string();
+        let resolved_of = |raw: &str, entry: bool| {
+            let path = resolve(cwd, raw);
+            let path = if entry {
+                entry_path(&path)
+            } else {
+                realpath(&path)
+            };
+            path.display().to_string()
+        };
         let result = v4a::patch_v4a(body, &resolved_of);
         let mut fields = result.fields();
         let Some(error) = result.error else {
-            let resolved: Vec<String> = paths.into_iter().map(resolved_of).collect();
+            let resolved: Vec<String> = paths
+                .into_iter()
+                .map(|(path, entry)| resolved_of(path, entry))
+                .collect();
             fields.set(
                 "files_modified",
                 json_array(resolved.iter().map(|p| json_str(p))),
@@ -362,15 +373,26 @@ struct Patched {
     note: Option<String>,
 }
 
-/// Replaces `old` by `new` in the file at `resolved`, shown to the model as `shown`, keeping
-/// its byte order mark and line endings, and checks what landed.
+/// The path of the directory entry `path` names: links are followed in its parent only, so a link
+/// itself can be removed or renamed.
+fn entry_path(path: &Path) -> PathBuf {
+    let path = normalize(path);
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => realpath(parent).join(name),
+        _ => path,
+    }
+}
+
+/// Makes the edit, `old` replaced by `new` once or everywhere, in the file at `resolved`, shown to
+/// the model as `shown`, keeping its byte order mark and line endings, and checks what landed;
+/// writes nothing once `interrupt` fired.
 fn patch_replace(
     resolved: &Path,
     shown: &str,
-    old: &str,
-    new: &str,
-    replace_all: bool,
+    (old, new, replace_all): (&str, &str, bool),
+    interrupt: &Interrupt,
 ) -> Result<Patched, String> {
+    check_regular(resolved, shown)?;
     let raw = fs::read(resolved)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -395,6 +417,9 @@ fn patch_replace(
     };
     if let Some(ending) = line_ending(content) {
         new_content = normalize_line_endings(&new_content, ending);
+    }
+    if interrupt.is_interrupted() {
+        return Err(format!("interrupted; {shown} was not changed"));
     }
     write(resolved, &new_content, Some(&raw))
         .map_err(|e| format!("Failed to write changes: {e}"))?;
@@ -471,6 +496,7 @@ pub(super) fn write(
     let absolute = fs::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .map_err(|e| format!("Failed to write file: {e}"))?;
+    check_regular(&absolute, &absolute.display().to_string())?;
     let ending = match pre_content.filter(|pre| !pre.is_empty()) {
         Some(pre) => line_ending(pre),
         None => head(&absolute, 4096).and_then(|h| line_ending(&String::from_utf8_lossy(&h))),
@@ -570,4 +596,30 @@ fn is_read_display_text(content: &str) -> bool {
         && numbered
             .windows(2)
             .all(|w| w[0].checked_add(1) == Some(w[1]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_interrupted_replacement_leaves_the_file_unchanged() {
+        let path = std::env::temp_dir().join(format!("paseka-patch-{}.txt", std::process::id()));
+        fs::write(&path, "a;b\n").unwrap();
+        let edit = (";", ",", true);
+        let interrupt = Interrupt::new();
+        interrupt.interrupt();
+        let stopped = patch_replace(&path, "f.txt", edit, &interrupt);
+        let kept = fs::read_to_string(&path).unwrap();
+        let made = patch_replace(&path, "f.txt", edit, &Interrupt::new());
+        let after = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            stopped.err().as_deref(),
+            Some("interrupted; f.txt was not changed")
+        );
+        assert_eq!(kept, "a;b\n");
+        assert!(made.is_ok());
+        assert_eq!(after, "a,b\n");
+    }
 }

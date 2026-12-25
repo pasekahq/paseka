@@ -1,10 +1,11 @@
 //! One person of the garden (C7 `person` and `person_facts`, ADR-0199): the card with the value
 //! each attribute has now, chosen from the facts at the read, and the facts in pages. Only the
-//! facts a reader of the owner's sees are in either; nothing is written.
+//! facts a reader of the owner's sees are in either, and on the owner's own page no rule of the
+//! assistant's work; nothing is written.
 
 use std::cmp::Reverse;
 
-use paseka_lasting::{Nature, STALE_SECONDS, nature};
+use paseka_lasting::{Nature, STALE_SECONDS, nature, working_rule};
 use rusqlite::{Params, params};
 
 use crate::api::{ApiError, as_f64, json_len, wire_fact};
@@ -27,6 +28,31 @@ const MAX_PART_BYTES: usize = 64 * 1024;
 const BELIEVED: &str = "f.entity = ?2 AND f.sensitivity <> 'secret' AND f.recorded_at <= ?1
     AND (f.superseded_at IS NULL OR ?1 < f.superseded_at)
     AND (f.expires_at IS NULL OR ?1 < f.expires_at)";
+
+/// A fact over alias `f` whose attribute is none of [`hidden`], bound as `?3`.
+const SHOWN: &str = "(f.attribute IS NULL OR instr(?3, char(31) || f.attribute || char(31)) = 0)";
+
+/// The attributes of `entity` that its page leaves out, each between unit separators: on the owner's
+/// the rules of the assistant's work ([`working_rule`]), on anyone else's none. Their facts stay in
+/// the garden, where `search` finds them.
+fn hidden(store: &Store, entity: &str) -> Result<String, StoreError> {
+    let mut out = String::from("\u{1f}");
+    if entity != store::OWNER {
+        return Ok(out);
+    }
+    let mut st = store.conn().prepare(
+        "SELECT DISTINCT attribute FROM facts WHERE entity = ?1 AND attribute IS NOT NULL",
+    )?;
+    let mut rows = st.query([entity])?;
+    while let Some(row) = rows.next()? {
+        let attribute: String = row.get(0)?;
+        if working_rule(&attribute) {
+            out.push_str(&attribute);
+            out.push('\u{1f}');
+        }
+    }
+    Ok(out)
+}
 
 /// The open contradictions that name a fact of the person `?1` and no secret one, oldest first.
 /// `held` follows a fact to the copy an entity merge or its undo moved it to, since a digest item
@@ -69,18 +95,21 @@ fn range(part: c7::FactsPart) -> (&'static str, &'static str) {
     }
 }
 
-/// How many facts of the person `id` are in `part` at `now`.
+/// How many facts of the person `id` without the attributes `hidden` are in `part` at `now`.
 fn count(
     store: &Store,
     id: &EntityId,
     part: c7::FactsPart,
+    hidden: &str,
     now: UnixTime,
 ) -> Result<u64, StoreError> {
     let (within, _) = range(part);
-    let sql = format!("SELECT count(*) FROM facts f WHERE {BELIEVED} AND {JUDGED} AND {within}");
+    let sql = format!(
+        "SELECT count(*) FROM facts f WHERE {BELIEVED} AND {JUDGED} AND {within} AND {SHOWN}"
+    );
     let n: i64 = store
         .conn()
-        .query_row(&sql, params![now, id.0], |r| r.get(0))?;
+        .query_row(&sql, params![now, id.0, hidden], |r| r.get(0))?;
     Ok(n.unsigned_abs())
 }
 
@@ -152,12 +181,13 @@ pub(crate) fn card(
     e: Entity,
     now: UnixTime,
 ) -> Result<c7::PersonResponse, ApiError> {
+    let hidden = hidden(store, &e.id.0)?;
     let mut card = c7::PersonResponse {
         owner: e.id.0 == store::OWNER,
         important: is_important(store.conn(), &e.id)?,
-        current: count(store, &e.id, c7::FactsPart::Current, now)?,
-        past: count(store, &e.id, c7::FactsPart::Past, now)?,
-        upcoming: count(store, &e.id, c7::FactsPart::Upcoming, now)?,
+        current: count(store, &e.id, c7::FactsPart::Current, &hidden, now)?,
+        past: count(store, &e.id, c7::FactsPart::Past, &hidden, now)?,
+        upcoming: count(store, &e.id, c7::FactsPart::Upcoming, &hidden, now)?,
         name: e.name,
         aliases: Vec::new(),
         aliases_cut: false,
@@ -179,7 +209,9 @@ pub(crate) fn card(
         let Some(item) = digest_item(store, id)? else {
             continue;
         };
-        if item.candidate.secret_ref.is_some() {
+        let attribute = item.candidate.attribute.as_deref();
+        if item.candidate.secret_ref.is_some() || card.owner && attribute.is_some_and(working_rule)
+        {
             continue;
         }
         if takes(&mut share, serde_json::to_vec(&item))? {
@@ -191,6 +223,9 @@ pub(crate) fn card(
     room += share;
     let conflicts = judge::any_open_conflict(store)?;
     for (attribute, places) in attributes(store, &card.entity, now)? {
+        if card.owner && working_rule(&attribute) {
+            continue;
+        }
         let Some(item) = value(store, attribute, places, conflicts, now)? else {
             continue;
         };
@@ -258,15 +293,17 @@ fn unconfirmed(attribute: &str, places: &[Place], now: UnixTime) -> bool {
 }
 
 /// The current facts of the person `entity` at `now` under an attribute the card labels
-/// `unconfirmed`: its value and the other candidates, which are less trusted or older.
-pub(crate) fn unconfirmed_facts(
+/// `unconfirmed` or leaves out as a rule of the assistant's work: its value and the other
+/// candidates, which are less trusted or older.
+pub(crate) fn doubtful_facts(
     store: &Store,
     entity: &str,
     now: UnixTime,
 ) -> Result<Vec<FactId>, ApiError> {
     let mut out = Vec::new();
     for (attribute, places) in attributes(store, entity, now)? {
-        if unconfirmed(&attribute, &places, now) {
+        let rule = entity == store::OWNER && working_rule(&attribute);
+        if rule || unconfirmed(&attribute, &places, now) {
             out.extend(places.into_iter().map(|(_, id)| id));
         }
     }
@@ -322,20 +359,21 @@ pub(crate) fn facts(
 ) -> Result<c7::PersonFactsResponse, ApiError> {
     let (within, order) = range(part);
     let sql = format!(
-        "SELECT f.id FROM facts f WHERE {BELIEVED} AND {JUDGED} AND {within}
-         ORDER BY {order} LIMIT ?3 OFFSET ?4"
+        "SELECT f.id FROM facts f WHERE {BELIEVED} AND {JUDGED} AND {within} AND {SHOWN}
+         ORDER BY {order} LIMIT ?4 OFFSET ?5"
     );
+    let hidden = hidden(store, &id.0)?;
     let conflicts = judge::any_open_conflict(store)?;
     let mut facts = Vec::new();
     let mut room = MAX_PAGE_BYTES - ENVELOPE;
-    for id in ids(store, &sql, params![now, id.0, limit, offset])? {
+    for id in ids(store, &sql, params![now, id.0, hidden, limit, offset])? {
         let fact = wired(store, found(store, &id)?, conflicts)?;
         if !takes(&mut room, serde_json::to_vec(&fact))? {
             break;
         }
         facts.push(fact);
     }
-    let total = count(store, id, part, now)?;
+    let total = count(store, id, part, &hidden, now)?;
     let shown = u64::try_from(facts.len()).unwrap_or(u64::MAX);
     Ok(c7::PersonFactsResponse {
         more: offset.unsigned_abs().saturating_add(shown) < total,

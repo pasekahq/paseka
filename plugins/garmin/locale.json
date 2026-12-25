@@ -10,5 +10,9 @@
   "status.weight_failed": {
     "en": "Weigh-ins: the last read failed; steps and workouts go on as usual.",
     "ru": "Взвешивания: последняя загрузка не удалась; шаги и тренировки идут как обычно."
+  },
+  "status.sleep_failed": {
+    "en": "Nights: the last read failed; steps and workouts go on as usual.",
+    "ru": "Ночи: последняя загрузка не удалась; шаги и тренировки идут как обычно."
   }
 }

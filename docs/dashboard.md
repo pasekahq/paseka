@@ -138,10 +138,12 @@ person, which lead to Goals. Below, folded and counted, are:
 
 Your own tile stands among the others and says that it is you. It opens the same page as the section
 Me: your card, where what is known now is grouped as main, documents, health, money, tastes and other,
-a group without values left out. It has no goals, since they are all yours. When the garden has no entry
+a group without values left out. Rules of the assistant's own work, such as where it keeps coding tasks,
+are not shown there; they stay in the garden, and the assistant finds them by search. It has no goals, since they are all yours. When the garden has no entry
 about you, the page says so.
 
-A source is a link only when it is an `https://` address. The card changes no fact. What is missing
+A source is a link only when it is an `https://` address; any other is said in words: a record of the
+archive, a chat, a message, a note. The card changes no fact. What is missing
 (a summary, facts, goals) is said in words, and so is a list the server cut. When the garden is off or
 cannot be read, the page or the part of the card that needs it says why, with a button to try again when
 that can help.
@@ -150,15 +152,19 @@ The calendar shows those layers (food, sport and steps, sleep, weight, finances,
 important days) as a week matrix, green for met, amber for missed, grey for no data, with the total
 and the average without today on the right, or as a month of coloured dots; a filter hides a layer,
 the arrows and "Today" move. The week is the last 7 days by default; Settings → General → "Calendar
-week" switches it to a week from Monday or from Sunday (kept in this browser). A past day opens its
+week" switches it to a week from Monday or from Sunday (kept in this browser). In the week a cell of a
+plugin's row, today's too, opens that plugin on its day. A past date on top of the week, a past cell of
+a row without a plugin (goals, important days) and a past day of the month open the day's
 page: each layer's record of the day, except the important days, with a link into its plugin on that
 day. The layer of goals and deadlines holds your goals on their due days and your next steps on the
 day they remind you, at most three lines a day, the third "+N more" when there are more; a day is
 green once all its goals are done and amber once it passed with one not done.
 
 Agents (ADR-0130 section 8) shows what the assistant's agents do, in three columns: in progress,
-waiting and done lately, each with its count. A task that waits for your answer comes first among the
-waiting ones and is marked "Waiting for your answer" with its question; "Done lately" begins with what
+waiting and done lately, each with its count. A task whose agent asked you something and works on stays in
+progress, marked "Has a question for you" with the question; one that stopped for your answer comes first
+among the waiting ones, marked "Waiting for your answer". The top of the page counts both kinds of
+questions together, and a mark goes once you answer. "Done lately" begins with what
 was done for you today. Below them "Schedule and what comes next" is folded: the tasks put off and the
 reminders of the next 14 days. The page opens from a cache at once, says how old it is and refreshes by
 itself; when the board or the schedule cannot be read, it says so and shows the other. A task's title

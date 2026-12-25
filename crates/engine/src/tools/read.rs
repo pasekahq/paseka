@@ -448,7 +448,10 @@ fn read_text(shown: &str, target: &Path, cwd: &Path, offset: usize, limit: usize
         text = rest.to_owned();
     }
     let total_lines = page.newlines;
-    let truncated = total_lines > end_line;
+    // `total_lines` counts newlines as the reference does; the page and the offset also count a
+    // last line without one.
+    let lines = total_lines + usize::from(page.last_byte.is_some_and(|b| b != b'\n'));
+    let truncated = lines > end_line;
     if !truncated && text.ends_with('\n') && page.last_byte != Some(b'\n') {
         text.pop();
     }
@@ -458,13 +461,13 @@ fn read_text(shown: &str, target: &Path, cwd: &Path, offset: usize, limit: usize
             ..ReadResult::default()
         };
     }
-    if offset > total_lines && total_lines > 0 {
+    if offset > lines && lines > 0 {
         return ReadResult {
             total_lines,
             file_size,
             hint: Some(format!(
-                "Note: offset {offset} is beyond the end of the file ({total_lines} lines total). \
-                 Retry with offset <= {total_lines}."
+                "Note: offset {offset} is beyond the end of the file ({lines} lines total). Retry \
+                 with offset <= {lines}."
             )),
             ..ReadResult::default()
         };
@@ -476,8 +479,7 @@ fn read_text(shown: &str, target: &Path, cwd: &Path, offset: usize, limit: usize
         truncated,
         hint: truncated.then(|| {
             format!(
-                "Use offset={} to continue reading (showing {offset}-{end_line} of {total_lines} \
-                 lines)",
+                "Use offset={} to continue reading (showing {offset}-{end_line} of {lines} lines)",
                 end_line + 1
             )
         }),
@@ -676,6 +678,15 @@ fn read_utf16(
         hint: Some(hint),
         ..ReadResult::default()
     })
+}
+
+/// Refuses a `path` that exists but is not a regular file, shown as `shown`: opening a FIFO no
+/// process holds open at its other end never returns. A missing file passes.
+pub(super) fn check_regular(path: &Path, shown: &str) -> Result<(), String> {
+    match fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => Err(not_regular(shown)),
+        _ => Ok(()),
+    }
 }
 
 /// The refusal of a path that exists but is not a regular file.

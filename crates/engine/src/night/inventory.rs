@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::night::spend::{WEIGHT_PER_TOKEN, weight};
 use crate::sort;
+use crate::zone;
 
 /// The value of `night.sources` that has stage c read every source of the archive.
 pub const ALL: &str = "*";
@@ -451,11 +452,31 @@ pub fn tokens_of(head: &str, len: u64) -> u64 {
     ((len as f64 * per_char) / WEIGHT_PER_TOKEN as f64).ceil() as u64
 }
 
-/// One line of a chat export as `time who: text`, or `None` for a line that is not a message
-/// object with a text: the keys of the compact export (`d`, `from`, `me`, `t`) and the usual
-/// longer ones are read, and the owner's lines are marked.
+/// The keys of a chat line's time.
+const WHEN: [&str; 7] = [
+    "d",
+    "date",
+    "at",
+    "time",
+    "timestamp",
+    "ts",
+    "date_unixtime",
+];
+
+/// One message of a chat export.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatLine {
+    /// The message's own time (Unix time), `None` when the line gives none that reads.
+    pub at: Option<f64>,
+    /// `who: text`, after the time as the line writes it when that does not read.
+    pub text: String,
+}
+
+/// One line of a chat export, or `None` for a line that is not a message object with a text: the
+/// keys of the compact export (`d`, `from`, `me`, `t`) and the usual longer ones are read, and the
+/// owner's lines are marked.
 #[must_use]
-pub fn chat_line(line: &str) -> Option<String> {
+pub fn chat_line(line: &str) -> Option<ChatLine> {
     let value: Value = serde_json::from_slice(line.trim().as_bytes()).ok()?;
     let map = value.as_object()?;
     if map.get("svc").is_some_and(|v| !v.is_null()) {
@@ -467,11 +488,12 @@ pub fn chat_line(line: &str) -> Option<String> {
             .filter(|t| !t.trim().is_empty())
     };
     let text = pick(&["t", "text", "content", "message", "body"])?;
-    let when = pick(&["d", "date", "at", "time", "timestamp"]).unwrap_or_default();
+    let when = pick(&WHEN).unwrap_or_default();
     let who = pick(&["from", "who", "author", "sender", "role"]).unwrap_or_default();
     let me = map.get("me").and_then(Value::as_bool) == Some(true);
+    let at = chat_time(&when);
     let mut out = String::new();
-    if !when.is_empty() {
+    if at.is_none() && !when.is_empty() {
         let _ = write!(out, "{} ", when.chars().take(16).collect::<String>());
     }
     out.push_str(&who);
@@ -479,7 +501,50 @@ pub fn chat_line(line: &str) -> Option<String> {
         out.push_str(" (owner)");
     }
     let _ = write!(out, ": {}", text.trim());
-    Some(out)
+    Some(ChatLine { at, text: out })
+}
+
+/// The Unix time of a chat line's `when`: a date, a date-time (in UTC without an offset, since an
+/// export names no zone) or a Unix time in seconds or milliseconds of 1980 to 2100; `None` for
+/// anything else.
+fn chat_time(when: &str) -> Option<f64> {
+    let when = when.trim();
+    if let Ok(at) = when.parse::<f64>() {
+        let at = if at >= 1e11 { at / 1e3 } else { at };
+        return (315_532_800.0..4_102_444_800.0).contains(&at).then_some(at);
+    }
+    zone::parse_utc(when, false)
+        .or_else(|| zone::parse_utc(&format!("{when}Z"), false))
+        .or_else(|| zone::parse_utc(&format!("{when}:00Z"), false))
+        .map(|at| at as f64)
+}
+
+/// The start and end of the month or day the name of the file `path` is, `YYYY-MM` or
+/// `YYYY-MM-DD` before its extension; `None` for any other name. The number of a slice or of a
+/// part after the name is left out.
+#[must_use]
+pub fn name_period(path: &str) -> Option<(f64, f64)> {
+    let mut segments = path.rsplit('/');
+    let last = segments.next()?;
+    let digits = !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit());
+    let name = if digits { segments.next()? } else { last };
+    let stem = name.split(['.', '#']).next()?;
+    let (first, last) = match stem.len() {
+        7 => {
+            let year = stem[..4].parse().ok()?;
+            let month = stem.get(5..)?.parse().ok()?;
+            if !(1..=12).contains(&month) {
+                return None;
+            }
+            let days = paseka_civil::month_len(year, month);
+            (format!("{stem}-01"), format!("{stem}-{days:02}"))
+        }
+        10 => (stem.to_owned(), stem.to_owned()),
+        _ => return None,
+    };
+    let from = zone::parse_utc(&first, false)?;
+    let to = zone::parse_utc(&last, true)?;
+    Some((from as f64, to as f64))
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -501,16 +566,90 @@ fn text_of(value: &Value) -> Option<String> {
     }
 }
 
-/// A chat export's text as one line per message, when most of its lines are messages; `None`
-/// for any other text.
+/// The messages of a chat export's text, when most of its lines are messages: JSON objects
+/// ([`chat_line`]) or lines `YYYY-MM-DD HH:MM who: text`; `None` for any other text. The first
+/// line may be the rest of one that a part of a long file cut: it is kept as it is, at the time of
+/// the message after it.
 #[must_use]
-pub fn compact_chat(text: &str) -> Option<String> {
+pub fn compact_chat(text: &str) -> Option<Vec<ChatLine>> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.is_empty() || !lines[0].trim_start().starts_with('{') {
+    let opens = |n: usize| {
+        lines
+            .get(n)
+            .is_some_and(|l| l.trim_start().starts_with('{'))
+    };
+    let cut = !opens(0);
+    if cut && !opens(1) {
+        return transcript(&lines);
+    }
+    let mut kept: Vec<ChatLine> = lines.iter().filter_map(|l| chat_line(l)).collect();
+    if kept.len() * 2 < lines.len() {
         return None;
     }
-    let kept: Vec<String> = lines.iter().filter_map(|l| chat_line(l)).collect();
-    (kept.len() * 2 >= lines.len()).then(|| kept.join("\n"))
+    if cut {
+        let at = kept.first().and_then(|l| l.at);
+        let text = lines[0].trim().to_owned();
+        kept.insert(0, ChatLine { at, text });
+    }
+    Some(kept)
+}
+
+/// The messages of a chat kept as text, when at least two and half of its `lines` are
+/// [`stamped`]. A line without a stamp goes on with the message before it; those before the first
+/// message are one line at its time.
+fn transcript(lines: &[&str]) -> Option<Vec<ChatLine>> {
+    let count = lines.iter().filter(|l| stamped(l).is_some()).count();
+    if count < 2 || count * 2 < lines.len() {
+        return None;
+    }
+    let mut out: Vec<ChatLine> = Vec::new();
+    for line in lines {
+        match (stamped(line), out.last_mut()) {
+            (Some(message), _) => out.push(message),
+            (None, Some(before)) => {
+                before.text.push('\n');
+                before.text.push_str(line.trim());
+            }
+            (None, None) => out.push(ChatLine {
+                at: lines.iter().find_map(|l| stamped(l)).and_then(|m| m.at),
+                text: line.trim().to_owned(),
+            }),
+        }
+    }
+    Some(out)
+}
+
+/// A message of a chat kept as text, `YYYY-MM-DD HH:MM[:SS] who: text`, the author's name at most
+/// 60 characters; `None` for any other line.
+fn stamped(line: &str) -> Option<ChatLine> {
+    let line = line.trim();
+    let (day, rest) = line.split_once([' ', 'T'])?;
+    let (clock, text) = rest.split_once(' ')?;
+    if day.len() != 10 || !matches!(clock.len(), 5 | 8) {
+        return None;
+    }
+    let (who, _) = text.split_once(": ")?;
+    if who.is_empty() || who.chars().count() > 60 {
+        return None;
+    }
+    let at = chat_time(&format!("{day}T{clock}"))?;
+    Some(ChatLine {
+        at: Some(at),
+        text: text.to_owned(),
+    })
+}
+
+/// The time a chat export with the name `path` and the head `head` is of: that of its first dated
+/// message, else the start of the period it is named for; `None` for any other text.
+#[must_use]
+pub fn chat_at(path: &str, head: &str) -> Option<f64> {
+    if !head.trim_start().starts_with('{') {
+        return compact_chat(head)?.iter().find_map(|l| l.at);
+    }
+    head.lines()
+        .filter_map(chat_line)
+        .find_map(|l| l.at)
+        .or_else(|| name_period(path).map(|(from, _)| from))
 }
 
 /// The owner's share of the messages in a chat export's head, `None` when it holds none.
@@ -1211,12 +1350,116 @@ mod tests {
                     {\"id\":2,\"d\":\"2022-01-11T14:25:00\",\"from\":\"Bob\",\"me\":false,\"t\":[\"see \",{\"type\":\"link\",\"text\":\"you\"}]}\n\
                     {\"id\":3,\"d\":\"2022-01-11T14:26:00\",\"from\":\"Bob\",\"svc\":\"pin\",\"t\":\"x\"}";
         let compact = compact_chat(text).expect("a chat export");
-        assert_eq!(
-            compact,
-            "2022-01-11T14:23 Ada (owner): Moving to Sample Town\n2022-01-11T14:25 Bob: see you"
-        );
+        let line = |at, text: &str| ChatLine {
+            at: Some(at),
+            text: text.to_owned(),
+        };
+        let messages = [
+            line(1_641_910_994.0, "Ada (owner): Moving to Sample Town"),
+            line(1_641_911_100.0, "Bob: see you"),
+        ];
+        assert_eq!(compact, messages);
         assert_eq!(owner_share_of_export(text), Some(0.5));
         assert_eq!(compact_chat("# A note\nplain text"), None);
+        // A part of a long file starts inside a line: the rest of it keeps the time of the next.
+        let part = format!("ld place\"}}\n{text}");
+        let compact = compact_chat(&part).expect("a part of a chat export");
+        assert_eq!(compact[0], line(1_641_910_994.0, "ld place\"}"));
+        assert_eq!(compact[1..], messages);
+    }
+
+    #[test]
+    fn a_chat_line_reads_its_time_or_keeps_it_as_written() {
+        let read =
+            |when: Value| chat_line(&json!({"d": when, "from": "Bo", "t": "hi"}).to_string());
+        for when in [
+            json!("2022-01-11T14:23:14"),
+            json!("2022-01-11 14:23:14"),
+            json!("2022-01-11T14:23:14Z"),
+            json!("2022-01-11T16:23:14+02:00"),
+            json!(1_641_910_994),
+            json!("1641910994"),
+            json!(1_641_910_994_000_u64),
+        ] {
+            let line = read(when.clone()).unwrap();
+            assert_eq!(line.at, Some(1_641_910_994.0), "{when}");
+            assert_eq!(line.text, "Bo: hi", "{when}");
+        }
+        assert_eq!(
+            read(json!("2022-01-11T14:23")).unwrap().at,
+            Some(1_641_910_980.0)
+        );
+        assert_eq!(read(json!("2022-01-11")).unwrap().at, Some(1_641_859_200.0));
+        for key in WHEN {
+            let line = json!({key: 1_641_910_994.5, "from": "Bo", "t": "hi"}).to_string();
+            assert_eq!(chat_line(&line).unwrap().at, Some(1_641_910_994.5), "{key}");
+        }
+        for (when, text) in [(json!("11 Jan"), "11 Jan Bo: hi"), (json!(17), "17 Bo: hi")] {
+            let line = read(when).unwrap();
+            assert_eq!((line.at, line.text.as_str()), (None, text));
+        }
+    }
+
+    #[test]
+    fn a_chat_kept_as_text_is_one_line_per_message() {
+        let text = "Chat with Bo, 2 messages\n\n2022-01-11 14:23 Ada:  Moving\nto Sample Town\n\
+                    2022-01-11 14:25:00 Bo: see you";
+        let line = |at, text: &str| ChatLine {
+            at: Some(at),
+            text: text.to_owned(),
+        };
+        assert_eq!(
+            compact_chat(text).expect("a transcript"),
+            [
+                line(1_641_910_980.0, "Chat with Bo, 2 messages"),
+                line(1_641_910_980.0, "Ada:  Moving\nto Sample Town"),
+                line(1_641_911_100.0, "Bo: see you"),
+            ]
+        );
+        for other in [
+            "2022-01-11 14:23 Ada: one message",
+            "2022-01-11 a day\n2022-01-12 another day",
+            "2022-01-11 14:23 Ada: a\nx\ny\nz\n2022-01-11 14:25 Bo: b",
+        ] {
+            assert_eq!(compact_chat(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_chat_export_is_as_old_as_its_first_message() {
+        let name = "chats/7/2023-02.jsonl";
+        let head = "{\"d\":\"2023-02-11T09:30:00\",\"from\":\"Bo\",\"t\":\"one\"}\n{\"d\":\"20";
+        assert_eq!(chat_at(name, head), Some(1_676_107_800.0));
+        // A first message longer than the head.
+        assert_eq!(chat_at(name, "{\"d\":\"2023"), Some(1_675_209_600.0));
+        assert_eq!(chat_at("chats/7/result.jsonl", "{\"d\":\"2023"), None);
+        assert_eq!(chat_at("diary/2023-02.md", "A note."), None);
+    }
+
+    #[test]
+    fn a_file_named_for_a_month_or_a_day_names_its_period() {
+        let period = |from: &str, to: &str| {
+            let at = |t, end| zone::parse_utc(t, end).unwrap() as f64;
+            Some((at(from, false), at(to, true)))
+        };
+        let february = period("2024-02-01", "2024-02-29");
+        assert_eq!(name_period("chats/7/2024-02.jsonl"), february);
+        assert_eq!(name_period("chats/7/2024-02.jsonl#p3"), february);
+        assert_eq!(name_period("chats/7/2024-02.jsonl/0003"), february);
+        assert_eq!(
+            name_period("chats/2024-02-07.jsonl"),
+            period("2024-02-07", "2024-02-07")
+        );
+        for name in [
+            "2024.jsonl",
+            "2024-13.jsonl",
+            "chat-24.jsonl",
+            "a/result.json",
+            "",
+            "7",
+        ] {
+            assert_eq!(name_period(name), None, "{name}");
+        }
     }
 
     #[test]

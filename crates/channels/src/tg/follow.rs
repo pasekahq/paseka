@@ -411,8 +411,9 @@ fn outcome_text(
 ) -> Option<String> {
     match outcome {
         TurnOutcome::QuotaExhausted => line.map(|line| quota_text(line, language, zone)),
-        TurnOutcome::Failed | TurnOutcome::ContextExhausted => {
-            line.map(|line| failure_text(line, language).to_owned())
+        TurnOutcome::Failed => line.map(|line| failure_text(line, language).to_owned()),
+        TurnOutcome::ContextExhausted => {
+            Some(FailureReply::ContextExhausted.text(language).to_owned())
         }
         TurnOutcome::Completed
         | TurnOutcome::MaxSteps
@@ -515,22 +516,8 @@ fn failure_text(error: &str, language: Language) -> &'static str {
     if gateway_class(&lower, TRANSIENT_CLASSES) {
         return FailureReply::Transient.text(language);
     }
-    // The class is the gateway's own verdict; a login error naming a token must not read as
-    // a context overflow below.
     if gateway_class(&lower, AUTH_CLASSES) {
         return FailureReply::Auth.text(language);
-    }
-    let context = [
-        "context",
-        "token",
-        "too large",
-        "too long",
-        "exceed",
-        "payload",
-    ];
-    if context.iter().any(|p| lower.contains(p)) {
-        return "⚠️ Session too large for the model's context window.\n\
-                Use /compact to compress the conversation, or /reset to start fresh.";
     }
     provider::reply(error).text(language)
 }

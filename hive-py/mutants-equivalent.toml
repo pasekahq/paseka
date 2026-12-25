@@ -1132,14 +1132,6 @@ false as False: the text is the same for every value."""
 
 [[equivalent]]
 file = "hive/dispatcher.py"
-change = "hive.dispatcher.xǁDispatcherǁdeliver: ...yload, ensure_ascii=False), -> ...yload, ensure_ascii=None), (1309199b)"
-code = "self.adapter().deliver(delivery.Event(o['kind'], o['event_id'], json.dumps(payload, ensure_ascii=False),"
-reason = """
-`json` only tests the truth of `ensure_ascii`, to pick the function that escapes a string, and None is as
-false as False: the text is the same for every value."""
-
-[[equivalent]]
-file = "hive/dispatcher.py"
 change = "hive.dispatcher.x_cooldowns: (prefix, prefix[:-1] + ';')): -> (prefix, prefix[:-1] + 'XX;XX')):"
 code = "(prefix, prefix[:-1] + ';')):"
 reason = """

@@ -3,6 +3,7 @@
   "state": "running",
   "round": 2,
   "title": "Synthetic card",
+  "working": true,
   "report_line": "RESULT: partial — waiting for CI",
   "waiting_on": "900 s: until gh pr checks 7; do sleep 30; done PR #7",
   "snapshot": {

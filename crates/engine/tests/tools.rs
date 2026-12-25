@@ -1006,6 +1006,35 @@ fn read_file_numbers_lines_from_a_one_indexed_offset() {
 }
 
 #[test]
+fn read_file_counts_a_last_line_without_a_newline() {
+    let dir = Scratch::new();
+    for lines in [51, MAX_LINES + 1] {
+        let text: Vec<String> = (1..=lines).map(|n| format!("line {n}")).collect();
+        fs::write(dir.path("open.txt"), text.join("\n")).unwrap();
+        let limit = lines - 1;
+        let first = read(&dir.0, json!({"path": "open.txt", "limit": limit}));
+        assert_eq!(first["truncated"], true, "{lines}");
+        assert_eq!(
+            first["hint"],
+            format!("Use offset={lines} to continue reading (showing 1-{limit} of {lines} lines)")
+        );
+        let last = read(&dir.0, json!({"path": "open.txt", "offset": lines}));
+        assert_eq!(last["content"], format!("{lines}|line {lines}"));
+        assert_eq!(last["truncated"], false);
+        let past = read(&dir.0, json!({"path": "open.txt", "offset": lines + 1}));
+        assert_eq!(past["content"], "");
+        assert_eq!(
+            past["hint"],
+            format!(
+                "Note: offset {} is beyond the end of the file ({lines} lines total). Retry with \
+                 offset <= {lines}.",
+                lines + 1
+            )
+        );
+    }
+}
+
+#[test]
 fn read_file_coerces_offset_and_limit_as_python_int() {
     let dir = Scratch::new();
     fs::write(dir.path("f.txt"), "one\ntwo\nthree\n").unwrap();
@@ -1894,6 +1923,113 @@ fn write_file_keeps_crlf_line_endings_and_the_byte_order_mark_of_the_file_it_rep
     }
 }
 
+#[test]
+fn patch_keeps_an_escape_that_is_part_of_the_source() {
+    let dir = Scratch::new();
+    let cases = [
+        // The matched text holds the escape next to a real tab.
+        (
+            "func a() {\n\tfmt.Println(\"a\\tb\")\n}\n",
+            "\tfmt.Println(\"a\\tb\")",
+            "\tfmt.Println(\"a\\tc\")",
+            "func a() {\n\tfmt.Println(\"a\\tc\")\n}\n",
+        ),
+        // The new text brings the escape beside a real tab.
+        (
+            "func a() {\n\tfmt.Println(\"a\")\n}\n",
+            "\tfmt.Println(\"a\")",
+            "\tfmt.Println(\"a\\tb\")",
+            "func a() {\n\tfmt.Println(\"a\\tb\")\n}\n",
+        ),
+        (
+            "a = \"x\\r\"\r\nb = 1\r\n",
+            "a = \"x\\r\"\r\nb = 1",
+            "a = \"y\\r\"\nb = 2",
+            "a = \"y\\r\"\r\nb = 2\r\n",
+        ),
+        // Escapes in place of the indentation, in a region with real tabs only.
+        (
+            "func a() {\n\tx := 1\n}\n",
+            "\tx := 1",
+            "\\tx := 2",
+            "func a() {\n\tx := 2\n}\n",
+        ),
+    ];
+    for (content, old, new, after) in cases {
+        fs::write(dir.path("f.go"), content).unwrap();
+        let value = json!({"path": "f.go", "old_string": old, "new_string": new});
+        let out = run(&dir.0, "patch", value);
+        assert!(!out.is_error, "{new:?}: {out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path("f.go")).unwrap(),
+            after,
+            "{new:?}"
+        );
+    }
+}
+
+/// The output of `call` on a thread of its own, or none when it does not end within `limit`; a
+/// call that hangs then ends with the test's process.
+fn within(limit: Duration, call: impl FnOnce() -> Output + Send + 'static) -> Option<Output> {
+    let (send, receive) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = send.send(call());
+    });
+    receive.recv_timeout(limit).ok()
+}
+
+#[test]
+fn patch_replaces_many_matches_in_linear_time() {
+    let dir = Scratch::new();
+    let rows: Vec<String> = (0..100_000).map(|n| format!("{n};x\n")).collect();
+    let text = rows.concat();
+    fs::write(dir.path("big.csv"), &text).unwrap();
+    let root = dir.0.clone();
+    let out = within(Duration::from_secs(60), move || {
+        let value = json!({"path": "big.csv", "old_string": ";", "new_string": ",",
+                           "replace_all": true});
+        run(&root, "patch", value)
+    });
+    assert!(!out.expect("the call ends in time").is_error);
+    assert_eq!(
+        fs::read_to_string(dir.path("big.csv")).unwrap(),
+        text.replace(';', ",")
+    );
+}
+
+#[test]
+fn file_tools_refuse_a_named_pipe_instead_of_waiting_on_it() {
+    let dir = Scratch::new();
+    let status = std::process::Command::new("mkfifo")
+        .arg(dir.path("pipe"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for (tool, value) in [
+        ("write_file", json!({"path": "pipe", "content": "x"})),
+        (
+            "patch",
+            json!({"path": "pipe", "old_string": "x", "new_string": "y"}),
+        ),
+        (
+            "patch",
+            json!({"mode": "patch", "patch": "*** Add File: pipe\n+x\n"}),
+        ),
+        ("search_files", json!({"pattern": "x", "path": "pipe"})),
+    ] {
+        let root = dir.0.clone();
+        let named = format!("{tool} {value}");
+        let out = within(Duration::from_secs(10), move || run(&root, tool, value))
+            .unwrap_or_else(|| panic!("{named} hangs"));
+        assert!(out.is_error, "{named}: {out:?}");
+        assert!(
+            out.content
+                .contains("not a regular file (directory, FIFO, socket, or device)"),
+            "{named}: {out:?}"
+        );
+    }
+}
+
 /// A `patch` call in V4A mode.
 fn v4a(dir: &Scratch, patch: &str) -> Output {
     run(&dir.0, "patch", json!({"mode": "patch", "patch": patch}))
@@ -1986,6 +2122,98 @@ fn patch_v4a_reports_every_invalid_operation_and_changes_no_file() {
         fs::read_to_string(dir.path("b.txt")).unwrap(),
         "alpha\nbeta\n"
     );
+}
+
+#[test]
+fn patch_v4a_never_moves_over_an_existing_file() {
+    let dir = Scratch::new();
+    tree(
+        &dir,
+        &[("a.txt", "new\n"), ("n.txt", "new\n"), ("d/n.txt", "old\n")],
+    );
+    let binary = b"%PDF-1.7\n\0\x01";
+    fs::write(dir.path("report.pdf"), binary).unwrap();
+    std::os::unix::fs::symlink("nowhere", dir.path("dangling")).unwrap();
+    for (src, dst, at) in [
+        ("a.txt", "report.pdf", "report.pdf"),
+        ("n.txt", "d", "d/n.txt"),
+        ("a.txt", "dangling", "dangling"),
+    ] {
+        let out = v4a(&dir, &format!("*** Move File: {src} -> {dst}\n"));
+        let error = format!(
+            "{}: destination already exists \u{2014} move would overwrite",
+            shown(&dir, at)
+        );
+        assert_eq!(
+            out,
+            patch_failure(&invalid(&[error]), None),
+            "{src} -> {dst}"
+        );
+        assert_eq!(fs::read_to_string(dir.path(src)).unwrap(), "new\n");
+    }
+    assert_eq!(fs::read(dir.path("report.pdf")).unwrap(), binary);
+    assert_eq!(fs::read_to_string(dir.path("d/n.txt")).unwrap(), "old\n");
+    // A file an earlier operation of the patch adds, which the validation does not see.
+    let out = v4a(
+        &dir,
+        "*** Add File: fresh.txt\n+fresh\n*** Move File: a.txt -> fresh.txt\n",
+    );
+    assert!(
+        out.is_error && out.content.contains("File exists"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read_to_string(dir.path("fresh.txt")).unwrap(), "fresh");
+    assert_eq!(fs::read_to_string(dir.path("a.txt")).unwrap(), "new\n");
+}
+
+#[test]
+fn patch_v4a_deletes_and_moves_a_link_not_its_target() {
+    let dir = Scratch::new();
+    tree(&dir, &[("AGENTS.md", "rules\n")]);
+    let link = |name: &str| std::os::unix::fs::symlink("AGENTS.md", dir.path(name)).unwrap();
+    let is_link = |name: &str| dir.path(name).symlink_metadata().is_ok();
+    let target = || fs::read_to_string(dir.path("AGENTS.md")).unwrap();
+    let [agents, claude, moved] = ["AGENTS.md", "CLAUDE.md", "MOVED.md"].map(|n| shown(&dir, n));
+
+    link("CLAUDE.md");
+    let out = v4a(&dir, "*** Delete File: CLAUDE.md\n");
+    assert_eq!(
+        out,
+        Output::ok(body_of(&[
+            ("success", json!(true)),
+            ("diff", json!(format!("# Deleted: {claude}"))),
+            ("files_deleted", json!([claude])),
+            ("files_modified", json!([claude])),
+            ("resolved_path", json!(claude)),
+        ]))
+    );
+    assert!(!is_link("CLAUDE.md"));
+    assert_eq!(target(), "rules\n");
+
+    link("CLAUDE.md");
+    let out = v4a(&dir, "*** Move File: CLAUDE.md -> MOVED.md\n");
+    let body: Value = serde_json::from_str(&out.content).unwrap();
+    assert_eq!(body["files_modified"], json!([claude, moved]), "{out:?}");
+    assert!(!is_link("CLAUDE.md") && is_link("MOVED.md"));
+    assert_eq!(
+        fs::read_link(dir.path("MOVED.md")).unwrap(),
+        Path::new("AGENTS.md")
+    );
+    assert_eq!(target(), "rules\n");
+
+    // An Update still goes through the link; an Add after the Delete of a link makes a new file.
+    link("CLAUDE.md");
+    let out = v4a(&dir, "*** Update File: CLAUDE.md\n-rules\n+Rules\n");
+    let body: Value = serde_json::from_str(&out.content).unwrap();
+    assert_eq!(body["files_modified"], json!([agents]), "{out:?}");
+    assert_eq!(target(), "Rules\n");
+    let out = v4a(
+        &dir,
+        "*** Delete File: CLAUDE.md\n*** Add File: CLAUDE.md\n+own\n",
+    );
+    assert!(!out.is_error, "{out:?}");
+    assert_eq!(target(), "Rules\n");
+    assert_eq!(fs::read_to_string(dir.path("CLAUDE.md")).unwrap(), "own");
 }
 
 #[test]
@@ -2532,6 +2760,68 @@ fn search_files_cuts_long_lines_to_the_content_bound() {
     let content = body["matches"][0]["content"].as_str().unwrap();
     assert_eq!(content.chars().count(), MAX_CONTENT_CHARS);
     assert!(long.starts_with(content));
+}
+
+#[test]
+fn search_files_stops_inside_one_long_line_at_the_interrupt() {
+    let dir = Scratch::new();
+    let line = "the user has an account; ".repeat(2 * 1024 * 1024 / 25);
+    fs::write(dir.path("bundle.js"), line).unwrap();
+    let interrupt = Interrupt::new();
+    let remote = interrupt.clone();
+    let root = dir.0.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        remote.interrupt();
+    });
+    let out = within(Duration::from_secs(60), move || {
+        call(
+            &root,
+            &interrupt,
+            "search_files",
+            json!({"pattern": ".{0,200}user.{0,200}zzz"}),
+        )
+    });
+    let out = out.expect("the search stops at the interrupt");
+    assert!(
+        out.is_error && out.content.contains("interrupted"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn search_files_matches_a_long_line_as_a_whole() {
+    let dir = Scratch::new();
+    let line = |middle: &str| format!("{}{middle}{}", "é ".repeat(15_000), "wide ".repeat(9_000));
+    let text = [
+        line("needle"),
+        "x".repeat(70_000),
+        format!("{}tail", "y".repeat(70_000)),
+    ]
+    .join("\n");
+    fs::write(dir.path("long.txt"), text).unwrap();
+    for (pattern, lines) in [
+        ("needle", vec![1]),
+        (r"\bneedle", vec![1]),
+        ("needle.*", vec![1]),
+        // Only the ends of the line match an anchor, never those of a piece.
+        ("^x", vec![2]),
+        (r"x\b", vec![2]),
+        (r"\by", vec![3]),
+        ("y$", vec![]),
+        (r"y\b", vec![]),
+        ("tail$", vec![3]),
+        ("absent", vec![]),
+    ] {
+        let (body, _) = search(&dir.0, json!({"pattern": pattern}));
+        let found: Vec<u64> = body["matches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| m["line"].as_u64().unwrap())
+            .collect();
+        assert_eq!(found, lines, "{pattern}");
+    }
 }
 
 #[test]

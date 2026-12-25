@@ -143,7 +143,9 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   `tastes` holds `food`, `restaurants`, `hobbies`, `theatre`, `travel`, `sports` and `shopping`; `main` holds
   `housing`, `work`, `family`, `friends`, `pets` and `education`; `other` holds `transport`. Without a known
   domain the whole words of the attribute's name decide, whatever their case, the first of `documents`,
-  `health`, `money`, `tastes` and `main` that has one; a word inside another word does not count. With
+  `health`, `money`, `tastes` and `main` that has one; a word inside another word does not count. A word of
+  many meanings (`policy`, `id`, `license`, `certificate`, `condition`, `size`) counts only beside one that
+  settles it, so `insurance_policy` is `documents` and `return_policy` is not (amendment of 2026-12-25). With
   neither it is `other`. Domains and words are the tables of `crates/api/src/topics.rs`.
 - The day's meetings without `engine.c6_socket` are `404` `not_configured`; an engine that does not
   answer or has no `day_meetings` is `503` `unavailable`, an answer that is not C6 `502` `internal`, a
@@ -214,11 +216,14 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   `unconfirmed` attributes, each with its `others` under it. An `unconfirmed` attribute's value and all its `others`
   count as unconfirmed, as for the summaries (ADR-0199 section 7): the list of current facts leaves them out with their
   number, and says that it may hold more of them when `attributes` or the `others` of such an attribute are cut.
-  Every `_cut` flag is said. The page changes no fact.
+  Every `_cut` flag is said. The page changes no fact. A source that is no `https` address is said in words
+  (a record of the archive, a chat, a message, a note with its section), never by a hash (amendment of
+  2026-12-25).
 - Me is the card of the entity `owner` (`#/people/owner`), a section of its own, opened also by the owner's tile, which
   keeps the garden's place and says that it is the owner. An `owner` card is the person's card but for two things: its
   confirmed attributes stand under their `topic` in the order `main`, `documents`, `health`, `money`, `tastes`, `other`,
-  a topic without any left out and an unknown one under `other`; and it has no goals, which are never linked to the
+  a topic without any left out and an unknown one under `other`, the rules of the assistant's work left out by
+  the garden (ADR-0199 section 4); and it has no goals, which are never linked to the
   owner. `not_found` there says that the garden has no entry of the owner.
 - A day summary's person with `entity` links to their card; one without is plain text.
 - On both, a failed read says its reason, whole or for its part alone, and offers a retry unless the refusal is
@@ -306,7 +311,9 @@ moves here, as the section Agents (ADR-0187).
   (`*_local`), so the client converts no epoch (section 4).
 - The client draws them as three columns with the sums of the daemon's counts: in progress (`working`,
   `check`), waiting (`waiting`, `queue` and any key it does not know) and done lately (`done`). Among the
-  waiting, the cards of cause `owner` come first and are marked, those of `queue` last. The done ones begin
+  waiting, the cards of cause `owner` come first and are marked, those of `queue` last. A card that asks the
+  owner while its head works (`owner_question`) stays in progress with its own mark and the question, and the
+  page's head counts the questions of both columns once (amendment of 2026-12-25). The done ones begin
   with Home's `done`, since the hive's own cards may push the owner's out of the newest 40. Home's `next` is
   under the columns, folded at first. The page shows the snapshot's age and asks again every 30 s while it
   is in view; a refused board and a refused `/api/home` each say so and leave the other.
