@@ -286,6 +286,22 @@ fn sync_now(
     ))
 }
 
+/// Reads and stores the nights of `from` to `to` (day counts) and answers whether all were read.
+/// A failure is recorded as the nights' trouble and stops nothing else: the nights read before it
+/// are kept, and the next sync tries again.
+fn nights(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &mut Source<'_>,
+    from: i64,
+    to: i64,
+    found: &mut Found,
+) -> Result<bool, Trouble> {
+    let outcome = sync::sync_sleep(conn, source, ctx.now, from, to, found);
+    sync::record_sleep(conn, outcome.as_ref().err()).map_err(Trouble::Failed)?;
+    Ok(outcome.is_ok())
+}
+
 /// Reads and stores the steps, workouts and nights a sync wants, each from its [`reach`] to
 /// today, and records each as fetched.
 fn read_days(
@@ -306,7 +322,11 @@ fn read_days(
         let (from, history) = reach(state, imported, span_from, today, ctx.history_days);
         match ty {
             DataType::StepsDay => sync::sync_steps(conn, source, ctx.now, from, today, &mut found)?,
-            DataType::Sleep => sync::sync_sleep(conn, source, ctx.now, from, today, &mut found)?,
+            DataType::Sleep => {
+                if !nights(conn, ctx, source, from, today, &mut found)? {
+                    continue;
+                }
+            }
             _ => sync::sync_activities(
                 conn,
                 source,
@@ -533,14 +553,12 @@ fn import(
                 sync::store_activities(conn, &all, ctx.day_start, ctx.now, &mut found)
                     .map_err(Trouble::Failed)?;
             }
-            DataType::Sleep => sync::sync_sleep(
-                conn,
-                source,
-                ctx.now,
-                today - ctx.history_days + 1,
-                today,
-                &mut found,
-            )?,
+            DataType::Sleep => {
+                let from = today - ctx.history_days + 1;
+                if !nights(conn, ctx, source, from, today, &mut found)? {
+                    continue;
+                }
+            }
             DataType::Weight | DataType::Meal => continue,
         }
         sync::mark_fetched(conn, ty, &ctx.day, true).map_err(Trouble::Failed)?;
@@ -839,10 +857,11 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
     let days: i64 = conn.query_row("SELECT count(*) FROM day", [], |r| r.get(0))?;
     let workouts: i64 = conn.query_row("SELECT count(*) FROM activity", [], |r| r.get(0))?;
     let weighs: i64 = conn.query_row("SELECT count(*) FROM weigh_in", [], |r| r.get(0))?;
-    let weight_trouble: Option<String> =
-        conn.query_row("SELECT weight_trouble FROM sync WHERE id = 1", [], |r| {
-            r.get(0)
-        })?;
+    let (weight_trouble, sleep_trouble): (Option<String>, Option<String>) = conn.query_row(
+        "SELECT weight_trouble, sleep_trouble FROM sync WHERE id = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     let latest: Option<String> = conn.query_row("SELECT max(day) FROM day", [], |r| r.get(0))?;
     let connected = ctx.key.is_some();
     let trouble_now = trouble.as_deref().map(|code| match code {
@@ -914,6 +933,15 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
             "detail": detail,
         }));
     }
+    if let Some(detail) = &sleep_trouble {
+        items.push(json!({
+            "text": ctx.word(
+                "status.sleep_failed",
+                "Nights: the last read failed; steps and workouts go on as usual.",
+            ),
+            "detail": detail,
+        }));
+    }
     items.push(about(ctx));
     Ok(json!({
         "connected": connected,
@@ -926,6 +954,7 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
         "weigh_ins": weighs,
         "weight": ctx.weight,
         "weight_trouble": weight_trouble,
+        "sleep_trouble": sleep_trouble,
         "latest_day": latest,
         "history": history,
         "today": date(parse_date(&ctx.day).unwrap_or(0)),

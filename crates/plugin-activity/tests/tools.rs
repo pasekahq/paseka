@@ -249,6 +249,24 @@ fn an_amount_is_never_guessed() {
     );
     assert_eq!(answered["answered"]["logged"]["amount"], json!(25));
     assert_eq!(live_entries(&s), 1);
+    // Several numbers are refused with the question still open; a thousands space makes one.
+    let asked = s.ok(
+        "activity_log",
+        json!({"words": "ещё отжимания", "kind": "отжимания"}),
+    );
+    let id = asked["asked"]["id"].clone();
+    let (code, _) = s.refused(
+        "activity_waiting",
+        json!({"answer": {"id": id, "text": "3 подхода по 12"}}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    assert_eq!(live_entries(&s), 1);
+    let answered = s.ok(
+        "activity_waiting",
+        json!({"answer": {"id": id, "text": "10 000"}}),
+    );
+    assert_eq!(answered["answered"]["logged"]["amount"], json!(10000));
+    assert_eq!(live_entries(&s), 2);
     for bad in [
         json!("0"),
         json!("-5"),

@@ -623,6 +623,63 @@ fn an_ignored_type_records_nothing_and_asks_no_more() {
     assert_eq!(s.count("SELECT COUNT(*) FROM source_pending"), 2);
 }
 
+/// A kind the owner archived is offered by its name as a new one: choosing it, in the answer or in
+/// Settings, brings it back with the workouts that wait.
+#[test]
+fn filing_a_type_into_an_archived_kind_brings_it_back_and_loses_nothing() {
+    for in_settings in [false, true] {
+        let s = Store::new(if in_settings {
+            "archived-set"
+        } else {
+            "archived"
+        });
+        s.kind("Пилатес", "min");
+        let saved = s.ok(
+            "activity_kind_upsert",
+            json!({"name": "Пилатес", "archived": true}),
+        );
+        assert_eq!(saved["saved"]["archived"], json!(true), "{saved}");
+        s.deliver(
+            "e1",
+            "workout",
+            &[
+                run(1, "pilates", "2026-01-13T08:00:00", None, 3000, "П"),
+                run(2, "pilates", "2026-01-14T08:00:00", None, 1800, "П"),
+            ],
+        );
+        let filed = if in_settings {
+            s.ok(
+                "activity_source_type_set",
+                json!({"id": "pilates", "kind": "new"}),
+            )
+        } else {
+            let open = s.open();
+            s.answer(&open[0]["id"], "Записывать в „Пилатес“ — сейчас и всегда")
+        };
+        assert_eq!(filed["imported"], json!(2), "{filed}");
+        assert_eq!(s.value("2026-01-13", "Пилатес"), json!(50));
+        assert_eq!(s.value("2026-01-14", "Пилатес"), json!(30));
+        assert_eq!(s.count("SELECT COUNT(*) FROM source_pending"), 0);
+        assert_eq!(s.count("SELECT COUNT(*) FROM kind WHERE archived = 1"), 0);
+    }
+}
+
+/// A workout without the figure its kind counts is not filed, and is not lost either.
+#[test]
+fn a_waiting_workout_its_kind_cannot_count_keeps_waiting() {
+    let s = Store::new("no-figure");
+    s.kind("Пилатес", "km");
+    s.deliver(
+        "e1",
+        "workout",
+        &[run(1, "pilates", "2026-01-14T08:00:00", None, 3000, "П")],
+    );
+    let open = s.open();
+    let answered = s.answer(&open[0]["id"], "Записывать в „Пилатес“ — сейчас и всегда");
+    assert_eq!(answered["imported"], json!(0));
+    assert_eq!(s.count("SELECT COUNT(*) FROM source_pending"), 1);
+}
+
 #[test]
 fn an_existing_kind_takes_minutes_from_a_workout() {
     let s = Store::new("minutes");

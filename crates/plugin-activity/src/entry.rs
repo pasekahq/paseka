@@ -499,12 +499,24 @@ fn yes_or_no(text: &str) -> Option<bool> {
     }
 }
 
-/// The first amount in the owner's text: `30`, `5,2 km`.
-fn amount_in(text: &str) -> Option<Value> {
-    text.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+/// The one amount in the owner's text: `30`, `5,2 km`, `10 000`; none when it names no number.
+///
+/// # Errors
+/// More than one number: which of them is the amount is not guessed.
+fn amount_in(text: &str) -> Result<Option<Value>, Fail> {
+    let text = amount::groups_joined(text);
+    let mut numbers = text
+        .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
         .map(|w| w.trim_matches(['.', ',']))
-        .find(|w| !w.is_empty() && amount::parse(w).is_ok())
-        .map(|w| Value::String(w.to_owned()))
+        .filter(|w| !w.is_empty());
+    let first = numbers.next();
+    if numbers.next().is_some() {
+        return Err(invalid(
+            "the answer holds more than one number; give the amount as the owner meant it, the \
+             question stays open",
+        ));
+    }
+    Ok(first.map(|w| Value::String(w.to_owned())))
 }
 
 /// The answer's reply as it is recorded: the option, the text, or the amount given.
@@ -612,7 +624,10 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<Value, Fa
     let done = match (kind_of.as_str(), draft) {
         ("new_kind", Some(draft)) => apply_new_kind(conn, ctx, answer, &reply, &options, draft)?,
         ("amount", Some(mut draft)) => {
-            draft.amount = answer.amount.clone().or_else(|| amount_in(&reply));
+            draft.amount = match &answer.amount {
+                Some(a) => Some(a.clone()),
+                None => amount_in(&reply)?,
+            };
             draft.force = draft.force || answer.force;
             Some(log_in(conn, ctx, &draft, Lacking::Refuse)?)
         }

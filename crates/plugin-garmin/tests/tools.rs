@@ -43,6 +43,8 @@ struct Garmin {
     weight_status: u16,
     /// Garmin's daily sleep objects by calendar date; another date answers `{}`.
     nights: Value,
+    /// The date whose sleep request answers HTTP 500, when not empty.
+    failing_night: String,
 }
 
 struct Scripted(Rc<RefCell<Garmin>>);
@@ -106,6 +108,9 @@ impl Https for Scripted {
             ));
         }
         if let Some(day) = path.strip_prefix("/wellness-service/wellness/dailySleep?date=") {
+            if day == g.failing_night {
+                return Ok(reply(500, String::new()));
+            }
             let night = g.nights.get(day).cloned().unwrap_or_else(|| json!({}));
             return Ok(reply(200, night.to_string()));
         }
@@ -1242,6 +1247,39 @@ fn an_unsubscribed_sleep_makes_no_sleep_request() {
             .all(|r| !r.contains("/wellness-service/")),
         "the import asked for nights"
     );
+}
+
+#[test]
+fn a_failed_night_request_stops_nothing() {
+    let s = store("sleep-fail");
+    let g = scripted_nights();
+    g.borrow_mut().failing_night = "2026-11-30".to_owned();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let all = Some(&["steps_day", "workout", "sleep"][..]);
+    let sync = call_on(&g, &s, "garmin_sync", json!({}), all, 0);
+    assert_eq!(ok(&sync)["synced"], json!(true));
+    assert_eq!(records(&sync, "steps_day").len(), 2);
+    assert_eq!(records(&sync, "workout").len(), 2);
+    // The night read before the failure is kept.
+    assert_eq!(records(&sync, "sleep"), nights()[..1]);
+    let status = ok(&call_on(&g, &s, "garmin_status", json!({}), all, 0));
+    assert_eq!(status["trouble"], Value::Null);
+    assert_eq!(status["sleep_trouble"], json!("data: HTTP 500"));
+    // The import of the history goes on without the nights too.
+    let import = json!({"action": "import"});
+    let imported = call_on(&g, &s, "garmin_history", import, all, 0);
+    assert_eq!(ok(&imported)["imported"], json!(true));
+    // Garmin answers again: the next sync reads the nights' history and clears the trouble.
+    g.borrow_mut().failing_night = String::new();
+    requests(&g);
+    let again = call_on(&g, &s, "garmin_sync", json!({}), all, 0);
+    assert_eq!(records(&again, "sleep"), nights()[1..]);
+    let asked = requests(&g);
+    for request in sleep_requests("2026-11-01", "2026-11-30") {
+        assert!(asked.contains(&request), "{request}");
+    }
+    let status = ok(&call_on(&g, &s, "garmin_status", json!({}), all, 0));
+    assert_eq!(status["sleep_trouble"], Value::Null);
 }
 
 #[test]

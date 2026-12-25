@@ -1043,8 +1043,9 @@ pub struct WaitingArgs {
 
 /// The draft of a question completed by an answer: the answer's amount and currency over the
 /// draft's. The salary's question (ADR-0150) also takes the day the money came in from `at` or
-/// the reply, today when none is named, and keeps the reply as the owner's words; a reply with
-/// more than one number besides its date is refused rather than read as an amount.
+/// the reply, today when none is named, and keeps the reply as the owner's words. A reply with
+/// more than one number (the salary's besides its date) is refused rather than read as an amount;
+/// a thousands space makes one number, except in the salary's reply.
 fn completed(mut draft: LogArgs, ctx: &Ctx, answer: &Answer, reply: &str) -> Result<LogArgs, Fail> {
     let payday = draft.origin == "salary";
     let (said_day, rest) = if payday {
@@ -1056,6 +1057,12 @@ fn completed(mut draft: LogArgs, ctx: &Ctx, answer: &Answer, reply: &str) -> Res
         return Err(invalid(
             "the answer holds more than one number besides its date; give the amount and at \
              as the owner said them, the question stays open",
+        ));
+    }
+    if !payday && answer.amount.is_none() && payday::numbers_in(&money::groups_joined(&rest)) > 1 {
+        return Err(invalid(
+            "the answer holds more than one number; give the amount and currency as the owner \
+             meant them, the question stays open",
         ));
     }
     let (amount, code) = money::money_in(&rest);

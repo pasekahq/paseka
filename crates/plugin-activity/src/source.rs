@@ -731,6 +731,24 @@ fn may_take(k: &Kind, device_type: &str) -> bool {
     }
 }
 
+/// The kind `k` the owner chose for `device_type`, able to take its records: an archived one is
+/// brought back, since a record is never filed into an archived kind.
+///
+/// # Errors
+/// A kind that cannot hold the type, or a store error.
+fn chosen(conn: &Connection, k: &Kind, device_type: &str) -> Result<i64, Fail> {
+    if !may_take(k, device_type) {
+        return Err(invalid(format!(
+            "the kind {:?} counts in {:?} and cannot take {device_type}; choose another kind",
+            k.name, k.unit
+        )));
+    }
+    if k.archived {
+        conn.execute("UPDATE kind SET archived = 0 WHERE id = ?1", params![k.id])?;
+    }
+    Ok(k.id)
+}
+
 /// The Russian text of [`type_question`]: `n` records of `device_type` from the connectors `name`
 /// wait since the day `first`.
 fn type_question_ru(ctx: &Ctx, device_type: &str, name: &str, n: i64, first: &str) -> String {
@@ -1436,10 +1454,22 @@ fn insert_new(
 /// Writes `r` (its type confirmed or not) into the open transaction `conn`. The entry is found
 /// by the record's `source_ref` in `entry_source` whatever its origin or state, so a record is
 /// never stored twice and an entry the owner deleted never comes back; a new record that is
-/// another connector's entry ([`same_as`]) is linked to it instead of making one.
+/// another connector's entry ([`same_as`]) is linked to it instead of making one. A record that
+/// waits stops waiting only once nothing is left to file.
 fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Result<(), Fail> {
+    if settled(conn, ctx, r, counts)? {
+        conn.execute(
+            "DELETE FROM source_pending WHERE source_ref = ?1",
+            params![r.source_ref],
+        )?;
+    }
+    Ok(())
+}
+
+/// [`import`] without the end of the wait: whether `r` is filed, or never will be.
+fn settled(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Result<bool, Fail> {
     if skipped(conn, &r.source_ref)? {
-        return Ok(());
+        return Ok(true);
     }
     let existing: Option<(i64, bool)> = conn
         .query_row(
@@ -1450,7 +1480,7 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
         )
         .optional()?;
     if existing.is_some_and(|(_, deleted)| deleted) {
-        return Ok(());
+        return Ok(true);
     }
     let mut mapping = mapped(conn, &r.device_type)?;
     // Steps and runs go to the built-in kinds, with no question (ADR-0152).
@@ -1464,23 +1494,21 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
     }
     let kind_id = match mapping {
         Mapping::Unanswered if existing.is_none() => {
-            return wait_for_type(conn, ctx, r, counts);
+            return wait_for_type(conn, ctx, r, counts).map(|()| false);
         }
         // Kept unfiled: the owner may file the type later in Settings.
-        Mapping::Ignored if existing.is_none() => return keep_pending(conn, ctx, r),
-        Mapping::Unanswered | Mapping::Ignored => return Ok(()),
+        Mapping::Ignored if existing.is_none() => {
+            return keep_pending(conn, ctx, r).map(|()| false);
+        }
+        Mapping::Unanswered | Mapping::Ignored => return Ok(false),
         Mapping::Kind(kind_id) => kind_id,
     };
-    conn.execute(
-        "DELETE FROM source_pending WHERE source_ref = ?1",
-        params![r.source_ref],
-    )?;
     let Some(k) = kind_by_id(conn, kind_id)?.filter(|k| !k.archived) else {
-        return Ok(());
+        return Ok(false);
     };
     // A kind that takes the day's steps already counts the steps of each activity.
     if r.device_type != STEPS && k.unit == "steps" && mapped(conn, STEPS)? == Mapping::Kind(k.id) {
-        return Ok(());
+        return Ok(true);
     }
     let data = serde_json::to_string(r).map_err(|e| internal(format!("encode: {e}")))?;
     if let Some((id, _)) = existing {
@@ -1488,17 +1516,17 @@ fn import(conn: &Connection, ctx: &Ctx, r: &Record, counts: &mut Counts) -> Resu
             "UPDATE entry_source SET data = ?2 WHERE source_ref = ?1",
             params![r.source_ref, data],
         )?;
-        return refile(conn, ctx, id, "re-synced from the device", counts);
+        return refile(conn, ctx, id, "re-synced from the device", counts).map(|()| true);
     }
     if let Some(id) = same_as(conn, ctx, r, &k)? {
         link(conn, r, id, &data)?;
         counts.linked += 1;
-        return refile(conn, ctx, id, "re-synced from the device", counts);
+        return refile(conn, ctx, id, "re-synced from the device", counts).map(|()| true);
     }
     let Some(milli) = amount_for(&k, r) else {
-        return Ok(());
+        return Ok(false);
     };
-    insert_new(conn, ctx, r, &k, milli, &when_of(ctx, r), counts)
+    insert_new(conn, ctx, r, &k, milli, &when_of(ctx, r), counts).map(|()| true)
 }
 
 fn counts_json(records: usize, counts: &Counts) -> Value {
@@ -1678,10 +1706,11 @@ fn answer_type(conn: &Connection, ctx: &Ctx, draft: &TypeDraft, reply: &str) -> 
     let kind_id = if choice.ignore {
         None
     } else if let Some(id) = choice.kind_id {
-        Some(id)
+        let k = kind_by_id(conn, id)?.ok_or_else(|| not_found(format!("no kind {id}")))?;
+        Some(chosen(conn, &k, &draft.device_type)?)
     } else if let Some(name) = &choice.new_name {
         Some(match find_kind(conn, name)? {
-            Some(k) => k.id,
+            Some(k) => chosen(conn, &k, &draft.device_type)?,
             None => kind::create(conn, ctx, name, choice.new_unit.as_deref(), Some("sum"))?,
         })
     } else {
@@ -1777,10 +1806,6 @@ fn file_type(
             let r: Record = serde_json::from_str(&data)
                 .map_err(|e| internal(format!("a pending record: {e}")))?;
             import(conn, ctx, &r, counts)?;
-            conn.execute(
-                "DELETE FROM source_pending WHERE source_ref = ?1",
-                params![r.source_ref],
-            )?;
         }
     }
     for r in &others {
@@ -1976,7 +2001,7 @@ pub fn type_set(conn: &mut Connection, ctx: &Ctx, args: &TypeSetArgs) -> Result<
             let (label, unit) = type_label(device_type, ctx.ru);
             let title = capital(&label);
             Some(match find_kind(&tx, &title)? {
-                Some(k) => k.id,
+                Some(k) => chosen(&tx, &k, device_type)?,
                 None => kind::create(&tx, ctx, &title, Some(unit), Some("sum"))?,
             })
         }
