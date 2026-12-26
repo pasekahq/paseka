@@ -1126,8 +1126,8 @@ fn replay_answer(
                     Err(left) => return Ok(left),
                 };
                 s.unmerge(id, &d.by, at)?;
-                let merged = s.merge(id)?;
-                (merged.from, Some(merged.into))
+                let record = s.merge(id)?;
+                (record.from, Some(record.into))
             }
             Ok(None) => return Ok(Outcome::Present),
             Err(left) => return Ok(left),

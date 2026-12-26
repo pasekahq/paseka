@@ -339,8 +339,8 @@ fn same_merges_a_pair_through_a_clash_and_its_undo_gives_both_back_to_be_asked_a
     judge(&mut g, "p-boat", "p-bob", Sameness::Unsure);
     let before = (state(&g, "p-boat", NOW), state(&g, "p-bob", NOW), asked(&g));
 
-    let same = said(&["p-bob", "p-boat"], c7::WhoAnswerKind::Same);
-    let answer = answered(&mut g, &same, NOW);
+    let one_person = said(&["p-bob", "p-boat"], c7::WhoAnswerKind::Same);
+    let answer = answered(&mut g, &one_person, NOW);
     assert_eq!(answer.entity.as_deref(), Some("p-boat"));
     let merges = g.store().merges(None, 10).unwrap();
     assert_eq!(answer.merge_id, Some(merges[0].id.unsigned_abs()));
