@@ -617,7 +617,9 @@ without the stage, name the others in a drop-in of the unit (`--stage f,b,a,c,d,
 ## 7. The first full pass over an imported history
 
 Set `max_usd` to `<BUDGET>` for one run by hand, or let the timer do it night by night on the
-budget of step 2:
+budget of step 2. Only one run works in the state directory at a time, and a second one ends with
+exit 1 and `another night run works in ...`: before a pass by hand stop a timer that is already on
+(`systemctl --user stop paseka-night.timer`), and start it again after the pass.
 
 ```sh
 PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \

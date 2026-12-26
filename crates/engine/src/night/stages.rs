@@ -716,7 +716,8 @@ fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
 }
 
 /// Runs the night under `settings`: `model` answers the extraction calls (unused and may be
-/// `None` in a dry run); a dry run prints its estimates to `out`. Returns why it stopped, the
+/// `None` in a dry run); a dry run prints its estimates to `out`. Another run holds the state
+/// directory until it ends, and this one then fails before any call. Returns why it stopped, the
 /// counts and the report's file.
 pub fn run<'a>(
     settings: &'a Settings,
@@ -725,6 +726,13 @@ pub fn run<'a>(
     out: &'a mut dyn Write,
 ) -> (Stop, Totals, Option<PathBuf>) {
     let clock = Instant::now();
+    let _held = match settings.state.as_deref().filter(|_| !options.dry_run) {
+        Some(dir) => match state::hold(dir) {
+            Ok(held) => Some(held),
+            Err(e) => return (Stop::Failed(e), Totals::default(), None),
+        },
+        None => None,
+    };
     let mut night = Night::new(settings, options, model, out);
     let stop = night.stages();
     night.count_deferred();
@@ -791,9 +799,7 @@ impl Night<'_> {
                 Ok(dir) => dir,
                 Err(e) => return Stop::Failed(e),
             };
-            let report = state::prepare(&dir)
-                .and_then(|()| Report::create(&dir, self.started, std::process::id()));
-            match report {
+            match Report::create(&dir, self.started, std::process::id()) {
                 Ok(report) => self.report = Some(report),
                 Err(e) => return Stop::Failed(format!("{}: {e}", dir.display())),
             }

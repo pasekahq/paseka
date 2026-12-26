@@ -1565,6 +1565,35 @@ fn the_forget_queue_is_cleared_without_a_model() {
     assert_eq!(rig.turns(), 0);
 }
 
+/// A second run in a state directory that a run works in ends with the reason and calls nobody; a
+/// dry run needs no lock, and the file a killed run left holds nobody back.
+#[test]
+fn a_run_in_a_state_directory_another_run_works_in_calls_nobody() {
+    let rig = Rig::new(
+        (1..=3).map(|n| turn(&history_answer(n), 500, 80)).collect(),
+        history(),
+    );
+    let settings = rig.settings();
+    let dir = settings.state.clone().unwrap();
+    let held = night::state::hold(&dir).unwrap();
+    let (stop, totals, path) = rig.run(&settings, &[Stage::Forget, Stage::History], None);
+    let Stop::Failed(why) = &stop else {
+        panic!("{stop:?}");
+    };
+    assert!(
+        why.contains("another night run works in") && why.contains(dir.to_str().unwrap()),
+        "{why}"
+    );
+    assert!(totals.line(&stop, 0.0).contains(why.as_str()));
+    assert_eq!((rig.turns(), path), (0, None));
+    assert_eq!(rig.garden.requests().len(), 0);
+
+    drop(held);
+    assert!(dir.join(night::state::LOCK).is_file());
+    let (stop, totals, _) = rig.run(&settings, &[Stage::Forget, Stage::History], None);
+    assert_eq!((stop, totals.sessions), (Stop::Done, 3));
+}
+
 #[test]
 fn three_sessions_become_candidates_and_summaries_and_a_rerun_sends_nothing() {
     let rig = Rig::new(

@@ -1,7 +1,7 @@
 //! The night's state directory (ADR-0078 section 5): one report of JSON lines per run in `runs/`,
 //! and the walk's cursor `cursor.json`, which the queue reads as its floor (ADR-0186 section 6).
 
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,9 @@ use serde_json::Value;
 pub const CURSOR: &str = "cursor.json";
 /// The directory of the run reports in the state directory.
 pub const RUNS: &str = "runs";
+/// The file a run holds locked in the state directory; it stays, and the lock ends with the
+/// process, however that ends.
+pub const LOCK: &str = "night.lock";
 /// The version of the cursor's format.
 const VERSION: u64 = 1;
 
@@ -144,6 +147,30 @@ pub fn prepare(dir: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(dir.join(RUNS))
+}
+
+/// Creates the state directory `dir` when missing and takes it for one run: no other run gets it
+/// until the answered file is dropped.
+///
+/// # Errors
+/// Why the run cannot have `dir`: another one holds it, or an I/O failure.
+pub fn hold(dir: &Path) -> Result<File, String> {
+    let failed = |e: io::Error| format!("{}: {e}", dir.display());
+    prepare(dir).map_err(failed)?;
+    let file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(dir.join(LOCK))
+        .map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "another night run works in {}: wait for its end or stop it",
+            dir.display()
+        )),
+        Err(TryLockError::Error(e)) => Err(failed(e)),
+    }
 }
 
 /// The report of one run: JSON lines appended as the run goes.
