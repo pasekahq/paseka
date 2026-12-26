@@ -454,6 +454,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::ForgetTakeRequest>("c7/valid/ForgetTakeRequest.empty.json");
     roundtrip::<c::ForgetTakeResponse>("c7/valid/ForgetTakeResponse.two.json");
     roundtrip::<c::Health>("c7/valid/Health.down.json");
+    roundtrip::<c::Health>("c7/valid/Health.merges_refused.json");
     roundtrip::<c::Health>("c7/valid/Health.partial.json");
     roundtrip::<c::Health>("c7/valid/Health.ready.json");
     roundtrip::<c::Health>("c7/valid/Health.reconcile.json");
@@ -470,6 +471,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::MergeTakeRequest>("c7/valid/MergeTakeRequest.limit.json");
     roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.empty.json");
     roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.one.json");
+    roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.refused.json");
     roundtrip::<c::MergeUndoRequest>("c7/valid/MergeUndoRequest.one.json");
     roundtrip::<c::MergeUndoResponse>("c7/valid/MergeUndoResponse.undone.json");
     roundtrip::<c::PeopleNamedRequest>("c7/valid/PeopleNamedRequest.two.json");
