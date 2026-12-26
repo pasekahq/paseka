@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use toml::de::{DeTable, DeValue};
+
 use crate::util::{self, Errors, Res};
 
 const GATEWAY: &str = "deploy/qb/gateway.toml.in";
@@ -43,11 +45,14 @@ pub fn run(root: &Path) -> Res {
     }
     for config in CONFIGS {
         match util::read(&root.join(config)) {
-            Ok(text) => {
-                for (line, alias) in config_aliases(&text) {
-                    undefined(&mut errors, &gateway, config, line, &alias);
+            Ok(text) => match config_aliases(&text) {
+                Ok(found) => {
+                    for (line, alias) in found {
+                        undefined(&mut errors, &gateway, config, line, &alias);
+                    }
                 }
-            }
+                Err(e) => errors.push(format!("{config}: {e}")),
+            },
             Err(e) => errors.push(e),
         }
     }
@@ -56,19 +61,8 @@ pub fn run(root: &Path) -> Res {
             named.push(alias.clone());
         }
     }
-    let listing = util::output(
-        root,
-        "git",
-        &[
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "crates",
-        ],
-    )
-    .map_err(|e| vec![e])?;
-    for rel in listing.lines().filter(|rel| scanned(rel)) {
+    let listing = util::git_files(root, Some("crates")).map_err(|e| vec![e])?;
+    for rel in listing.iter().filter(|rel| scanned(rel)) {
         match util::read(&root.join(rel)) {
             Ok(text) => {
                 for (line, alias) in literals(rel, &text, &named) {
@@ -132,34 +126,62 @@ fn list_aliases(text: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
-/// The 1-based line and alias of each route a paseka config names: a value of a key `route` or
-/// `*_route`, and a table `[engine.routes.<alias>]` or `[api.routes.<alias>]`. A `#full ` line
-/// of the install template counts; other comments do not.
-fn config_aliases(text: &str) -> Vec<(usize, String)> {
-    let mut found = Vec::new();
-    for (i, raw) in text.lines().enumerate() {
-        let line = raw.strip_prefix("#full ").unwrap_or(raw).trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        let alias = if let Some(header) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            ["engine.routes.", "api.routes."]
-                .iter()
-                .find_map(|prefix| header.strip_prefix(prefix))
-                .map(|alias| alias.trim_matches('"'))
-        } else {
-            line.split_once('=').and_then(|(key, value)| {
-                let key = key.trim();
-                (key == "route" || key.ends_with("_route"))
-                    .then(|| value.trim().strip_prefix('"')?.strip_suffix('"'))
-                    .flatten()
-            })
-        };
-        if let Some(alias) = alias {
-            found.push((i + 1, alias.to_owned()));
-        }
+/// The 1-based line and alias of each route a paseka config names, in line order: a string value
+/// of a key `route` or `*_route`, and a table `engine.routes.<alias>` or `api.routes.<alias>`, in
+/// any TOML form. A `#full ` line of the install template counts; comments do not.
+fn config_aliases(text: &str) -> Result<Vec<(usize, String)>, String> {
+    let mut full = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        full.push_str(line.strip_prefix("#full ").unwrap_or(line));
     }
-    found
+    let doc = DeTable::parse(&full).map_err(|e| format!("invalid TOML: {e}"))?;
+    let mut found = Vec::new();
+    table_aliases(doc.get_ref(), &mut Vec::new(), &mut found);
+    found.sort();
+    Ok(found
+        .into_iter()
+        .map(|(at, alias)| (full[..at].matches('\n').count() + 1, alias))
+        .collect())
+}
+
+/// Adds the byte offset and alias of each route that `table`, at the keys `path`, names.
+fn table_aliases<'a>(
+    table: &'a DeTable<'_>,
+    path: &mut Vec<&'a str>,
+    found: &mut Vec<(usize, String)>,
+) {
+    let routes = matches!(path.as_slice(), ["engine" | "api", "routes"]);
+    for (key, value) in table {
+        let name: &str = key.get_ref();
+        let named = match value.get_ref() {
+            DeValue::Table(_) if routes => Some(name),
+            DeValue::String(alias) if name == "route" || name.ends_with("_route") => Some(&**alias),
+            _ => None,
+        };
+        if let Some(alias) = named {
+            found.push((key.span().start, alias.to_owned()));
+        }
+        path.push(name);
+        value_aliases(value.get_ref(), path, found);
+        path.pop();
+    }
+}
+
+/// [`table_aliases`] of each table in `value`, itself or in an array.
+fn value_aliases<'a>(
+    value: &'a DeValue<'_>,
+    path: &mut Vec<&'a str>,
+    found: &mut Vec<(usize, String)>,
+) {
+    match value {
+        DeValue::Table(table) => table_aliases(table, path, found),
+        DeValue::Array(items) => {
+            for item in items {
+                value_aliases(item.get_ref(), path, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn scanned(rel: &str) -> bool {
@@ -253,14 +275,34 @@ mod tests {
                     #fullroute = \"glued\"\n#full\n";
         assert_eq!(
             config_aliases(text),
-            [
+            Ok(vec![
                 (2, "main".to_owned()),
                 (5, "compact".to_owned()),
                 (7, "small".to_owned()),
                 (10, "big".to_owned()),
                 (12, "quoted".to_owned()),
                 (14, "bugs".to_owned()),
-            ]
+            ])
+        );
+        assert!(config_aliases("route = \n").is_err());
+    }
+
+    #[test]
+    fn a_route_beside_a_comment_or_under_a_dotted_key_is_found() {
+        let text = "engine.default_route = \"dotted\"\nengine.routes.big.context_length = 1\n\
+                    api = { routes = { inline = {} }, day_route = 'literal' }\n\
+                    [night] # note\nroute = \"noted\" # note\n\
+                    [api2.routes.other]\nx = 1\n[[steps]] # note\nroute = \"step\"\n";
+        assert_eq!(
+            config_aliases(text),
+            Ok(vec![
+                (1, "dotted".to_owned()),
+                (2, "big".to_owned()),
+                (3, "inline".to_owned()),
+                (3, "literal".to_owned()),
+                (5, "noted".to_owned()),
+                (9, "step".to_owned()),
+            ])
         );
     }
 

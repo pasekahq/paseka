@@ -374,11 +374,6 @@ pub fn source_violations(rel: &str, text: &str) -> Vec<String> {
         if compact.contains("include!(") && !compact.contains("_include!(") {
             out.push(format!("{at}: `include!` is forbidden"));
         }
-        if (compact.contains("include_str!(") || compact.contains("include_bytes!("))
-            && compact.contains("../")
-        {
-            out.push(format!("{at}: do not include files from outside the crate; read contracts through paseka-contracts"));
-        }
         if compact.contains("Command::new(\"paseka") {
             out.push(format!(
                 "{at}: do not spawn another module's CLI; use a contract"
@@ -386,7 +381,41 @@ pub fn source_violations(rel: &str, text: &str) -> Vec<String> {
         }
         line_bans(&at, line, in_adapters, &mut out);
     }
+    for line in outside_includes(text) {
+        out.push(format!("{rel}:{line}: do not include files from outside the crate; read contracts through paseka-contracts"));
+    }
     out
+}
+
+/// The 1-based line of each `include_str!` and `include_bytes!` of `text` whose argument, on that
+/// line or the ones after it, holds `../`.
+fn outside_includes(text: &str) -> Vec<usize> {
+    let mut lines = Vec::new();
+    for (at, _) in text.match_indices("include_") {
+        let code = || text[at..].chars().filter(|c| !c.is_whitespace());
+        let Some(name) = ["include_str!(", "include_bytes!("]
+            .into_iter()
+            .find(|name| name.chars().eq(code().take(name.len())))
+        else {
+            continue;
+        };
+        let mut depth = 1_usize;
+        let argument: String = code()
+            .skip(name.len())
+            .take_while(|c| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth > 0
+            })
+            .collect();
+        if argument.contains("../") {
+            lines.push(text[..at].matches('\n').count() + 1);
+        }
+    }
+    lines
 }
 
 /// Returns the violations of the bans that are not Rust syntax in one file's text.
@@ -793,6 +822,21 @@ let f = std::fs::File::open(path)?;
         assert!(
             source_violations("crates/runtime-adapters/src/lib.rs", "// hermes plugin\n")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_include_from_outside_the_crate_fails_on_one_line_and_split_over_four() {
+        let split = "const A: &str = include_str!(\n    concat!(env!(\"DIR\"), \"/a.txt\")\n);\n\
+                     const B: &[u8] =\n    include_bytes!(\n        \"../../../contracts/fixtures/a.json\"\n    );\n\
+                     const C: &str = include_str!(\"../../c.txt\");\n\
+                     const D: &str = include_str!(\"d.txt\"); // ../\n";
+        let v = source_violations("crates/hive/src/lib.rs", split);
+        let at: Vec<&str> = v.iter().map(|e| e.split(": ").next().unwrap()).collect();
+        assert_eq!(
+            at,
+            ["crates/hive/src/lib.rs:5", "crates/hive/src/lib.rs:8"],
+            "{v:?}"
         );
     }
 
