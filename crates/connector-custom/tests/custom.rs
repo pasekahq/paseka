@@ -286,6 +286,35 @@ fn pages_carry_the_test_connectors_items_and_continue_from_the_last_entrys_curso
     session.end();
 }
 
+/// The first run has no cursor and the second one the first's; the server refuses a `null` cursor
+/// and one of another type than its schema declares.
+#[test]
+fn a_first_and_a_second_run_deliver_from_a_tool_with_an_optional_string_or_an_integer_cursor() {
+    for kind in ["string", "integer"] {
+        let scratch = Scratch::new();
+        let tools = scratch.file(
+            "tools.json",
+            &json!([{"name": "list_records", "annotations": {"readOnlyHint": true},
+                "inputSchema": {"type": "object", "properties": {"after": {"type": kind}}}}]),
+        );
+        let argv = mcp(
+            &scratch,
+            &numbered_recipe(),
+            &["--tools", &tools, "--count", "3"],
+        );
+        let mut first = Session::start(&argv);
+        let (page, is_error) = first.pull(&request(None, 2));
+        assert!(!is_error, "{kind}: {page}");
+        assert_eq!(page["cursor"], "2", "{kind}: {page}");
+        first.end();
+        let mut second = Session::start(&argv);
+        let (page, is_error) = second.pull(&request(Some("2"), 2));
+        assert!(!is_error, "{kind}: {page}");
+        assert_eq!(page["items"][0]["external_id"], "item-3", "{kind}: {page}");
+        second.end();
+    }
+}
+
 #[test]
 fn valid_request_fixtures_get_a_page_and_invalid_ones_bad_request() {
     let scratch = Scratch::new();

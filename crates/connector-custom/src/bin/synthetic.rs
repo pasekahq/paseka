@@ -8,7 +8,8 @@
 //! - `--tools FILE`: its `tools/list` answers the JSON array in FILE, read at start; without it
 //!   `list_records` annotated `readOnlyHint` and `send_message` annotated `destructiveHint`.
 //! - `--count N`: records `n` from 1 to `N`, `{"id": "item-n", "seq": n, "body": "synthetic item
-//!   n"}`, the same records as the test connector's items; `after` is the last `seq` delivered.
+//!   n"}`, the same records as the test connector's items; `after` is the last `seq` delivered: left
+//!   out or a string, or an integer when the tool's `inputSchema` in `--tools` declares one.
 //! - `--entries FILE`: the JSON array in FILE, whole, whatever `after` and `limit` say.
 //! - `--report`: one record whose `body` names its environment variables and its fds from 3.
 //! - `--error FILE`: an `isError` result with the JSON in FILE as `structuredContent`.
@@ -144,7 +145,7 @@ fn record(options: &Options, line: &str) -> Result<(), String> {
 fn print_records(options: &Options, args: &[String]) -> Result<ExitCode, String> {
     record(options, "run")?;
     let mut count = None;
-    let mut arguments = json!({"after": null, "limit": 100});
+    let mut arguments = json!({"limit": 100});
     let mut rest = args;
     while let [flag, value, tail @ ..] = rest {
         match flag.as_str() {
@@ -165,7 +166,7 @@ fn print_records(options: &Options, args: &[String]) -> Result<ExitCode, String>
         return Err(format!("unknown arguments {rest:?}"));
     }
     let count = count.ok_or("--cli needs --count")?;
-    let listed = list(&Records::Count(count), &arguments);
+    let listed = list(&Records::Count(count), &arguments, false);
     let mut out = io::stdout().lock();
     writeln!(out, "{}", listed["structuredContent"])
         .and_then(|()| out.flush())
@@ -175,6 +176,12 @@ fn print_records(options: &Options, args: &[String]) -> Result<ExitCode, String>
 
 /// The server form until stdin ends.
 fn serve(options: &Options, mode: &Mode) -> Result<ExitCode, String> {
+    let numbered = options.tools.as_array().is_some_and(|tools| {
+        tools.iter().any(|tool| {
+            tool["name"] == "list_records"
+                && tool["inputSchema"]["properties"]["after"]["type"] == "integer"
+        })
+    });
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let Ok(message) = line.map(|line| serde_json::from_str::<Value>(&line)) else {
@@ -206,7 +213,7 @@ fn serve(options: &Options, mode: &Mode) -> Result<ExitCode, String> {
                 Mode::Fail(Fail::Exit) => return Ok(ExitCode::from(3)),
                 Mode::Fail(Fail::Garbage) => "not json".to_owned(),
                 Mode::Fail(Fail::RpcError) => rpc_error(id, -32603, "synthetic failure"),
-                Mode::Serve(records) => reply(id, &list(records, &params["arguments"])),
+                Mode::Serve(records) => reply(id, &list(records, &params["arguments"], numbered)),
             },
             "tools/call" => reply(id, &json!({"content": []})),
             _ => rpc_error(id, -32601, "Method not found"),
@@ -221,17 +228,22 @@ fn serve(options: &Options, mode: &Mode) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The result of `list_records` with `arguments`.
-fn list(records: &Records, arguments: &Value) -> Value {
+/// The result of `list_records` with `arguments`, whose `after` is an integer when `numbered`.
+fn list(records: &Records, arguments: &Value, numbered: bool) -> Value {
     let entries = match records {
         Records::Count(count) => {
-            let after = match &arguments["after"] {
-                Value::Null => 0,
-                Value::String(after) => match after.parse::<u64>() {
+            let after = match arguments.get("after") {
+                None => 0,
+                Some(Value::Number(after)) if numbered => match after.as_u64() {
+                    Some(after) => after,
+                    None => return tool_error("after is not a record number"),
+                },
+                Some(Value::String(after)) if !numbered => match after.parse::<u64>() {
                     Ok(after) => after,
                     Err(_) => return tool_error("after is not a record number"),
                 },
-                _ => return tool_error("after is not a string"),
+                Some(_) if numbered => return tool_error("after is not an integer"),
+                Some(_) => return tool_error("after is not a string"),
             };
             let limit = arguments["limit"].as_u64().unwrap_or(100);
             let last = after.saturating_add(limit).min(*count);
