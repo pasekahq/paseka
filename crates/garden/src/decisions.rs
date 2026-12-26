@@ -1,10 +1,10 @@
 //! The owner's decision journal (ADR-0178 section 10): one append-only row of
 //! `decision_journal` per merge, unmerge, place verdict, forget and change of a person's
-//! `important` mark the owner made, and per merge of two kinds, split and undo of a split whoever
-//! judged it, written in the unit of work of the decision. Its payload names entities, places,
-//! seedbed records and the facts of a split by stable keys that survive a rebuild of the garden
-//! from the archive, never by row, entity or fact ids. A rebuilt garden takes the journal of the
-//! old one through [`Store::apply_decisions`].
+//! `important` mark the owner made, per answer of the owner of who a person is and its undo, and per
+//! merge of two kinds, split and undo of a split whoever judged it, written in the unit of work of
+//! the decision. Its payload names entities, places, seedbed records and the facts of a split by
+//! stable keys that survive a rebuild of the garden from the archive, never by row, entity or fact
+//! ids. A rebuilt garden takes the journal of the old one through [`Store::apply_decisions`].
 
 use std::collections::BTreeMap;
 
@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::edge::{EdgeConfig, EdgeError, normalise, seed_ref};
+use crate::judge::Refused;
 use crate::merge;
 use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
 use crate::people;
@@ -19,11 +20,16 @@ use crate::places::{self, Bed, BedError, Said, VerdictWrite};
 use crate::store::{
     ForgetRef, MergeOrigin, SplitInto, SplitOrder, Store, StoreError, load_entity, merge_keys, norm,
 };
+use crate::who::{self, Answer};
 use crate::wire::c7;
 
 /// The owner as a merge's `asked_by` or `judge` names them, and the `by` of the decisions that
 /// carry no command of the owner's.
 pub const OWNER: &str = "owner";
+
+/// The `asked_by` and the `judge` of a merge that an answer of the owner of who a person is made:
+/// the journal keeps the answer, not its merge.
+pub(crate) const ANSWERED: &str = "owner answer";
 
 /// What a decision of the journal decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -36,7 +42,7 @@ pub enum DecisionKind {
     PlaceVerdict,
     /// Refs are forgotten, or brought back with `undo`.
     Forget,
-    /// An answer to a question of the gardener.
+    /// The owner's answer of who a person is, or its undo.
     Answer,
     /// The `important` mark of a person is set or cleared.
     PersonImportant,
@@ -282,6 +288,25 @@ pub(crate) fn important_payload(e: &Entity, important: bool) -> Result<Value, St
     }))
 }
 
+/// The payload of the owner's `answer` about `people`, an unnamed person or a pair: their keys, that
+/// of the `person` they are, or the `name` given. The payload of its undo has `undo` true.
+pub(crate) fn answer_payload(
+    answer: &str,
+    people: &[Entity],
+    person: Option<&Entity>,
+    name: Option<&str>,
+) -> Result<Value, StoreError> {
+    let key = |e: &Entity| entity_key(e.kind, &e.name, &e.aliases);
+    let people = people.iter().map(key).collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({
+        "answer": answer,
+        "people": people,
+        "person": person.map(key).transpose()?,
+        "name": name,
+        "undo": false,
+    }))
+}
+
 /// The payload of a split that moved `moved`, now closed, from `from` to `into`, or of its undo:
 /// the keys of both entities, the reason, and per fact its text and the keys of its sources. A
 /// source is `all` only when this split moved every fact it gave `from` ([`source_key`]). For an
@@ -485,10 +510,10 @@ impl Store {
     /// Writes a journal entry, in one unit of work and in the order decided, for each owner
     /// decision the store holds: the owner's merges, the unmerges, the splits and their undos, the
     /// live marks of seedbed records, the other refs of the forget queue and the verdicts of the
-    /// places bed. The mark of a person and a merge of two kinds always come with their entry. A
-    /// decision an entry of the journal already covers is counted as present, so a second export
-    /// writes nothing; a split made again after its undo needs an entry of its own. A decision
-    /// without a stable key is listed and written nowhere.
+    /// places bed. The mark of a person, an answer of who a person is and a merge of two kinds
+    /// always come with their entry. A decision an entry of the journal already covers is counted as
+    /// present, so a second export writes nothing; a split made again after its undo needs an entry
+    /// of its own. A decision without a stable key is listed and written nowhere.
     ///
     /// # Errors
     ///
@@ -608,7 +633,7 @@ fn replay(s: &mut Store, d: &Decision, nth: usize, at: UnixTime) -> Result<Outco
         DecisionKind::Unmerge => replay_unmerge(s, d, nth, at),
         DecisionKind::PlaceVerdict => replay_verdict(s, &d.payload, at),
         DecisionKind::Forget => replay_forget(s, d, nth, at),
-        DecisionKind::Answer => Ok(Outcome::Refused("answers are not applied".into())),
+        DecisionKind::Answer => replay_answer(s, d, nth, at),
         DecisionKind::PersonImportant => replay_important(s, d, nth, at),
         DecisionKind::Split => replay_split(s, d, nth, at),
         DecisionKind::Unsplit => replay_unsplit(s, d, nth, at),
@@ -1065,6 +1090,127 @@ fn replay_unsplit(
     }
 }
 
+/// An answer of who a person is, or its undo: present when the store's journal already holds `nth`
+/// entries of its payload, or when the people it makes one, or the person and the name it gives,
+/// are one already; pending while a person, or for an undo the answer, is missing; else
+/// [`who::settle`] or [`who::take_back`], whose entry keeps the old journal's payload.
+fn replay_answer(
+    s: &mut Store,
+    d: &Decision,
+    nth: usize,
+    at: UnixTime,
+) -> Result<Outcome, StoreError> {
+    let p = &d.payload;
+    if journaled(s.conn(), d.kind, p)? >= nth {
+        return Ok(Outcome::Present);
+    }
+    if p["undo"].as_bool().ok_or_else(|| unreadable("undo"))? {
+        return replay_answer_undo(s, p, at);
+    }
+    let keys = p["people"].as_array().ok_or_else(|| unreadable("people"))?;
+    let second = match &p["person"] {
+        Value::Null => keys.get(1),
+        person => Some(person),
+    };
+    let first = keys.first().ok_or_else(|| unreadable("people"))?;
+    let word = text(p, "answer")?;
+    let (one, other) = if let Some(second) = second {
+        match two_of_keys(s, first, second)? {
+            Ok(Some((one, other))) => (one, Some(other)),
+            Ok(None) if word == "different" => {
+                // The night of the new garden may have merged them.
+                let merges = merges_between(s.conn(), first, second)?;
+                let live: Vec<i64> = merges.iter().filter(|m| !m.undone).map(|m| m.id).collect();
+                let id = match Lookup::of(live).one("merge to undo") {
+                    Ok(id) => id,
+                    Err(left) => return Ok(left),
+                };
+                s.unmerge(id, &d.by, at)?;
+                let record = s.merge(id)?;
+                (record.from, Some(record.into))
+            }
+            Ok(None) => return Ok(Outcome::Present),
+            Err(left) => return Ok(left),
+        }
+    } else {
+        match entity_of_key(s, first)?.one("person") {
+            Ok(id) => (id, None),
+            Err(left) => return Ok(left),
+        }
+    };
+    let answer = match (word, p["name"].as_str(), other.as_ref()) {
+        ("same", None, Some(_)) => Answer::Same,
+        ("different", None, Some(_)) => Answer::Different,
+        ("unknown", None, _) => Answer::Unknown,
+        ("person", None, Some(person)) => Answer::Person(person),
+        ("name", Some(name), None) => Answer::Name(name),
+        _ => return Err(unreadable("answer")),
+    };
+    if let Answer::Name(name) = answer
+        && s.entity(&one)?.is_some_and(|e| e.name == name)
+    {
+        return Ok(Outcome::Present);
+    }
+    let mut people = vec![one];
+    if !matches!(answer, Answer::Person(_)) {
+        people.extend(other.clone());
+    }
+    who::settle(s, EdgeConfig::default(), &people, answer, Some(p), at).map_err(refused)?;
+    Ok(Outcome::Applied)
+}
+
+/// The undo of the answer whose payload `p` is but for `undo`.
+fn replay_answer_undo(s: &mut Store, p: &Value, at: UnixTime) -> Result<Outcome, StoreError> {
+    let mut answered = p.clone();
+    answered["undo"] = json!(false);
+    match Lookup::of(who::standing(s.conn(), &answered)?).one("answer to undo") {
+        Ok(id) => {
+            who::take_back(s, id, at).map_err(refused)?;
+            Ok(Outcome::Applied)
+        }
+        Err(left) => Ok(left),
+    }
+}
+
+/// The one pair of two entities the keys `a` and `b` name, in that order; `None` when both name one
+/// entity alone, `pending` while one names none, `refused` when they name several pairs. Two
+/// namesakes are one pair whichever comes first.
+fn two_of_keys(
+    s: &Store,
+    a: &Value,
+    b: &Value,
+) -> Result<Result<Option<Two>, Outcome>, StoreError> {
+    let (left, right) = (entities_of_key(s, a)?, entities_of_key(s, b)?);
+    if left.is_empty() || right.is_empty() {
+        return Ok(Err(Outcome::Pending("people: no match".into())));
+    }
+    let mut pairs: Vec<Two> = Vec::new();
+    for one in &left {
+        for other in right.iter().filter(|other| *other != one) {
+            let turned = (other.clone(), one.clone());
+            if !pairs.contains(&turned) {
+                pairs.push((one.clone(), other.clone()));
+            }
+        }
+    }
+    Ok(match Lookup::of(pairs) {
+        Lookup::Missing => Ok(None),
+        found => found.one("people").map(Some),
+    })
+}
+
+/// Two entities.
+type Two = (EntityId, EntityId);
+
+/// A refusal of the judge's code as the store's error of its kind.
+fn refused(e: Refused) -> StoreError {
+    match e {
+        Refused::NotFound(why) => StoreError::NotFound(why),
+        Refused::Invalid(why) => StoreError::Invalid(why),
+        Refused::Edge(e) => edge_error(e),
+    }
+}
+
 /// A merge of the merge journal between two entities.
 struct Between {
     id: i64,
@@ -1072,34 +1218,42 @@ struct Between {
     owner: bool,
 }
 
-/// The merges of the merge journal, by id, between an entity of the kind and stored name of the
-/// key `a` and one of those of `b`, either way round: whether each was undone and whether the
-/// owner asked for it or judged it.
+/// The merges of the merge journal, by id, between an entity of the kind and, at the merge, the name
+/// of the key `a` and one of those of `b`, either way round: whether each was undone and whether the
+/// owner asked for it or judged it. One undone with the answer that made it is left out.
 fn merges_between(c: &Connection, a: &Value, b: &Value) -> Result<Vec<Between>, StoreError> {
-    let (a_kind, a) = kind_and_name(a)?;
-    let (b_kind, b) = kind_and_name(b)?;
-    let merges: Vec<Between> = c
-        .prepare(
-            "SELECT j.id, j.undone_at IS NOT NULL, coalesce(j.asked_by = ?5 OR j.judge = ?5, 0)
-             FROM merge_journal j
-             JOIN entities f ON f.id = j.from_entity JOIN entities t ON t.id = j.into_entity
-             WHERE (j.kind = ?1 AND f.name_norm = ?2 AND t.kind = ?3 AND t.name_norm = ?4)
-                 OR (j.kind = ?3 AND f.name_norm = ?4 AND t.kind = ?1 AND t.name_norm = ?2)
-             ORDER BY j.id",
-        )?
-        .query_map(
-            params![a_kind.as_str(), norm(a), b_kind.as_str(), norm(b), OWNER],
-            |r| {
-                Ok(Between {
-                    id: r.get(0)?,
-                    undone: r.get(1)?,
-                    owner: r.get(2)?,
-                })
-            },
-        )?
-        .collect::<Result<_, _>>()?;
-    Ok(merges)
+    let side = |key: &Value| -> Result<(String, String), StoreError> {
+        let (kind, name) = kind_and_name(key)?;
+        Ok((kind.as_str().to_owned(), norm(name)))
+    };
+    let (a, b) = (side(a)?, side(b)?);
+    let mut st = c.prepare(&format!(
+        "SELECT j.id, j.undone_at IS NOT NULL, coalesce(j.asked_by = ?1 OR j.judge = ?1, 0),
+             j.kind, j.from_name, t.kind, j.into_name
+         FROM merge_journal j JOIN entities t ON t.id = j.into_entity
+         WHERE NOT ({TAKEN_BACK}) ORDER BY j.id"
+    ))?;
+    let mut rows = st.query([OWNER])?;
+    let mut out = Vec::new();
+    while let Some(r) = rows.next()? {
+        let [from_kind, from_name, into_kind, into_name]: [String; 4] =
+            [r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?];
+        let (from, into) = ((from_kind, norm(&from_name)), (into_kind, norm(&into_name)));
+        if (from == a && into == b) || (from == b && into == a) {
+            out.push(Between {
+                id: r.get(0)?,
+                undone: r.get(1)?,
+                owner: r.get(2)?,
+            });
+        }
+    }
+    Ok(out)
 }
+
+/// Whether the merge over alias `j` was undone with the answer that made it: the journal keeps the
+/// undo of the answer, not one of the merge.
+const TAKEN_BACK: &str = "EXISTS (SELECT 1 FROM who_answers w
+    WHERE w.merge = j.id AND w.undone_at IS NOT NULL)";
 
 /// The live entities an entity key names: those of its kind whose name or an alias equals the
 /// key's name after `norm`.
@@ -1273,17 +1427,18 @@ fn owner_merges(c: &Connection) -> Result<Vec<Found>, StoreError> {
         .collect())
 }
 
-/// The unmerges of the merge journal, each by whom the owner's verdict `different` on its pair
-/// names.
+/// The unmerges of the merge journal but those of an answer, each by whom the owner's verdict
+/// `different` on its pair names.
 fn unmerges(c: &Connection) -> Result<Vec<Found>, StoreError> {
     let rows: Vec<(i64, UnixTime, Option<String>)> = c
-        .prepare(
+        .prepare(&format!(
             "SELECT j.id, j.undone_at,
                  (SELECT v.asked_by FROM merge_verdicts v
                   WHERE v.merge = j.id AND v.judge = ?1 AND v.verdict = 'different'
                   ORDER BY v.id DESC LIMIT 1)
-             FROM merge_journal j WHERE j.undone_at IS NOT NULL ORDER BY j.id",
-        )?
+             FROM merge_journal j WHERE j.undone_at IS NOT NULL AND NOT ({TAKEN_BACK})
+             ORDER BY j.id"
+        ))?
         .query_map([OWNER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
     rows.into_iter()

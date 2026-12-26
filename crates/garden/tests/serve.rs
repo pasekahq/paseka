@@ -1119,6 +1119,46 @@ fn a_card_is_checked_and_its_question_asked_and_answered_over_the_socket() {
     );
 }
 
+#[test]
+fn an_unnamed_person_is_asked_about_named_and_unnamed_again_over_the_socket() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    for said in [
+        "Skiff mends nets.",
+        "Skiff bakes rye bread.",
+        "Skiff teaches chess.",
+        "Skiff owns a red bicycle.",
+        "Skiff sings in a choir.",
+    ] {
+        decided(&socket, &owner_fact("Skiff", said));
+    }
+    let asked = || -> c7::WhoQuestionResponse {
+        serde_json::from_slice(&ok(&socket, "who_question", &json!({}))).unwrap()
+    };
+    let first = asked();
+    assert_eq!(first.open, 1);
+    let skiff = first.question.unwrap().people.remove(0);
+    assert_eq!((skiff.name.as_str(), skiff.facts), ("Skiff", 5));
+    let answer = json!({"people": [skiff.entity], "answer": "name", "name": "Nora Vale"});
+    let named: c7::WhoAnswerResponse =
+        serde_json::from_slice(&ok(&socket, "who_answer", &answer)).unwrap();
+    assert_eq!((asked().question, asked().open), (None, 0));
+    assert_eq!(
+        refused(post(&socket, "who_answer", &answer)),
+        (404, c7::ErrorCode::NotFound)
+    );
+    let undo = json!({"answer_id": named.answer_id});
+    let undone: c7::WhoUndoResponse =
+        serde_json::from_slice(&ok(&socket, "who_undo", &undo)).unwrap();
+    assert_eq!(undone.people, std::slice::from_ref(&skiff.entity));
+    assert_eq!(asked().question.unwrap().people, [skiff]);
+    assert_eq!(
+        refused(post(&socket, "who_undo", &undo)),
+        (400, c7::ErrorCode::InvalidRequest)
+    );
+}
+
 fn propose(socket: &Path, candidate: &Value) -> c7::ProposeResponse {
     serde_json::from_slice(&ok(socket, "propose", candidate)).unwrap()
 }

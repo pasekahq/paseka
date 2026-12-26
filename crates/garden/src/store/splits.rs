@@ -276,8 +276,8 @@ fn referring(c: &Connection, e: &EntityId) -> Result<Vec<EntityId>, StoreError> 
 }
 
 /// Whether `e` was created by a split now undone and holds nothing of its own: no current fact, no
-/// waiting record, no entity merged into it, no mark, identifier, membership, grant or place of the
-/// bed, and no attribute that names it.
+/// waiting record, no entity merged into it, no mark, identifier, answer of who it is, membership,
+/// grant or place of the bed, and no attribute that names it.
 fn left_empty(c: &Connection, e: &EntityId) -> Result<bool, StoreError> {
     let bare: bool = c.query_row(
         "SELECT EXISTS (SELECT 1 FROM split_journal
@@ -287,6 +287,7 @@ fn left_empty(c: &Connection, e: &EntityId) -> Result<bool, StoreError> {
              AND NOT EXISTS (SELECT 1 FROM entities WHERE merged_into = ?1)
              AND NOT EXISTS (SELECT 1 FROM important_people WHERE entity = ?1)
              AND NOT EXISTS (SELECT 1 FROM person_identifiers WHERE entity = ?1)
+             AND NOT EXISTS (SELECT 1 FROM who_answers WHERE entity = ?1 OR other = ?1)
              AND NOT EXISTS (SELECT 1 FROM memberships WHERE person = ?1)
              AND NOT EXISTS (SELECT 1 FROM grants WHERE person = ?1 OR entity = ?1)
              AND NOT EXISTS (SELECT 1 FROM bed_entity WHERE entity = ?1)",

@@ -24,7 +24,8 @@
 //! verdict on a pair of entities a row of `merge_verdicts`. Each split of an entity is a row of
 //! `split_journal` that [`Store::unsplit`] reverses. The owner's marks of important people are rows
 //! of `important_people` ([`crate::people`]), the Telegram ids, phones and emails of people rows of
-//! `person_identifiers`, and the summaries of people the night wrote rows of `person_summaries`. Each decision of the owner is also a row of the append-only
+//! `person_identifiers`, and the summaries of people the night wrote rows of `person_summaries`. The owner's answers of who a
+//! person is are rows of `who_answers`. Each decision of the owner is also a row of the append-only
 //! `decision_journal` ([`crate::decisions`]).
 
 mod entities;

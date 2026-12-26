@@ -24,8 +24,9 @@ use paseka_garden::wire::c7;
 use paseka_garden::worker::Wake;
 use serde_json::json;
 use support::{
-    Fake, OWNER_ALIASES, OWNER_NAME, Scratch, all_rows, apply, attributed, call, entity, entity_id,
-    fact, hits, lexical_garden, owner_garden, place, preference, unresolved_garden, visit_with,
+    Fake, MERGE_JUDGE, OWNER_ALIASES, OWNER_NAME, Scratch, all_rows, apply, attributed, call,
+    entity, entity_id, fact, hits, lexical_garden, merge_take, merge_verdict, owner_garden,
+    pair_ids, place, preference, unresolved_garden, visit_with,
 };
 
 const T: i64 = 1_800_000_000;
@@ -33,22 +34,8 @@ const NOW: i64 = T + 1_000;
 const UNDO: i64 = NOW + 100;
 /// When a rebuilt garden takes the old journal.
 const APPLIED: i64 = UNDO + 100;
-const JUDGE: &str = "scripted merge-v1";
 /// Facts of each person of [`crowd`].
 const CROWD_FACTS: usize = 200;
-
-fn take(g: &Garden) -> Vec<c7::MergeItem> {
-    g.garden_merge_take(&c7::MergeTakeRequest { limit: None }, NOW)
-        .unwrap()
-        .items
-}
-
-fn ids(items: &[c7::MergeItem]) -> Vec<(String, String)> {
-    items
-        .iter()
-        .map(|i| (i.a.entity.clone(), i.b.entity.clone()))
-        .collect()
-}
 
 fn judged(a: &str, b: &str, decision: c7::MergeDecision) -> c7::MergeJudged {
     c7::MergeJudged {
@@ -70,7 +57,7 @@ fn same_into(a: &str, b: &str, into_kind: c7::EntityKind) -> c7::MergeJudged {
 
 fn request(items: Vec<c7::MergeJudged>) -> c7::MergeDoneRequest {
     c7::MergeDoneRequest {
-        judge: JUDGE.into(),
+        judge: MERGE_JUDGE.into(),
         items,
     }
 }
@@ -110,21 +97,6 @@ fn undone(g: &mut Garden, change_id: u64) -> Fact {
     let change = g.garden_reconcile_undo(&request, UNDO).unwrap().change;
     assert_eq!(change.state, c7::ChangeState::Undone);
     current(g, &change.restored.unwrap()).unwrap()
-}
-
-/// The verdict of the night's judge on the pair of `a` and `b` that no merge followed.
-fn verdict(a: &str, b: &str, verdict: Sameness) -> MergeVerdict {
-    MergeVerdict {
-        a: entity_id(a),
-        b: entity_id(b),
-        verdict,
-        reason: Some("scripted reason".into()),
-        judge: JUDGE.into(),
-        prompt_version: Some("merge-v1".into()),
-        by: "night".into(),
-        at: T,
-        merge: None,
-    }
 }
 
 /// Alexander Kern with two facts and a secret, Sasha with one, Alexander Tamm with none, and
@@ -175,9 +147,9 @@ fn people() -> Garden {
 #[test]
 fn take_offers_a_diminutive_pair_with_both_sides_but_no_namesake_or_judged_pair() {
     let g = people();
-    let items = take(&g);
+    let items = merge_take(&g, NOW);
     assert_eq!(
-        ids(&items),
+        pair_ids(&items),
         [
             ("p-alex".to_owned(), "p-sasha".to_owned()),
             ("p-sasha".to_owned(), "p-tamm".to_owned()),
@@ -219,9 +191,9 @@ fn same_merges_into_the_entity_with_more_facts_and_is_not_offered_again() {
         (entity_id("p-sasha"), entity_id("p-alex"))
     );
     assert_eq!(merges[0].origin.by, "night");
-    assert_eq!(merges[0].origin.judge.as_deref(), Some(JUDGE));
+    assert_eq!(merges[0].origin.judge.as_deref(), Some(MERGE_JUDGE));
     assert_eq!(merges[0].origin.reason.as_deref(), Some("scripted reason"));
-    let offered = ids(&take(&g));
+    let offered = pair_ids(&merge_take(&g, NOW));
     assert!(
         offered
             .iter()
@@ -291,7 +263,10 @@ fn different_and_unsure_are_recorded_and_not_offered_again() {
         g.store().merges(None, 10).unwrap(),
         Vec::<MergeRecord>::new()
     );
-    assert_eq!(ids(&take(&g)), Vec::<(String, String)>::new());
+    assert_eq!(
+        pair_ids(&merge_take(&g, NOW)),
+        Vec::<(String, String)>::new()
+    );
 }
 
 /// Kern lives at one address, Sasha, said by an agent, at another over overlapping validity.
@@ -342,7 +317,7 @@ fn a_clashing_fact_is_superseded_by_rank_before_the_merge_and_can_be_undone() {
     assert_eq!(change.state, c7::ChangeState::Applied);
     assert_eq!(change.new.fact_id, "f-home-a");
     assert_eq!(change.earlier.fact_id, "f-home-s");
-    assert_eq!(change.judge, JUDGE);
+    assert_eq!(change.judge, MERGE_JUDGE);
 
     let restored = undone(&mut g, change.change_id);
     assert_eq!(restored.text, "Lives at 9 Birch Road.");
@@ -372,7 +347,10 @@ fn a_pair_still_clashing_after_a_round_is_settled_until_it_merges() {
         ["f-flat".to_owned(), format!("f-flat~{NOW}.2")]
     );
     assert_eq!(addresses(&g, "p-mikhail"), flat_until(Some(50)));
-    assert_eq!(ids(&take(&g)), Vec::<(String, String)>::new());
+    assert_eq!(
+        pair_ids(&merge_take(&g, NOW)),
+        Vec::<(String, String)>::new()
+    );
 }
 
 const FLAT: &str = "Lives in a flat downtown.";
@@ -415,9 +393,12 @@ fn a_pair_an_earlier_night_cut_and_refused_merges_with_the_latest_address_curren
         )
         .unwrap();
     g.store_mut()
-        .record_merge_verdict(&verdict("p-mikhail", "p-misha", Sameness::Same))
+        .record_merge_verdict(&merge_verdict("p-mikhail", "p-misha", Sameness::Same))
         .unwrap();
-    assert_eq!(ids(&take(&g)), [offer("p-mikhail", "p-misha")]);
+    assert_eq!(
+        pair_ids(&merge_take(&g, NOW)),
+        [offer("p-mikhail", "p-misha")]
+    );
 
     let answer = done(
         &mut g,
@@ -630,26 +611,26 @@ fn offer(a: &str, b: &str) -> (String, String) {
 fn a_refused_pair_is_offered_after_the_new_pairs_until_another_verdict() {
     let mut g = strangers();
     let new = offer("p-alex", "p-sasha");
-    assert_eq!(ids(&take(&g)), std::slice::from_ref(&new));
+    assert_eq!(pair_ids(&merge_take(&g, NOW)), std::slice::from_ref(&new));
 
     let same = judged("p-ilse", "p-bram", c7::MergeDecision::Same);
     let answer = done(&mut g, vec![same.clone()]);
     assert_eq!(answer[0].outcome, c7::MergeOutcome::Refused);
     assert_eq!(answer[0].superseded, Vec::<String>::new());
-    let items = take(&g);
-    assert_eq!(ids(&items), [new.clone(), offer("p-bram", "p-ilse")]);
+    let items = merge_take(&g, NOW);
+    assert_eq!(pair_ids(&items), [new.clone(), offer("p-bram", "p-ilse")]);
     assert_eq!(items[1].signals, [c7::MergeSignal::JudgedSame]);
     assert_eq!(items[1].cosine, None);
     let one = c7::MergeTakeRequest { limit: Some(1) };
     let first = g.garden_merge_take(&one, NOW).unwrap().items;
-    assert_eq!(ids(&first), std::slice::from_ref(&new));
+    assert_eq!(pair_ids(&first), std::slice::from_ref(&new));
 
     g.store_mut()
-        .record_merge_verdict(&verdict("p-ilse", "p-oskar", Sameness::Same))
+        .record_merge_verdict(&merge_verdict("p-ilse", "p-oskar", Sameness::Same))
         .unwrap();
     done(&mut g, vec![same]);
     assert_eq!(
-        ids(&take(&g)),
+        pair_ids(&merge_take(&g, NOW)),
         [
             new.clone(),
             offer("p-ilse", "p-oskar"),
@@ -665,7 +646,7 @@ fn a_refused_pair_is_offered_after_the_new_pairs_until_another_verdict() {
             judged("p-ilse", "p-oskar", c7::MergeDecision::Unsure),
         ],
     );
-    assert_eq!(ids(&take(&g)), [new]);
+    assert_eq!(pair_ids(&merge_take(&g, NOW)), [new]);
 }
 
 #[test]
@@ -678,13 +659,17 @@ fn a_refused_pair_split_merged_or_of_two_kinds_is_not_offered() {
     s.upsert_entity(&entity("i-tent", EntityKind::Item, "Tent", &[]))
         .unwrap();
     for (a, b) in [("i-tent", "p-ilse"), ("p-bram", "p-ilse")] {
-        s.record_merge_verdict(&verdict(a, b, Sameness::Same))
+        s.record_merge_verdict(&merge_verdict(a, b, Sameness::Same))
             .unwrap();
     }
     drop(s);
     let refused = [offer("p-bram", "p-ilse")];
     let none = Vec::<(String, String)>::new();
-    assert_eq!(ids(&take(&g)), refused, "a pair of two kinds is left out");
+    assert_eq!(
+        pair_ids(&merge_take(&g, NOW)),
+        refused,
+        "a pair of two kinds is left out"
+    );
 
     let order = c7::SplitRequest {
         entity: "p-ilse".into(),
@@ -698,22 +683,22 @@ fn a_refused_pair_split_merged_or_of_two_kinds_is_not_offered() {
         reason: None,
     };
     let split_id = g.garden_split(&order, NOW).unwrap().split_id;
-    assert_eq!(ids(&take(&g)), none);
+    assert_eq!(pair_ids(&merge_take(&g, NOW)), none);
     g.garden_split_undo(&c7::SplitUndoRequest { split_id }, NOW)
         .unwrap();
-    assert_eq!(ids(&take(&g)), refused);
+    assert_eq!(pair_ids(&merge_take(&g, NOW)), refused);
 
     let (bram, ilse) = (entity_id("p-bram"), entity_id("p-ilse"));
     let merged = g
         .store_mut()
         .merge_entities(&bram, &ilse, &MergeOrigin::new("owner"), NOW)
         .unwrap();
-    assert_eq!(ids(&take(&g)), none);
+    assert_eq!(pair_ids(&merge_take(&g, NOW)), none);
     let undo = c7::MergeUndoRequest {
         merge_id: merged.id.unsigned_abs(),
     };
     g.garden_merge_undo(&undo, UNDO).unwrap();
-    assert_eq!(ids(&take(&g)), none);
+    assert_eq!(pair_ids(&merge_take(&g, NOW)), none);
 }
 
 #[test]
@@ -725,7 +710,7 @@ fn a_stored_refused_pair_is_offered_and_counted_by_health_once_the_store_is_open
         s.upsert_entity(&entity(id, EntityKind::Person, name, &[]))
             .unwrap();
     }
-    s.record_merge_verdict(&verdict("p-bram", "p-ilse", Sameness::Same))
+    s.record_merge_verdict(&merge_verdict("p-bram", "p-ilse", Sameness::Same))
         .unwrap();
     drop(s);
     drop(garden);
@@ -746,7 +731,7 @@ fn a_stored_refused_pair_is_offered_and_counted_by_health_once_the_store_is_open
     assert_eq!(refused(&mut server), Some(1));
     let page = call(&mut server, "merge_take", &json!({}));
     let page: c7::MergeTakeResponse = serde_json::from_slice(&page).unwrap();
-    assert_eq!(ids(&page.items), [offer("p-bram", "p-ilse")]);
+    assert_eq!(pair_ids(&page.items), [offer("p-bram", "p-ilse")]);
 
     let settled = request(vec![judged(
         "p-bram",
@@ -1160,7 +1145,7 @@ fn a_full_page_of_long_facts_stays_under_the_night_body_limit_with_the_newest_fa
         .unwrap();
     let bytes = serde_json::to_vec(&page).unwrap().len();
     assert!(bytes < 1024 * 1024, "{bytes} bytes");
-    let offered = ids(&page.items);
+    let offered = pair_ids(&page.items);
     assert!((5..100).contains(&offered.len()), "{}", offered.len());
     let first: Vec<(String, String)> = (1..=offered.len())
         .map(|b| ("p-crowd-00".to_owned(), format!("p-crowd-{b:02}")))
@@ -1213,7 +1198,7 @@ fn a_pair_over_the_item_limit_without_facts_is_left_out_and_the_next_pair_is_off
         ]
     );
     assert_eq!(
-        ids(&take(&g)),
+        pair_ids(&merge_take(&g, NOW)),
         [("p-ilse".to_owned(), "p-varga".to_owned())]
     );
 }

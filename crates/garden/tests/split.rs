@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 use paseka_garden::api::{ApiError, Garden, MAX_SPLIT_FACTS};
-use paseka_garden::decisions::{Decision, DecisionKind};
+use paseka_garden::decisions::DecisionKind;
 use paseka_garden::model::{EntityKind, FactId};
 use paseka_garden::people::set_important;
 use paseka_garden::store::{SplitInto, SplitOrder, Store};
@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 use support::{
     DECIDED, Scratch, accept, all_rows, apply, attributed, before_the_journal, bulk_import,
     cand_of, card, done, entity, entity_id, entity_named, fact, fact_saying, facts_page, fed, hint,
-    hits, lexical_garden, merge, new, observed, order, people_page, place, repeat, searched, undo,
-    verdict, visit_with,
+    hits, lexical_garden, merge, new, observed, order, payloads, people_page, place, repeat,
+    searched, takes_nothing_more, undo, verdict, visit_with,
 };
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
@@ -575,24 +575,6 @@ fn left_by_split(entry: u8, id: &str) -> String {
     )
 }
 
-/// Applies the journal of `old`, `entries` long, once more to `rebuilt`, which holds the effect of
-/// each: every one is present and no row changes.
-fn takes_nothing_more(rebuilt: &mut Garden, old: &mut Garden, entries: usize) {
-    let rows = all_rows(rebuilt.store());
-    assert_eq!(
-        apply(rebuilt, old, APPLIED + 100),
-        [format!("applied 0 present {entries} pending 0 refused 0")]
-    );
-    assert_eq!(all_rows(rebuilt.store()), rows);
-}
-
-fn payloads(decisions: &[Decision]) -> Vec<(DecisionKind, &str, &Value)> {
-    decisions
-        .iter()
-        .map(|d| (d.kind, d.by.as_str(), &d.payload))
-        .collect()
-}
-
 #[test]
 fn a_split_and_an_undo_write_an_entry_each_of_stable_keys_whoever_asked() {
     let journal = decided().store().decisions().unwrap();
@@ -664,7 +646,7 @@ fn a_rebuilt_garden_takes_a_split_and_an_undo_once_and_names_what_stays_of_a_sha
         payloads(&new.store().decisions().unwrap()),
         payloads(&old.store().decisions().unwrap())
     );
-    takes_nothing_more(&mut new, &mut old, 3);
+    takes_nothing_more(&mut new, &mut old, 3, APPLIED + 100);
 }
 
 #[test]
@@ -691,7 +673,7 @@ fn two_splits_of_a_shared_source_into_one_namesake_are_both_taken_again() {
         "Sasha Reed teaches knots.",
     ];
     assert_eq!(held_by(&rebuilt, SASHA), hers);
-    takes_nothing_more(&mut rebuilt, &mut old, 2);
+    takes_nothing_more(&mut rebuilt, &mut old, 2, APPLIED + 100);
 }
 
 #[test]
@@ -727,7 +709,7 @@ fn a_split_leaves_the_fact_of_a_shared_source_to_the_split_that_waits_for_an_imp
     assert_eq!(held(&rebuilt, "Boris Vale"), vale);
     let hers = ["Sasha Reed owns a small boat.", "Sasha Reed teaches knots."];
     assert_eq!(held(&rebuilt, "Sasha Reed"), hers);
-    takes_nothing_more(&mut rebuilt, &mut old, 2);
+    takes_nothing_more(&mut rebuilt, &mut old, 2, APPLIED + 100);
 }
 
 #[test]
@@ -748,7 +730,7 @@ fn a_fact_split_on_from_a_namesake_takes_no_other_fact_of_its_source_along() {
     );
     let vale = ["Boris Vale plays chess.", bass[0]];
     assert_eq!(held(&rebuilt, "Boris Vale"), vale);
-    takes_nothing_more(&mut rebuilt, &mut old, 2);
+    takes_nothing_more(&mut rebuilt, &mut old, 2, APPLIED + 100);
 
     let mut reworded = records();
     reworded[3].fact = "Sasha Reed sings low.".into();

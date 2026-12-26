@@ -53,6 +53,9 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
   `card_done` applies what a check found by the rules of the judge, `card_question` answers the one
   question to ask the owner next and `card_answer` closes it. The night's stage h and the engine's
   tools call them.
+- Who a person is (ADR-0202 section 4): `who_question` answers the next question, about two people
+  the merge judge could not settle or one without a name, the biggest card first; `who_answer`
+  applies the owner's answer and `who_undo` reverses it. No caller in this repository asks yet.
 - The places bed (ADR-0080): places as `place` entities with a status (`candidate`, `active`,
   `gone`) and the source that found them, typed attributes each with its own `checked_at`,
   `source`, `confidence` and a due time from the TTL of its key, the replaced and older values
@@ -300,6 +303,9 @@ ADR-0047 section 2.
 | `card_done` | applies the findings of one card in one unit of work and marks the `checked` facts read and the `homes` compared; each outcome has its `change_id` for `reconcile_undo` and its `question_id`; a fact of somebody else is `400 invalid_request`, an unknown person `404 not_found` |
 | `card_question` | the oldest open question about the owner, else about a close person, with both facts, and how many are open; reads only |
 | `card_answer` | closes a question: `first` or `second` holds, `both` hold, or `move` the first fact to the person of `into`; a question that is not open is `404 not_found` |
+| `who_question` | the open question about the biggest card, a `pair` or an `unnamed` person, with the names, the number of facts, their first and last day, the channel and up to three telling facts of each, and how many are open; no phone, email or account number is told; reads only |
+| `who_answer` | applies `same`, `different`, `person`, `name` or `unknown` to the open question about `people`; a question that is not open or an unknown `person` is `404 not_found`, an answer the question does not take or a `name` another live person bears `400 invalid_request` |
+| `who_undo` | reverses one answer; an unknown one is `404 not_found`, one already undone or whose person was merged or renamed since `400 invalid_request` |
 | `places_search` | places of the bed by status, distance from `near` or the profile's `home`, cuisine, rating and price, without the latest verdict -1 or a banned cuisine, ranked by verdict, vibe, quality with stale demotion, distance and id; each with its attributes' age and staleness, its marks and `maps_url`; `open_now` answers `open: unknown` until `hours` are read |
 | `places_write` | a batch of places of the bed by `id` or `name` with their attributes' observations, one unit of work; answers per place and attribute what was written or the rule that refused it |
 | `places_verdict` | one verdict of the owner on a place of the bed; a repeated `source_ref` answers its row `repeated` |

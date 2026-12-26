@@ -1,0 +1,26 @@
+{
+  "question": {
+    "kind": "unnamed",
+    "people": [
+      {
+        "entity": "boat",
+        "name": "Boat",
+        "aliases": [
+          "@boat_sample"
+        ],
+        "facts": 12,
+        "first_said_at": 1600000000,
+        "last_said_at": 1700000000,
+        "channel": "telegram",
+        "known": [
+          {
+            "fact_id": "f7",
+            "fact": "Boat works at the sample mill.",
+            "said_at": 1700000000
+          }
+        ]
+      }
+    ]
+  },
+  "open": 4
+}

@@ -64,6 +64,31 @@ check that looks at the fields of a card and sees that they contradict each othe
    `garden_review` with `list` `questions`, and `garden_answer` hands over the answer, in the
    owner's own turns only.
 
+   Who a person is is asked by methods of its own (C7 0.34.0, `who_question`, `who_answer` and
+   `who_undo`, additive; no caller uses them yet), one question at a time and never pushed.
+   - *What is asked.* Two kinds: a `pair` of live people whose newest verdict of the merge judge is
+     `unsure`, or `same` without a merge, with no split between them; and an `unnamed` live person,
+     none of whose names and aliases has a word of the garden's list of given names or two words of
+     letters. A handle, an emoji and a number are no names. The list is short, so a real name of a
+     single word that it lacks counts as no name and is asked about once. The owner is never
+     asked about, nor a card with fewer than 5 current facts (of a pair, the bigger one). The biggest
+     card comes first, then the ids decide. A person in an open pair is asked about as the pair
+     only. The questions are derived at every read, no row keeps one.
+   - *What is told* of each person: id, name, aliases, the number of current facts, when a source
+     first and last said one of them, the channel most of their sources name, and up to three facts,
+     those that tell a tie, work or a place first; of a pair also the judge's reason. A name, an
+     alias, a fact or a reason that holds a phone, an email or an account number is not told.
+   - *Answers*, each one unit of work and a row of `who_answers` (schema 29). `same` merges the pair
+     as the night does, retracting what clashes; `person` merges the unnamed one into the person
+     given; `name` gives them a name, the old one stays an alias, and is refused when another live
+     person bears it, whom the refusal names; `different` keeps the pair from the owner and from the
+     judge, also after a side is merged into somebody else; `unknown` closes the question alone, so
+     the night still judges a refused pair again.
+   - *Undo.* `who_undo` reverses an answer by its id: the merge and its retractions, the old name,
+     the closed question. The pair gets no verdict, so it can be asked about and judged as before the
+     answer. It is refused when the person was merged on or renamed since. An answer and its undo are
+     entries of the decision journal, which a rebuilt garden takes once each (ADR-0178 section 10).
+
 5. **Places of residence** (C7 0.31.0, `PersonCard.homes` and `CardDoneRequest.homes`, additive).
    Two or more current facts that each tell where one person lives are a conflict no matter when they
    were read: a fact checked once is not checked again, so two of them opened by a correction of

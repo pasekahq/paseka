@@ -1,0 +1,34 @@
+{
+  "question": {
+    "kind": "pair",
+    "people": [
+      {
+        "entity": "boat",
+        "name": "Boat",
+        "aliases": [
+          "@boat_sample"
+        ],
+        "facts": 12,
+        "first_said_at": 1600000000,
+        "last_said_at": 1700000000,
+        "channel": "telegram",
+        "known": [
+          {
+            "fact_id": "f7",
+            "fact": "Boat works at the sample mill.",
+            "said_at": 1700000000
+          }
+        ]
+      },
+      {
+        "entity": "bob-sample",
+        "name": "Bob Sample",
+        "aliases": [],
+        "facts": 0,
+        "known": []
+      }
+    ],
+    "reason": "one trade, no name in common"
+  },
+  "open": 1
+}

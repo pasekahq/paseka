@@ -1717,16 +1717,31 @@ pub(crate) fn carried(gave_way: &str) -> String {
 ///
 /// SQLite errors, one for an unknown fact among them.
 pub fn stated_at(store: &Store, id: &FactId) -> Result<UnixTime, EdgeError> {
+    Ok(stated_between(store, id)?.1)
+}
+
+/// When a source first and last said what the fact `id` says, over the statements of
+/// [`stated_at`].
+///
+/// # Errors
+///
+/// Those of [`stated_at`].
+pub(crate) fn stated_between(
+    store: &Store,
+    id: &FactId,
+) -> Result<(UnixTime, UnixTime), EdgeError> {
     let sql = format!(
         "{}
-         SELECT max(at) FROM (
+         SELECT min(at), max(at) FROM (
             SELECT o.observed_at AS at FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
             UNION ALL
             SELECT p.said_at FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id
             WHERE p.status = 'duplicate')",
         carried("f.text = l.text")
     );
-    Ok(store.conn().query_row(&sql, [&id.0], |r| r.get(0))?)
+    Ok(store
+        .conn()
+        .query_row(&sql, [&id.0], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 /// Writes `c` over `span` as a new current fact for proposal `pid`; the `restated` versions

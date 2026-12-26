@@ -26,8 +26,9 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    entities of the other by the mean vector of its current facts under the embedder's model.
    Name pairs come first, then pairs with more current facts. Namesakes with other surnames are
    not paired. A pair with a verdict is no candidate again, unless it is a refused pair: its newest
-   verdict is `same` without a merge, both entities are live and of one kind, and no split between
-   them stands (`Store::refused_pairs`). A refused pair is offered again whatever its names and
+   verdict is `same` without a merge, both entities are live and of one kind, and neither a split
+   between them nor an answer of the owner that they are two (ADR-0202 section 4) stands
+   (`Store::refused_pairs`). Such an answer keeps the pair from the candidates too. A refused pair is offered again whatever its names and
    vectors say now, with the one signal `judged_same`, until it merges or gets another verdict.
 
 2. **The judge** (built, `crates/engine/src/night/merge_judge.rs`). A model sees both sides of a
@@ -47,7 +48,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the
    owner's entity away, or with an empty reason is `invalid_request`. Then each item is one unit of
    work:
-   - a pair with an entity merged away is `stale`, and nothing is recorded;
+   - a pair with an entity merged away, or that the owner's answer keeps apart, is `stale`, and
+     nothing is recorded;
    - every other verdict is a row of `merge_verdicts` with the judge, the reason and the prompt
      version, the last word of the judge's label;
    - `different` and `unsure` are `recorded`;
@@ -176,7 +178,9 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       ADR-0080 section 6, by which an import finds a place again (one `osm_id` is one place
       whatever its name, else a similar name near its point, else its one equal name); and
       `verdict`, `note`, `said_at` and `source_ref`. A forget carries `refs`, `reason` (none for an
-      undo) and `undo`. A mark carries `person`, the entity's key, and `important`. A split and its
+      undo) and `undo`. A mark carries `person`, the entity's key, and `important`. An answer of who
+      a person is (ADR-0202 section 4) carries `answer`, `people` (the keys of those asked about),
+      `person` or `name` when the answer gives one, and `undo`; its merge has no entry. A split and its
       undo carry `from` and `into`; `created`, null or, for a new entity, its aliases as written
       and how many others of its name there were (`namesakes`); `reason`; and `facts`, each its
       `text` and `sources`, a source being its ref with `all`, true only when this split moved
@@ -197,7 +201,7 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       unmerge of the same two keys either way round, a verdict of the same `source_ref`, `said_at`
       and `verdict` about a place of the same kind and name whatever its `osm_id`, `location` and
       aliases, a forget of the same reason and `undo` holding the ref among its refs, as many
-      splits or undos of the same payload. A mark and a merge of two kinds are always journaled
+      splits or undos of the same payload. A mark, an answer and a merge of two kinds are always journaled
       live, so the export has none to write. A decision without a buildable key is counted and
       listed, never dropped. `Store::decisions` lists the journal in order.
     - The apply, `Store::apply_decisions` and `paseka-garden decisions apply --from OLD NEW`, ends
@@ -232,12 +236,14 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       entities `from` names, it takes the one with facts to move. It is pending while an entity, a
       source or a fact to move is missing, and present when `NEW`'s journal holds as many entries
       of its payload or the facts are on `into` already. An undo is pending while `NEW` holds no
-      split of its payload to undo. Both entries keep `OLD`'s payload. A second run therefore
+      split of its payload to undo. Both entries keep `OLD`'s payload. An answer is present when
+      `NEW`'s journal holds as many entries of its payload or when what it makes one is one already,
+      and its undo is pending while `NEW` holds no answer to undo; a `different` first undoes a merge
+      of the two that `NEW` made by itself. Both keep `OLD`'s payload too. A second run therefore
       applies nothing. The command prints `applied <n> present <n> pending <n> refused <n>` and one
       line per entry applied in part, pending or refused with its id, kind and reason, no fact
-      text: exit 0; a store failure exits 1, bad arguments or a missing store 2. Answers are not
-      applied.
-    - Not built: the `answer` entries, and a judge that proposes splits.
+      text: exit 0; a store failure exits 1, bad arguments or a missing store 2.
+    - Not built: a judge that proposes splits.
 11. **Identifiers of people.** The night sends the `telegram_user` of the person a private chat is
     with (ADR-0186 section 10). Nothing sends a phone or an email.
     - `person_identifiers` (schema 28) holds what proposals told of a person: a `telegram_user`, a
