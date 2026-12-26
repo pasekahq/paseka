@@ -74,6 +74,30 @@ pub fn pending_batch(conn: &Connection) -> Result<Option<Doc>, String> {
     .map_err(sql)
 }
 
+/// Why `preview` without a hash has no batch to show: the pending reports with the command that
+/// shows each, newest first, or that nothing is pending.
+pub fn no_pending_batch(conn: &Connection) -> Result<String, String> {
+    let reports = conn
+        .prepare(
+            "SELECT sha256 FROM doc WHERE kind = 'report' AND state = 'pending' ORDER BY id DESC",
+        )
+        .map_err(sql)?
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(sql)?
+        .map(|sha| sha.map(|sha| format!("`paseka feedback preview {}`", &sha[..MIN_PREFIX])))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(match reports.as_slice() {
+        [] => "nothing to preview: no batch and no report is pending".to_owned(),
+        [one] => format!("no batch is pending, but a report is: {one} shows it"),
+        many => format!(
+            "no batch is pending, but {} reports are: {}",
+            many.len(),
+            many.join(", ")
+        ),
+    })
+}
+
 /// The document whose sha256 starts with `prefix`, newest first.
 pub fn find(conn: &Connection, prefix: &str) -> Result<Option<Doc>, String> {
     let prefix = check_prefix(prefix)?;

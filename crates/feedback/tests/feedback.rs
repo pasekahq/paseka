@@ -1040,6 +1040,84 @@ fn a_unit_failure_is_offered_once_per_signature_and_build() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// `preview` without a hash names the pending reports when no batch waits, never `digest`, which
+/// makes none for a unit failure alone.
+#[test]
+fn preview_names_the_pending_report_when_no_batch_waits() {
+    let (dir, _) = fresh("preview-report");
+    let root = dir.join("inbox");
+    let config = dir.join("paseka.toml");
+    fs::write(
+        &config,
+        format!(
+            "[inbox]\nroot = \"{}\"\n\n[feedback]\nendpoint = \"http://127.0.0.1:9/paseka-intake\"\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    let run = |words: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_paseka-feedback"))
+            .args(words)
+            .arg("--config")
+            .arg(&config)
+            .env("XDG_STATE_HOME", &dir)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let fail = |id: &str, unit: &str| {
+        unit_failed(
+            &root,
+            id,
+            &json!({"unit": unit, "host": "h", "result": "exit-code", "journal": ""}),
+            seconds(time::now_ms() - 1_000),
+        );
+    };
+    let shas = || {
+        let conn = rusqlite::Connection::open(dir.join("paseka/feedback/feedback.sqlite")).unwrap();
+        let mut stmt = conn.prepare("SELECT sha256 FROM doc ORDER BY id").unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+
+    let (ok, _, err) = run(&["preview"]);
+    assert!(!ok && err.contains("nothing to preview"), "{err}");
+
+    fail("e1", "paseka-tg.service");
+    let (ok, digest, err) = run(&["digest"]);
+    assert!(
+        ok && digest.contains("A paseka service failed."),
+        "{digest}{err}"
+    );
+    let first = shas()[0][..8].to_owned();
+    for words in [&["preview"][..], &["preview", "--json"]] {
+        let (ok, out, err) = run(words);
+        assert!(!ok && out.is_empty(), "{out}");
+        assert!(
+            err.contains(&format!("`paseka feedback preview {first}`")) && !err.contains("digest"),
+            "{err}"
+        );
+    }
+    let (ok, shown, err) = run(&["preview", &first]);
+    assert!(ok && shown.contains("paseka-tg.service"), "{shown}{err}");
+
+    fail("e2", "paseka-garden.service");
+    assert!(run(&["digest"]).0);
+    let second = shas()[1][..8].to_owned();
+    let (_, _, err) = run(&["preview"]);
+    assert!(
+        err.contains("2 reports are") && err.contains(&first) && err.contains(&second),
+        "{err}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// With `feedback.share = off` nothing is built and the inbox is not read: a broken inbox store
 /// is no error until sharing is on, and then one line of the digest.
 #[test]

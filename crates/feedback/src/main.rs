@@ -209,8 +209,10 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             let store = Store::open(&settings.dir)?;
             let doc = match rest.first() {
                 Some(sha) => batch::find(&store.conn, sha)?.ok_or("no document has that hash")?,
-                None => batch::pending_batch(&store.conn)?
-                    .ok_or("no pending batch: run `paseka feedback digest` first")?,
+                None => match batch::pending_batch(&store.conn)? {
+                    Some(doc) => doc,
+                    None => return Err(batch::no_pending_batch(&store.conn)?),
+                },
             };
             if json {
                 let mut b = doc.bytes.clone();
