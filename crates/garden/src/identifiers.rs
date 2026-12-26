@@ -1,0 +1,345 @@
+//! The typed identifiers of people (ADR-0178 section 11): the Telegram user ids, phones and emails
+//! that proposals told, each with its source. A row stays on the entity it was written on and a
+//! reader looks through `merged_into`, so a merge carries it and an undo gives it back; only a
+//! split moves rows. No error of this module names a value.
+
+use std::collections::HashSet;
+use std::slice;
+
+use rusqlite::{Connection, params};
+
+use crate::api::ApiError;
+use crate::edge::{Names, names_alike};
+use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
+use crate::store::{OWNER, Store, StoreError, norm};
+use crate::wire::c7;
+
+/// The most identifiers of one proposal.
+const MAX_LISTED: usize = 20;
+
+/// The most characters of a value.
+const MAX_CHARS: usize = 320;
+
+/// The entity `?1` and those merged into it.
+const ITS_ENTITIES: &str = "(SELECT id FROM entities WHERE id = ?1 OR merged_into = ?1)";
+
+/// The live people who hold the Telegram id `?1`, by id.
+const HOLDERS: &str = "SELECT DISTINCT p.id FROM person_identifiers i
+    JOIN entities g ON g.id = i.entity
+    JOIN entities p ON p.id = coalesce(g.merged_into, g.id)
+    WHERE i.type = 'telegram_user' AND i.value = ?1 AND p.kind = 'person' ORDER BY p.id";
+
+/// The fact versions that carry what the source `?1` said: those with it among their sources, those
+/// it only repeated, and each later version of the same text.
+const GIVEN: &str = "WITH RECURSIVE given(id) AS (
+        SELECT fact FROM fact_sources WHERE source_ref = ?1
+        UNION
+        SELECT fact_id FROM edge_proposal WHERE source_ref = ?1 AND status = 'duplicate'
+        UNION
+        SELECT g.id FROM given JOIN facts f ON f.id = given.id
+        JOIN facts g ON g.id = f.superseded_by AND g.text = f.text
+    )
+    SELECT id FROM given";
+
+/// An identifier in the one form it is stored and compared in.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Identifier {
+    of_type: c7::IdentifierType,
+    value: String,
+}
+
+impl Identifier {
+    /// Whether it finds its person by itself: a phone or an email may be shared.
+    pub(crate) fn is_account(&self) -> bool {
+        self.of_type == c7::IdentifierType::TelegramUser
+    }
+}
+
+/// `value` as an identifier of `of_type` is stored: a Telegram id as its digits, a phone as `+` and
+/// its digits, an email in lower case; `None` when it does not fit the type.
+fn normalised(of_type: c7::IdentifierType, value: &str) -> Option<String> {
+    if value.chars().count() > MAX_CHARS {
+        return None;
+    }
+    let value = value.trim();
+    let digits_only = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    match of_type {
+        c7::IdentifierType::TelegramUser => {
+            let id: u64 = value.parse().ok()?;
+            (digits_only(value) && id > 0).then(|| id.to_string())
+        }
+        c7::IdentifierType::Phone => {
+            let digits: String = value
+                .strip_prefix('+')?
+                .chars()
+                .filter(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | '-' | '.'))
+                .collect();
+            let fits = (7..=15).contains(&digits.len())
+                && digits_only(&digits)
+                && !digits.starts_with('0');
+            fits.then(|| format!("+{digits}"))
+        }
+        c7::IdentifierType::Email => {
+            let (mailbox, host) = value.split_once('@')?;
+            let fits = !mailbox.is_empty()
+                && host.contains('.')
+                && host.split('.').all(|label| !label.is_empty())
+                && !host.contains('@')
+                && !value.chars().any(|c| c.is_whitespace() || c.is_control());
+            fits.then(|| value.to_lowercase())
+        }
+    }
+}
+
+/// The identifiers `c` lists, each once; or why the list is refused whatever the garden holds: it
+/// is too long, `c` names no person, or a value does not fit its type.
+pub(crate) fn listed(c: &c7::ProposeRequest) -> Result<Vec<Identifier>, &'static str> {
+    let given = c.identifiers.as_deref().unwrap_or_default();
+    if given.is_empty() {
+        return Ok(Vec::new());
+    }
+    if given.len() > MAX_LISTED {
+        return Err("`identifiers` holds at most 20 entries");
+    }
+    if c.kind != Some(c7::EntityKind::Person) || c.entity.is_none() {
+        return Err("`identifiers` need an `entity` of `kind` `person`");
+    }
+    let mut out = Vec::with_capacity(given.len());
+    for i in given {
+        let value = normalised(i.r#type, &i.value).ok_or(match i.r#type {
+            c7::IdentifierType::TelegramUser => "a `telegram_user` identifier is not a user id",
+            c7::IdentifierType::Phone => {
+                "a `phone` identifier is not a number in international form with `+`"
+            }
+            c7::IdentifierType::Email => "an `email` identifier is not an address",
+        })?;
+        let one = Identifier {
+            of_type: i.r#type,
+            value,
+        };
+        if !out.contains(&one) {
+            out.push(one);
+        }
+    }
+    Ok(out)
+}
+
+/// Checks the identifiers of a proposal as it enters the garden.
+///
+/// # Errors
+///
+/// [`ApiError::Invalid`] for a list [`listed`] refuses, or one on a proposal about the owner or
+/// about a stored entity that is no person; failures of the store.
+pub(crate) fn check(store: &Store, c: &c7::ProposeRequest) -> Result<(), ApiError> {
+    let refusal = |why: &str| ApiError::Invalid(why.to_owned());
+    let given = listed(c).map_err(refusal)?;
+    let Some(name) = c.entity.as_deref().filter(|_| !given.is_empty()) else {
+        return Ok(());
+    };
+    let stands = store.survivor(&EntityId(name.to_owned()))?;
+    let owner = store.survivor(&EntityId(OWNER.to_owned()))?;
+    if name == OWNER
+        || stands.as_ref().is_some_and(|e| e.id.0 == OWNER)
+        || owner.is_some_and(|e| names_alike(&e, name))
+    {
+        return Err(refusal("`identifiers` are not taken for the owner"));
+    }
+    if stands.is_some_and(|e| e.kind != EntityKind::Person && !names_alike(&e, name)) {
+        return Err(refusal("`identifiers` need an `entity` that is a person"));
+    }
+    Ok(())
+}
+
+/// The entity `text` stands for as an id. An id is made of a name, so a text that is also like a
+/// name of its entity is taken for a name and answers `None`.
+pub(crate) fn by_id(store: &Store, text: &str) -> Result<Option<Entity>, StoreError> {
+    let found = store.survivor(&EntityId(text.to_owned()))?;
+    Ok(found.filter(|e| !names_alike(e, text)))
+}
+
+/// The live people who hold a Telegram id of `given`, each once.
+pub(crate) fn holders(store: &Store, given: &[Identifier]) -> Result<Vec<Entity>, StoreError> {
+    let mut out: Vec<Entity> = Vec::new();
+    for i in given.iter().filter(|i| i.is_account()) {
+        let ids: Vec<String> = store
+            .conn()
+            .prepare(HOLDERS)?
+            .query_map([&i.value], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for id in ids {
+            if out.iter().all(|e| e.id.0 != id) {
+                let person = store.entity(&EntityId(id))?;
+                out.extend(person);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the live entity `id` holds a Telegram id.
+pub(crate) fn has_account(c: &Connection, id: &EntityId) -> Result<bool, StoreError> {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM person_identifiers
+             WHERE type = 'telegram_user' AND entity IN {ITS_ENTITIES})"
+    );
+    Ok(c.query_row(&sql, [&id.0], |r| r.get(0))?)
+}
+
+/// Writes at `at` what the proposal `c`, settled as `fact`, tells of its person: each identifier
+/// the person does not hold yet and, when a Telegram id found them, the name `c` used as an alias.
+/// The owner and an entity of another kind take neither, and a Telegram id another live person
+/// holds stays theirs.
+///
+/// # Errors
+///
+/// [`StoreError::Invalid`] for a list [`listed`] refuses; failures of the store.
+pub(crate) fn learn(
+    store: &mut Store,
+    fact: &FactId,
+    c: &c7::ProposeRequest,
+    at: UnixTime,
+) -> Result<(), StoreError> {
+    let given = listed(c).map_err(|why| StoreError::Invalid(why.to_owned()))?;
+    let Some(name) = c.entity.as_deref().filter(|_| !given.is_empty()) else {
+        return Ok(());
+    };
+    let missing = || StoreError::NotFound(format!("fact {}", fact.0));
+    let about = store.fact(fact)?.ok_or_else(missing)?.entity;
+    let person = store.survivor(&about)?.ok_or_else(missing)?;
+    if person.kind != EntityKind::Person || person.id.0 == OWNER {
+        return Ok(());
+    }
+    let id = person.id.clone();
+    if holders(store, &given)?.iter().any(|e| e.id == id) {
+        call_also(store, person, name)?;
+    }
+    write(store, &id, &given, &c.source_ref, at)
+}
+
+/// Makes `name` an alias of `person`, unless it is one of their names, a name of another live
+/// person or an entity's id.
+fn call_also(store: &mut Store, mut person: Entity, name: &str) -> Result<(), StoreError> {
+    let wanted = norm(name);
+    let mut borne = std::iter::once(&person.name).chain(&person.aliases);
+    if borne.any(|n| norm(n) == wanted) || by_id(store, name)?.is_some() {
+        return Ok(());
+    }
+    let bearers = Names::new(store, Some(EntityKind::Person)).equal(name)?;
+    if bearers.iter().any(|e| e.id != person.id) {
+        return Ok(());
+    }
+    person.aliases.push(name.trim().to_owned());
+    store.upsert_entity_unresolved(&person)
+}
+
+/// Writes each of `given` that the person `id` does not hold, told by `source_ref` at `at`.
+fn write(
+    store: &Store,
+    id: &EntityId,
+    given: &[Identifier],
+    source_ref: &str,
+    at: UnixTime,
+) -> Result<(), StoreError> {
+    let mut held = store.conn().prepare(&format!(
+        "SELECT 1 FROM person_identifiers
+         WHERE type = ?2 AND value = ?3 AND entity IN {ITS_ENTITIES}"
+    ))?;
+    for i in given {
+        let of_type = i.of_type.as_str();
+        if held.exists(params![id.0, of_type, i.value])?
+            || !holders(store, slice::from_ref(i))?.is_empty()
+        {
+            continue;
+        }
+        store.conn().execute(
+            "INSERT INTO person_identifiers (entity, type, value, source_ref, learned_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id.0, of_type, i.value, source_ref, at],
+        )?;
+    }
+    Ok(())
+}
+
+/// Moves to `into` each identifier of `from`, or of an entity merged into it, whose source gave
+/// `from` some of `moved`, the facts the split `split` moved, and no other: a fact that stays, or
+/// that another standing split took, keeps it where it is. A moved one is recorded with the entity
+/// it was on, for [`give_back`].
+pub(crate) fn follow_split(
+    c: &Connection,
+    split: i64,
+    from: &EntityId,
+    into: &EntityId,
+    moved: &[(FactId, Fact)],
+) -> Result<(), StoreError> {
+    let rows: Vec<(i64, String, String)> = c
+        .prepare(&format!(
+            "SELECT id, entity, source_ref FROM person_identifiers
+             WHERE entity IN {ITS_ENTITIES} ORDER BY source_ref, id"
+        ))?
+        .query_map([&from.0], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let left = not_moved(c, split, from)?;
+    for told in rows.chunk_by(|a, b| a.2 == b.2) {
+        let given: HashSet<String> = c
+            .prepare(GIVEN)?
+            .query_map([&told[0].2], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if left.iter().any(|f| given.contains(f))
+            || !moved.iter().any(|(_, f)| given.contains(&f.id.0))
+        {
+            continue;
+        }
+        for (id, holder, _) in told {
+            c.execute(
+                "INSERT INTO split_identifiers (split, identifier, entity) VALUES (?1, ?2, ?3)",
+                params![split, id, holder],
+            )?;
+            c.execute(
+                "UPDATE person_identifiers SET entity = ?2 WHERE id = ?1",
+                params![id, into.0],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The facts of `from` the split `split` did not move: its current ones and those that the other
+/// splits not undone took off it to an entity it does not stand for.
+fn not_moved(c: &Connection, split: i64, from: &EntityId) -> Result<Vec<String>, StoreError> {
+    let mut out: Vec<String> = c
+        .prepare("SELECT id FROM facts WHERE entity = ?1 AND superseded_at IS NULL")?
+        .query_map([&from.0], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let others: Vec<(i64, String)> = c
+        .prepare(
+            "SELECT j.id, j.copies FROM split_journal j
+             JOIN entities f ON f.id = j.entity JOIN entities t ON t.id = j.into_entity
+             WHERE j.undone_at IS NULL AND j.id <> ?2
+               AND coalesce(f.merged_into, f.id) = ?1 AND coalesce(t.merged_into, t.id) <> ?1",
+        )?
+        .query_map(params![from.0, split], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, copies) in others {
+        let pairs: Vec<(String, String)> = serde_json::from_slice(copies.as_bytes())
+            .map_err(|_| StoreError::Corrupt(format!("split {id}: copies")))?;
+        out.extend(pairs.into_iter().map(|(original, _)| original));
+    }
+    Ok(out)
+}
+
+/// Gives the identifiers the split `split` moved that still stand on `into`, or on an entity merged
+/// into it, back to the entity each was on.
+pub(crate) fn give_back(c: &Connection, split: i64, into: &EntityId) -> Result<(), StoreError> {
+    c.execute(
+        &format!(
+            "UPDATE person_identifiers SET entity = m.entity FROM split_identifiers m
+             WHERE m.split = ?2 AND m.identifier = person_identifiers.id
+               AND person_identifiers.entity IN {ITS_ENTITIES}"
+        ),
+        params![into.0, split],
+    )?;
+    Ok(())
+}

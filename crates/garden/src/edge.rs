@@ -12,6 +12,7 @@ use std::fmt;
 use rusqlite::{OptionalExtension, params};
 
 use crate::api::as_f64;
+use crate::identifiers::{self, Identifier};
 use crate::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, Ttl,
     TtlKind, UnixTime,
@@ -365,6 +366,17 @@ pub(crate) enum Named {
     Ambiguous(Vec<Entity>),
 }
 
+impl Named {
+    /// What a name is that `found` bear.
+    fn of(mut found: Vec<Entity>) -> Self {
+        match found.len() {
+            0 => Self::New,
+            1 => Self::Known(found.swap_remove(0)),
+            _ => Self::Ambiguous(found),
+        }
+    }
+}
+
 /// The names and aliases of the live entities of one kind, or of every identity kind
 /// ([`EntityKind::is_identity`]), matched on the levels of [`Edge::name`]. Their
 /// transliterations are read once, for the first name without an equal one.
@@ -641,7 +653,31 @@ impl<'a> Edge<'a> {
         })
     }
 
+    /// Decides `candidate` and, once a fact holds what it says, learns who its person is.
     fn intake(
+        &mut self,
+        candidate: &c7::ProposeRequest,
+        now: UnixTime,
+    ) -> Result<Outcome, EdgeError> {
+        let outcome = self.weigh(candidate, now)?;
+        self.learn(candidate, &outcome, now)?;
+        Ok(outcome)
+    }
+
+    /// Hands the identifiers of `c` to the person of the fact `outcome` wrote or repeats.
+    fn learn(
+        &mut self,
+        c: &c7::ProposeRequest,
+        outcome: &Outcome,
+        now: UnixTime,
+    ) -> Result<(), EdgeError> {
+        if let Outcome::Accepted { fact, .. } | Outcome::Duplicate { fact, .. } = outcome {
+            identifiers::learn(self.store, fact, c, now)?;
+        }
+        Ok(())
+    }
+
+    fn weigh(
         &mut self,
         candidate: &c7::ProposeRequest,
         now: UnixTime,
@@ -668,13 +704,9 @@ impl<'a> Edge<'a> {
                 {
                     return Ok(outcome);
                 }
-                // The source is kept so that confirmations of a fact can be counted later.
                 let id = self.record("duplicate", None, None, None, now)?;
-                self.repeat(row_id(&id), &fact, Some(self.said(candidate, now)), now)?;
-                self.store.conn().execute(
-                    "UPDATE edge_proposal SET source_ref = ?2 WHERE id = ?1",
-                    params![row_id(&id), candidate.source_ref],
-                )?;
+                let said = Some(self.said(candidate, now));
+                self.repeat(row_id(&id), &fact, &candidate.source_ref, said, now)?;
                 Ok(Outcome::Duplicate { proposal: id, fact })
             }
             Verdict::Conflict(old, _) => {
@@ -1124,7 +1156,7 @@ impl<'a> Edge<'a> {
         let outcome = match verdict {
             Verdict::Duplicate(fact) => {
                 let said = (action == c7::ResolveAction::Replace).then(|| self.said(&chosen, now));
-                self.repeat(id, &fact, said, now)?;
+                self.repeat(id, &fact, &chosen.source_ref, said, now)?;
                 Outcome::Duplicate {
                     proposal: proposal_id.to_owned(),
                     fact,
@@ -1141,6 +1173,7 @@ impl<'a> Edge<'a> {
         {
             self.retract(written, fact, false, now)?;
         }
+        self.learn(&chosen, &outcome, now)?;
         Ok(outcome)
     }
 
@@ -1218,12 +1251,14 @@ impl<'a> Edge<'a> {
     }
 
     /// The entity `c` names: the store's owner ([`Store::owner`]) when one of its names is
-    /// alike ([`names_alike`]) whatever the kind, else by id (a merged one stands for its
-    /// survivor), else, unless the candidate's kind is one a name does not identify
-    /// ([`EntityKind::is_identity`]), the entities of its kind (of every identity kind without
+    /// alike ([`names_alike`]) whatever the kind, else the live people who hold a Telegram id it
+    /// lists ([`identifiers::holders`]), else by id (a merged one stands for its survivor; with
+    /// identifiers only by [`identifiers::by_id`]), else, unless the candidate's kind is one a
+    /// name does not identify ([`EntityKind::is_identity`]), the entities of its kind (of every identity kind without
     /// one) found on the first of these levels that finds any: an equal name or alias, an equal
     /// transliteration ([`translit::key`]), a transliteration one edit apart
-    /// ([`MIN_FUZZY_CHARS`]). A candidate without an entity names none and is [`Named::New`].
+    /// ([`MIN_FUZZY_CHARS`]). A person who holds only other Telegram ids than those `c` lists is
+    /// not found by name. A candidate without an entity names none and is [`Named::New`].
     pub(crate) fn name(&self, c: &c7::ProposeRequest) -> Result<Named, EdgeError> {
         let Some(name) = c.entity.as_deref() else {
             return Ok(Named::New);
@@ -1233,7 +1268,17 @@ impl<'a> Edge<'a> {
         {
             return Ok(Named::Known(owner));
         }
-        if let Some(e) = self.store.survivor(&EntityId(name.to_owned()))? {
+        let given = identifiers::listed(c).map_err(|why| StoreError::Invalid(why.to_owned()))?;
+        let holders = identifiers::holders(self.store, &given)?;
+        if !holders.is_empty() {
+            return Ok(Named::of(holders));
+        }
+        let by_id = if given.is_empty() {
+            self.store.survivor(&EntityId(name.to_owned()))?
+        } else {
+            identifiers::by_id(self.store, name)?
+        };
+        if let Some(e) = by_id {
             return Ok(Named::Known(e));
         }
         let kind = c.kind.map(entity_kind);
@@ -1245,11 +1290,16 @@ impl<'a> Edge<'a> {
         if found.is_empty() {
             found = names.near(name)?;
         }
-        Ok(match found.len() {
-            0 => Named::New,
-            1 => Named::Known(found.swap_remove(0)),
-            _ => Named::Ambiguous(found),
-        })
+        if given.iter().any(Identifier::is_account) {
+            let mut free = Vec::with_capacity(found.len());
+            for e in found {
+                if !identifiers::has_account(self.store.conn(), &e.id)? {
+                    free.push(e);
+                }
+            }
+            found = free;
+        }
+        Ok(Named::of(found))
     }
 
     /// When `c` was said: its `observed_at`, else the time its seedbed record was written, else
@@ -1499,18 +1549,21 @@ impl<'a> Edge<'a> {
         Ok(())
     }
 
-    /// Marks row `id` a duplicate of `fact` said at `said`, else at the time the row holds.
+    /// Marks row `id` a duplicate of `fact` that `source_ref` said at `said`, else at the time the
+    /// row holds. The source tells which facts a source gave ([`identifiers::follow_split`]).
     fn repeat(
         &mut self,
         id: i64,
         fact: &FactId,
+        source_ref: &str,
         said: Option<UnixTime>,
         now: UnixTime,
     ) -> Result<(), EdgeError> {
         self.close(id, "duplicate", None, Some(fact), now)?;
         self.store.conn().execute(
-            "UPDATE edge_proposal SET said_at = coalesce(?2, said_at) WHERE id = ?1",
-            params![id, said],
+            "UPDATE edge_proposal SET said_at = coalesce(?2, said_at), source_ref = ?3
+             WHERE id = ?1",
+            params![id, said, source_ref],
         )?;
         Ok(())
     }
@@ -1708,7 +1761,9 @@ fn create_entity(store: &mut Store, c: &c7::ProposeRequest) -> Result<EntityId, 
         return Err(StoreError::Invalid("a candidate without an entity names none".into()).into());
     };
     let id = free_id(store, name)?;
-    Ok(store.upsert_entity(&new_entity(c, name, id))?)
+    // `Edge::name` found nobody this can be, a namesake with another Telegram id included.
+    store.upsert_entity_unresolved(&new_entity(c, name, id.clone()))?;
+    Ok(id)
 }
 
 /// The slug of `name`, with `-2`, `-3`, ... appended until no stored entity has it.
@@ -1874,6 +1929,7 @@ fn refusal(c: &c7::ProposeRequest) -> Option<Rejection> {
         || c.attribute.as_deref().is_some_and(blank)
         || bad_interval
         || bad_ref
+        || identifiers::listed(c).is_err()
     {
         return Some(Rejection::Invalid);
     }

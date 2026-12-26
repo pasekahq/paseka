@@ -5,7 +5,8 @@ Date: 2026-11-20
 Affects: crates/garden, contract:C7
 Amended by: ADR-0055 (the seedbed is the one way in), ADR-0096 (section 2: top-k reconciliation by
 a cosine threshold is gone; the night judges related facts), ADR-0156 (section 2: no candidate is
-refused for looking like a secret), ADR-0178 (entities that are one are merged at night).
+refused for looking like a secret), ADR-0178 (entities that are one are merged at night;
+section 2: a Telegram user id names its person before `entity` does).
 
 ## Context
 
@@ -46,19 +47,23 @@ bare `propose`.
      the three levels below resolves to `owner` first, whatever its kind, a kind a name does
      not identify included. Without the table the garden knows no owner by name; the id
      `owner`, which the night names for every fact about the owner (C7 0.21.0), then creates
-     that entity, named `owner`, on first use like any unknown id. Otherwise
-     `entity` names an entity by id (a merged one stands for its survivor), else by
-     name. A kind a name does not identify (event, visit, preference) always gets a new
-     entity; a person, place or item, or a candidate without a kind, is looked up among the
-     entities of its kind (of those three kinds without one), on the first of three levels
-     that finds any: a name or alias equal after case folding and whitespace collapse, an
-     equal transliteration (`ulei_garden::translit::key`: tokens of letters and digits,
-     Russian and Serbian Cyrillic spelled in ASCII, Latin diacritics folded), or, for a
-     transliteration of five characters or more, one insertion, deletion or substitution
-     away from one of five or more. One entity found takes the fact, none creates a new
-     one. Two or more go to the digest as `ambiguous_entity` with their ids, names and
-     kinds in `entity_candidates`, and the processing answers `queued` with that reason; nothing
-     is written until `resolve`, unless the candidate would be refused for any of them.
+     that entity, named `owner`, on first use like any unknown id. Otherwise a `telegram_user`
+     among the candidate's `identifiers` (ADR-0178 section 11) names the live person who holds
+     it, whatever `entity` says; ids of two people make the candidate `ambiguous_entity`.
+     Otherwise `entity` names an entity by id (a merged one stands for its survivor; with
+     `identifiers`, a text that is also like a name of that entity counts as a name), else by
+     name, which with a `telegram_user` never finds a person who holds other ids only: when the
+     level found nobody else, a new person is created. A kind a name does not identify (event,
+     visit, preference) always gets a new entity; a person, place or item, or a candidate
+     without a kind, is looked up among the entities of its kind (of those three kinds without
+     one), on the first of three levels that finds any: a name or alias equal after case folding
+     and whitespace collapse, an equal transliteration (`ulei_garden::translit::key`: tokens of
+     letters and digits, Russian and Serbian Cyrillic spelled in ASCII, Latin diacritics
+     folded), or, for a transliteration of five characters or more, one insertion, deletion or
+     substitution away from one of five or more. One entity found takes the fact, none creates a
+     new one. Two or more go to the digest as `ambiguous_entity` with their ids, names and kinds
+     in `entity_candidates`, and the processing answers `queued` with that reason; nothing is
+     written until `resolve`, unless the candidate would be refused for any of them.
    - placement: the candidate holds over [`valid_from`, `valid_to`); without `valid_from` it
      starts at its `observed_at`, else the record's write time, or where the equal statement it
      repeats starts. `valid_from`, `valid_to` and `observed_at` of `ProposeRequest` and `Fact`

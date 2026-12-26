@@ -316,6 +316,7 @@ fn lift_one(garden: &garden::Client, hit: &c10::Hit) -> Result<Result<String, St
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
     };
     let answer = garden.propose(&request).map_err(|e| garden_failure(&e))?;
     Ok(match answer.status {

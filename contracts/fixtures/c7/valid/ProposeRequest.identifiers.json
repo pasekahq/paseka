@@ -1,0 +1,20 @@
+{
+  "fact": "Ana Sample paints on Sundays.",
+  "entity": "Ana Sample",
+  "source_ref": "msg:42",
+  "kind": "person",
+  "identifiers": [
+    {
+      "type": "telegram_user",
+      "value": "1000000001"
+    },
+    {
+      "type": "phone",
+      "value": "+12025550143"
+    },
+    {
+      "type": "email",
+      "value": "ana@example.com"
+    }
+  ]
+}

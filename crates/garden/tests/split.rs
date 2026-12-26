@@ -20,8 +20,9 @@ use paseka_garden::wire::c7;
 use serde_json::{Value, json};
 use support::{
     DECIDED, Scratch, accept, all_rows, apply, attributed, before_the_journal, bulk_import,
-    cand_of, card, done, entity, entity_id, entity_named, fact, facts_page, fed, hint, hits,
-    lexical_garden, merge, observed, people_page, place, repeat, searched, verdict, visit_with,
+    cand_of, card, done, entity, entity_id, entity_named, fact, fact_saying, facts_page, fed, hint,
+    hits, lexical_garden, merge, new, observed, order, people_page, place, repeat, searched, undo,
+    verdict, visit_with,
 };
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
@@ -62,15 +63,6 @@ fn mixed() -> Garden {
     g
 }
 
-/// A new entity `name`.
-fn new(name: &str) -> c7::SplitInto {
-    c7::SplitInto {
-        entity: None,
-        name: Some(name.into()),
-        aliases: None,
-    }
-}
-
 /// The stored entity `id`.
 fn existing(id: &str) -> c7::SplitInto {
     c7::SplitInto {
@@ -80,24 +72,9 @@ fn existing(id: &str) -> c7::SplitInto {
     }
 }
 
-/// The owner's order to move `facts` off `entity`.
-fn order(entity: &str, facts: &[&str], into: c7::SplitInto) -> c7::SplitRequest {
-    c7::SplitRequest {
-        entity: entity.into(),
-        facts: facts.iter().map(|f| (*f).to_owned()).collect(),
-        into,
-        asked_by: "owner".into(),
-        reason: Some("two people of one first name".into()),
-    }
-}
-
 /// Moves `facts` off Sasha Reed at `at`.
 fn split(g: &mut Garden, facts: &[&str], into: c7::SplitInto, at: i64) -> c7::SplitResponse {
     g.garden_split(&order("p-sasha", facts, into), at).unwrap()
-}
-
-fn undo(g: &mut Garden, split_id: u64, at: i64) -> Result<c7::SplitUndoResponse, ApiError> {
-    g.garden_split_undo(&c7::SplitUndoRequest { split_id }, at)
 }
 
 /// The entity and the text of each fact C7 `search` finds for `q` at `now`, by text.
@@ -532,18 +509,6 @@ fn records() -> Vec<c7::ProposeRequest> {
         said("Sasha Reed rows daily.", 14),
         cand_of("Boris Vale", person, "Boris Vale plays chess.", 15),
     ]
-}
-
-/// The current fact of `g` that says `text`.
-fn fact_saying(g: &Garden, text: &str) -> String {
-    g.store()
-        .conn()
-        .query_row(
-            "SELECT id FROM facts WHERE text = ?1 AND superseded_at IS NULL",
-            [text],
-            |r| r.get(0),
-        )
-        .unwrap()
 }
 
 /// A garden fed [`records`] where the night's judge moved the bread and the bass off Sasha Reed to

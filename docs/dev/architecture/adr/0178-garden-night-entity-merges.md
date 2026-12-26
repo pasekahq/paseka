@@ -238,6 +238,33 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       text: exit 0; a store failure exits 1, bad arguments or a missing store 2. Answers are not
       applied.
     - Not built: the `answer` entries, and a judge that proposes splits.
+11. **Identifiers of people** (built in the garden; no caller sends them yet).
+    - `person_identifiers` (schema 28) holds what proposals told of a person: a `telegram_user`, a
+      `phone` or an `email`, its value, the `source_ref` it was learned from and when. A value has
+      one form, made in one place (`identifiers::normalised`): a Telegram id its digits, a phone `+`
+      and 7 to 15 digits, an email lower case. A value that does not fit its type is refused.
+    - C7 `ProposeRequest.identifiers` lists up to 20 of the person the fact is about. A list on a
+      candidate that names no person, or about the owner, or with a refused value makes `propose`,
+      `seedbed_done` or a `resolve` with it as the replacement `invalid_request` before anything is
+      written. The unit of work that settles a candidate as `accepted` or `duplicate`, at night or in
+      the digest, writes each identifier its person does not hold yet; a rejected one writes none.
+    - A `telegram_user` finds its live person whatever name the candidate uses (ADR-0046 section 2).
+      The name becomes an alias of the person unless another live person bears it. One person may
+      hold several Telegram ids; one id has one live holder, so an id another person holds is not
+      written on the person the owner picked. A phone or an email finds nobody: a family or an office
+      shares it.
+    - A merge moves no identifier: the row stays on its entity and a reader looks through
+      `merged_into`, so the survivor answers for both sides and an undo gives each side its own. What
+      was learned after the merge, identifiers and aliases, stays with the survivor.
+    - A split moves an identifier when every fact the entity got from its source moves, repeated
+      statements and facts that an earlier standing split took included; otherwise it stays.
+      `split_identifiers` keeps what moved and from which entity, and `split_undo` gives it back.
+      A month of a chat may be one source, so a split of a part of it leaves the identifier on the
+      entity even when it belongs to the new person.
+    - The value is only in its row, in the stored candidate and in the candidate C7 hands back
+      (`seedbed_take`, `digest`); no error, log, count of `health` or night report holds one.
+    - The decision journal carries no identifier: a rebuild learns them again from the archive. A
+      forget of a source leaves the identifiers it told, and the merge judge does not see them.
 
 ## Consequences
 
@@ -257,3 +284,6 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
 - C7 0.32.0 gains the signal `judged_same` and the count `merges_refused` of `health`, an additive
   change. The refused pairs are read from `merge_verdicts`, so the schema stays as it is and the
   refusals of an older store are offered too.
+- C7 0.33.0 gains `ProposeRequest.identifiers`, an additive change. Schema 28 adds
+  `person_identifiers` and `split_identifiers`. A person is found by their Telegram account under any
+  name, and two people of one name with different accounts stay two.

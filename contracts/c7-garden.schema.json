@@ -428,6 +428,14 @@
         "pin": {
           "type": "boolean",
           "description": "Owner only: `true` pins the fact into the core profile, `false` unpins the current fact of the same entity and attribute; a pin change is an update, never a `duplicate`. From any other `source_kind`, or with `secret_ref`, the candidate is `invalid`. Absent: a version that closes a pinned version of the same entity and attribute inherits the pin."
+        },
+        "identifiers": {
+          "type": "array",
+          "description": "Identifiers of the person the fact is about, kept with `source_ref` once a fact holds what the candidate says (`accepted`, `duplicate`, or an item of the digest when it is settled), each once per person. A `telegram_user` that one live person holds makes the candidate about that person whatever `entity` says, and a name so used becomes an alias of the person unless another live person bears it; ids of two people wait as `ambiguous_entity`. A name does not find a person who holds other `telegram_user` ids only: a new one is created. The owner's names come first, and a `phone` or an `email` finds nobody. The candidate needs an `entity` that is not the owner and `kind` `person`; otherwise, and for a value that does not fit its type, the call is `invalid_request` and nothing is written.",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/PersonIdentifier"
+          }
         }
       },
       "required": [
@@ -435,6 +443,35 @@
         "source_ref"
       ],
       "additionalProperties": false
+    },
+    "PersonIdentifier": {
+      "type": "object",
+      "description": "One identifier of a person.",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/IdentifierType"
+        },
+        "value": {
+          "type": "string",
+          "description": "The identifier, kept in one form: a `telegram_user` as its digits, a `phone` as `+` and 7 to 15 digits (spaces, `(`, `)`, `-` and `.` are dropped), an `email` in lower case. It is in no error, log or count.",
+          "minLength": 1,
+          "maxLength": 320
+        }
+      },
+      "required": [
+        "type",
+        "value"
+      ],
+      "additionalProperties": false
+    },
+    "IdentifierType": {
+      "type": "string",
+      "description": "Type of a person's identifier; `telegram_user`: the numeric id of a Telegram account, of which one person may hold several.",
+      "enum": [
+        "telegram_user",
+        "phone",
+        "email"
+      ]
     },
     "ProposalStatus": {
       "type": "string",
@@ -648,7 +685,7 @@
     },
     "DigestReason": {
       "type": "string",
-      "description": "Why a candidate waits for the owner; `ambiguous_entity`: the candidate's entity name could name any of the item's `entity_candidates`.",
+      "description": "Why a candidate waits for the owner; `ambiguous_entity`: the candidate's entity name or `telegram_user` identifiers could name any of the item's `entity_candidates`.",
       "enum": [
         "contradiction",
         "low_confidence",
@@ -2891,7 +2928,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `split` with both or neither of `entity` and `name` in `into` or refused by a rule of `SplitRequest`, a `split_undo` of a split already undone or with a side merged away since, a `person_important` of an entity that is not a person, a `people_named` without names or with more than 50, a `people_now` without ids, with more than 200 or whose answer is too large, a `card_done` or `card_answer` that breaks a rule of its request, a `summary_done` without items or with a blank or over-long `model` or `prompt_version`), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `split` of an unknown entity or fact, a `card_done` of an unknown person, a `card_answer` of an unknown or closed question, a `split_undo` of an unknown split, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `split` with both or neither of `entity` and `name` in `into` or refused by a rule of `SplitRequest`, a `split_undo` of a split already undone or with a side merged away since, a `person_important` of an entity that is not a person, a `people_named` without names or with more than 50, a `people_now` without ids, with more than 200 or whose answer is too large, a `card_done` or `card_answer` that breaks a rule of its request, a `summary_done` without items or with a blank or over-long `model` or `prompt_version`, a `propose`, a `seedbed_done` candidate or a `resolve` replacement with `identifiers` that break a rule of `ProposeRequest.identifiers`), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `split` of an unknown entity or fact, a `card_done` of an unknown person, a `card_answer` of an unknown or closed question, a `split_undo` of an unknown split, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -3029,7 +3066,7 @@
     },
     "SplitRequest": {
       "type": "object",
-      "description": "Move facts off an entity that mixes two, such as two people of one first name. Each fact is closed and written on the target with its sources, vectors, pin and place in the judge's queue; the entity keeps its names, its other facts and the owner's mark. The pair is not offered for a merge until the split is undone. Each split is an entry of the decision journal, so a rebuilt garden gets it again (ADR-0178 section 10). An unknown entity or fact is `not_found`; `invalid_request` is a fact listed twice or that is no current version about the entity, a target that is the entity itself, was merged away or is of another kind, a place of the places bed on either side, and facts that set an attribute a fact of the target sets over overlapping validity, with every such pair in `message`. Nothing changes then.",
+      "description": "Move facts off an entity that mixes two, such as two people of one first name. Each fact is closed and written on the target with its sources, vectors, pin and place in the judge's queue; the entity keeps its names, its other facts and the owner's mark. An identifier of a person moves when every fact its source gave the entity does. The pair is not offered for a merge until the split is undone. Each split is an entry of the decision journal, so a rebuilt garden gets it again (ADR-0178 section 10). An unknown entity or fact is `not_found`; `invalid_request` is a fact listed twice or that is no current version about the entity, a target that is the entity itself, was merged away or is of another kind, a place of the places bed on either side, and facts that set an attribute a fact of the target sets over overlapping validity, with every such pair in `message`. Nothing changes then.",
       "properties": {
         "entity": {
           "type": "string",
@@ -3113,7 +3150,7 @@
     },
     "SplitUndoRequest": {
       "type": "object",
-      "description": "Reverse one split: the facts it moved that still stand on the target are written back on the entity with their sources, vectors and pins; those superseded since stay in the target's history, and the target keeps facts of its own. A target a split created that holds nothing else then stands for the entity, as one merged into it, and is in no answer. The split no longer keeps the pair from a merge. An unknown split is `not_found`; one already undone, one with a side merged away since, or a moved fact that sets an attribute over the validity of a fact the entity got since is `invalid_request`. Nothing changes then.",
+      "description": "Reverse one split: the facts it moved that still stand on the target are written back on the entity with their sources, vectors and pins; those superseded since stay in the target's history, and the target keeps facts of its own. The person's identifiers the split moved go back too. A target a split created that holds nothing else then stands for the entity, as one merged into it, and is in no answer. The split no longer keeps the pair from a merge. An unknown split is `not_found`; one already undone, one with a side merged away since, or a moved fact that sets an attribute over the validity of a fact the entity got since is `invalid_request`. Nothing changes then.",
       "properties": {
         "split_id": {
           "type": "integer",

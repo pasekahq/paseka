@@ -936,6 +936,54 @@ fn an_ambiguous_name_waits_in_the_digest_until_resolve_names_its_entity() {
 }
 
 #[test]
+fn a_refused_identifier_or_proposal_is_named_in_no_answer_in_no_log_and_not_in_health() {
+    let scratch = Scratch::new();
+    let daemon = start(&scratch);
+    let socket = scratch.socket();
+    let (good, bad) = ("+12025550143", "+1202555O143");
+    let told = |entity: &str, kind: &str, phone: &str| {
+        let mut c = owner_fact(entity, "Paints on Sundays.");
+        c["kind"] = json!(kind);
+        c["identifiers"] = json!([{"type": "phone", "value": phone}]);
+        c
+    };
+    let written = decided(&socket, &told("Ana Sample", "person", good));
+    assert_eq!(written.status, c7::ProposalStatus::Accepted);
+    let queued = queue_weak_address(&socket);
+    for (candidate, value) in [
+        (told("Ana Sample", "person", bad), bad),
+        (told("Cafe Lumen", "place", good), good),
+        (told("owner", "person", good), good),
+    ] {
+        let done = json!({"items": [{"ref": "seed:1", "candidates": [&candidate]}]});
+        let replace =
+            json!({"proposal_id": queued, "action": "replace", "replacement": &candidate});
+        for (method, body) in [
+            ("propose", &candidate),
+            ("seedbed_done", &done),
+            ("resolve", &replace),
+        ] {
+            let answer = post(&socket, method, body);
+            let text = String::from_utf8_lossy(&answer.1).into_owned();
+            assert!(!text.contains(value), "{method}: {text}");
+            assert_eq!(
+                refused(answer),
+                (400, c7::ErrorCode::InvalidRequest),
+                "{method}"
+            );
+        }
+    }
+    let health = ok(&socket, "health", &json!({}));
+    let text = String::from_utf8_lossy(&health).into_owned();
+    let health: c7::Health = serde_json::from_slice(&health).unwrap();
+    assert_eq!(health.failed_proposes, 0);
+    let logged = daemon.stopped();
+    for value in [good, bad] {
+        assert!(!text.contains(value) && !logged.contains(value), "{logged}");
+    }
+}
+
+#[test]
 fn search_meets_other_case_forms_and_latin_spellings_of_cyrillic_names() {
     let scratch = Scratch::new();
     let _daemon = start(&scratch);
