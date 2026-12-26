@@ -451,8 +451,10 @@ be one (`merge_take`, 100 pairs per take), asks the "same entity?" judge in call
 and hands every verdict with its one-line reason to `merge_done`; what the pair's own call says
 counts, and a pair it leaves undecided waits for the next night. The garden merges a pair judged `same` into the entity with more
 current facts; when current facts of one attribute keep the pair apart, it first settles them by
-the rank order of stage d's supersede rule and tries once more. `different` and `unsure` are only
-recorded. Every verdict handed over is recorded, so the garden never offers that pair again.
+the rank order of stage d's supersede rule until nothing clashes. `different` and `unsure` are only
+recorded. Every verdict handed over is recorded, and the garden offers a judged pair again only when
+its last verdict is `same` and the store refused the merge: such pairs come after the new ones, each
+night until they merge or get another verdict. The garden's `health` counts them as `merges_refused`.
 
 A pair the answer leaves out, names twice or names with a defective item stays undecided; an
 answer that decides no pair is malformed, asked once more, then its pairs are left. A left pair
@@ -470,7 +472,8 @@ undecided), `superseded` (facts retracted so that a pair could merge), `asked_ag
 one pair judged `same`), `unconfirmed` (those that did not say `same`), `attempts`, and
 `tokens_in`, `tokens_out` and `usd` of all these calls; a call malformed twice reads `outcome` `left` with `why`. The totals add
 `merge_judged`, `merged_entities`, `merge_refused`, `merge_failures`, `merge_dropped` and
-`merge_usd`, and `merge_timeouts` counts the merge judge's calls that timed out.
+`merge_usd`, and `merge_timeouts` counts the merge judge's calls that timed out. With refusals in the
+run, `; <n> pairs judged same not merged` stands in the summary line on stderr.
 
 ## 6c. One-off merge pass over a garden copy
 

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `split` moves chosen facts of an entity that mixes two to a new or an existing entity, and `split_undo` reverses one split (ADR-0178 section 10). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages, `person` answers one person's card with the value each attribute has now and `person_facts` their facts in pages (ADR-0199), and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). `people_named` answers who a name is, only where there is no doubt, and `people_now` whom stored entity ids stand for after merges and splits (ADR-0178 section 10). The night stage takes the people whose summary is due with `summary_take`, has a model write a few sentences from their facts and hands them to `summary_done`, which stores a summary only when each statement cites facts it may rest on; `people` and `person` show it only while every cited fact still stands (ADR-0199 section 7). The night stage reads whole cards of people with `card_take`, has a model look for facts that cannot hold together and hands what it found to `card_done`, which applies it by the rules of `reconcile_done` or keeps it as a question; `card_question` answers the one to ask the owner next and `card_answer` closes it (ADR-0202). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict; a judged pair is offered again only when its newest verdict is a `same` the store refused to merge (ADR-0178). `split` moves chosen facts of an entity that mixes two to a new or an existing entity, and `split_undo` reverses one split (ADR-0178 section 10). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages, `person` answers one person's card with the value each attribute has now and `person_facts` their facts in pages (ADR-0199), and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). `people_named` answers who a name is, only where there is no doubt, and `people_now` whom stored entity ids stand for after merges and splits (ADR-0178 section 10). The night stage takes the people whose summary is due with `summary_take`, has a model write a few sentences from their facts and hands them to `summary_done`, which stores a summary only when each statement cites facts it may rest on; `people` and `person` show it only while every cited fact still stands (ADR-0199 section 7). The night stage reads whole cards of people with `card_take`, has a model look for facts that cannot hold together and hands what it found to `card_done`, which applies it by the rules of `reconcile_done` or keeps it as a question; `card_question` answers the one to ask the owner next and `card_answer` closes it (ADR-0202). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
   "x-methods": [
     {
       "name": "search",
@@ -859,6 +859,11 @@
         },
         "reconcile": {
           "$ref": "#/$defs/ReconcileStats"
+        },
+        "merges_refused": {
+          "type": "integer",
+          "description": "The refused pairs that stand now, as `merge_take` offers them again: two live entities of one kind judged `same` last and not merged.",
+          "minimum": 0
         }
       },
       "required": [
@@ -2451,7 +2456,7 @@
     },
     "MergeTakeRequest": {
       "type": "object",
-      "description": "Night stage: the pairs of entities that may be one and have no verdict yet, for the judge (ADR-0178). Reads only.",
+      "description": "Night stage: the pairs of entities that may be one and have no verdict yet, then the refused pairs, for the judge (ADR-0178). A refused pair is two live entities of one kind, with no split between them that stands, whose newest verdict is `same` without a merge. Reads only.",
       "properties": {
         "limit": {
           "type": "integer",
@@ -2464,7 +2469,7 @@
     },
     "MergeTakeResponse": {
       "type": "object",
-      "description": "The candidate pairs, people first, then places, then items; within a kind pairs with a name signal first, then by the current facts of both, more first.",
+      "description": "The candidate pairs: those without a verdict, people first, then places, then items, within a kind pairs with a name signal first, then by the current facts of both, more first; after them the refused pairs, the one judged longest ago first.",
       "properties": {
         "items": {
           "type": "array",
@@ -2556,14 +2561,15 @@
     },
     "MergeSignal": {
       "type": "string",
-      "description": "Why two entities are a pair: `same_name` (a name token equal), `translit` (spelt alike after transliteration), `inflection` (Russian tokens of one stem), `diminutive` (forms of one given name), `near_name` (one edit apart after transliteration), `dense` (among the nearest by the mean vector of their current facts).",
+      "description": "Why two entities are a pair: `same_name` (a name token equal), `translit` (spelt alike after transliteration), `inflection` (Russian tokens of one stem), `diminutive` (forms of one given name), `near_name` (one edit apart after transliteration), `dense` (among the nearest by the mean vector of their current facts), `judged_same` (a refused pair: judged `same` before and not merged; its only signal).",
       "enum": [
         "same_name",
         "translit",
         "inflection",
         "diminutive",
         "near_name",
-        "dense"
+        "dense",
+        "judged_same"
       ]
     },
     "MergeDoneRequest": {
@@ -2703,7 +2709,7 @@
     },
     "MergeOutcome": {
       "type": "string",
-      "description": "What `merge_done` did with a pair: `merged` (one entity now), `refused` (judged `same` but still not mergeable after the retry, the verdict and any retractions kept; or of two kinds the store cannot merge, the verdict kept and nothing retracted: an attribute of another entity takes only the kind of the entity merged away, or that entity is a place of the bed), `recorded` (`different` or `unsure`, the verdict kept), `stale` (an entity of the pair was merged away; nothing recorded).",
+      "description": "What `merge_done` did with a pair: `merged` (one entity now), `refused` (judged `same` but not mergeable for a reason other than clashing facts, which are settled first, the verdict and any retractions kept; `merge_take` offers a pair of one kind again; or of two kinds the store cannot merge, the verdict kept and nothing retracted: an attribute of another entity takes only the kind of the entity merged away, or that entity is a place of the bed), `recorded` (`different` or `unsure`, the verdict kept), `stale` (an entity of the pair was merged away; nothing recorded).",
       "enum": [
         "merged",
         "refused",

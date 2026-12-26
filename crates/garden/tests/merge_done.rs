@@ -1,14 +1,16 @@
 //! The night's entity merges through the C7 API: `merge_take` offers candidate pairs with both
-//! sides, `merge_done` merges, records, settles clashing facts by the supersede rule, refuses and
-//! answers stale pairs; a pair of two kinds merges into the kind the judge names, is undone and
-//! taken by a rebuilt garden, or is refused; a page of pairs with long facts stays under the night
-//! client's body limit. All people and facts are fictional.
+//! sides and a refused pair again, which `health` counts, `merge_done` merges, records, settles
+//! clashing facts by the supersede rule, refuses and answers stale pairs; a pair of two kinds
+//! merges into the kind the judge names, is undone and taken by a rebuilt garden, or is refused;
+//! a page of pairs with long facts stays under the night client's body limit. All people
+//! and facts are fictional.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod support;
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use paseka_garden::api::{ApiError, Garden, MAX_MERGE_ITEM_BYTES};
 use paseka_garden::decisions::DecisionKind;
@@ -16,11 +18,14 @@ use paseka_garden::merge::{CandidateOptions, candidates};
 use paseka_garden::model::{
     Entity, EntityId, EntityKind, Fact, FactId, Sensitivity, Source, SourceKind,
 };
+use paseka_garden::serve::{Server, TIMEOUT, open};
 use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
+use paseka_garden::worker::Wake;
+use serde_json::json;
 use support::{
-    OWNER_ALIASES, OWNER_NAME, all_rows, apply, attributed, entity, entity_id, fact, hits,
-    lexical_garden, owner_garden, place, preference, unresolved_garden, visit_with,
+    Fake, OWNER_ALIASES, OWNER_NAME, Scratch, all_rows, apply, attributed, call, entity, entity_id,
+    fact, hits, lexical_garden, owner_garden, place, preference, unresolved_garden, visit_with,
 };
 
 const T: i64 = 1_800_000_000;
@@ -85,6 +90,41 @@ fn current(g: &Garden, key: &str) -> Option<Fact> {
         .fact(&FactId(key.into()))
         .unwrap()
         .filter(|f| f.superseded_at.is_none())
+}
+
+/// The changes of the judge C7 `reconcile_review` lists, newest first.
+fn changes(g: &Garden) -> Vec<c7::ReconcileChange> {
+    let all = c7::ReconcileReviewRequest {
+        limit: None,
+        before: None,
+        entity: None,
+        relation: None,
+        open: None,
+    };
+    g.garden_reconcile_review(&all).unwrap().changes
+}
+
+/// Undoes the change `change_id` and gives the fact written back, which is current.
+fn undone(g: &mut Garden, change_id: u64) -> Fact {
+    let request = c7::ReconcileUndoRequest { change_id };
+    let change = g.garden_reconcile_undo(&request, UNDO).unwrap().change;
+    assert_eq!(change.state, c7::ChangeState::Undone);
+    current(g, &change.restored.unwrap()).unwrap()
+}
+
+/// The verdict of the night's judge on the pair of `a` and `b` that no merge followed.
+fn verdict(a: &str, b: &str, verdict: Sameness) -> MergeVerdict {
+    MergeVerdict {
+        a: entity_id(a),
+        b: entity_id(b),
+        verdict,
+        reason: Some("scripted reason".into()),
+        judge: JUDGE.into(),
+        prompt_version: Some("merge-v1".into()),
+        by: "night".into(),
+        at: T,
+        merge: None,
+    }
 }
 
 /// Alexander Kern with two facts and a secret, Sasha with one, Alexander Tamm with none, and
@@ -294,16 +334,7 @@ fn a_clashing_fact_is_superseded_by_rank_before_the_merge_and_can_be_undone() {
     assert_eq!(current(&g, "f-home-s"), None);
     assert!(current(&g, "f-home-a").is_some());
 
-    let changes = g
-        .garden_reconcile_review(&c7::ReconcileReviewRequest {
-            limit: None,
-            before: None,
-            entity: None,
-            relation: None,
-            open: None,
-        })
-        .unwrap()
-        .changes;
+    let changes = changes(&g);
     assert_eq!(changes.len(), 1);
     let change = &changes[0];
     assert_eq!(change.relation, c7::ReconcileRelation::Supersedes);
@@ -313,67 +344,298 @@ fn a_clashing_fact_is_superseded_by_rank_before_the_merge_and_can_be_undone() {
     assert_eq!(change.earlier.fact_id, "f-home-s");
     assert_eq!(change.judge, JUDGE);
 
-    let undone = g
-        .garden_reconcile_undo(
-            &c7::ReconcileUndoRequest {
-                change_id: change.change_id,
-            },
-            UNDO,
-        )
-        .unwrap()
-        .change;
-    assert_eq!(undone.state, c7::ChangeState::Undone);
-    let restored = current(&g, &undone.restored.unwrap()).unwrap();
+    let restored = undone(&mut g, change.change_id);
     assert_eq!(restored.text, "Lives at 9 Birch Road.");
     assert_eq!(restored.entity, entity_id("p-alex"));
 }
 
 #[test]
-fn a_pair_still_clashing_after_the_retry_is_refused_with_its_retraction_kept() {
+fn a_pair_still_clashing_after_a_round_is_settled_until_it_merges() {
     let mut g = lexical_garden(
         &[("p-mikhail", "Mikhail Holm"), ("p-misha", "Misha")],
         &[
             fact("f-tea", "p-mikhail", "Drinks green tea.", T, T),
-            attributed(
-                "address",
-                fact("f-flat", "p-mikhail", "Lives in a flat downtown.", T, T),
+            address(
+                "f-flat",
+                "p-mikhail",
+                "Lives in a flat downtown.",
+                (0, None),
             ),
-            Fact {
-                valid_to: Some(T + 100),
-                ..attributed(
-                    "address",
-                    fact("f-dorm", "p-misha", "Lived in the dorm.", T + 50, T + 50),
-                )
-            },
-            attributed(
-                "address",
-                fact("f-house", "p-misha", "Lives in a house.", T + 100, T + 100),
-            ),
+            address("f-dorm", "p-misha", "Lived in the dorm.", (50, Some(100))),
+            address("f-house", "p-misha", "Lives in a house.", (100, None)),
         ],
     );
     let answer = done(
         &mut g,
         vec![judged("p-misha", "p-mikhail", c7::MergeDecision::Same)],
     );
-    assert_eq!(answer[0].outcome, c7::MergeOutcome::Refused);
-    assert_eq!(answer[0].superseded, ["f-flat"]);
-    assert_eq!((answer[0].merge_id, answer[0].into.clone()), (None, None));
-    assert!(
-        answer[0]
-            .why
-            .as_deref()
-            .unwrap()
-            .contains("overlapping validity"),
+    assert_eq!(
+        answer[0].outcome,
+        c7::MergeOutcome::Merged,
         "{:?}",
         answer[0].why
     );
-    assert!(live(&g, "p-misha") && live(&g, "p-mikhail"));
-    assert_eq!(current(&g, "f-flat"), None);
+    assert_eq!(answer[0].into.as_deref(), Some("p-mikhail"));
     assert_eq!(
-        g.store().merges(None, 10).unwrap(),
-        Vec::<MergeRecord>::new()
+        answer[0].superseded,
+        ["f-flat".to_owned(), format!("f-flat~{NOW}.2")]
+    );
+    assert_eq!(
+        addresses(&g, "p-mikhail"),
+        [
+            stay("Lives in a flat downtown.", (0, Some(50))),
+            stay("Lived in the dorm.", (50, Some(100))),
+            stay("Lives in a house.", (100, None)),
+        ]
     );
     assert_eq!(ids(&take(&g)), Vec::<(String, String)>::new());
+}
+
+/// A valid interval in seconds after [`T`].
+type Span = (i64, Option<i64>);
+
+/// The address `text` of `e` over `span`, stated when it began.
+fn address(id: &str, e: &str, text: &str, span: Span) -> Fact {
+    let from = T + span.0;
+    Fact {
+        valid_to: span.1.map(|end| T + end),
+        ..attributed("address", fact(id, e, text, from, from))
+    }
+}
+
+/// An address of [`addresses`].
+fn stay(text: &str, span: Span) -> (Span, String) {
+    (span, text.to_owned())
+}
+
+/// The addresses the garden holds of `key` now, over all of valid time, by their start.
+fn addresses(g: &Garden, key: &str) -> Vec<(Span, String)> {
+    let mut held: Vec<(Span, String)> = g
+        .store()
+        .history(&entity_id(key))
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.superseded_at.is_none() && f.attribute.is_some())
+        .map(|f| ((f.valid_from - T, f.valid_to.map(|end| end - T)), f.text))
+        .collect();
+    held.sort();
+    held
+}
+
+#[test]
+fn a_pair_with_three_dated_addresses_on_each_side_merges_at_once_and_each_retraction_is_undone() {
+    let (arden, birch, cole) = ("Lives in Arden.", "Lives in Birch.", "Lives in Cole.");
+    let mut g = lexical_garden(
+        &[("p-mikhail", "Mikhail Holm"), ("p-misha", "Misha")],
+        &[
+            fact("f-tea", "p-mikhail", "Drinks green tea.", T, T),
+            address("f-m1", "p-mikhail", arden, (0, Some(300))),
+            address("f-m2", "p-mikhail", birch, (300, Some(400))),
+            address("f-m3", "p-mikhail", cole, (400, None)),
+            address("f-s1", "p-misha", arden, (50, Some(100))),
+            address("f-s2", "p-misha", birch, (150, Some(200))),
+            address("f-s3", "p-misha", cole, (250, None)),
+        ],
+    );
+    let answer = done(
+        &mut g,
+        vec![judged("p-misha", "p-mikhail", c7::MergeDecision::Same)],
+    );
+    assert_eq!(
+        answer[0].outcome,
+        c7::MergeOutcome::Merged,
+        "{:?}",
+        answer[0].why
+    );
+    assert_eq!(answer[0].into.as_deref(), Some("p-mikhail"));
+    assert_eq!(g.store().merges(None, 10).unwrap().len(), 1);
+    assert_eq!(
+        addresses(&g, "p-mikhail"),
+        [
+            stay(arden, (0, Some(50))),
+            stay(arden, (50, Some(100))),
+            stay(arden, (100, Some(150))),
+            stay(birch, (150, Some(200))),
+            stay(arden, (200, Some(250))),
+            stay(cole, (250, Some(300))),
+            stay(birch, (300, Some(400))),
+            stay(cole, (400, None)),
+        ]
+    );
+
+    let listed = changes(&g);
+    let retracted: Vec<&str> = listed
+        .iter()
+        .rev()
+        .map(|c| c.earlier.fact_id.as_str())
+        .collect();
+    assert_eq!(retracted.len(), 5);
+    assert_eq!(answer[0].superseded, retracted);
+    for change in &listed {
+        let earlier = FactId(change.earlier.fact_id.clone());
+        let was = g.store().fact(&earlier).unwrap().unwrap();
+        let back = undone(&mut g, change.change_id);
+        assert_eq!(back.entity, entity_id("p-mikhail"));
+        assert_eq!(
+            (back.text, back.valid_from, back.valid_to),
+            (was.text, was.valid_from, was.valid_to)
+        );
+    }
+}
+
+/// Alexander Kern and Sasha, a pair by name, and Ilse Varga, Bram Holt and Oskar Lind, whom no
+/// signal pairs. Bram has a fact recorded after [`NOW`], which no merge at [`NOW`] can move.
+fn strangers() -> Garden {
+    lexical_garden(
+        &[
+            ("p-alex", "Alexander Kern"),
+            ("p-sasha", "Sasha"),
+            ("p-ilse", "Ilse Varga"),
+            ("p-bram", "Bram Holt"),
+            ("p-oskar", "Oskar Lind"),
+        ],
+        &[
+            fact("f-nets", "p-ilse", "Mends nets.", T, T),
+            fact("f-late", "p-bram", "Repairs clocks.", NOW + 1, NOW + 1),
+        ],
+    )
+}
+
+/// The pair of `a` and `b` as [`ids`] lists it.
+fn offer(a: &str, b: &str) -> (String, String) {
+    (a.to_owned(), b.to_owned())
+}
+
+#[test]
+fn a_refused_pair_is_offered_after_the_new_pairs_until_another_verdict() {
+    let mut g = strangers();
+    let new = offer("p-alex", "p-sasha");
+    assert_eq!(ids(&take(&g)), std::slice::from_ref(&new));
+
+    let same = judged("p-ilse", "p-bram", c7::MergeDecision::Same);
+    let answer = done(&mut g, vec![same.clone()]);
+    assert_eq!(answer[0].outcome, c7::MergeOutcome::Refused);
+    assert_eq!(answer[0].superseded, Vec::<String>::new());
+    let items = take(&g);
+    assert_eq!(ids(&items), [new.clone(), offer("p-bram", "p-ilse")]);
+    assert_eq!(items[1].signals, [c7::MergeSignal::JudgedSame]);
+    assert_eq!(items[1].cosine, None);
+    let one = c7::MergeTakeRequest { limit: Some(1) };
+    let first = g.garden_merge_take(&one, NOW).unwrap().items;
+    assert_eq!(ids(&first), std::slice::from_ref(&new));
+
+    g.store_mut()
+        .record_merge_verdict(&verdict("p-ilse", "p-oskar", Sameness::Same))
+        .unwrap();
+    done(&mut g, vec![same]);
+    assert_eq!(
+        ids(&take(&g)),
+        [
+            new.clone(),
+            offer("p-ilse", "p-oskar"),
+            offer("p-bram", "p-ilse"),
+        ],
+        "the pair judged longest ago comes first"
+    );
+
+    done(
+        &mut g,
+        vec![
+            judged("p-bram", "p-ilse", c7::MergeDecision::Different),
+            judged("p-ilse", "p-oskar", c7::MergeDecision::Unsure),
+        ],
+    );
+    assert_eq!(ids(&take(&g)), [new]);
+}
+
+#[test]
+fn a_refused_pair_split_merged_or_of_two_kinds_is_not_offered() {
+    let mut g = lexical_garden(
+        &[("p-ilse", "Ilse Varga"), ("p-bram", "Bram Holt")],
+        &[fact("f-nets", "p-ilse", "Mends nets.", T, T)],
+    );
+    let mut s = g.store_mut();
+    s.upsert_entity(&entity("i-tent", EntityKind::Item, "Tent", &[]))
+        .unwrap();
+    for (a, b) in [("i-tent", "p-ilse"), ("p-bram", "p-ilse")] {
+        s.record_merge_verdict(&verdict(a, b, Sameness::Same))
+            .unwrap();
+    }
+    drop(s);
+    let refused = [offer("p-bram", "p-ilse")];
+    let none = Vec::<(String, String)>::new();
+    assert_eq!(ids(&take(&g)), refused, "a pair of two kinds is left out");
+
+    let order = c7::SplitRequest {
+        entity: "p-ilse".into(),
+        facts: vec!["f-nets".into()],
+        into: c7::SplitInto {
+            entity: Some("p-bram".into()),
+            name: None,
+            aliases: None,
+        },
+        asked_by: "owner".into(),
+        reason: None,
+    };
+    let split_id = g.garden_split(&order, NOW).unwrap().split_id;
+    assert_eq!(ids(&take(&g)), none);
+    g.garden_split_undo(&c7::SplitUndoRequest { split_id }, NOW)
+        .unwrap();
+    assert_eq!(ids(&take(&g)), refused);
+
+    let (bram, ilse) = (entity_id("p-bram"), entity_id("p-ilse"));
+    let merged = g
+        .store_mut()
+        .merge_entities(&bram, &ilse, &MergeOrigin::new("owner"), NOW)
+        .unwrap();
+    assert_eq!(ids(&take(&g)), none);
+    let undo = c7::MergeUndoRequest {
+        merge_id: merged.id.unsigned_abs(),
+    };
+    g.garden_merge_undo(&undo, UNDO).unwrap();
+    assert_eq!(ids(&take(&g)), none);
+}
+
+#[test]
+fn a_stored_refused_pair_is_offered_and_counted_by_health_once_the_store_is_opened() {
+    let scratch = Scratch::new();
+    let mut garden = open(&scratch.settings(), None).unwrap();
+    let mut s = garden.store_mut();
+    for (id, name) in [("p-ilse", "Ilse Varga"), ("p-bram", "Bram Holt")] {
+        s.upsert_entity(&entity(id, EntityKind::Person, name, &[]))
+            .unwrap();
+    }
+    s.record_merge_verdict(&verdict("p-bram", "p-ilse", Sameness::Same))
+        .unwrap();
+    drop(s);
+    drop(garden);
+
+    let mut server = Server::new(
+        open(&scratch.settings(), None).unwrap(),
+        rustix::process::geteuid().as_raw(),
+        TIMEOUT,
+        Arc::new(Wake::default()),
+        Fake::at(NOW),
+    );
+    let refused = |server: &mut Server<Fake>| {
+        let body = call(server, "health", &json!({}));
+        serde_json::from_slice::<c7::Health>(&body)
+            .unwrap()
+            .merges_refused
+    };
+    assert_eq!(refused(&mut server), Some(1));
+    let page = call(&mut server, "merge_take", &json!({}));
+    let page: c7::MergeTakeResponse = serde_json::from_slice(&page).unwrap();
+    assert_eq!(ids(&page.items), [offer("p-bram", "p-ilse")]);
+
+    let settled = request(vec![judged(
+        "p-bram",
+        "p-ilse",
+        c7::MergeDecision::Different,
+    )]);
+    let settled = serde_json::to_value(settled).unwrap();
+    call(&mut server, "merge_done", &settled);
+    assert_eq!(refused(&mut server), Some(0));
 }
 
 #[test]

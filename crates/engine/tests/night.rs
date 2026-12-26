@@ -105,7 +105,7 @@ struct GardenState {
     hinted: Vec<c7::ReconcileItem>,
     /// Every `reconcile_done` request.
     judged: Vec<c7::ReconcileDoneRequest>,
-    /// The pairs of entities `merge_take` offers until judged.
+    /// The pairs of entities `merge_take` offers until judged, a refused one still after that.
     pairs: Vec<c7::MergeItem>,
     /// The outcomes `merge_done` gives its items in turn; past them, `merged` for `same` and
     /// `recorded` otherwise.
@@ -369,8 +369,8 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
     fake
 }
 
-/// `merge_take` offering the pairs not yet judged, and `merge_done` recording its request and
-/// answering each item from the script of outcomes.
+/// `merge_take` offering the pairs not yet judged, then those refused, and `merge_done` recording
+/// its request and answering each item from the script of outcomes.
 fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
     let s = Arc::clone(state);
     fake.respond(
@@ -394,9 +394,11 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
             let mut state = s.lock().unwrap();
             let mut items = Vec::new();
             for item in &done.items {
-                state
+                let at = state
                     .pairs
-                    .retain(|p| p.a.entity != item.a || p.b.entity != item.b);
+                    .iter()
+                    .position(|p| p.a.entity == item.a && p.b.entity == item.b);
+                let pair = at.map(|at| state.pairs.remove(at));
                 let outcome = state.merge_outcomes.pop_front().unwrap_or(
                     if item.decision == c7::MergeDecision::Same {
                         "merged"
@@ -412,7 +414,10 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
                         answer["into"] = item.a.clone().into();
                         answer["superseded"] = json!(["f-old"]);
                     }
-                    "refused" => answer["why"] = "two birthdays".into(),
+                    "refused" => {
+                        answer["why"] = "two birthdays".into();
+                        state.pairs.extend(pair);
+                    }
                     _ => {}
                 }
                 items.push(answer);
@@ -4070,6 +4075,17 @@ fn stage_e_counts_each_outcome_of_the_garden() {
         ),
         (4, 1, 1)
     );
+    assert_eq!(rig.state.lock().unwrap().pairs.len(), 1);
+    assert_eq!(rig.turns(), 5, "the refused pair waits for the next night");
+    let total = lines.iter().find(|l| l["type"] == "total").unwrap();
+    assert_eq!(total["merge_refused"], 1);
+    let summary = "; 1 pairs judged same not merged";
+    assert!(totals.line(&stop, 1.0).contains(summary));
+    let merged_all = night::Totals {
+        merge_refused: 0,
+        ..totals
+    };
+    assert!(!merged_all.line(&stop, 1.0).contains("judged same"));
 }
 
 #[test]

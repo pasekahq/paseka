@@ -1195,9 +1195,10 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Night stage: the first `limit` (default 20, at most 100) pairs of entities that may be
-    /// one at `now` and have no verdict ([`merge::candidates`] outside
-    /// [`Store::judged_pairs`]), with the dense signal of the model of the ready helper, each
-    /// side with its [`merge::side_facts`]. A pair over [`MAX_MERGE_ITEM_BYTES`] of JSON loses
+    /// one at `now`: those with no verdict ([`merge::candidates`] outside
+    /// [`Store::judged_pairs`]), with the dense signal of the model of the ready helper, then
+    /// [`Store::refused_pairs`] with the signal `judged_same`; each side with its
+    /// [`merge::side_facts`]. A pair over [`MAX_MERGE_ITEM_BYTES`] of JSON loses
     /// the oldest facts of its larger side until it fits, and is left out when it does not fit
     /// without facts; the page ends before the pair that would take it over
     /// [`MAX_MERGE_TAKE_BYTES`]. Reads only.
@@ -1224,16 +1225,27 @@ impl<R: Retriever> Garden<R> {
         let mut entities = HashMap::new();
         let mut page = c7::MergeTakeResponse { items: Vec::new() };
         let mut bytes = json_len(serde_json::to_vec(&page))?;
-        for c in merge::candidates(store, &opts)? {
+        let new = merge::candidates(store, &opts)?.into_iter().map(|c| {
             let cosine = c.signals.iter().find_map(|s| match s {
                 Signal::Dense { cosine } => Some(f64::from(*cosine)),
                 _ => None,
             });
+            let signals: Vec<_> = c.signals.iter().map(|s| wire_signal(*s)).collect();
+            ((c.a, c.b, c.kind), signals, cosine)
+        });
+        let refused = store
+            .refused_pairs()?
+            .into_iter()
+            .map(|pair| (pair, vec![c7::MergeSignal::JudgedSame], None));
+        for ((first, second, kind), signals, cosine) in new.chain(refused) {
+            if page.items.len() == limit {
+                break;
+            }
             let mut item = c7::MergeItem {
-                a: self.cached_side(&mut entities, &c.a, now, &conflicts)?,
-                b: self.cached_side(&mut entities, &c.b, now, &conflicts)?,
-                kind: wire_kind(c.kind),
-                signals: c.signals.iter().map(|s| wire_signal(*s)).collect(),
+                a: self.cached_side(&mut entities, &first, now, &conflicts)?,
+                b: self.cached_side(&mut entities, &second, now, &conflicts)?,
+                kind: wire_kind(kind),
+                signals,
                 cosine,
             };
             let Some(fitted) = fit(&mut item, MAX_MERGE_ITEM_BYTES)? else {

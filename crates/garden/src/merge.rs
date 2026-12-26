@@ -591,9 +591,9 @@ pub fn check(store: &Store, items: &[c7::MergeJudged]) -> Result<(), Refused> {
 /// into the entity of `into_kind`; one of one kind into the owner's entity when one side is it,
 /// else into the entity with more current facts, on a tie the smaller id. The merge settles
 /// clashes ([`Store::merge_clashes`]) by the supersede rule of stage d, the survivor's fact
-/// winning a full tie; one the store refuses even so is `refused` with the retractions kept.
-/// Nothing is settled for a pair whose kinds keep it apart. A clashing pair of different
-/// visibility is no clash: both facts stay, linked by the merge.
+/// winning a full tie, until none is left; one the store refuses for another reason is `refused`
+/// with the retractions kept. Nothing is settled for a pair whose kinds keep it apart. A clashing
+/// pair of different visibility is no clash: both facts stay, linked by the merge.
 ///
 /// # Errors
 ///
@@ -681,9 +681,12 @@ pub fn apply(
 }
 
 /// Merges `from` into `into` at `now` ([`Store::merge_across_kinds`]). For an `origin` with a
-/// judge a refused merge is tried once more after [`settle`], unless the kinds of the two keep
-/// them apart. Returns the store's last answer and the ids of the facts retracted, which stay
-/// retracted when that answer is a refusal.
+/// judge a refused merge is tried again after each [`settle`] until it goes through or a round
+/// retracts nothing, unless the kinds of the two keep them apart. Returns the store's last answer
+/// and the ids of the facts retracted, which stay retracted when that answer is a refusal.
+///
+/// The rounds end: a retraction takes the loser out of the winner's valid interval and adds
+/// nothing elsewhere, so the overlaps only shrink.
 ///
 /// # Errors
 ///
@@ -696,7 +699,7 @@ pub(crate) fn merge_settled(
     origin: &MergeOrigin,
     now: UnixTime,
 ) -> Result<(Result<Merged, StoreError>, Vec<String>), EdgeError> {
-    let merged = store.merge_across_kinds(from, into, origin, now);
+    let mut merged = store.merge_across_kinds(from, into, origin, now);
     if !matches!(merged, Err(StoreError::Invalid(_))) {
         return Ok((merged, Vec::new()));
     }
@@ -706,11 +709,17 @@ pub(crate) fn merge_settled(
     if let Err(refused) = store.check_kinds(from, into) {
         return Ok((Err(refused), Vec::new()));
     }
-    let superseded = settle(store, config, from, into, judge, now)?;
-    Ok((
-        store.merge_across_kinds(from, into, origin, now),
-        superseded,
-    ))
+    let mut cut_from = Vec::new();
+    let mut superseded = Vec::new();
+    while matches!(merged, Err(StoreError::Invalid(_))) {
+        let retracted = settle(store, config, (from, into), judge, now, &mut cut_from)?;
+        if retracted.is_empty() {
+            break;
+        }
+        superseded.extend(retracted);
+        merged = store.merge_across_kinds(from, into, origin, now);
+    }
+    Ok((merged, superseded))
 }
 
 /// Default merges of one `merge_review` page.
@@ -833,21 +842,24 @@ fn survivor_last(
 /// Settles every clash of current facts of `from` and `into` ([`Store::merge_clashes`]) at
 /// `now`: the loser by [`judge::outranks`], the fact of `into` winning a full tie, is
 /// retracted as a supersede of `judge` ([`judge::supersede_for_merge`]); a pair with a fact an
-/// earlier one retracted is skipped. Returns the retracted ids.
+/// earlier one retracted is skipped. `cut_from` pairs each kept part of a loser with the fact it
+/// was cut from, by whose dates it ranks: its own would make an old statement the latest. Returns
+/// the retracted ids.
 fn settle(
     store: &mut Store,
     config: EdgeConfig,
-    from: &EntityId,
-    into: &EntityId,
+    (from, into): (&EntityId, &EntityId),
     judge: &str,
     now: UnixTime,
+    cut_from: &mut Vec<(FactId, Fact)>,
 ) -> Result<Vec<String>, EdgeError> {
     let clashes = store.merge_clashes(from, into)?;
     let note = format!("merge of entity {} into {}", from.0, into.0);
     let mut edge = Edge::new(store, config);
     let mut retracted = Vec::new();
     for (moving, staying) in clashes {
-        let (winner, loser) = if judge::outranks(&staying, &moving) {
+        let stays = judge::outranks(whole(cut_from, &staying), whole(cut_from, &moving));
+        let (winner, loser) = if stays {
             (staying, moving)
         } else {
             (moving, staying)
@@ -855,10 +867,21 @@ fn settle(
         if !current(&edge, &winner.id)? || !current(&edge, &loser.id)? {
             continue;
         }
-        judge::supersede_for_merge(&mut edge, &winner, &loser, judge, &note, now)?;
+        let origin = whole(cut_from, &loser).clone();
+        for part in judge::supersede_for_merge(&mut edge, &winner, &loser, judge, &note, now)? {
+            cut_from.push((part, origin.clone()));
+        }
         retracted.push(loser.id.0);
     }
     Ok(retracted)
+}
+
+/// The fact `f` was cut from by `cut_from`, else `f`.
+fn whole<'a>(cut_from: &'a [(FactId, Fact)], f: &'a Fact) -> &'a Fact {
+    cut_from
+        .iter()
+        .find(|(part, _)| *part == f.id)
+        .map_or(f, |(_, origin)| origin)
 }
 
 /// Whether the fact version `id` is current.

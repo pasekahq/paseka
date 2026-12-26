@@ -24,8 +24,11 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    matches a distinct token of the other (equal, equal transliteration, equal Russian stem, one
    full given name of the word list, or the edge's one-edit rule), or one is among the nearest
    entities of the other by the mean vector of its current facts under the embedder's model.
-   Name pairs come first, then pairs with more current facts. A pair with any verdict is never
-   offered again. Namesakes with other surnames are not paired.
+   Name pairs come first, then pairs with more current facts. Namesakes with other surnames are
+   not paired. A pair with a verdict is no candidate again, unless it is a refused pair: its newest
+   verdict is `same` without a merge, both entities are live and of one kind, and no split between
+   them stands (`Store::refused_pairs`). A refused pair is offered again whatever its names and
+   vectors say now, with the one signal `judged_same`, until it merges or gets another verdict.
 
 2. **The judge** (built, `crates/engine/src/night/merge_judge.rs`). A model sees both sides of a
    pair, name, aliases and at most 20 newest current facts each, and answers `same`, `different`
@@ -34,8 +37,9 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
 
 3. **Applying a verdict** (built, C7 `merge_take` and `merge_done`). `merge_take` reads only: the
    candidates outside the judged pairs, with the dense signal of the model of the daemon's ready
-   helper (none while no helper is ready), each side with at most 20 current non-secret facts,
-   newest first. Its answer stays under the night client's body limit of 1 MiB whatever the
+   helper (none while no helper is ready), then the refused pairs of section 1, the one judged
+   longest ago first, so that new pairs always come before them and they take turns; each side
+   with at most 20 current non-secret facts, newest first. Its answer stays under the night client's body limit of 1 MiB whatever the
    facts: a pair takes at most 128 KiB of JSON, losing the oldest facts of its larger side until
    it fits, and is left out when it does not fit without facts; the page ends before the pair
    that would take it over 768 KiB, so it may hold fewer pairs than `limit`. `merge_done` checks
@@ -66,8 +70,11 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
      kept outside the winner's valid interval, with a `reconcile_judgement` row (relation and
      outcome `supersedes`, basis `lexical`, a note naming the merge), so `reconcile_review`
      lists it and `reconcile_undo` reverses it; an undo writes the fact back on the entity its
-     own entity was merged into. The merge is then retried once. A second refusal is `refused`
-     with the store's message, and the retractions stay.
+     own entity was merged into. The merge is then tried again. The kept part of a loser may
+     clash with a third fact, so rounds of settling and merging follow each other, in the one unit
+     of work, until the merge goes through or a round retracts nothing; a kept part ranks by the
+     dates of the fact it was cut from. A merge the store still refuses is `refused` with its
+     message, the retractions stay, and the pair is a refused pair of section 1.
    A `merge_done` that merged or retracted renders the core profile and wakes the worker. The
    daemon's binary budget is 5,242,880 B: the owner raised it for the split of an entity
    (section 10) and later garden work.
@@ -95,8 +102,10 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    `same` beside others is asked about again in a call of its own, whose verdict counts (amended
    2026-12-25: the judge had given a pair its neighbour's verdict, and two people became one). It spends up
    to `night.judge_max_usd` of its own, counted apart from stage d's and from the budget of
-   stages a and c (ADR-0078 section 6). An answer over the night client's body limit, in this
-   stage or any other, ends only that stage: the run report gets an `over_limit` line naming the
+   stages a and c (ADR-0078 section 6). A pair the garden refused is judged anew on the next night,
+   never twice in one run. The run report's `total` counts the run's refusals as `merge_refused`,
+   and the one-line summary names the count when it is above 0. An answer over the night client's
+   body limit, in this stage or any other, ends only that stage: the run report gets an `over_limit` line naming the
    method, and the run goes on to its next stage and stops `done_with_failures`.
 
 7. **A one-off pass** (built, `paseka-engine merge-pass`). It runs stage e's walk once against
@@ -105,8 +114,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
    It spends up to `night.judge_max_usd`, counted apart.
 
 8. **Nothing is pushed to the owner.** No C1 event and no message: merges are listed only on the
-   owner's request. The counters a later card adds to `health` are anonymous: no names, no texts,
-   no ids.
+   owner's request. `health` counts the refused pairs of section 1 that stand now as `merges_refused`,
+   anonymously: no names, no texts, no ids.
 
 9. **Regeneration on pipeline branches.** Workflow `gen.yml` also runs `cargo xtask adr-index`
    after the module map, and a push that changes an ADR triggers it, so a worker never writes the
@@ -233,8 +242,9 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
 
 - The garden decides nothing about names by itself: every merge follows a judge's `same`, and
   every merge and retraction it makes is listed and reversible.
-- A merge refused twice leaves its retractions in place, each reversible on its own; the pair is
-  not offered again, as every judged pair.
+- Clashing facts alone never keep a pair of one kind judged `same` apart. A merge refused for
+  another reason leaves its retractions in place, each reversible on its own, and the judge sees the
+  pair again every night, at the cost of its calls, until it merges or is judged otherwise.
 - C7 0.15.0 gains the two methods, an additive change. Schema 20 adds the decision journal.
 - C7 0.24.0 gains `people` and `person_important`, an additive change. Schema 22 adds
   `important_people` and the journal's new kinds.
@@ -243,3 +253,6 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
 - C7 0.27.0 gains `split` and `split_undo`, an additive change. Schema 24 adds `split_journal`. An
   entity that mixes two people can be divided, reversibly and across a rebuild.
 - C7 0.29.0 gains `people_named` and `people_now`, an additive change.
+- C7 0.32.0 gains the signal `judged_same` and the count `merges_refused` of `health`, an additive
+  change. The refused pairs are read from `merge_verdicts`, so the schema stays as it is and the
+  refusals of an older store are offered too.

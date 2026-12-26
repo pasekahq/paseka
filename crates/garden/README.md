@@ -271,7 +271,7 @@ ADR-0047 section 2.
 | `propose` | a candidate into the seedbed: `seeded` with its ref `seed:<seq>` and `conflicts_with` when disputed, or `rejected` by the refusal screen; a repeat of a stored record answers that record |
 | `digest` | the items waiting for the owner |
 | `resolve` | the owner's decision on a digest item |
-| `health` | version, state of the dense side, failed proposes (`propose` calls and `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done` items the store rolled back), unpublished misses, the judge's anonymous counters |
+| `health` | version, state of the dense side, failed proposes (`propose` calls and `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done` items the store rolled back), unpublished misses, the judge's anonymous counters, the count of pairs judged `same` and not merged |
 | `seedbed_take` | the night stage's batch: up to `limit` unprocessed seedbed records not forgotten written at or before `until` and after the record `after` by `seq`, oldest first; leases nothing |
 | `seedbed_done` | hands each record, or the candidates given for it, to the edge and marks it processed; an unknown or forgotten ref is `404 not_found` before any item |
 | `forget` | the owner's forget of `refs` with `reason` and `provenance`, or with `undo` its undo: marks or lifts seedbed records and queues or unqueues the facts the refs reach for the night |
@@ -281,7 +281,7 @@ ADR-0047 section 2.
 | `reconcile_done` | applies the judge's verdicts per fact: merges a duplicate into the earlier fact, applies a supersede by source rank or, for a later dated `raw` or `owner` fact, over an open-ended earlier one, records a contradiction for the digest; an unknown fact is `404 not_found` and a hint of another fact `400 invalid_request` before any item |
 | `reconcile_review` | the judge's changes, newest first, by entity, relation and open contradictions only |
 | `reconcile_undo` | reverses one change and keeps its pair from the judge |
-| `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, each side with its newest current non-secret facts; reads only |
+| `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, then those judged `same` last and not merged, each side with its newest current non-secret facts; reads only |
 | `merge_done` | applies the judge's verdict per pair: merges a pair of one kind judged `same` into the entity with more current facts and one of two kinds into the entity of its `into_kind`, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity, of two kinds without `into_kind`, or with an `into_kind` neither has or that would merge the owner's entity away `400 invalid_request` before any pair; a pair of two kinds is `refused`, with nothing retracted, while an attribute of another entity takes only the kind of the entity merged away or that entity is a place of the bed |
 | `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, the kind merged away and the survivor's when it is another, who asked, the judge, the reason and whether it is undone; reads only |
 | `merge_undo` | reverses one merge as the owner and keeps its pair from the judge; an unknown merge is `404 not_found`, one already undone or whose surviving entity was merged away since `400 invalid_request` |

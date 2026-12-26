@@ -1175,7 +1175,9 @@ impl<'a> Edge<'a> {
         now: UnixTime,
     ) -> Result<Option<Outcome>, EdgeError> {
         match action {
-            c7::ResolveAction::Reject => self.retract(written, rival, false, now)?,
+            c7::ResolveAction::Reject => {
+                self.retract(written, rival, false, now)?;
+            }
             c7::ResolveAction::Accept => {
                 self.retract(rival, written, true, now)?;
                 self.close(id, "accepted", None, Some(written), now)?;
@@ -1190,16 +1192,16 @@ impl<'a> Edge<'a> {
     }
 
     /// Retracts `old`, while it is current, at `now` in favour of `by`; with `keep_outside` it
-    /// stays believed outside the valid interval of `by`.
+    /// stays believed outside the valid interval of `by`. Returns the ids of the parts kept.
     pub(crate) fn retract(
         &mut self,
         old: &FactId,
         by: &FactId,
         keep_outside: bool,
         now: UnixTime,
-    ) -> Result<(), EdgeError> {
+    ) -> Result<Vec<FactId>, EdgeError> {
         let Some(old) = self.store.fact(old)?.filter(|f| f.superseded_at.is_none()) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let keep = match self.store.fact(by)? {
             Some(by) if keep_outside => kept_slices(
@@ -1212,8 +1214,7 @@ impl<'a> Edge<'a> {
             ),
             _ => Vec::new(),
         };
-        self.store.supersede_by(&old.id, now, by, &keep)?;
-        Ok(())
+        Ok(self.store.supersede_by(&old.id, now, by, &keep)?)
     }
 
     /// Refusal checks that need no history: the reason to refuse `c`, if any.

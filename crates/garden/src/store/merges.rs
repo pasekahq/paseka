@@ -416,6 +416,41 @@ impl Store {
             .map(|(a, b)| (EntityId(a), EntityId(b)))
             .collect())
     }
+
+    /// The refused pairs, the smaller id first, each with the kind of both: the newest verdict on
+    /// the pair is `same` without a merge, both entities are live and of one kind, and no split
+    /// between them stands. The pair judged longest ago comes first.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub fn refused_pairs(&self) -> Result<Vec<(EntityId, EntityId, EntityKind)>, StoreError> {
+        let rows: Vec<(String, String, String)> = self
+            .conn
+            .prepare(
+                "SELECT v.a, v.b, a.kind FROM merge_verdicts v
+                 JOIN entities a ON a.id = v.a
+                 JOIN entities b ON b.id = v.b
+                 WHERE v.verdict = 'same' AND v.merge IS NULL
+                   AND a.merged_into IS NULL AND b.merged_into IS NULL AND a.kind = b.kind
+                   AND NOT EXISTS (SELECT 1 FROM merge_verdicts n
+                                   WHERE n.a = v.a AND n.b = v.b AND n.id > v.id)
+                   AND NOT EXISTS (SELECT 1 FROM split_journal s
+                                   WHERE s.undone_at IS NULL
+                                     AND min(s.entity, s.into_entity) = v.a
+                                     AND max(s.entity, s.into_entity) = v.b)
+                 ORDER BY v.id",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .map(|(a, b, kind)| {
+                let kind = EntityKind::parse(&kind)
+                    .ok_or_else(|| StoreError::Corrupt(format!("entity {a}: kind")))?;
+                Ok((EntityId(a), EntityId(b), kind))
+            })
+            .collect()
+    }
 }
 
 /// Refuses the merge of `gone` into `kept` of another kind when it would end the owner's entity,

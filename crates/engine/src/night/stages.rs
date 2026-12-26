@@ -431,6 +431,13 @@ impl Totals {
                 "; the count of deferred facts could not be read: {why}"
             );
         }
+        if self.merge_refused > 0 {
+            let _ = write!(
+                line,
+                "; {} pairs judged same not merged",
+                self.merge_refused
+            );
+        }
         if let Some(cards) = &self.cards {
             line.push_str(&cards.segment());
         }

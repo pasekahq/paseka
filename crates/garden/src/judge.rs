@@ -689,7 +689,7 @@ pub(crate) fn outranks(new: &Fact, old: &Fact) -> bool {
 
 /// Retracts `loser` in favour of `winner` at `now` as an applied supersede, kept outside the
 /// valid interval of `winner`, with a `reconcile_judgement` row of `judge` and `note`, so
-/// [`review`] lists it and [`undo`] reverses it.
+/// [`review`] lists it and [`undo`] reverses it. Returns the ids of the parts kept.
 ///
 /// # Errors
 ///
@@ -701,8 +701,8 @@ pub(crate) fn supersede_for_merge(
     judge: &str,
     note: &str,
     now: UnixTime,
-) -> Result<(), EdgeError> {
-    edge.retract(&loser.id, &winner.id, true, now)?;
+) -> Result<Vec<FactId>, EdgeError> {
+    let kept = edge.retract(&loser.id, &winner.id, true, now)?;
     record(
         edge.store().conn(),
         &Judged {
@@ -720,7 +720,7 @@ pub(crate) fn supersede_for_merge(
         c7::ReconcileApplied::Superseded,
         None,
     )?;
-    Ok(())
+    Ok(kept)
 }
 
 /// What one judged fact's records share.
