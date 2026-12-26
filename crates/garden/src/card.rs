@@ -448,6 +448,7 @@ fn candidate(fact: &Fact) -> c7::ProposeRequest {
         secret_ref: None,
         private: (fact.sensitivity == crate::model::Sensitivity::Private).then_some(true),
         pin: None,
+        identifiers: None,
     }
 }
 

@@ -1918,6 +1918,7 @@ fn proposal(
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
     })
 }
 

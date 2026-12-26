@@ -3,7 +3,8 @@
 //! visibility rule with its space, source, viewer and membership builders, the garden of the
 //! read leak test over it and the garden of the merge rule with its judge's queue, the entity,
 //! fact and candidate builders and the seedbed record
-//! writer, the night's merge of two entities, the synthetic garden of the decision journal with
+//! writer, the night's merge of two entities, the owner's split of one and its undo, the
+//! identifiers of people as proposed and as stored, the synthetic garden of the decision journal with
 //! its decisions, the garden that keeps an owner with its bulk import through the night's path, the scripted judge and the
 //! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
 //! the owner or a person, the pages of C7 `people`, `person` and `person_facts`, the summaries
@@ -25,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_SEEDBED_BATCH};
+use paseka_garden::api::{ApiConfig, ApiError, Garden, Hybrid, MAX_SEEDBED_BATCH};
 use paseka_garden::dated::parse_day;
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted};
 use paseka_garden::embed::HashEmbedder;
@@ -1130,6 +1131,7 @@ pub(crate) fn candidate(text: &str, source: c7::SourceKind) -> c7::ProposeReques
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
     }
 }
 
@@ -1151,6 +1153,7 @@ pub(crate) fn cand(entity: &str, fact: &str) -> c7::ProposeRequest {
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
     }
 }
 
@@ -1232,6 +1235,88 @@ pub(crate) fn merge(g: &mut Garden, from: &str, into: &str, at: i64) -> i64 {
         .merge_entities(&entity_id(from), &entity_id(into), &night, at)
         .unwrap()
         .id
+}
+
+/// A new entity `name`.
+pub(crate) fn new(name: &str) -> c7::SplitInto {
+    c7::SplitInto {
+        entity: None,
+        name: Some(name.into()),
+        aliases: None,
+    }
+}
+
+/// The owner's order to move `facts` off `entity`.
+pub(crate) fn order(entity: &str, facts: &[&str], into: c7::SplitInto) -> c7::SplitRequest {
+    c7::SplitRequest {
+        entity: entity.into(),
+        facts: facts.iter().map(|f| (*f).to_owned()).collect(),
+        into,
+        asked_by: "owner".into(),
+        reason: Some("two people of one first name".into()),
+    }
+}
+
+/// Reverses the split `split_id` at `at`.
+pub(crate) fn undo(
+    g: &mut Garden,
+    split_id: u64,
+    at: i64,
+) -> Result<c7::SplitUndoResponse, ApiError> {
+    g.garden_split_undo(&c7::SplitUndoRequest { split_id }, at)
+}
+
+/// The current fact of `g` that says `text`.
+pub(crate) fn fact_saying(g: &Garden, text: &str) -> String {
+    g.store()
+        .conn()
+        .query_row(
+            "SELECT id FROM facts WHERE text = ?1 AND superseded_at IS NULL",
+            [text],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// The identifier `value` of `of_type` as a proposal gives it.
+pub(crate) fn identifier(of_type: c7::IdentifierType, value: &str) -> c7::PersonIdentifier {
+    c7::PersonIdentifier {
+        r#type: of_type,
+        value: value.into(),
+    }
+}
+
+/// The Telegram user id `id` as a proposal gives it.
+pub(crate) fn account(id: &str) -> c7::PersonIdentifier {
+    identifier(c7::IdentifierType::TelegramUser, id)
+}
+
+/// An owner's candidate from `msg:<n>` about the person `name` with the `identifiers`.
+pub(crate) fn telling(
+    name: &str,
+    fact: &str,
+    n: usize,
+    identifiers: &[c7::PersonIdentifier],
+) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        identifiers: Some(identifiers.to_vec()),
+        ..cand_of(name, c7::EntityKind::Person, fact, n)
+    }
+}
+
+/// The stored identifiers, each as its entity, type, value and source, in the order written.
+pub(crate) fn identifiers(g: &Garden) -> Vec<String> {
+    g.store()
+        .conn()
+        .prepare(
+            "SELECT entity || ' ' || type || ' ' || value || ' ' || source_ref
+             FROM person_identifiers ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 /// When the decisions of [`decide`] start; they are a second apart.

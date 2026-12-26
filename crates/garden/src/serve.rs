@@ -935,6 +935,7 @@ impl<C: Clock> Server<C> {
                 let req: c7::ProposeRequest = serde_json::from_slice(body).map_err(invalid)?;
                 match g.garden_propose(&req, now) {
                     Ok(answer) => serde_json::to_vec(&answer),
+                    Err(e @ ApiError::Invalid(_)) => return Err(failure(&e)),
                     Err(e) => return Err(self.rolled_back("propose", &e)),
                 }
             }

@@ -44,11 +44,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ADR-0181 section 6), `SCHEMA_22` (the marks of important people and the journal's wider
   `kind` check), `SCHEMA_23` (`edge_proposal.said_at`, ADR-0199), `SCHEMA_24` (the journal of
   splits, ADR-0178 section 10), `SCHEMA_25` (the summaries of people, ADR-0199 section 7),
-  `SCHEMA_26` (the checked facts and the questions of whole cards, ADR-0202) and `SCHEMA_27` (the
-  compared places of residence, ADR-0202 section 5),
+  `SCHEMA_26` (the checked facts and the questions of whole cards, ADR-0202), `SCHEMA_27` (the
+  compared places of residence, ADR-0202 section 5) and `SCHEMA_28` (the identifiers of people and
+  those each split moved, ADR-0178 section 11),
   created whole in an empty database in one transaction;
-  `SCHEMA_VERSION` is 27. A store of version 17 to 26 is upgraded at open, in one immediate
-  transaction, by the same `SCHEMA_18` to `SCHEMA_27`, so it ends with the schema a fresh store gets; an
+  `SCHEMA_VERSION` is 28. A store of version 17 to 27 is upgraded at open, in one immediate
+  transaction, by the same `SCHEMA_18` to `SCHEMA_28`, so it ends with the schema a fresh store gets; an
   older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
@@ -80,7 +81,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `person` answers C7 `person` and `person_facts` (ADR-0199). The value of an attribute is chosen
   at the read and nothing is written. `edge::stated_at` is the one time a value was last said: the
   sources of the fact and `edge_proposal.said_at` of its duplicates, over the versions it carries
-  on. Whoever writes a `duplicate` row sets `said_at`. Which attributes last is `paseka-lasting`'s
+  on (`edge::carried`, the one walk back over them). Whoever writes a `duplicate` row sets `said_at`
+  and `source_ref`. Which attributes last is `paseka-lasting`'s
   alone, and so is which are rules of the assistant's work: the owner's card, parts, counts,
   contradictions and summary leave those out, and `search` does not.
 - `summary` answers C7 `summary_take` and `summary_done` and keeps `person_summaries` (ADR-0199
@@ -144,8 +146,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `Store::split` (C7 `split`, ADR-0178 section 10) moves listed facts of an entity to another and
   `Store::unsplit` (C7 `split_undo`) reverses it by the row of `split_journal`; both move facts by
   `store::merges::move_facts`, as merges and unmerges do, which refuses a clash naming every pair.
-  A split changes no names, no attributes and no mark. A target a split created that is left with
-  nothing (`store::splits::left_empty`) is merged into the entity by the undo; a table that later
+  A split changes no names, no attributes and no mark; `identifiers::follow_split` moves the
+  identifiers whose source gave only moved facts, asked from each fact back to its sources, and
+  `identifiers::give_back` returns them. A target a split created that is left with nothing (`store::splits::left_empty`) is merged into the entity by the undo; a table that later
   refers to an entity joins that check, unless the move empties it as it does `person_summaries`. Both methods render the core profile and wake the worker.
 - A seedbed record (ADR-0055 section 1) is never deleted; its only change is setting
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so
@@ -162,6 +165,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   owner by name or alias (equal after `norm`, by `translit::key`, or one edit apart) lands on
   it whatever its kind; other names resolve per kind (ADR-0046 section 2). Without the table
   `Store::owner` is `None`.
+- `identifiers` (ADR-0178 section 11) is the one place that normalises, checks, reads and writes the
+  Telegram ids, phones and emails of people. A row of `person_identifiers` stays on the entity it
+  was written on, so every reader looks through `merged_into` and a merge touches none.
+  `Edge::name` asks for the holder of a Telegram id after the owner's names and before the id and
+  the name; a name does not find a person who holds other Telegram ids only. `identifiers::learn`
+  runs in the unit of work that settles a candidate as accepted or duplicate. No error, log line or
+  counter may hold a value: the errors name only the type.
 - `propose` is the seedbed write, `Edge::seed`, one unit of work (ADR-0055 sections 2 and 4):
   the edge's refusal screen runs, and a candidate it refuses or one already past its expiry is
   `rejected` with only its proposal row. A candidate equal to the one of a stored record not

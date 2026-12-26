@@ -28,6 +28,7 @@ use crate::decisions::OWNER;
 use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind};
 use crate::embed::Embedder;
 use crate::embed::supervisor::Supervisor;
+use crate::identifiers;
 use crate::judge::{self, OpenConflicts, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
@@ -764,13 +765,15 @@ impl<R: Retriever> Garden<R> {
     ///
     /// # Errors
     ///
-    /// Failures of the store or the edge tables; refusals are answers.
+    /// [`ApiError::Invalid`] for `identifiers` that break their rule; failures of the store or the
+    /// edge tables. Other refusals are answers.
     pub fn garden_propose(
         &mut self,
         req: &c7::ProposeRequest,
         now: UnixTime,
     ) -> Result<c7::ProposeResponse, ApiError> {
         let mut store = self.conn.write();
+        identifiers::check(&store, req)?;
         let mut edge = Edge::new(&mut store, self.config.edge);
         Ok(edge.seed(req, now)?.to_wire())
     }
@@ -798,14 +801,17 @@ impl<R: Retriever> Garden<R> {
     ///
     /// # Errors
     ///
-    /// An unknown or closed item, `replace` without a replacement, a missing or wrong
-    /// `entity`, store failures.
+    /// An unknown or closed item, `replace` without a replacement or with `identifiers` that break
+    /// their rule, a missing or wrong `entity`, store failures.
     pub fn garden_resolve(
         &mut self,
         req: &c7::ResolveRequest,
         now: UnixTime,
     ) -> Result<c7::ProposeResponse, ApiError> {
         let mut store = self.conn.write();
+        if let Some(replacement) = &req.replacement {
+            identifiers::check(&store, replacement)?;
+        }
         let mut edge = Edge::new(&mut store, self.config.edge);
         Ok(edge
             .resolve(
@@ -863,9 +869,10 @@ impl<R: Retriever> Garden<R> {
     ///
     /// # Errors
     ///
-    /// [`ApiError::Invalid`] for no items, more than 100 or a malformed ref, and
-    /// [`ApiError::UnknownSeed`] for a ref the garden does not hold or a forgotten record, both
-    /// before any item is processed; failures of the store while checking the refs.
+    /// [`ApiError::Invalid`] for no items, more than 100, a malformed ref or a candidate whose
+    /// `identifiers` break their rule, and [`ApiError::UnknownSeed`] for a ref the garden does not
+    /// hold or a forgotten record, both before any item is processed; failures of the store while
+    /// checking them.
     pub fn garden_seedbed_done(
         &mut self,
         req: &c7::SeedbedDoneRequest,
@@ -883,6 +890,9 @@ impl<R: Retriever> Garden<R> {
                 .ok_or_else(|| ApiError::Invalid(format!("{:?} is no seedbed ref", item.r#ref)))?;
             if store.seed(seq)?.is_none() || store.seed_forgotten(seq)? {
                 return Err(ApiError::UnknownSeed(item.r#ref.clone()));
+            }
+            for candidate in item.candidates.iter().flatten() {
+                identifiers::check(&store, candidate)?;
             }
             seqs.push(seq);
         }

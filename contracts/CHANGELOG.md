@@ -6,6 +6,13 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.33.0
+- `ProposeRequest` gains the optional `identifiers` (additive, ADR-0178 section 11, ADR-0046 section 2): up to 20
+  `PersonIdentifier`s, each an `IdentifierType` (`telegram_user`, `phone`, `email`) with its value, of the person
+  the fact is about. A `telegram_user` finds its person whatever name the candidate uses. A list on a candidate
+  about no person or about the owner, or a value that does not fit its type, is `invalid_request`. Fixtures
+  `ProposeRequest.identifiers`, `ProposeRequest.identifier_type_unknown` and `PersonIdentifier.missing_value`.
+
 ## C7 0.32.0
 - `merge_take` offers a pair again when its newest verdict is `same` without a merge, after the pairs without a
   verdict: `MergeSignal` gains `judged_same`, the only signal of such a pair (additive, ADR-0178). `Health` gains the

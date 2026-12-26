@@ -162,6 +162,7 @@ impl GardenPropose {
             secret_ref: None,
             private: None,
             pin: None,
+            identifiers: None,
         };
         let answer = self
             .garden

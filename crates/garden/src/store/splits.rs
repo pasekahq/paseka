@@ -12,6 +12,7 @@ use super::unit::Unit;
 use super::{Store, StoreError, invalid};
 use crate::decisions::{DecisionKind, record, split_payload};
 use crate::edge::free_id;
+use crate::identifiers;
 use crate::model::{Attrs, Entity, EntityId, FactId, UnixTime};
 
 /// The entity a split moves its facts to.
@@ -72,9 +73,10 @@ pub struct Unsplit {
 impl Store {
     /// Moves the facts of `order` off its entity at transaction time `at`: each is closed and its
     /// copy written on the target with its sources, vectors, pin and place in the judge's queue.
-    /// The attributes that name the entity, its names and the owner's mark stay as they are. The
-    /// split gets a row of the journal, which [`Store::unsplit`] reverses and which makes the two
-    /// a judged pair ([`Store::judged_pairs`]), and an entry of the decision journal.
+    /// The attributes that name the entity, its names and the owner's mark stay as they are; an
+    /// identifier moves when every fact its source gave the entity does. The split gets a row of
+    /// the journal, which [`Store::unsplit`] reverses and which makes the two a judged pair
+    /// ([`Store::judged_pairs`]), and an entry of the decision journal.
     ///
     /// # Errors
     ///
@@ -148,6 +150,7 @@ impl Store {
                 ],
             )?;
             let id = s.conn.last_insert_rowid();
+            identifiers::follow_split(&s.conn, id, &from.id, &into.id, &moving)?;
             record(&s.conn, at, &order.by, DecisionKind::Split, &payload)?;
             Ok(Split {
                 id,
@@ -160,10 +163,10 @@ impl Store {
 
     /// Reverses the split `id` of the journal at transaction time `at` for `by`: each copy that
     /// still stands on the target is closed and written back on the entity with its sources,
-    /// vectors and pin; one closed since stays in the target's history, and the target's own
-    /// facts stay there. A target a split created that holds nothing else then stands for the
-    /// entity, as one merged into it, so no reader answers it. The split no longer keeps the pair
-    /// from a merge.
+    /// vectors and pin, and so is each identifier the split moved; one closed since stays in the
+    /// target's history, and the target's own facts stay there. A target a split created that
+    /// holds nothing else then stands for the entity, as one merged into it, so no reader answers
+    /// it. The split no longer keeps the pair from a merge.
     ///
     /// # Errors
     ///
@@ -196,6 +199,7 @@ impl Store {
             "UPDATE split_journal SET undone_at = ?2, undone_by = ?3 WHERE id = ?1",
             params![id, at, by],
         )?;
+        identifiers::give_back(&tx, id, &j.into)?;
         let gone = left_empty(&tx, &j.into)?;
         if gone {
             tx.execute(
@@ -272,8 +276,8 @@ fn referring(c: &Connection, e: &EntityId) -> Result<Vec<EntityId>, StoreError> 
 }
 
 /// Whether `e` was created by a split now undone and holds nothing of its own: no current fact, no
-/// waiting record, no entity merged into it, no mark, membership, grant or place of the bed, and
-/// no attribute that names it.
+/// waiting record, no entity merged into it, no mark, identifier, membership, grant or place of the
+/// bed, and no attribute that names it.
 fn left_empty(c: &Connection, e: &EntityId) -> Result<bool, StoreError> {
     let bare: bool = c.query_row(
         "SELECT EXISTS (SELECT 1 FROM split_journal
@@ -282,6 +286,7 @@ fn left_empty(c: &Connection, e: &EntityId) -> Result<bool, StoreError> {
              AND NOT EXISTS (SELECT 1 FROM seedbed WHERE entity = ?1 AND processed_at IS NULL)
              AND NOT EXISTS (SELECT 1 FROM entities WHERE merged_into = ?1)
              AND NOT EXISTS (SELECT 1 FROM important_people WHERE entity = ?1)
+             AND NOT EXISTS (SELECT 1 FROM person_identifiers WHERE entity = ?1)
              AND NOT EXISTS (SELECT 1 FROM memberships WHERE person = ?1)
              AND NOT EXISTS (SELECT 1 FROM grants WHERE person = ?1 OR entity = ?1)
              AND NOT EXISTS (SELECT 1 FROM bed_entity WHERE entity = ?1)",

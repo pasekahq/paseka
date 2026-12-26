@@ -1,0 +1,12 @@
+{
+  "fact": "Ana Sample paints on Sundays.",
+  "entity": "Ana Sample",
+  "source_ref": "msg:42",
+  "kind": "person",
+  "identifiers": [
+    {
+      "type": "passport",
+      "value": "1000000001"
+    }
+  ]
+}

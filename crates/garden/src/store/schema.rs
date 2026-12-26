@@ -13,10 +13,11 @@ pub(super) const MEMORY_BOUND: &str =
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
 /// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, `SCHEMA_24`, `SCHEMA_25`,
-/// `SCHEMA_26`, then `SCHEMA_27`. A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
-/// `LINKS_VERSION`, `MARKS_VERSION`, `SAID_AT_VERSION`, `SPLITS_VERSION`, `SUMMARIES_VERSION` or `CARDS_VERSION` is upgraded to it at
-/// open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 27;
+/// `SCHEMA_26`, `SCHEMA_27`, then `SCHEMA_28`. A store of [`ALPHA9_VERSION`],
+/// `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`, `LINKS_VERSION`, `MARKS_VERSION`,
+/// `SAID_AT_VERSION`, `SPLITS_VERSION`, `SUMMARIES_VERSION`, `CARDS_VERSION` or `HOMES_VERSION` is
+/// upgraded to it at open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -56,6 +57,10 @@ const SUMMARIES_VERSION: i64 = 25;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_26`, which added the check of
 /// whole cards.
 const CARDS_VERSION: i64 = 26;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_27`, which added the
+/// compared places of residence.
+const HOMES_VERSION: i64 = 27;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -630,12 +635,37 @@ CREATE TABLE IF NOT EXISTS home_checked (
 ) STRICT;
 ";
 
+/// What schema 28 adds: the identifiers of people ([`crate::identifiers`]) and which of them each
+/// split moved, both empty after an upgrade.
+const SCHEMA_28: &str = r"
+-- One row per identifier a person was told to have; `source_ref` is the evidence of the proposal
+-- that told it. A merge leaves it on its entity.
+CREATE TABLE IF NOT EXISTS person_identifiers (
+    id INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES entities(id),
+    type TEXT NOT NULL CHECK (type IN ('telegram_user', 'phone', 'email')),
+    value TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    learned_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS person_identifiers_value ON person_identifiers(type, value);
+CREATE INDEX IF NOT EXISTS person_identifiers_entity ON person_identifiers(entity);
+-- `entity` is the one the identifier was on before the split, which its undo gives it back to.
+CREATE TABLE IF NOT EXISTS split_identifiers (
+    split INTEGER NOT NULL REFERENCES split_journal(id),
+    identifier INTEGER NOT NULL REFERENCES person_identifiers(id),
+    entity TEXT NOT NULL REFERENCES entities(id),
+    PRIMARY KEY (split, identifier)
+) STRICT;
+";
+
 /// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`], [`SCHEMA_22`],
-/// [`SCHEMA_23`], [`SCHEMA_24`], [`SCHEMA_25`], [`SCHEMA_26`] and [`SCHEMA_27`] in an empty database (`user_version` 0) and adds
-/// the later ones to a store of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`],
-/// [`JOURNAL_VERSION`], [`LINKS_VERSION`], [`MARKS_VERSION`], [`SAID_AT_VERSION`],
-/// [`SPLITS_VERSION`], [`SUMMARIES_VERSION`] or [`CARDS_VERSION`], each in one immediate transaction, so a failed change leaves the store as it
-/// was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
+/// [`SCHEMA_23`], [`SCHEMA_24`], [`SCHEMA_25`], [`SCHEMA_26`], [`SCHEMA_27`] and [`SCHEMA_28`] in an
+/// empty database (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
+/// [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`], [`JOURNAL_VERSION`], [`LINKS_VERSION`],
+/// [`MARKS_VERSION`], [`SAID_AT_VERSION`], [`SPLITS_VERSION`], [`SUMMARIES_VERSION`],
+/// [`CARDS_VERSION`] or [`HOMES_VERSION`], each in one immediate transaction, so a failed change
+/// leaves the store as it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -663,6 +693,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         SPLITS_VERSION,
         SUMMARIES_VERSION,
         CARDS_VERSION,
+        HOMES_VERSION,
     ]
     .contains(&have)
     {
@@ -686,6 +717,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(SCHEMA_25)?;
     tx.execute_batch(SCHEMA_26)?;
     tx.execute_batch(SCHEMA_27)?;
+    tx.execute_batch(SCHEMA_28)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())
