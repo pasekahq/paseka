@@ -192,6 +192,10 @@ pub const MAX_FACT_CHARS: usize = 1_200;
 pub const MAX_SUMMARY_CHARS: usize = 1_200;
 
 /// One fact candidate as the model gave it.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the independent marks of the model's answer, one per key"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Candidate {
     /// The entity's name.

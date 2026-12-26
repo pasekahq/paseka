@@ -190,7 +190,7 @@ impl Night<'_> {
                 Some((_, item)) => self.original(archive, item, unreadable)?,
                 None => None,
             };
-            let people = original.map_or_else(HashMap::new, |(bytes, _)| personal_chats(&bytes));
+            let people = original.map_or_else(HashMap::new, |index| personal_chats(&index.bytes));
             chats.listed.insert(place.clone(), people);
         }
         let known = chats.listed.get(&place).and_then(|people| people.get(id));
@@ -266,7 +266,7 @@ impl Night<'_> {
                 continue;
             }
             let original = self.original(archive, item, unreadable)?;
-            if let Some(id) = original.and_then(|(bytes, _)| writer_of(&bytes)) {
+            if let Some(id) = original.and_then(|message| writer_of(&message.bytes)) {
                 found.push((name.clone(), id));
             }
         }

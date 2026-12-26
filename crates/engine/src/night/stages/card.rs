@@ -124,6 +124,13 @@ fn around(lines: &[Line], at: f64) -> Vec<String> {
         .collect()
 }
 
+/// An archive item read whole.
+pub(super) struct Original {
+    pub(super) bytes: Vec<u8>,
+    /// The item's oldest entry.
+    entry: Option<Entry>,
+}
+
 /// What a call about a card came to.
 enum Checked<T> {
     /// The stage's money does not cover the next call.
@@ -388,7 +395,7 @@ impl Night<'_> {
             let why = e.to_string();
             why.contains("not_found") || why.contains("invalid")
         };
-        let Some((bytes, entry)) = self.original(archive, id, unknown)? else {
+        let Some(Original { bytes, entry }) = self.original(archive, id, unknown)? else {
             return Ok(Vec::new());
         };
         let name = entry.as_ref().map_or("", |e| e.external_id.as_str());
@@ -400,14 +407,14 @@ impl Night<'_> {
         ))
     }
 
-    /// The bytes of the archive item `id` and its first entry; `None` for one the archive refuses
-    /// with an error that is `unreadable`, or one of more than [`MAX_PAGES`].
+    /// The archive item `id`; `None` for one the archive refuses with an error that is `unreadable`,
+    /// or one of more than [`MAX_PAGES`].
     pub(super) fn original(
         &mut self,
         archive: &Archive,
         id: &str,
         unreadable: fn(&client::Error) -> bool,
-    ) -> Result<Option<(Vec<u8>, Option<Entry>)>, Fail> {
+    ) -> Result<Option<Original>, Fail> {
         let mut bytes = Vec::new();
         loop {
             let request = ReadRequest {
@@ -427,7 +434,8 @@ impl Night<'_> {
             let ended = page.is_empty();
             bytes.extend(page);
             if ended || bytes.len() as u64 >= answer.len {
-                return Ok(Some((bytes, answer.entries.into_iter().next())));
+                let entry = answer.entries.into_iter().next();
+                return Ok(Some(Original { bytes, entry }));
             }
             if answer.len > PAGE_BYTES * MAX_PAGES {
                 return Ok(None);
