@@ -684,6 +684,16 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(journal) => journal,
         Err(e) => return fail(&e),
     };
+    // Both before the sweeps below, which end what a running engine on the journal still does.
+    let _held = match serve::hold_journal(&db) {
+        Ok(held) => held,
+        Err(e) => return fail(&format!("{}: {e}", db.display())),
+    };
+    let uid = rustix::process::geteuid().as_raw();
+    let listener = match serve::bind(&socket, uid) {
+        Ok(listener) => listener,
+        Err(e) => return fail(&format!("{}: {e}", socket.display())),
+    };
     let lost = match serve::lose_detached(&journal.0, language) {
         Ok(lost) => lost,
         Err(e) => return fail(&e),
@@ -691,11 +701,6 @@ fn serve(path: Option<&Path>) -> (u8, String) {
     let jobs = match inbox.map(|inbox| Jobs::start(&db, inbox)).transpose() {
         Ok(jobs) => jobs,
         Err(e) => return fail(&e),
-    };
-    let uid = rustix::process::geteuid().as_raw();
-    let listener = match serve::bind(&socket, uid) {
-        Ok(listener) => listener,
-        Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
     let pins = windows(&config, &[&route, &compression, &night]);
     let summaries = day_summaries(&config);

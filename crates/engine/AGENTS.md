@@ -328,6 +328,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Journal::open_read_only`, which neither creates nor locks for writing. Do not open
   a second read-write `Journal` outside tests and do not add a retry on `SQLITE_BUSY`; a write
   that meets it writes one `journal busy:` stderr line. Tests: `tests/journal_wal.rs`.
+- `serve` takes `<journal>.lock` (`serve::hold_journal`) and binds its socket before it sweeps the
+  detached turns and jobs of a stopped engine as lost: a sweep must never run beside the engine that
+  still runs them.
 - `inbox_turns` offers an inbox turn a channel took without a `report_delivery` again to the next
   request, before any turn not handed over, at most `serve::MAX_HANDOVERS` handovers in all; a
   report that came, stored or refused, ends the offers (ADR-0135).

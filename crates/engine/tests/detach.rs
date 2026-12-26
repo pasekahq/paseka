@@ -26,8 +26,8 @@ use c6_wire::{
     submit, turn_events, until_over,
 };
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, call, empty_step, error_event, gateway_error, last_user_texts,
-    request, route, stop, text, text_step, tool_step, turns, usage,
+    Answer, FakeGateway, LIVENESS, Scratch, call, empty_step, error_event, gateway_error,
+    last_user_texts, request, route, stop, text, text_step, tool_step, turns, usage,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::config::Language;
@@ -1251,6 +1251,56 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
     assert_eq!(
         hive_calls(&hive, "hive_turn_ended"),
         [json!({"turn_id": turn})]
+    );
+}
+
+/// A second `serve` on the journal of a running one, on its socket or on another, ends before it
+/// touches the turns the first still runs.
+#[test]
+fn a_second_serve_on_the_journal_ends_and_leaves_the_detached_turn_to_the_first() {
+    let (fake, dir, engine, _hive) = engine(vec![held("Forty stars.")], "", |_| {});
+    let s = &engine.socket;
+    let turn = owner(s, "Count the stars.");
+    until_detached(s, SESSION, &turn);
+    let record = || format!("{:?}", journal(&dir).detached(&turn).unwrap().unwrap());
+    let before = record();
+
+    let same = dir.path("paseka.toml");
+    let other = dir.path("other.toml");
+    let text = fs::read_to_string(&same).unwrap();
+    fs::write(&other, text.replace("c6.sock", "other.sock")).unwrap();
+    for config in [&same, &other] {
+        let mut second = command(&dir.0, &["serve", "--config", config.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + LIVENESS;
+        while second.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = second.kill();
+        let out = second.wait_with_output().unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(record(), before, "{stderr}");
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("another paseka-engine serve runs on this journal"),
+            "{stderr}"
+        );
+    }
+    assert!(!dir.path("other.sock").exists());
+
+    fake.release();
+    assert_eq!(until_over(s, SESSION, &turn), TurnState::Ended);
+    let answer = json!({"text": "Forty stars.", "files": [], "failed": false});
+    assert_eq!(got(&dir, &turn), answer);
+    assert_eq!(
+        texts(&journal(&dir), 2),
+        [
+            said(1, "user", "Count the stars."),
+            said(1, "assistant", "Forty stars."),
+        ]
     );
 }
 

@@ -38,7 +38,7 @@ use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -815,6 +815,30 @@ pub fn bind(path: &Path, uid: u32) -> Result<UnixListener, BindError> {
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
     Ok(listener)
+}
+
+/// Takes the open journal at `db` for one server: no other gets it until the answered file, a lock
+/// on `<journal>.lock` beside it, is dropped. The kernel drops the lock with the process, however
+/// that ends, so a file left there holds no start back.
+///
+/// # Errors
+/// [`io::ErrorKind::WouldBlock`] when another server holds it, or an I/O failure.
+pub fn hold_journal(db: &Path) -> io::Result<fs::File> {
+    let mut path = fs::canonicalize(db)?.into_os_string();
+    path.push(".lock");
+    let file = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "another paseka-engine serve runs on this journal",
+        )),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
 }
 
 /// Whether `text` is a qb route alias, C4G `TurnRequest.route`: `^[a-z][a-z0-9_-]{0,63}$`.
