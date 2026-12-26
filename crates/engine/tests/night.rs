@@ -31,7 +31,9 @@
 //! and what the owner said years ago, in the workspace-built `paseka-garden serve`: a changing state
 //! history with an end, a lasting fact current; and the summaries of people of stage g, from
 //! `summary_take` into `summary_done`: a bad answer or a refusal costing only its people, nobody
-//! asked twice in a run, its share of the run's budget, and its dry run.
+//! asked twice in a run, its share of the run's budget, and its dry run; and the Telegram user id of
+//! the person a private chat is with, from both shapes of a chat in the archive, sent with the facts
+//! about that person, held ones and rewritten seedbed records among them, and with no other fact.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -56,6 +58,7 @@ use fake_limits::{DAY, Route, Subscriptions, login, store_estimate, weekly};
 use paseka_engine::config::Config;
 use paseka_engine::garden;
 use paseka_engine::gateway::Client;
+use paseka_engine::images::base64;
 use paseka_engine::journal::unix_now;
 use paseka_engine::night::budget::Source;
 use paseka_engine::night::extract::{self, About, Gateway};
@@ -6485,26 +6488,6 @@ fn places_of_residence_the_model_calls_fine_or_skips_go_to_the_owner() {
     assert_eq!(relations, ["contradiction", "contradiction"]);
 }
 
-/// Standard base64 with padding.
-fn base64(bytes: &[u8]) -> String {
-    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for three in bytes.chunks(3) {
-        let word = (0..3).fold(0u32, |w, i| {
-            w << 8 | u32::from(three.get(i).copied().unwrap_or(0))
-        });
-        for i in 0..4 {
-            let sign = SIGNS[(word >> (18 - 6 * i) & 63) as usize];
-            out.push(if i <= three.len() {
-                char::from(sign)
-            } else {
-                '='
-            });
-        }
-    }
-    out
-}
-
 /// The prompt names the new facts first: Porto n0, the cat n1, the son n2 and Riga n3.
 const FOUND: &str = r#"{"findings":[
     {"fact":"n0","other":"n3","relation":"supersedes","note":"moved"},
@@ -6576,4 +6559,368 @@ fn a_card_without_a_readable_answer_or_money_waits_for_the_next_night() {
     let (stop, totals, _) = poor.run(&settings, &[Stage::Cards], None);
     assert_eq!((stop, totals.cards.unwrap().calls), (Stop::SpendLimit, 0));
     assert_eq!(done.lock().unwrap().len(), 0);
+}
+
+/// A stage c answer with one candidate for each line of `prompt` that says `FACT <entity>: <rest>`,
+/// about the owner for the entity `Owner` and else about a person; `!` after the entity marks the
+/// fact as about the person the private chat is with.
+fn facts_told(prompt: &str) -> String {
+    let candidates: Vec<Value> = prompt
+        .lines()
+        .filter_map(|line| {
+            let (number, _) = line.strip_prefix('[')?.split_once(']')?;
+            let (_, told) = line.split_once("FACT ")?;
+            let (named, rest) = told.split_once(": ")?;
+            let entity = named.trim_end_matches('!');
+            let about = if entity == "Owner" { "owner" } else { "person" };
+            let mut candidate = json!({"entity": entity, "kind": "person", "about": about,
+                "fact": format!("{entity} {rest}"), "message": number.parse::<u32>().unwrap(),
+                "type": "relation", "confidence": 0.9});
+            if entity != named {
+                candidate["counterpart"] = true.into();
+            }
+            Some(candidate)
+        })
+        .collect();
+    json!({"summary": "A chat.", "candidates": candidates}).to_string()
+}
+
+/// A rig of stage c over every source of `entries`, whose archive reads `originals` and whose model
+/// states [`facts_told`].
+fn chat_rig(entries: &fake_archive::Entries, originals: Vec<(u64, String)>) -> (Rig, Settings) {
+    let archive = archive_over(entries, Vec::new());
+    fake_archive::serve_originals(&archive, originals);
+    let rig = Rig::with_archive(Vec::new(), archive);
+    answering(&rig.gateway, 1_000, facts_told);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    (rig, settings)
+}
+
+/// The facts `rig` proposed in order of their text, each with the identifiers it was sent with.
+fn identified(rig: &Rig) -> Vec<(String, Vec<String>)> {
+    let state = rig.state.lock().unwrap();
+    let mut facts: Vec<_> = state.proposed.iter().map(with_ids).collect();
+    facts.sort();
+    facts
+}
+
+/// The fact of `request` with its identifiers, all of them Telegram user ids.
+fn with_ids(request: &c7::ProposeRequest) -> (String, Vec<String>) {
+    let ids = request.identifiers.iter().flatten().map(|i| {
+        assert_eq!(i.r#type, c7::IdentifierType::TelegramUser);
+        i.value.clone()
+    });
+    (request.fact.clone(), ids.collect())
+}
+
+/// `(fact, identifiers)` pairs as [`identified`] gives them.
+fn expected(facts: &[(&str, &[&str])]) -> Vec<(String, Vec<String>)> {
+    facts
+        .iter()
+        .map(|(fact, ids)| {
+            let ids = ids.iter().map(|&id| id.to_owned()).collect();
+            ((*fact).to_owned(), ids)
+        })
+        .collect()
+}
+
+/// The index `seq` of chats stored as `external_id` with a line for each `(id, name, type)`, and its
+/// original.
+fn chat_index(
+    seq: u64,
+    external_id: &str,
+    chats: &[(&str, &str, &str)],
+) -> (c10::Listed, (u64, String)) {
+    let text: String = chats
+        .iter()
+        .map(|(id, name, of_type)| {
+            json!({"id": id, "name": name, "type": of_type}).to_string() + "\n"
+        })
+        .collect();
+    let kind = "application/x-ndjson";
+    let index = of_kind(kind, seq, external_id, None, 1_790_000_000.0, &text);
+    (index, (seq, text))
+}
+
+/// The month file `seq` of the chat `id`, whose lines are the `(from, text)` of `said`.
+fn chat_month(seq: u64, id: &str, said: &[(&str, &str)]) -> c10::Listed {
+    let text: String = said
+        .iter()
+        .map(|(from, text)| {
+            let line = json!({"id": 1, "d": "2023-02-11T09:30:00", "from": from, "me": false,
+                "t": text});
+            line.to_string() + "\n"
+        })
+        .collect();
+    let path = format!("life/telegram/chats/{id}/2023-02.jsonl");
+    let kind = "application/x-ndjson";
+    of_kind(kind, seq, &path, None, 1_790_000_000.0, &text)
+}
+
+/// The newest index, by the time in its name and not by the order stored, says whom a chat is with;
+/// a chat of another type and one without a line are with nobody, whatever the model marks.
+#[test]
+fn a_chat_kept_as_files_is_with_the_person_its_newest_index_names() {
+    let personal = |id| (id, "Sasha", "personal_chat");
+    let (first, first_text) = chat_index(1, "life/telegram/chats.jsonl", &[personal("1000001")]);
+    let chats = [
+        personal("1000001"),
+        personal("1000002"),
+        ("1000003", "Flat", "private_group"),
+        ("1000004", "Saved Messages", "saved_messages"),
+        ("1000005", "Sample Bot", "bot_chat"),
+    ];
+    let (newest, newest_text) = chat_index(2, "life/telegram/chats.jsonl#1790000000", &chats);
+    let stale = [personal("1000001"), personal("1000006")];
+    let (older, older_text) = chat_index(3, "life/telegram/chats.jsonl#1780000000", &stale);
+    let files = vec![
+        first,
+        newest,
+        older,
+        chat_month(
+            11,
+            "1000001",
+            &[
+                ("Sasha", "FACT Sasha!: moved to Town 1."),
+                ("Sasha", "FACT Ada: is a cousin of Sasha."),
+                ("Ed", "FACT Owner!: works with Sasha."),
+            ],
+        ),
+        chat_month(12, "1000002", &[("Ed", "FACT Sasha!: moved to Town 2.")]),
+        chat_month(13, "1000003", &[("Cy", "FACT Cy!: moved to Town 3.")]),
+        chat_month(14, "1000004", &[("Ed", "FACT Di!: moved to Town 4.")]),
+        chat_month(15, "1000005", &[("Bot", "FACT Bo!: moved to Town 5.")]),
+        chat_month(16, "1000006", &[("Fay", "FACT Fay!: moved to Town 6.")]),
+    ];
+    let entries = fake_archive::entries("life", files);
+    let (rig, settings) = chat_rig(&entries, vec![first_text, newest_text, older_text]);
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        identified(&rig),
+        expected(&[
+            ("Ada is a cousin of Sasha.", &[]),
+            ("Bo moved to Town 5.", &[]),
+            ("Cy moved to Town 3.", &[]),
+            ("Di moved to Town 4.", &[]),
+            ("Fay moved to Town 6.", &[]),
+            ("Owner works with Sasha.", &[]),
+            ("Sasha moved to Town 1.", &["1000001"]),
+            ("Sasha moved to Town 2.", &["1000002"]),
+        ])
+    );
+    let prompts = prompts(&rig).concat();
+    let unit = "Unit: life/telegram/chats/1000001/2023-02.jsonl, a private chat with Sasha\n";
+    assert!(prompts.contains(unit), "{prompts}");
+    assert_eq!(prompts.matches(", a private chat with ").count(), 2);
+    let report = std::fs::read_to_string(path.unwrap()).unwrap();
+    assert!(!report.contains("1000001") && !report.contains("1000002"));
+    assert_eq!(totals.identified, 2);
+    let line: Value = serde_json::from_str(report.lines().last().unwrap()).unwrap();
+    assert_eq!(line["identified"], 2);
+}
+
+/// Without an index, or with one the archive cannot read, a chat is with nobody and is sent as any
+/// other file.
+#[test]
+fn a_chat_kept_as_files_without_a_readable_index_is_with_nobody() {
+    let month = || chat_month(1, "1000001", &[("Sasha", "FACT Sasha!: moved to Town 1.")]);
+    let chats = [("1000001", "Sasha", "personal_chat")];
+    let (index, _) = chat_index(2, "life/telegram/chats.jsonl", &chats);
+    for files in [vec![month()], vec![month(), index]] {
+        let (rig, settings) = chat_rig(&fake_archive::entries("life", files), Vec::new());
+        let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+        assert_eq!((stop, totals.identified), (Stop::Done, 0));
+        assert_eq!(
+            identified(&rig),
+            expected(&[("Sasha moved to Town 1.", &[])])
+        );
+        let prompts = prompts(&rig).concat();
+        let unit = "Unit: life/telegram/chats/1000001/2023-02.jsonl\n";
+        assert!(prompts.contains(unit), "{prompts}");
+    }
+}
+
+/// The message `seq` of `chat` by `who`, whose original names the sender `from_id`.
+fn chat_message(
+    seq: u64,
+    chat: &str,
+    (who, from_id): (&str, &str),
+    text: &str,
+) -> (c10::Listed, (u64, String)) {
+    let at = f64::from(1_700_000_000 + u32::try_from(seq).unwrap() * 60);
+    let original = json!({"from": who, "from_id": from_id, "text": text});
+    (
+        entry(seq, &format!("{chat}/{seq}"), who, at, text),
+        (seq, original.to_string()),
+    )
+}
+
+/// Several chats in one call: one person under three names has one id, two of one name have two,
+/// and a group, a channel, the owner's saved messages and a chat whose items cannot be read have
+/// none. One item of each name in a chat is read, and none of the owner's role.
+#[test]
+fn a_chat_kept_as_messages_is_with_the_writer_whose_id_is_the_chats() {
+    let (sasha, ed) = (("Sasha", "user1000001"), ("Ed", "user1000009"));
+    let (listed, mut originals): (Vec<_>, Vec<_>) = [
+        chat_message(1, "1000001", ed, "FACT Sashenka!: likes green tea."),
+        chat_message(2, "1000001", sasha, "FACT Sasha!: moved to Town 1."),
+        chat_message(3, "1000001", sasha, "FACT Alexandra!: has a cat."),
+        chat_message(4, "1000001", sasha, "FACT Ada: is a cousin of Sasha."),
+        chat_message(
+            5,
+            "1000002",
+            ("Sasha", "user1000002"),
+            "FACT Sasha!: moved to Town 2.",
+        ),
+        chat_message(6, "1000003", sasha, "FACT Cy!: moved to Town 3."),
+        chat_message(7, "1000003", ed, "Good."),
+        chat_message(
+            8,
+            "1000004",
+            ("News", "channel1000004"),
+            "FACT Di!: moved to Town 4.",
+        ),
+        chat_message(9, "1000009", ed, "FACT Bo!: moved to Town 5."),
+        chat_message(
+            10,
+            "1000007",
+            ("user", "user1000007"),
+            "FACT Gil!: moved to Town 6.",
+        ),
+        chat_message(
+            11,
+            "1000005",
+            ("Fay", "user1000005"),
+            "FACT Fay!: moved to Town 7.",
+        ),
+    ]
+    .into_iter()
+    .unzip();
+    originals.retain(|(seq, _)| *seq != 11);
+    let entries = fake_archive::entries("chats", listed);
+    let (rig, mut settings) = chat_rig(&entries, originals);
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    settings.max_tokens = 7 * night::PACK_ANSWER_TOKENS;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        identified(&rig),
+        expected(&[
+            ("Ada is a cousin of Sasha.", &[]),
+            ("Alexandra has a cat.", &["1000001"]),
+            ("Bo moved to Town 5.", &[]),
+            ("Cy moved to Town 3.", &[]),
+            ("Di moved to Town 4.", &[]),
+            ("Fay moved to Town 7.", &[]),
+            ("Gil moved to Town 6.", &[]),
+            ("Sasha moved to Town 1.", &["1000001"]),
+            ("Sasha moved to Town 2.", &["1000002"]),
+            ("Sashenka likes green tea.", &["1000001"]),
+        ])
+    );
+    assert_eq!(totals.identified, 4);
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 1, "seven small units, one call");
+    for unit in [
+        "\nUnit: 1000001, a private chat with Sasha\n",
+        "\nUnit: 1000002, a private chat with Sasha\n",
+        "\nUnit: 1000003\n",
+        "\nUnit: 1000009\n",
+    ] {
+        assert!(prompts[0].contains(unit), "{unit}: {}", prompts[0]);
+    }
+    assert_eq!(sent(&rig.archive, "POST /v1/read"), 8);
+    let report = std::fs::read_to_string(path.unwrap()).unwrap();
+    assert!(!report.contains("1000001") && !report.contains("1000002"));
+}
+
+/// Two people of one name are said to do the same: neither fact is a repeat of the other, and both
+/// keep their ids through the runs until the name has facts enough for a card.
+#[test]
+fn a_held_fact_keeps_its_identifier_until_a_later_run_proposes_it() {
+    let job = "FACT Sasha!: works at Acme in Town 1.";
+    let one = ("Sasha", "user1000001");
+    let (listed, originals): (Vec<_>, Vec<_>) = [
+        chat_message(1, "1000001", one, job),
+        chat_message(2, "1000002", ("Sasha", "user1000002"), job),
+    ]
+    .into_iter()
+    .unzip();
+    let entries = fake_archive::entries("chats", listed);
+    let (rig, mut settings) = chat_rig(&entries, originals);
+    settings.person_min_facts = 3;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.people_held), (Stop::Done, 2));
+    assert_eq!(identified(&rig), expected(&[]));
+
+    let (later, _) = chat_message(3, "1000001", one, "FACT Sasha!: has a brother.");
+    grow(&entries, "chats", vec![later]);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.identified), (Stop::Done, 3));
+    assert_eq!(
+        identified(&rig),
+        expected(&[
+            ("Sasha has a brother.", &["1000001"]),
+            ("Sasha works at Acme in Town 1.", &["1000001"]),
+            ("Sasha works at Acme in Town 1.", &["1000002"]),
+        ])
+    );
+}
+
+/// The garden alone knows every name of the owner and takes no identifier for one: a fact the model
+/// put on such a name is proposed without it and the night goes on.
+#[test]
+fn a_proposal_the_garden_refuses_with_an_identifier_is_sent_without_it() {
+    let told = "FACT Ed!: moved to Town 1.";
+    let (message, original) = chat_message(1, "1000001", ("Sasha", "user1000001"), told);
+    let entries = fake_archive::entries("chats", vec![message]);
+    let (rig, settings) = chat_rig(&entries, vec![original]);
+    let refusal = json!({"code": "invalid_request", "message": "not taken for the owner"});
+    rig.garden.answer_once(
+        "POST /v1/propose",
+        json_bytes(400, refusal.to_string().as_bytes()),
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.identified), (Stop::Done, 0));
+    assert_eq!(sent(&rig.garden, "POST /v1/propose"), 2);
+    assert_eq!(identified(&rig), expected(&[("Ed moved to Town 1.", &[])]));
+}
+
+/// Stage a rewrites a record that has identifiers: they go with the fact about the person the record
+/// names, not with one about another person or the owner.
+#[test]
+fn a_rewritten_record_keeps_its_identifiers_on_the_person_it_names() {
+    let mut bo = ada("Bo Example is a brother of Ada Example.", None);
+    bo["entity"] = "Bo Example".into();
+    let mut owner = ada("The owner knows Ada Example.", None);
+    owner["about"] = "owner".into();
+    let candidates = [ada("Ada Example lives in Town 1.", None), bo, owner];
+    let answer = json!({"records": [{"ref": "seed:1", "candidates": candidates}]});
+    let rig = Rig::new(vec![turn(&answer.to_string(), 500, 80)], Vec::new());
+    let mut record = candidate("Ada lives in Town 1 near her brother Bo.", "archive:1");
+    record.entity = Some("ada example".to_owned());
+    record.kind = Some(c7::EntityKind::Person);
+    record.identifiers = Some(vec![c7::PersonIdentifier {
+        r#type: c7::IdentifierType::TelegramUser,
+        value: "1000001".to_owned(),
+    }]);
+    rig.state.lock().unwrap().seeds.push(Seed {
+        seq: 1,
+        candidate: record,
+        done: None,
+    });
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!((stop, totals.identified), (Stop::Done, 1));
+    let state = rig.state.lock().unwrap();
+    let done = state.seeds[0].done.as_ref().unwrap();
+    assert_eq!(
+        done.iter().map(with_ids).collect::<Vec<_>>(),
+        expected(&[
+            ("Ada Example lives in Town 1.", &["1000001"]),
+            ("Bo Example is a brother of Ada Example.", &[]),
+            ("The owner knows Ada Example.", &[]),
+        ])
+    );
 }

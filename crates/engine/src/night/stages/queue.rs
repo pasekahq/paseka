@@ -22,12 +22,13 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use super::counterpart::{self, Chats, Counterpart};
 use super::{
     Estimate, Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Screened, Stage, Stop, TRIES,
     Usage, history_proposal, need, tally, tried,
 };
 use crate::night::PACK_ANSWER_TOKENS;
-use crate::night::client::{Archive, Garden, LIST_PAGE, runs};
+use crate::night::client::{self, Archive, Garden, LIST_PAGE, runs};
 use crate::night::document;
 use crate::night::extract::{
     self, About, CallError, Candidate, History, Model, QUEUE_SYSTEM, Reply,
@@ -41,7 +42,9 @@ use crate::night::render::{self, Message};
 use crate::night::spend::estimate_tokens;
 use crate::night::state::{Cursor, Source};
 use crate::wire::c4g::StopReason;
-use crate::wire::c7::{ProposalStatus, ProposeRequest, SeedbedDoneItem, SourceKind};
+use crate::wire::c7::{
+    EntityKind, PersonIdentifier, ProposalStatus, ProposeRequest, SeedbedDoneItem, SourceKind,
+};
 use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer, ReadRequest};
 use crate::zone;
 
@@ -161,6 +164,8 @@ struct Stock {
     slices: Vec<SliceRow>,
     /// The messages of the source being cut.
     messages: Vec<MessageRow>,
+    /// What tells whom a private chat is with.
+    chats: Chats,
 }
 
 impl Stock {
@@ -768,6 +773,7 @@ impl Night<'_> {
             retelling: false,
             messages: Vec::new(),
             ends: Vec::new(),
+            people: Vec::new(),
             prompt: String::new(),
             kept: 0,
             attempt: 1,
@@ -783,7 +789,10 @@ impl Night<'_> {
                 stock.units[u].state = State::Blank;
                 continue;
             }
+            let chats = &mut stock.chats;
+            let with = self.counterpart(archive, chats, unit.source, unit.shape, unit.session())?;
             job.units.push(u);
+            job.people.push(with);
             job.messages.extend(messages);
             job.ends.push(job.messages.len());
         }
@@ -792,20 +801,21 @@ impl Night<'_> {
         }
         let group = &stock.groups.list[group as usize];
         job.retelling = group.label.as_ref().is_some_and(|l| l.primary <= 1);
-        let keys: Vec<&str> = job
+        let labels: Vec<String> = job
             .units
             .iter()
-            .map(|&u| stock.units[u].key.as_str())
+            .zip(&job.people)
+            .map(|(&u, with)| counterpart::label(&stock.units[u].key, with.as_ref()))
             .collect();
-        let header = header(&job.source, group, &keys, job.retelling);
+        let header = header(&job.source, group, &labels, job.retelling);
         let budget = self
             .settings
             .max_prompt_tokens
             .saturating_sub(estimate_tokens(QUEUE_SYSTEM));
-        let marks: Vec<(usize, &str)> = if keys.len() > 1 {
+        let marks: Vec<(usize, &str)> = if labels.len() > 1 {
             std::iter::once(0)
                 .chain(job.ends.iter().copied())
-                .zip(keys.iter().copied())
+                .zip(labels.iter().map(String::as_str))
                 .collect()
         } else {
             Vec::new()
@@ -934,18 +944,21 @@ impl Night<'_> {
         self.line(&line)
     }
 
-    /// The request of `candidate` from the message `id` written at `at`, past the screen and
-    /// weighed; `retold` when it only retells.
+    /// The request of `candidate` from `message` of `job`, past the screen and weighed, with the
+    /// identifier of its person; `retold` when it only retells.
     fn request(
         &mut self,
+        job: &Job,
         candidate: &Candidate,
-        id: &str,
-        at: Option<f64>,
+        message: &Message,
         retold: bool,
     ) -> Option<ProposeRequest> {
-        let proposal = history_proposal(candidate, id, at, &self.settings.assistant_entity)
+        let assistant = &self.settings.assistant_entity;
+        let proposal = history_proposal(candidate, &message.id, message.observed(), assistant)
             .and_then(|request| weigh(candidate, retold, self.settings.min_matters, request));
-        self.totals.screen(proposal)
+        let mut request = self.totals.screen(proposal)?;
+        request.identifiers = job.identifiers(candidate, &request);
+        Some(request)
     }
 
     /// Proposes the candidates of `job`'s answer, hands the seeded ones to `seedbed_done`, and
@@ -977,7 +990,7 @@ impl Night<'_> {
             };
             let retold = candidate.retold || job.retelling;
             let stated = message.observed();
-            let Some(mut request) = self.request(candidate, &message.id, stated, retold) else {
+            let Some(mut request) = self.request(job, candidate, message, retold) else {
                 continue;
             };
             if retold {
@@ -1059,7 +1072,8 @@ impl Night<'_> {
     }
 
     /// Proposes `request`: a seeded record joins `seeded` for `seedbed_done`, any other answer
-    /// is counted and joins `refused`.
+    /// is counted and joins `refused`. One the garden refuses with its identifiers goes without
+    /// them: only the garden knows every name of the owner, and it takes no identifier for one.
     fn propose_one(
         &mut self,
         garden: &Garden,
@@ -1067,7 +1081,22 @@ impl Night<'_> {
         seeded: &mut Vec<String>,
         refused: &mut u64,
     ) -> Result<(), Fail> {
-        let answer = self.send(Repeat::Busy, || garden.propose(request))?;
+        let identified = request.identifiers.is_some();
+        let unfit = |e: &client::Error| identified && e.status() == Some(400);
+        let told = self.send(Repeat::Busy, || match garden.propose(request) {
+            Err(e) if unfit(&e) => Ok(None),
+            answer => answer.map(Some),
+        })?;
+        let answer = if let Some(answer) = told {
+            self.totals.identified += u64::from(identified);
+            answer
+        } else {
+            let bare = ProposeRequest {
+                identifiers: None,
+                ..request.clone()
+            };
+            self.send(Repeat::Busy, || garden.propose(&bare))?
+        };
         if answer.status == ProposalStatus::Seeded {
             if !seeded.contains(&answer.proposal_id) {
                 seeded.push(answer.proposal_id);
@@ -1401,6 +1430,7 @@ fn take(
     cover: &Cover,
 ) {
     let key = inventory::key(source, &entry.external_id, &entry.kind, &entry.text);
+    stock.chats.note(s, entry, &key);
     let len = entry
         .text_len
         .unwrap_or_else(|| entry.text.chars().count() as u64);
@@ -1653,6 +1683,8 @@ struct Job {
     messages: Vec<Message>,
     /// The end of each unit's messages in `messages`.
     ends: Vec<usize>,
+    /// The person the private chat of each unit is with.
+    people: Vec<Option<Counterpart>>,
     prompt: String,
     /// The messages the transcript holds.
     kept: usize,
@@ -1664,6 +1696,32 @@ struct Job {
     cost: f64,
     /// Why the last attempt failed.
     why: &'static str,
+}
+
+impl Job {
+    /// The identifiers of the person `request`, the proposal of `candidate`, is about: the user id
+    /// of the one the chat of its message is with, when the model marked the fact as theirs.
+    fn identifiers(
+        &self,
+        candidate: &Candidate,
+        request: &ProposeRequest,
+    ) -> Option<Vec<PersonIdentifier>> {
+        let person = candidate.about == About::Person && request.kind == Some(EntityKind::Person);
+        let line = candidate
+            .message
+            .filter(|_| person && candidate.counterpart)?;
+        let unit = self.ends.partition_point(|&end| end < line);
+        let with = self.people.get(unit)?.as_ref()?;
+        Some(vec![with.identifier()])
+    }
+
+    /// `text` for the report, which holds no id of a person.
+    fn hidden(&self, text: &str) -> String {
+        let people = self.people.iter().flatten();
+        people.fold(text.to_owned(), |shown, with| {
+            shown.replace(&with.id, "<id>")
+        })
+    }
 }
 
 /// What a caller hands back: the call's id, the model's reply and the tries a lost connection
@@ -1793,8 +1851,8 @@ fn call_line(stock: &Stock, job: &Job) -> Value {
     let mut line = json!({
         "type": "session",
         "source": job.source,
-        "session": unit.key,
-        "group": group.key,
+        "session": job.hidden(&unit.key),
+        "group": job.hidden(&group.key),
         "rank": group.rank,
         "messages": job.kept,
         "seqs": seqs,
@@ -1858,9 +1916,10 @@ fn unit_order(stock: &Stock) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// The header of a call's transcript: source, group, what the stock says of it, the unit, or
-/// the count of the units of a pack (each then opened by its own line).
-fn header(source: &str, group: &Group, keys: &[&str], retelling: bool) -> String {
+/// The header of a call's transcript: source, group, what the stock says of it, the one of `units`
+/// by its [`counterpart::label`], or the count of the units of a pack (each then opened by its own
+/// line).
+fn header(source: &str, group: &Group, units: &[String], retelling: bool) -> String {
     let mut text = format!("Source: {source}\nGroup: {}\n", group.key);
     if let Some(label) = &group.label {
         let _ = writeln!(text, "The stock says: {} ({})", label.what, label.kind);
@@ -1870,13 +1929,13 @@ fn header(source: &str, group: &Group, keys: &[&str], retelling: bool) -> String
         "First-hand: {}",
         if retelling { "no, a retelling" } else { "yes" }
     );
-    if let [key] = keys {
-        let _ = writeln!(text, "Unit: {key}");
+    if let [unit] = units {
+        let _ = writeln!(text, "Unit: {unit}");
     } else {
         let _ = writeln!(
             text,
             "Units: {} short units of the group, each opened by its line `Unit: ...`",
-            keys.len()
+            units.len()
         );
     }
     text
@@ -1889,7 +1948,7 @@ fn transcript(header: &str, messages: &[Message], budget: u64) -> (String, usize
     transcript_marked(header, messages, &[], budget)
 }
 
-/// [`transcript`] with an unnumbered line `Unit: key` before the message of each of `marks`.
+/// [`transcript`] with an unnumbered line `Unit: label` before the message of each of `marks`.
 fn transcript_marked(
     header: &str,
     messages: &[Message],
@@ -1903,7 +1962,7 @@ fn transcript_marked(
         let mark = marks
             .iter()
             .find(|(at, _)| *at == n)
-            .map(|(_, key)| format!("Unit: {key}\n"))
+            .map(|(_, label)| format!("Unit: {label}\n"))
             .unwrap_or_default();
         let when = m.at.map_or_else(String::new, |at| {
             let stamp = zone::rfc3339_f64(at);

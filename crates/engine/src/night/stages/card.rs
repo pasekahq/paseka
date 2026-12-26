@@ -14,14 +14,14 @@ use crate::night::card_check::{
     self, CARD_PROMPT_VERSION, CARD_SYSTEM, Evidence, Found, HOMES_SYSTEM, Shown, VERIFY_BATCH,
     VERIFY_SYSTEM,
 };
-use crate::night::client::{Archive, Garden};
+use crate::night::client::{self, Archive, Garden};
 use crate::night::judge::{cut, date};
 use crate::night::spend::estimate_tokens;
 use crate::wire::c7::{
     CardDoneRequest, CardFact, CardFinding, CardOutcome, CardRelation, CardTakeRequest, PersonCard,
     ReconcileApplied,
 };
-use crate::wire::c10::ReadRequest;
+use crate::wire::c10::{Entry, ReadRequest};
 
 /// Facts not read before that one `card_take` offers at most.
 const WINDOW: u64 = 150;
@@ -384,6 +384,30 @@ impl Night<'_> {
     /// Every line of the archive item `id` with its time; none for an unknown item or one of more
     /// than [`MAX_PAGES`].
     fn source_lines(&mut self, archive: &Archive, id: &str) -> Result<Vec<Line>, Fail> {
+        let unknown = |e: &client::Error| {
+            let why = e.to_string();
+            why.contains("not_found") || why.contains("invalid")
+        };
+        let Some((bytes, entry)) = self.original(archive, id, unknown)? else {
+            return Ok(Vec::new());
+        };
+        let name = entry.as_ref().map_or("", |e| e.external_id.as_str());
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(queue::dated_lines(
+            &text,
+            name,
+            entry.as_ref().and_then(|e| e.at),
+        ))
+    }
+
+    /// The bytes of the archive item `id` and its first entry; `None` for one the archive refuses
+    /// with an error that is `unreadable`, or one of more than [`MAX_PAGES`].
+    pub(super) fn original(
+        &mut self,
+        archive: &Archive,
+        id: &str,
+        unreadable: fn(&client::Error) -> bool,
+    ) -> Result<Option<(Vec<u8>, Option<Entry>)>, Fail> {
         let mut bytes = Vec::new();
         loop {
             let request = ReadRequest {
@@ -391,25 +415,22 @@ impl Night<'_> {
                 offset: Some(bytes.len() as u64),
                 length: Some(PAGE_BYTES),
             };
-            let answer = match self.send(Repeat::Always, || archive.read(&request)) {
-                Ok(answer) => answer,
-                Err(e) if e.contains("not_found") || e.contains("invalid") => {
-                    return Ok(Vec::new());
-                }
-                Err(e) => return Err(e),
+            let answer = self.send(Repeat::Always, || match archive.read(&request) {
+                Err(e) if unreadable(&e) => Ok(None),
+                answer => answer.map(Some),
+            })?;
+            let Some(answer) = answer else {
+                return Ok(None);
             };
             let page = crate::tools::archive::decode(&answer.bytes_b64)
                 .ok_or("archive: bytes_b64 is not base64")?;
             let ended = page.is_empty();
             bytes.extend(page);
             if ended || bytes.len() as u64 >= answer.len {
-                let entry = answer.entries.first();
-                let name = entry.map_or("", |e| e.external_id.as_str());
-                let text = String::from_utf8_lossy(&bytes);
-                return Ok(queue::dated_lines(&text, name, entry.and_then(|e| e.at)));
+                return Ok(Some((bytes, answer.entries.into_iter().next())));
             }
             if answer.len > PAGE_BYTES * MAX_PAGES {
-                return Ok(Vec::new());
+                return Ok(None);
             }
         }
     }

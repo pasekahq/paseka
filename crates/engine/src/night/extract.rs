@@ -141,6 +141,9 @@ lasting fact of the owner's life or of a close person, 2 smaller but still usefu
 of that day or week only, 0 a passing detail.
 - close (only for about person): true when the unit plainly shows the person matters to the \
 owner: family, a partner, a close friend, a colleague or boss the owner works with.
+- counterpart (optional, only for about person): true when the line `Unit: ...` says the unit is a \
+private chat with a person and the fact is about that person, whoever wrote the line and whatever \
+name it uses for them; never for anybody else the chat mentions.
 - attribute (optional): a single-valued property in snake_case, such as address, phone, \
 birthday, employer, partner or home_city, only when a newer value replaces the old one.
 - valid_from, valid_to (optional): YYYY-MM-DD when the unit says when the fact starts or ends; a \
@@ -224,6 +227,9 @@ pub struct Candidate {
     pub matters: Option<u8>,
     /// Stage c, a fact about a person: the unit plainly shows the person matters to the owner.
     pub close: bool,
+    /// Stage c, a fact about a person: the person is the one the private chat of its message is
+    /// with.
+    pub counterpart: bool,
     /// Stage c: the message tells the fact as over by its time.
     pub ended: bool,
 }
@@ -463,9 +469,8 @@ fn required_text(map: &Map<String, Value>, key: &str) -> Result<String, Dropped>
         .ok_or_else(|| Dropped::new("candidate lacks entity, kind or fact", Some(key), None))
 }
 
-/// The keys of a candidate; `message`, `retold`, `type`, `mine`, `matters`, `close` and `ended` only
-/// in stage c.
-const CANDIDATE_KEYS: [&str; 16] = [
+/// The keys of a candidate; `message` and those after it only in stage c.
+const CANDIDATE_KEYS: [&str; 17] = [
     "entity",
     "kind",
     "fact",
@@ -482,6 +487,7 @@ const CANDIDATE_KEYS: [&str; 16] = [
     "matters",
     "close",
     "ended",
+    "counterpart",
 ];
 
 /// A candidate of `value`; `messages` is the number of transcript messages in stage c, `None` in
@@ -570,6 +576,7 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Droppe
             .and_then(Value::as_u64)
             .map(|n| u8::try_from(n.min(3)).unwrap_or(3)),
         close: map.get("close").and_then(Value::as_bool) == Some(true),
+        counterpart: map.get("counterpart").and_then(Value::as_bool) == Some(true),
         ended: map.get("ended").and_then(Value::as_bool) == Some(true),
     })
 }

@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use paseka_engine::images::base64;
 use paseka_engine::wire::c10;
 use serde_json::json;
 
@@ -80,6 +81,31 @@ pub(crate) fn serve(fake: &FakeGateway, entries: &Entries) {
             let page: Vec<&c10::Listed> = rest.iter().take(limit).copied().collect();
             let answer = json!({"entries": page, "more": rest.len() > limit});
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
+}
+
+/// Answers C10 `read` on `fake` with a range of the text of `originals` stored as the item of its
+/// entry `seq`; any other item is not found.
+pub(crate) fn serve_originals(fake: &FakeGateway, originals: Vec<(u64, String)>) {
+    fake.respond(
+        "POST /v1/read",
+        Box::new(move |request| {
+            let read: c10::ReadRequest = serde_json::from_slice(&request.body).unwrap();
+            let item = originals
+                .iter()
+                .find(|(seq, _)| format!("{seq:064x}") == read.id);
+            let Some((_, original)) = item else {
+                let error = json!({"code": "not_found", "message": "no such item"});
+                return json_bytes(404, error.to_string().as_bytes());
+            };
+            let at =
+                |n: Option<u64>, unset: usize| n.map_or(unset, |n| usize::try_from(n).unwrap());
+            let from = at(read.offset, 0);
+            let to = original.len().min(from + at(read.length, original.len()));
+            let answer = json!({"bytes_b64": base64(&original.as_bytes()[from..to]),
+                "len": original.len(), "kind": "application/json", "offset": from, "entries": []});
+            json_bytes(200, answer.to_string().as_bytes())
         }),
     );
 }
