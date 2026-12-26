@@ -574,6 +574,17 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SummaryTakeRequest>("c7/valid/SummaryTakeRequest.skipping.json");
     roundtrip::<c::SummaryTakeResponse>("c7/valid/SummaryTakeResponse.none.json");
     roundtrip::<c::SummaryTakeResponse>("c7/valid/SummaryTakeResponse.one.json");
+    roundtrip::<c::WhoAnswerRequest>("c7/valid/WhoAnswerRequest.name.json");
+    roundtrip::<c::WhoAnswerRequest>("c7/valid/WhoAnswerRequest.person.json");
+    roundtrip::<c::WhoAnswerRequest>("c7/valid/WhoAnswerRequest.same.json");
+    roundtrip::<c::WhoAnswerResponse>("c7/valid/WhoAnswerResponse.kept.json");
+    roundtrip::<c::WhoAnswerResponse>("c7/valid/WhoAnswerResponse.merged.json");
+    roundtrip::<c::WhoQuestionRequest>("c7/valid/WhoQuestionRequest.next.json");
+    roundtrip::<c::WhoQuestionResponse>("c7/valid/WhoQuestionResponse.none.json");
+    roundtrip::<c::WhoQuestionResponse>("c7/valid/WhoQuestionResponse.pair.json");
+    roundtrip::<c::WhoQuestionResponse>("c7/valid/WhoQuestionResponse.unnamed.json");
+    roundtrip::<c::WhoUndoRequest>("c7/valid/WhoUndoRequest.one.json");
+    roundtrip::<c::WhoUndoResponse>("c7/valid/WhoUndoResponse.undone.json");
     refused::<c::CardTakeRequest>("c7/invalid/CardTakeRequest.extra_view.json");
     refused::<c::DatedRequest>("c7/invalid/DatedRequest.extra_view.json");
     refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
@@ -585,6 +596,7 @@ fn c7_fixtures_match_the_types() {
     refused::<c::SplitRequest>("c7/invalid/SplitRequest.extra_view.json");
     refused::<c::SummaryDoneRequest>("c7/invalid/SummaryDoneRequest.extra_view.json");
     refused::<c::SummaryTakeRequest>("c7/invalid/SummaryTakeRequest.extra_view.json");
+    refused::<c::WhoQuestionRequest>("c7/invalid/WhoQuestionRequest.extra_view.json");
 }
 
 #[test]
