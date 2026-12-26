@@ -1,6 +1,7 @@
 # paseka hive steward's timer (user unit, ADR-0158): starts paseka-hive-steward.service every
 # morning at 07:30 of the host's time zone, and at the next start of the user manager after a
-# morning it missed. A drop-in with an empty OnCalendar= and a new one moves it.
+# morning it missed. A drop-in with an empty OnCalendar= and a new one moves it: the steward works from
+# 07:00 to 12:00 of owner_tz in hive.toml only, so a host in another zone names that zone in the new one.
 [Unit]
 Description=paseka hive steward, every morning
 

@@ -111,7 +111,7 @@ The daemon adds its own section to `ci/budgets.sh`, next to the unchanged `ulei`
 | Measure | Limit | Method |
 |---|---|---|
 | Static size | ≤ 2,621,440 B, statically linked | `stat` of the release binary. |
-| Peak RSS | ≤ 4,096 kB | `VmHWM` of the daemon after the 10^4 cycles of publish, claim, start and ack of a round; the highest of the rounds. |
+| Peak RSS | ≤ 3,328 kB | `VmHWM` of the daemon after the 10^4 cycles of publish, claim, start and ack of a round; the highest of the rounds. |
 | Ready | ≤ 10 ms | Median of at least 21 starts of `ulei-inbox serve` on one initialised root (key and database created by an earlier start, the daemon stopped between samples), each from spawn to the first `200` of `health`. |
 | Idle wake-ups | 0 per s | `voluntary_ctxt_switches` of the daemon unchanged over 10 s idle after the run. |
 | Publish latency | p99 ≤ 50 ms | Up to 3 independent rounds, each a fresh daemon on a fresh root that serves 10^4 `publish` requests of distinct ids, one connection each, database on the runner disk (not tmpfs); client wall time from connect to the last response byte; a round's p99 is the 9,900th of its sorted samples, and the budget holds the lowest round's p99, so one noisy round of a shared runner does not decide it. A round within the limit decides it and is the last. Each round's p99 is printed. |
@@ -240,3 +240,50 @@ also accepts `1.0` and `true`, which no producer sends, and the Rust inbox refus
 - Until the store lands, cargo reports the S1 dependencies of `ulei-core` as unused.
 - Producers that sign a `source_ts` below 1e-4 as a float are refused by the Rust inbox; no
   current producer does.
+
+## Amendment of 2026-12-21: SQLite's memory settings in `LIBSQLITE3_FLAGS`
+
+Beside the omitted modules of section 2, `LIBSQLITE3_FLAGS` sets how bundled SQLite takes its
+memory, for the RSS budgets of every binary that links it. Neither setting changes SQL, a result or
+a file.
+
+- `-DSQLITE_DEFAULT_PCACHE_INITSZ=0`: a page cache allocates a page when it reads one. With the
+  default, 20, each page cache allocated 20 pages (88 KiB at 4 KiB pages) on its first page and
+  wrote a header into every slot, so the whole block was resident. Every connection and every
+  ephemeral b-tree of a query took one: `paseka-engine run` maps 29 of these blocks before its first
+  turn request. `cache_size` still caps each cache. Measured in the `budgets-1` and `budgets-2`
+  jobs against main `8eb5752d` (each figure one CI run, so a difference under about 100 kB can
+  be runner noise):
+
+| Figure | Main | Without the bulk |
+|---|---|---|
+| `paseka-inbox` VmHWM after 10^4 cycles | 3,020 kB | 2,576 kB |
+| `paseka-inbox serve` with `inbox.deliver`, idle VmHWM | 2,292 kB | 2,140 kB |
+| `paseka-garden` VmHWM after 10^4 requests | 4,100 kB | 3,612 kB |
+| `paseka-engine serve` idle VmHWM | 3,792 kB | 3,636 kB |
+| `paseka-engine run` idle VmHWM | 3,980 kB | 3,992 kB |
+| `paseka-inbox` publish p99 | 1,924 us | 564 us |
+| `paseka-engine` `session_search` p50 | 1,847 us | 1,488 us |
+
+  `run` does not gain: its peak is the moment it sends the turn request, when its two journal
+  connections have read about as many pages as the bulk held.
+- `-DSQLITE_DEFAULT_LOOKASIDE=1200,10` in place of SQLite's `1200,40`: each connection threads a
+  free list through its whole lookaside buffer when it opens, so the buffer is resident for the
+  connection's life; at `1200,10` it is 12,000 B (7 slots of 1,200 B and 28 of 128 B) in place of
+  48,000 B. An allocation past it goes to the allocator. `paseka-engine run` holds two journal
+  connections while it waits on the gateway, `serve` more. Measured as above, the lookaside alone
+  against main `8eb5752d`:
+
+| Figure | Main | Lookaside `1200,10` |
+|---|---|---|
+| `paseka-engine run` idle VmHWM | 3,980 kB | 3,944 kB |
+| `paseka-engine serve` idle VmHWM | 3,792 kB | 3,720 kB |
+| `paseka-garden` VmHWM after 10^4 requests | 4,100 kB | 3,904 kB |
+| `paseka-inbox serve` with `inbox.deliver`, idle VmHWM | 2,292 kB | 2,052 kB |
+| `paseka-inbox` publish p99 | 1,924 us | 609 us |
+| `paseka-engine` `session_search` p50 | 1,847 us | 1,524 us |
+| `paseka-memory` put p50, search p50 | 479 us, 2,057 us | 252 us, 1,338 us |
+
+  With both settings, packed relocations in the engine (ADR-0027 section 6) and rusqlite 0.44
+  (SQLite 3.55) on top, `run` measured 3,892 kB (rounds 3,944, 3,944, 3,892) and `serve` 3,444 kB
+  of the 4,096 kB of ADR-0010 section 4.

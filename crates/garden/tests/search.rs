@@ -4,12 +4,12 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod support;
+
 use std::sync::Mutex;
 
 use paseka_garden::embed::{EmbedError, Embedder, HashEmbedder, dot};
-use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, TtlKind,
-};
+use paseka_garden::model::{EntityKind, Fact, FactId, Sensitivity, SourceKind};
 use paseka_garden::rerank::NoReranker;
 use paseka_garden::search::{
     Candidates, DENSE_WEIGHT, HISTORY_WEIGHT, PointerGate, RRF_K, SearchError, SearchParams,
@@ -24,29 +24,11 @@ fn hit(id: &str) -> Indexed {
     Indexed::Fact(FactId(id.into()))
 }
 
+/// [`support::fact`] about Mira, valid over `valid`.
 fn fact(id: &str, text: &str, valid: (i64, Option<i64>), recorded_at: i64) -> Fact {
     Fact {
-        id: FactId(id.into()),
-        entity: EntityId("p-mira".into()),
-        text: text.into(),
-        domain: None,
-        attribute: None,
-        ttl: TtlKind::Personal,
-        valid_from: valid.0,
         valid_to: valid.1,
-        recorded_at,
-        superseded_at: None,
-        superseded_by: None,
-        provenance: Provenance {
-            kind: SourceKind::Owner,
-            source_ref: format!("msg:{id}"),
-            observed_at: recorded_at,
-            quote: None,
-            proof_count: 1,
-        },
-        expires_at: None,
-        sensitivity: Sensitivity::Public,
-        confidence: 1.0,
+        ..support::fact(id, "p-mira", text, valid.0, recorded_at)
     }
 }
 
@@ -54,14 +36,12 @@ fn fact(id: &str, text: &str, valid: (i64, Option<i64>), recorded_at: i64) -> Fa
 /// then. She also has a private and a secret fact.
 fn garden(e: &HashEmbedder) -> Store {
     let mut s = Store::open_in_memory().unwrap();
-    s.upsert_entity(&Entity {
-        id: EntityId("p-mira".into()),
-        kind: EntityKind::Person,
-        name: "Mira Velde".into(),
-        aliases: vec![],
-        domain: None,
-        attrs: Attrs::None,
-    })
+    s.upsert_entity(&support::entity(
+        "p-mira",
+        EntityKind::Person,
+        "Mira Velde",
+        &[],
+    ))
     .unwrap();
     let moved = NOW - 10 * DAY;
     let facts = [
@@ -302,14 +282,12 @@ fn records_and_facts_share_the_candidate_cut_in_one_lexical_order() {
 /// lexically. Plus a fact only the history knows.
 fn provenance_garden() -> Store {
     let mut s = Store::open_in_memory().unwrap();
-    s.upsert_entity(&Entity {
-        id: EntityId("p-mira".into()),
-        kind: EntityKind::Person,
-        name: "Mira Velde".into(),
-        aliases: vec![],
-        domain: None,
-        attrs: Attrs::None,
-    })
+    s.upsert_entity(&support::entity(
+        "p-mira",
+        EntityKind::Person,
+        "Mira Velde",
+        &[],
+    ))
     .unwrap();
     let raw = |id: &str, text: &str, source_ref: &str| {
         let mut f = fact(id, text, (NOW - 50 * DAY, None), NOW - 50 * DAY);
@@ -631,6 +609,41 @@ fn the_dense_side_on_its_thread_gives_the_candidates_of_one_step_after_the_other
         dense += got.dense.len();
     }
     assert!(lexical > 0 && dense > 0, "both sides ranked something");
+}
+
+#[test]
+fn a_past_search_over_thousands_of_vectors_keeps_the_best_with_equal_scores_by_id() {
+    let e = HashEmbedder::new(16);
+    let mut store = garden(&e);
+    // Nine texts, so hundreds of facts share each score; the ids run against the insertion order.
+    let facts: Vec<Fact> = (0..5_000)
+        .map(|n| {
+            let text = format!("Tends the bees in yard {}", n % 9);
+            fact(
+                &format!("f-{:04}", 4_999 - n),
+                &text,
+                (NOW - DAY, None),
+                NOW - DAY,
+            )
+        })
+        .collect();
+    store.insert_facts(&facts).unwrap();
+    index_missing(&mut store, &e, 64).unwrap();
+    let s = Searcher::new(&store, Some(&e), &NoReranker);
+    for candidates in [1, 100, 700, 9_000] {
+        let p = SearchParams {
+            candidates,
+            ..SearchParams::at(NOW)
+        };
+        let q = "who tends the bees in yard 4";
+        let got = s.candidates(q, &p).unwrap();
+        assert_eq!(
+            bits(&got),
+            bits(&sequential(&store, &e, q, &p)),
+            "{candidates}"
+        );
+        assert_eq!(got.dense.len(), candidates.min(5_001));
+    }
 }
 
 /// An embedder whose query embedding fails, or panics with `panics`.

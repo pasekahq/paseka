@@ -8,6 +8,7 @@
 
 use paseka_contracts::config::Language;
 
+use crate::locale;
 use crate::render::pytext::{is_space, is_word};
 
 /// A fixed failure reply of the channel, worded in the install language; a command inside it
@@ -35,6 +36,8 @@ pub enum FailureReply {
     /// The turn failed with a transient gateway error (`unavailable`, `overloaded` other than
     /// qb's busy answer) after the engine's resends of the step.
     Transient,
+    /// The session no longer fits the model's context window.
+    ContextExhausted,
 }
 
 /// The Russian of [`FailureReply::Auth`], a locale file.
@@ -45,6 +48,14 @@ const RESTARTING_RU: &str = include_str!("restarting.ru.txt");
 const GATEWAY_BUSY_RU: &str = include_str!("gateway_busy.ru.txt");
 /// The Russian of [`FailureReply::Transient`], a locale file.
 const TRANSIENT_RU: &str = include_str!("transient.ru.txt");
+
+/// The Russian of the other replies, a locale file with a line per reply.
+const PROVIDER_RU: &str = include_str!("provider.ru.txt");
+
+/// The Russian text of `key` in [`PROVIDER_RU`].
+fn russian(key: &'static str) -> &'static str {
+    locale::words("", PROVIDER_RU, Language::Ru, key)
+}
 
 impl FailureReply {
     /// The reply's text in `language`.
@@ -58,41 +69,27 @@ impl FailureReply {
                  `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user reload qb-gateway.service`\n\
                  Check: `paseka doctor`"
             }
-            (Self::Policy, Language::Ru) => {
-                "⚠️ Провайдер модели отклонил запрос. Исходную ошибку провайдера я в чат не \
-                 вывожу; подробности в логах шлюза, или попробуйте переформулировать."
-            }
+            (Self::Policy, Language::Ru) => russian("policy"),
             (Self::Policy, Language::En) => {
                 "⚠️ The model provider rejected the request. I kept the raw provider error out of \
                  chat; check gateway logs for details or try rephrasing."
             }
-            (Self::RateLimit, Language::Ru) => {
-                "⏱️ Провайдер модели ограничивает частоту запросов. Подождите немного и \
-                 попробуйте ещё раз."
-            }
+            (Self::RateLimit, Language::Ru) => russian("rate_limit"),
             (Self::RateLimit, Language::En) => {
                 "⏱️ The model provider is rate-limiting requests. Please wait a moment and try \
                  again."
             }
-            (Self::Connection, Language::Ru) => {
-                "⚠️ Сервер модели не отвечает: похоже, настроенный адрес модели не запущен или \
-                 недоступен."
-            }
+            (Self::Connection, Language::Ru) => russian("connection"),
             (Self::Connection, Language::En) => {
                 "⚠️ The model server is not responding — it looks like the configured model \
                  endpoint is not running or is unreachable."
             }
-            (Self::Provider, Language::Ru) => {
-                "⚠️ Провайдер модели не ответил и после повторных попыток. Подробности ошибки \
-                 я в чат не вывожу; смотрите логи шлюза."
-            }
+            (Self::Provider, Language::Ru) => russian("provider"),
             (Self::Provider, Language::En) => {
                 "⚠️ The model provider failed after retries. I kept raw provider details out of \
                  chat; check gateway logs for diagnostics."
             }
-            (Self::EngineUnreachable, Language::Ru) => {
-                "⚠️ Движок Пасеки недоступен. Проверьте на сервере: `paseka doctor`"
-            }
+            (Self::EngineUnreachable, Language::Ru) => russian("engine_unreachable"),
             (Self::EngineUnreachable, Language::En) => {
                 "⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor`"
             }
@@ -110,6 +107,11 @@ impl FailureReply {
             (Self::Transient, Language::En) => {
                 "⚠️ Could not answer: the connection to the model broke several times in a row. \
                  It is a temporary provider failure; send the message again in a minute."
+            }
+            (Self::ContextExhausted, Language::Ru) => russian("context_exhausted"),
+            (Self::ContextExhausted, Language::En) => {
+                "⚠️ This session is too large for the model's context window. Send /new to start \
+                 a fresh one."
             }
         }
     }

@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2026-11-18
-Affects: crates/engine
+Affects: crates/engine, crates/api, crates/backup, crates/channels, crates/connector-custom, crates/connector-google, crates/connector-test, crates/core, crates/feedback, crates/garden, crates/hive-mcp, crates/intake, crates/memory, crates/plugin-activity, crates/plugin-finances, crates/plugin-garmin, crates/plugin-nutrition, crates/priv, crates/stash
 Takes over: ADR-0053, ADR-0132, ADR-0164 (the last section).
 
 ## Context
@@ -29,6 +29,9 @@ model-visible text as they are.
   keeps the symbol table: 2,868,448 B without the repeated `strip = true`.
 - `ulei-engine` has no CPU or latency budget; its work waits on the gateway, the tools and the
   journal.
+- `paseka-api` and `paseka-plugin-activity` have the same override, each for its one binary.
+  `paseka-api` waits on its sockets and keeps the ready, RSS and idle wake-up budgets of ADR-0130
+  section 7; `paseka-plugin-activity` runs once per call and has a size budget only.
 
 ### 2. Shared sort and map building
 
@@ -97,8 +100,8 @@ crate and merge, is `git show 71cfaa33:docs/dev/architecture/engine-size.md`.
 
 | Reduction | Saving | Risk |
 |---|---|---|
-| R1. Packed relative relocations: a build script of `crates/engine` prints `cargo::rustc-link-arg-bin=ulei-engine=-Wl,-z,pack-relative-relocs` for musl (a build script survives CI's global `RUSTFLAGS`) | 98,232 B | Low: GNU ld 2.38 or later, and a musl that applies `DT_RELR` (1.2.4 or later; Rust's own is 1.2.5) |
-| R2. One JSON reader: `serde_json::from_slice(text.as_bytes())` at every `from_str` of the crate | 16,384 B | Low: the same value or error; nothing keeps a new `from_str` out |
+| R1, applied by the amendment of 2026-12-21. Packed relative relocations: the build script `crates/pack_relocs.rs` of section 6, for musl (a build script survives CI's global `RUSTFLAGS`) | 98,232 B | Low: GNU ld 2.38 or later, and a musl that applies `DT_RELR` (1.2.4 or later; Rust's own is 1.2.5) |
+| R2, applied in `crates/engine`, `crates/core` and `crates/stash`. One JSON reader: `serde_json::from_slice(text.as_bytes())` in place of every `serde_json::from_str` outside tests. `clippy.toml` disallows `serde_json::from_str`, and the crate roots turn `clippy::disallowed_methods` on outside tests. `crates/core/src/connectors/mcp.rs` alone streams through `Deserializer::from_reader`, to bound memory | 16,384 B in the engine | Low: the same value or error |
 | R3. `-C relocation-model=static`, no PIE | 102,904 B, or 4,672 B after R1 | No ASLR for the engine; a rustflag in every build of the release. The owner's reserve |
 | R4. No unwind tables, by a linker script without `.eh_frame` | 213,000 B | `RUST_BACKTRACE` shows no frames; the script follows one binutils version. The owner's reserve |
 | R5. The MCP client in a helper process, as `ulei-web` is | 75,000 to 85,000 B, estimated | A second process, wire and failure mode, and a deviation from the reference. The owner's reserve |
@@ -108,6 +111,33 @@ crate and merge, is `git show 71cfaa33:docs/dev/architecture/engine-size.md`.
 | R9. No backtrace symbolizer | about 166,269 B, estimated | Needs nightly `panic = "immediate-abort"` |
 
 File sizes move in steps of 4,096 B, so a change smaller than a page can measure as 0 B.
+
+### 6. Amendment of 2026-12-21: R1 applied, for the idle RSS
+
+`crates/pack_relocs.rs` links every binary of a package for musl with
+`-Wl,-z,pack-relative-relocs` (`cargo::rustc-link-arg-bins`) when the Rust that builds it brings a
+musl that applies `DT_RELR`. Every package with a shipped binary names it as its build script
+(`build = "../pack_relocs.rs"`), except the binary package `paseka-garden-embed`, which has none
+(ADR-0104). For the engine the reason is the RSS budget of
+ADR-0010 section 4 more than the size: the start code reads the whole `.rela.dyn` (153,048 B,
+6,377 `R_X86_64_RELATIVE` entries) before `main`, so it stayed resident for the life of the
+process; packed, it is a `.relr.dyn` of 1,928 B. Code, addresses and ASLR are unchanged.
+
+Measured in the `budgets-1` job against main `8eb5752d`:
+
+| Figure | Main | R1 |
+|---|---|---|
+| `paseka-engine` size | 4,185,856 B | 4,034,376 B |
+| `paseka-web` size | 2,700,496 B | 2,553,112 B |
+| `paseka-aims` size | 1,741,568 B | 1,684,296 B |
+| `run` idle VmHWM, lowest of 3 rounds | 3,980 kB (3,980, 3,980, 3,984) | 3,916 kB (4,008, 3,916, 4,136) |
+| `serve` idle VmHWM, lowest of 3 rounds | 3,792 kB | 3,600 kB |
+
+`run` gains less than the table it no longer holds: 89 to 92 % of `.text` is resident (smaps of `run` blocked on the fake gateway) at the turn
+request whatever code ran, as each fault maps the cached file pages around it, and the shorter
+first segment moves the code by 148 KiB, so a different set of those windows is mapped. The
+engine's idle RSS therefore follows its `.text` size closely: every 100 KB of code costs about
+90 kB of idle RSS.
 
 ## Consequences
 
@@ -119,12 +149,13 @@ File sizes move in steps of 4,096 B, so a change smaller than a page can measure
 
 The sections named below are those of the retired record, so an old reference still finds its rule.
 
-### From ADR-0053: `ulei-engine` static size limit of 4 MiB
+### From ADR-0053: `ulei-engine` static size limit
 
-- By the owner's decision of 2026-11-22 the static size limit of `ulei-engine` is 4,194,304 B (4
-  MiB), the default of `ULEI_ENGINE_MAX_BINARY_BYTES` in `ci/budgets.sh`, in place of the 2.5 MiB
-  daemon row of ADR-0001. Its idle RSS (4,096 kB) and idle wake-up (0) limits stay, as does every
-  other binary's row. A raise of a budget is the owner's word, never a way to make CI green.
+- By the owner's decision of 2026-12-21 (ADR-0001, "From ADR-0010") the static size limit of
+  `ulei-engine` is 5,242,880 B (5 MiB), the default of `ULEI_ENGINE_MAX_BINARY_BYTES` in
+  `ci/budgets.sh`, in place of the 2.5 MiB daemon row of ADR-0001. Its idle RSS (4,096
+  kB) and idle wake-up (0) limits stay, as does every other binary's row. A raise of a
+  budget is the owner's word, never a way to make CI green.
 
 ### From ADR-0132: `paseka-tg` size: opt-level "z" for the package `paseka-channels`
 

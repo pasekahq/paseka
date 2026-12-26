@@ -5,6 +5,7 @@
 
 pub mod aims;
 pub mod client;
+pub mod core_skills;
 pub mod host;
 pub mod install;
 pub mod layer;
@@ -14,6 +15,9 @@ pub mod registry;
 mod rights;
 pub mod run;
 pub mod series;
+pub mod skill_curator;
+pub mod skill_lint;
+pub mod skill_manage;
 
 use std::ffi::OsString;
 use std::net::SocketAddr;

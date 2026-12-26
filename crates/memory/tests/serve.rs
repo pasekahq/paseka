@@ -15,15 +15,16 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fake_engine::{FakeEngine, c4g, message, skipped};
 use paseka_contracts::BUILD_VERSION;
 use paseka_memory::archive::{Archive, HIT_TEXT_CHARS};
-use paseka_memory::pull::{Engine, KIND, SOURCE};
+use paseka_memory::pull::{self, Engine, KIND, SOURCE};
 use paseka_memory::serve::{MAX_BODY, Server, TIMEOUT};
 use paseka_memory::wire::c10;
 use rusqlite::Connection;
@@ -483,7 +484,7 @@ fn serve_pair(path: &Path, uid: u32, timeout: Duration, sent: &[u8]) -> Vec<u8> 
     let archive = Archive::open(path, own()).unwrap();
     let (mut client, server) = UnixStream::pair().unwrap();
     client.write_all(sent).unwrap();
-    let engine = Engine::new(path.with_file_name("engine.sock"), TIMEOUT);
+    let engine = Engine::new(path.with_file_name("engine.sock"), own(), TIMEOUT);
     Server::new(archive, engine, uid, timeout).serve(server);
     read_all(&mut client)
 }
@@ -502,6 +503,22 @@ fn peer_of_another_uid_is_forbidden() {
         ))),
         (403, c10::ErrorCode::Forbidden)
     );
+}
+
+#[test]
+fn an_engine_of_another_uid_is_refused_before_any_byte() {
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.engine()).unwrap();
+    let engine = thread::spawn(move || read_all(&mut listener.accept().unwrap().0));
+    let other = own().wrapping_add(1);
+    let mut archive = Archive::open(&scratch.archive(), own()).unwrap();
+    let (put, end) = pull::sync(&mut archive, &Engine::new(scratch.engine(), other, TIMEOUT));
+    assert_eq!(put, 0);
+    let Err(pull::Error::PeerUid { expected, actual }) = end else {
+        panic!("{end:?}");
+    };
+    assert_eq!((expected, actual), (other, own()));
+    assert_eq!(engine.join().unwrap(), b"");
 }
 
 #[test]
@@ -983,6 +1000,72 @@ fn an_original_over_the_body_cap_goes_in_parts_and_reads_back_by_ranges() {
     ))
     .unwrap();
     assert_eq!((range.bytes_b64.as_str(), range.len), ("/w==", 256));
+}
+
+#[test]
+fn a_long_original_goes_through_one_put_and_one_read_in_the_same_bytes() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    for len in [0, 1, 6_143, 6_144, 6_145, 700_000] {
+        let original = noise(len, 13);
+        let name = format!("long-{len}");
+        let stored = put(&socket, &name, "a \"quoted\" text", &b64(&original));
+        assert_eq!(stored.id, sha(&original));
+        let answer = ok(&socket, "read", &json!({"id": stored.id}));
+        let read: c10::ReadResponse = serde_json::from_slice(&answer).unwrap();
+        assert!(unb64(&read.bytes_b64) == original, "{name}");
+        assert!(serde_json::to_vec(&read).unwrap() == answer, "{name}");
+    }
+}
+
+#[test]
+fn a_put_is_read_as_json_whatever_the_place_and_the_spelling_of_its_bytes() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    let send = |body: &str| exchange(&socket, &request("/v1/put", body.as_bytes()));
+    // The bytes 0xff 0xff 0xff are "////" in base64; an encoder may write "/" as "\/".
+    for (name, member) in [
+        ("plain", r#""bytes_b64":"////""#),
+        ("spaced", "\"bytes_b64\" \t: \r\n \"////\""),
+        ("slashes", r#""bytes_b64":"\/\/\/\/""#),
+        ("key", r#""bytes\u005fb64":"////""#),
+    ] {
+        for body in [
+            format!(
+                r#"{{{member},"source":"notes","external_id":"{name}-1","kind":"a/b","text":"t"}}"#
+            ),
+            format!(
+                r#"{{"source":"notes","external_id":"{name}-2","kind":"a/b","text":"\\\"bytes_b64\":\"QQ==\"",{member}}}"#
+            ),
+        ] {
+            let (status, answer) = send(&body);
+            assert_eq!(status, 200, "{body}: {}", String::from_utf8_lossy(&answer));
+            let stored: c10::PutResponse = serde_json::from_slice(&answer).unwrap();
+            assert_eq!(stored.id, sha(&[0xff; 3]), "{body}");
+        }
+    }
+    let fields = r#""source":"notes","external_id":"x","kind":"a/b","text":"t""#;
+    for body in [
+        format!("{{{fields}}}"),
+        format!(r#"{{{fields},"bytes_b64":7}}"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ==","bytes_b64":"QQ=="}}"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ=="}}}}"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ==""#),
+        format!(r#"{{{fields},"bytes_b64":"QQ"#),
+        format!(r#"{{{fields},"bytes_b64":"QQ=\n"}}"#),
+        format!(r#"[{{{fields},"bytes_b64":"QQ=="}}]"#),
+        format!(r#"{{{fields},"bytes_b64":["QQ=="]}}"#),
+        format!(r#"{{{fields},"other":{{"bytes_b64":"QQ=="}}}}"#),
+    ] {
+        assert_eq!(
+            refused(send(&body)),
+            (400, c10::ErrorCode::InvalidRequest),
+            "{body}"
+        );
+    }
+    assert_eq!(health(&socket).items, 1);
 }
 
 #[test]

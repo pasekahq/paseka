@@ -196,7 +196,8 @@ is it going" from it and steers the turn through the card (section 6).
   run belonging to the executor `engine` with the detached turn's id as the run's job id and holding
   that slot until the run ends. The overload rule of section 3 then applies to it as to any urgent
   start. Unlike the run of any other external executor, a `turn` card's run holds a slot.
-- Card fields: `goal` is the owner's words verbatim; `details` names the owner session and the
+- Card fields: `goal` is the owner's words verbatim, a message over the 8,000 characters of the
+  hive's limit cut to it with a line that says so, so that its turn detaches too; `details` names the owner session and the
   detached turn's id. The card is registered with the first words of the owner's message as its
   title and description; the cheapest model tier of the qb gateway then writes the title and the
   description from the owner's message and the steps done so far, and they replace the first words
@@ -338,7 +339,9 @@ an id of the core prompt store (ADR-0138), not a contract.
 - The head asks on its card through the hive's typed tools, while it runs or as its round's last
   report (`RESULT: needs-owner` with the question). The card then waits for the owner in the hive's
   existing owner wait, the `blocked` state a `disputed` card waits in, with no wait state of its
-  own: the board shows it in column `waiting` with the status "waiting for the owner's answer".
+  own: the board shows it in column `waiting` with the status "waiting for the owner's answer". While
+  the head that asked still runs, the board keeps the card in progress with the question on it
+  (amendment of 2026-12-25): working and asking are two facts that do not exclude each other.
 - The question reaches the owner through the active head only: the hive publishes it to the owner
   inbox by the existing card path, the active head receives it when the session is free and asks the
   owner, and no head of the hive writes to the chat itself.

@@ -9,6 +9,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use paseka_contracts::generated::c4g::{
 use paseka_engine::agent::{Sleeper, ThreadSleeper};
 use paseka_engine::skills::Skills;
 use paseka_engine::tools::Interrupt;
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 use serde_json::{Value, json};
 
 /// Bounds every read and write of the fake, so a broken test fails instead of hanging.
@@ -207,8 +209,8 @@ impl FakeGateway {
             .push((target.to_owned(), bytes));
     }
 
-    /// Answers every request of `target` that no [`FakeGateway::answer_once`] takes with what
-    /// `respond` returns for it.
+    /// Answers every request of `target`, with any query when `target` has none, that no
+    /// [`FakeGateway::answer_once`] takes with what `respond` returns for it.
     pub(crate) fn respond(&self, target: &str, respond: Responder) {
         self.shared
             .responders
@@ -363,7 +365,7 @@ fn serve(mut stream: UnixStream, shared: &Shared) {
         let responders = shared.responders.lock().expect("responders");
         responders
             .iter()
-            .find(|(t, _)| *t == target)
+            .find(|(t, _)| *t == target || target.split('?').next() == Some(t.as_str()))
             .map(|(_, respond)| Arc::clone(respond))
     };
     if let Some(bytes) = responder.map(|respond| respond(&request)) {
@@ -584,6 +586,17 @@ fn read_body(stream: &mut impl Read, body: &mut Vec<u8>, length: usize) -> bool 
         }
     }
     true
+}
+
+/// A listener at `socket` whose backlog is full while the returned pair lives, so that every
+/// connect to it waits.
+pub(crate) fn full_listener(socket: &Path) -> (OwnedFd, UnixStream) {
+    let listener =
+        rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("socket");
+    rustix::net::bind(&listener, &SocketAddrUnix::new(socket).expect("addr")).expect("bind");
+    rustix::net::listen(&listener, 0).expect("listen");
+    let queued = UnixStream::connect(socket).expect("first connect fills the backlog");
+    (listener, queued)
 }
 
 /// Records every wait instead of sleeping.

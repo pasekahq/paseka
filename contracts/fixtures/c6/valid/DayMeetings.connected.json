@@ -1,0 +1,29 @@
+{
+  "date": "2026-12-16",
+  "state": "connected",
+  "meetings": [
+    {
+      "title": "Trade fair",
+      "all_day": true,
+      "place": "Hall 4",
+      "starts_before": true,
+      "ends_after": true
+    },
+    {
+      "title": "Review",
+      "all_day": false,
+      "start": "2026-12-16 09:30",
+      "end": "2026-12-16 10:00",
+      "starts_before": false,
+      "ends_after": false
+    },
+    {
+      "all_day": false,
+      "start": "2026-12-16 23:00",
+      "end": "2026-12-17 01:00",
+      "starts_before": false,
+      "ends_after": true
+    }
+  ],
+  "more": false
+}

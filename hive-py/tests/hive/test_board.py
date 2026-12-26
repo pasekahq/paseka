@@ -12,7 +12,8 @@ NOW = 2_000_000_000.0
 DAY = 86400
 LIST_KEYS = {'id', 'kind', 'card_class', 'owner_visible', 'urgent', 'state', 'wait_reason', 'step', 'review', 'round', 'title',
              'created_by', 'source', 'assignee', 'executor', 'on_unavailable', 'model', 'effort', 'panel', 'tag',
-             'created_at', 'updated_at', 'parent', 'series', 'series_period', 'admission_class'}
+             'created_at', 'updated_at', 'parent', 'series', 'series_period', 'admission_class',
+             'working', 'owner_question'}
 
 
 def probe(*live):
@@ -387,6 +388,7 @@ def test_waiting_column_is_longest_waiting_first_not_by_priority(env):
 
 # (state, wait_reason, the event that put it there): one per waiting_since row of the Board section.
 ENTRIES = [('created', None, 'dependency_cleared'), ('queued', None, 'retry'), ('queued', None, 'process_ended'),
+           ('queued', None, 'overload_requeue'),
            ('running', None, 'run_reaped'), ('review', None, 'review_requested'), ('check', None, 'gate'),
            ('blocked', None, 'blocked'), ('blocked', api.WAIT_JUDGE, 'blocked'),
            ('blocked', api.WAIT_PROCESS, 'process_wait'), ('blocked', api.WAIT_DEPENDENCY, 'dependency_wait')]

@@ -56,6 +56,15 @@ pub(crate) fn read_secrets(stash: Option<&Path>, names: &[&str]) -> BTreeMap<Str
         .collect()
 }
 
+/// Whether `entry`'s grant is known not to be stored: there is no stash, or the one in `stash` was
+/// read and does not hold it.
+fn grant_absent(entry: &Connector, stash: Option<&Path>) -> bool {
+    let (Some(dir), Check::OAuth(oauth)) = (stash, &entry.check) else {
+        return true;
+    };
+    matches!(paseka_stash::Store::new(dir).get(oauth.grant), Ok(None))
+}
+
 /// The socket while it listens; dropping it removes the file. Its thread ends with the process.
 pub struct Listening {
     path: PathBuf,
@@ -109,12 +118,13 @@ fn accept(
             continue;
         };
         let grant = assistant_grant(entry, stash, holder);
+        let absent = grant_absent(entry, stash);
         let gate = Arc::clone(gate);
         // A thread that cannot start drops the connection, which the engine reads as a failure.
         let _ = thread::Builder::new()
             .name("assistant-call".into())
             .spawn(move || {
-                answer(&conn, |runner| {
+                answer(&conn, absent, |runner| {
                     broker::serve_assistant(runner, grant, &gate);
                 });
             });
@@ -122,12 +132,14 @@ fn accept(
 }
 
 /// Reads the one `AssistantCall` of `conn`, runs its tool against the broker `serve` serves, and
-/// writes the one `AssistantReply`; a line out of contract is answered with its `error`.
-pub(super) fn answer(conn: &UnixStream, serve: impl FnOnce(&UnixStream) + Send) {
-    let reply = match read_call(conn) {
+/// writes the one `AssistantReply`; a line out of contract is answered with its `error`, and an
+/// `error` says `no_grant` when the owner's grant is `absent`.
+pub(super) fn answer(conn: &UnixStream, absent: bool, serve: impl FnOnce(&UnixStream) + Send) {
+    let mut reply = match read_call(conn) {
         Ok(call) => tools::run(&call, serve),
         Err(why) => tools::failure(why),
     };
+    reply.no_grant = (absent && reply.error.is_some()).then_some(true);
     // The engine reads a closed connection without a line as a failure.
     let _ = write_reply(conn, &reply);
 }
@@ -164,5 +176,53 @@ fn assistant_grant(entry: &'static Connector, stash: Option<&Path>, holder: &Pat
         caller: Caller::Assistant,
         secrets: read_secrets(stash, &names),
         holder: holder.to_path_buf(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use paseka_stash::store::SECRETS_FILE;
+    use paseka_stash::{Secret, Store};
+    use serde_json::json;
+
+    use super::*;
+    use crate::scratch::Scratch;
+
+    /// The reply of the socket in `run_dir` to a listing of events.
+    fn listing(run_dir: &Path) -> AssistantReply {
+        let conn = UnixStream::connect(run_dir.join(SOCKET)).expect("connect");
+        let call = json!({"tool": "calendar_events", "args": {}, "turn": "0:0"});
+        writeln!(&conn, "{call}").expect("call");
+        let mut reply = String::new();
+        BufReader::new(&conn).read_line(&mut reply).expect("reply");
+        serde_json::from_str(&reply).expect("a reply line")
+    }
+
+    #[test]
+    fn a_failed_call_says_no_grant_only_when_the_stash_was_read_and_holds_none() {
+        let dir = Scratch::new("no-grant");
+        let stash = dir.0.join("stash");
+        // No holder starts, so every call fails, with or without a grant.
+        let holder = dir.0.join("no-holder");
+        let _socket = listen(&dir.0, Some(stash.clone()), holder).expect("listen");
+        let absent = listing(&dir.0);
+        assert!(absent.error.is_some());
+        assert_eq!(absent.no_grant, Some(true));
+
+        let store = Store::new(&stash);
+        let secret = |name: &str| Secret {
+            name: name.to_owned(),
+            comment: String::new(),
+            value: "synthetic".to_owned(),
+        };
+        store.put(&secret("GOOGLE_OAUTH_CLIENT"), 1).expect("put");
+        assert_eq!(listing(&dir.0).no_grant, Some(true), "a client only");
+        store.put(&secret("GOOGLE_OAUTH_TOKEN"), 2).expect("put");
+        let stored = listing(&dir.0);
+        assert!(stored.error.is_some());
+        assert_eq!(stored.no_grant, None);
+
+        fs::write(stash.join(SECRETS_FILE), "not a store").expect("write");
+        assert_eq!(listing(&dir.0).no_grant, None, "an unreadable stash");
     }
 }

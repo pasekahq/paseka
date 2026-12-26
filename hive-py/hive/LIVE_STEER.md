@@ -12,6 +12,8 @@ takes its steers and nudges through the engine client (Turn cards, below).
   --replay-user-messages`; input UUIDs correlate with replayed user messages.
   Queued input stays in the same process and session. Only a matching replay records
   `steer_live`; stdin remains open while queued input is outstanding.
+- A steer gets 5 seconds to go into the CLI's stdin. The first prompt of a Claude head gets `FIRST_READ_S` (120):
+  a CLI that is still starting reads nothing yet, and a prompt above 64 KiB does not fit its pipe.
 - Neither a pipe write nor a heartbeat proves receipt. Protocol refusal, EOF, a one-shot run without a live
   channel, a run still `starting`, or a steer the runner has not taken within `live_steer_grace_s` (default
   90 seconds, `LIVE_STEER_GRACE_S`) uses stop/handoff; for Codex, so does a missing `turn/steer` answer.
@@ -40,8 +42,8 @@ this is an at-least-once delivery contract, not exactly-once execution.
 
 The card tool policy applies to both transports. Codex thread startup preserves
 sandbox and network policy and disables search for browser/network restrictions;
-Claude retains denied tools and strict MCP config. Timeouts and cancellation still
-terminate the complete head process group. Raw protocol output stays in `head.log`;
+Claude retains denied tools and strict MCP config. A stop or a cancellation still
+terminates the complete head process group. Raw protocol output stays in `head.log`;
 usage and fallback reports retain the existing runner format.
 
 Protocol references:

@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from hive import api, classification, delivery, store
+from hive import api, classification, delivery, dispatcher, store
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
@@ -160,6 +160,13 @@ def test_config_example_loads_with_every_required_key():
     assert set(store.REQUIRED_KEYS) <= set(cfg) and set(cfg['texts']) == set(store.TEXTS)
 
 
+def test_config_example_shows_the_keys_a_hive_reads_with_a_default_of_its_own():
+    cfg = store.load_config(EXAMPLE)
+    assert cfg['provider_cooldown'] == {'base_s': 60, 'max_s': 3600}
+    assert cfg['live_steer_grace_s'] == dispatcher.LIVE_STEER_GRACE_S
+    assert {name: vendor['live_input'] for name, vendor in cfg['vendors'].items()} == {'claude': True, 'codex': True}
+
+
 def test_a_config_from_the_alpha9_template_loads(tmp_path):
     """alpha9_config.toml holds the keys and values of v0.1.0-alpha.9's config.example.toml, which its bootstrap tells
     the owner to write hive.toml from: a later release loads it, so no key of it is required anew or refused."""
@@ -267,12 +274,21 @@ def test_config_without_a_key_of_the_selected_adapter_is_refused_naming_it(tmp_p
     (None, 0o600, 'No such file or directory'),
     (bytes(31), 0o600, 'must hold 32 bytes, got 31'),
     (bytes(33), 0o600, 'must hold 32 bytes, got 33'),
+    (bytes(40), 0o600, 'must hold 32 bytes, got 33'),  # a longer file is read no further than its 33rd byte
     (bytes(32), 0o640, r'open to group or others \(mode 640\)'),
     (bytes(32), 0o604, r'open to group or others \(mode 604\)'),
 ])
 def test_bad_producer_key_file_is_refused_at_load_naming_the_key(tmp_path, key, mode, error):
     with pytest.raises(ValueError, match=f'^config: inbox_producer_key_file {re.escape(str(tmp_path))}/producer.key: {error}$'):
         store.load_config(example_with(tmp_path, 'paseka', key=key, mode=mode))
+
+
+@pytest.mark.parametrize('value,got', [('""', "''"), ('5', '5')])
+def test_an_inbox_socket_that_is_no_path_is_refused_at_load_naming_the_key(tmp_path, value, got):
+    config = example_with(tmp_path, 'paseka', ['inbox_socket'])
+    config.write_text(f'inbox_socket = {value}\n' + config.read_text())
+    with pytest.raises(ValueError, match=f'^config: inbox_socket must be a path, got {got}$'):
+        store.load_config(config)
 
 
 @pytest.mark.parametrize('table,error', [
@@ -338,6 +354,36 @@ def test_migrate_command_makes_the_store_opens_one_of_alpha9_and_refuses_an_olde
     assert out == '' and len(err.splitlines()) == 1
     assert err.startswith(f'hive: store {old} is older than v0.1.0-alpha.9 (it lacks cards.via): ')
     assert schema(old) == before
+
+
+def test_a_config_or_store_the_cli_cannot_read_is_one_line_naming_the_file_or_key(tmp_path, monkeypatch, capsys):
+    """The installer puts all `hive.py migrate` prints into its one error line: no traceback, exit 1."""
+    monkeypatch.delenv('HIVE_DB', raising=False)
+    config, blocked, garbage = example_with(tmp_path, 'drop'), tmp_path / 'a-file', tmp_path / 'garbage.db'
+    good = config.read_text()
+    blocked.write_text('')
+    garbage.write_text('no database ' * 100)
+    db = re.search('^db = .*$', good, re.M).group()
+    text = re.search('^result_note = .*$', good, re.M).group()
+    zone = re.search('^owner_tz = .*$', good, re.M).group()
+    main = cli('hive_cli_refusals').main
+    for broken, said in [
+            (good.replace(text, 'result_note = "absent.txt"'), f"{tmp_path / 'absent.txt'}: No such file or directory"),
+            (good.replace(db, f'db = "{blocked}/data/hive.db"'), f'{blocked}/data: Not a directory'),
+            (good.replace(db, f'db = "{garbage}"'), f'{garbage}: file is not a database'),
+            (good.replace(db, ''), 'config: missing key db'),
+            (good.replace('[ladder.', '[stairs.'), 'config: missing key ladder'),
+            (good.replace(zone, 'owner_tz = "Nowhere/None"'),
+             "config: owner_tz must be an IANA zone of this host, got 'Nowhere/None'"),
+            (good + 'half a line\n', f'{config}: Expected ')]:
+        assert broken != good
+        config.write_text(broken)
+        assert main(['--config', str(config), 'migrate']) == 1
+        out, err = capsys.readouterr()
+        assert out == '' and err.startswith(f'hive: {said}') and len(err.splitlines()) == 1, err
+    config.unlink()
+    assert main(['--config', str(config), 'migrate']) == 1
+    assert capsys.readouterr().err == f'hive: {config}: No such file or directory\n'
 
 
 def test_gate_timeout_is_the_card_override_else_the_config_else_300():

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, held, makeDocument } from './dom.mjs';
 
 const timers = [];
 const window = {
@@ -43,8 +43,7 @@ async function scenario(name, outcome, expect) {
   const box = new Element('div');
   const gone = [];
   // The call stays on its way until the checks of the press are done (the owner waited 5 to 8 s).
-  let release;
-  const sent = new Promise(function (r) { release = r; });
+  const { answer: sent, release } = held();
   const list = V.waitingList(entries(), function () { return sent.then(outcome); }, function (entry) { gone.push(entry.id); });
   box.appendChild(list);
   const first = list.querySelectorAll('li.q')[0];

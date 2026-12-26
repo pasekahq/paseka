@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::layer;
 use crate::meal::{Item, ItemArgs, meal_json};
 use crate::report::day_view;
+use crate::russian;
 use crate::tools::{Ctx, Done, Fail, internal, invalid, json_text, not_found};
 use crate::values::{self, Values};
 
@@ -35,12 +36,24 @@ pub(crate) struct WaitingArgs {
     answer: Option<Answer>,
 }
 
-/// The multiples of a defaulted amount a question offers, with their labels in Russian and
-/// English for a piece and for a portion.
+/// The multiples of a defaulted amount a question offers, with their labels for a piece and for a
+/// portion: the key in `locale.ru.txt` and the English text.
 const MULTIPLES: [(f64, &str, &str, &str, &str); 3] = [
-    (0.5, "½ шт.", "half a piece", "½ порции", "half a portion"),
-    (1.0, "1 шт.", "one piece", "1 порция", "one portion"),
-    (2.0, "2 шт.", "two pieces", "2 порции", "two portions"),
+    (
+        0.5,
+        "piece.half",
+        "half a piece",
+        "portion.half",
+        "half a portion",
+    ),
+    (1.0, "piece.one", "one piece", "portion.one", "one portion"),
+    (
+        2.0,
+        "piece.two",
+        "two pieces",
+        "portion.two",
+        "two portions",
+    ),
 ];
 
 /// Grams as the owner reads them: whole grams.
@@ -55,19 +68,22 @@ fn portion_question(ru: bool, piece: bool, item: &Item) -> Option<(String, Vec<S
     let name = &item.description;
     let g = grams_text(grams);
     let question = match (ru, piece) {
-        (true, true) => format!("Сколько было «{name}»? Я записал 1 шт. ({g} г)."),
-        (true, false) => format!("Сколько было «{name}»? Я записал обычную порцию, {g} г."),
+        (true, true) => russian::fill(russian::text("ask.piece"), &[("name", name), ("grams", &g)]),
+        (true, false) => russian::fill(
+            russian::text("ask.portion"),
+            &[("name", name), ("grams", &g)],
+        ),
         (false, true) => format!("How much {name} was it? I logged one piece ({g} g)."),
         (false, false) => format!("How much {name} was it? I logged the usual portion, {g} g."),
     };
-    let unit = if ru { "г" } else { "g" };
+    let unit = if ru { russian::text("unit.g") } else { "g" };
     let mut options = Vec::new();
     let mut amounts = Vec::new();
     for (factor, piece_ru, piece_en, portion_ru, portion_en) in MULTIPLES {
         let label = match (ru, piece) {
-            (true, true) => piece_ru,
+            (true, true) => russian::text(piece_ru),
             (false, true) => piece_en,
-            (true, false) => portion_ru,
+            (true, false) => russian::text(portion_ru),
             (false, false) => portion_en,
         };
         let amount = values::round(grams * factor);
@@ -123,8 +139,21 @@ pub(crate) fn ask_defaulted(
     Ok(asked)
 }
 
+/// What `applied` holds on a question closed because its meal was deleted.
+const MEAL_DELETED: &str = "meal deleted";
+
+/// Closes the open questions about the deleted `meal`: they have no meal left to change.
+pub(crate) fn close_questions(conn: &Connection, ctx: &Ctx, meal: i64) -> Result<(), Fail> {
+    conn.execute(
+        "UPDATE waiting SET answer = '', answered_at = ?1, applied = ?2
+         WHERE meal_id = ?3 AND answer IS NULL",
+        params![ctx.now, MEAL_DELETED, meal],
+    )?;
+    Ok(())
+}
+
 /// The grams a free-text answer names: a positive number alone or followed by a gram or
-/// millilitre unit ("150", "150 г", "150g", "200 мл"); none for anything else.
+/// millilitre unit ("150", "150g", "200 ml", in either language); none for anything else.
 fn grams_in(text: &str) -> Option<f64> {
     let t = text.trim().to_lowercase().replace(',', ".");
     let end = t
@@ -226,6 +255,12 @@ fn apply_grams(
         "UPDATE meal SET revision = ?1 WHERE id = ?2",
         params![revision, meal],
     )?;
+    // The items are the same ones, so the meal's other questions still hold.
+    conn.execute(
+        "UPDATE waiting SET meal_revision = ?1
+         WHERE meal_id = ?2 AND meal_revision = ?3 AND answer IS NULL",
+        params![revision, meal, asked_revision],
+    )?;
     // The meal's fingerprint follows its new amount, as a correction's does.
     if let Some(key) = source
         .strip_prefix("catalogue:")
@@ -269,7 +304,7 @@ fn open_questions(conn: &Connection) -> Result<Vec<Value>, Fail> {
 }
 
 /// One stored question as the answer needs it: options, the answer given, the meal and item it
-/// is about and the grams of each option.
+/// is about, the grams of each option, the meal's revision and what the answer applied.
 type Asked = (
     String,
     Option<String>,
@@ -277,6 +312,7 @@ type Asked = (
     Option<i64>,
     String,
     Option<i64>,
+    Option<String>,
 );
 
 pub(crate) fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> Result<Done, Fail> {
@@ -305,7 +341,7 @@ pub(crate) fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> R
         .ok_or_else(|| invalid("answer.id is a question id"))?;
         let row: Option<Asked> = tx
             .query_row(
-                "SELECT options, answer, meal_id, item_id, grams, meal_revision FROM waiting WHERE id = ?1",
+                "SELECT options, answer, meal_id, item_id, grams, meal_revision, applied FROM waiting WHERE id = ?1",
                 params![id],
                 |r| {
                     Ok((
@@ -315,16 +351,21 @@ pub(crate) fn waiting(conn: &mut Connection, ctx: &Ctx, args: &WaitingArgs) -> R
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
+                        r.get(6)?,
                     ))
                 },
             )
             .optional()?;
-        let (options, given, meal, item, amounts, revision) =
+        let (options, given, meal, item, amounts, revision, closed) =
             row.ok_or_else(|| not_found(format!("no question {id}")))?;
         if given.is_some() {
             return Err(Fail {
                 code: RefusalCode::Conflict,
-                message: format!("question {id} is already answered"),
+                message: if closed.as_deref() == Some(MEAL_DELETED) {
+                    format!("question {id} is closed: its meal was deleted")
+                } else {
+                    format!("question {id} is already answered")
+                },
             });
         }
         let options: Vec<String> = serde_json::from_str(&options).unwrap_or_default();

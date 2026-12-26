@@ -4,9 +4,8 @@
 //! and then leaving its batch, a candidate that breaks its schema dropped alone, the screen
 //! dropping candidates about the assistant or an outsider in stages a and c, a batch whose
 //! answer hits `max_tokens` split in halves down to one record, the forget
-//! queue cleared, three sessions into candidates and forest records with a rerun sending nothing
-//! and a rerun of a session replacing its record, a failed session not stopping the walk and
-//! retried on later runs until given up, the
+//! queue cleared, three sessions into candidates and forest records with a rerun sending nothing,
+//! a failed session not stopping the night and tried again on every later one, the
 //! spend limit stopping a run that the next run resumes, a dry run sending and writing
 //! nothing, and the judge of stage d (ADR-0096): hinted facts in calls of whole entities into
 //! `reconcile_done` with its counts, a malformed answer leaving its facts, and its own budget;
@@ -15,37 +14,57 @@
 //! pairs, a budget of its own, its own model label and timeouts, and its dry run; and the merge
 //! pass over stage e's walk with its report of every pair, judging only or applying; and a call
 //! answered `busy` or whose connection was lost sent again with a bounded backoff where a repeat
-//! applies nothing twice; and the archive's pull before stage c, its dialogue read by the walk and
-//! a failed pull named in the summary while the walk goes on; and stage c's counts per source in
-//! the summary line and the `total` line, an empty source and one a session limit left unreached;
-//! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over the
-//! whole archive with parallel calls on groups of their own under one budget, packs of a
+//! applies nothing twice; and the archive's pull before stage c, its dialogue read by the stage and
+//! a failed pull named in the summary while the stage goes on; and stage c's counts per source in
+//! the summary line and the `total` line, an empty source and one a session limit left unfinished;
+//! and stage d's bounded wait for the hints of the facts the run proposed; and stage c over a list
+//! of sources, a source left out of it untouched and its done lines kept, or over the whole
+//! archive, with parallel calls on groups of their own under one budget, packs of a
 //! group's small units, two parallel callers stating one fact in different words leaving
-//! one fact once the judge merged them, and caller threads the OS refuses; and a garden answer
-//! over the client's body limit ending its stage alone.
+//! one fact once the judge merged them, and caller threads the OS refuses, and a unit an earlier
+//! night did sending only the entries it gained since, also from a two-field done line, with what
+//! the walk's `cursor.json` covers left out, its reads and counts, and its dry run; and a
+//! garden answer over the client's body limit ending its stage alone; and the facts a night
+//! defers, counted as it ends and judged by the next one before it extracts, on the extraction's
+//! money once the judge's own is spent; and the budget of stages a and c without `max_usd`, a share
+//! of the weekly limit of synthetic subscriptions, with its source in the summary and the report;
+//! and what the owner said years ago, in the workspace-built `paseka-garden serve`: a changing state
+//! history with an end, a lasting fact current; and the summaries of people of stage g, from
+//! `summary_take` into `summary_done`: a bad answer or a refusal costing only its people, nobody
+//! asked twice in a run, its share of the run's budget, and its dry run.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_archive;
 mod fake_gateway;
+mod fake_limits;
+mod real_garden;
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fake_archive::entry;
+use fake_archive::{entry, of_kind};
 use fake_gateway::{
     Answer, FakeGateway, Request, STREAM_HEAD, Scratch, chunk, json_bytes, line, route, stop, text,
     usage_of,
 };
+use fake_limits::{DAY, Route, Subscriptions, login, store_estimate, weekly};
+use paseka_engine::config::Config;
+use paseka_engine::garden;
 use paseka_engine::gateway::Client;
+use paseka_engine::journal::unix_now;
+use paseka_engine::night::budget::Source;
 use paseka_engine::night::extract::{self, About, Gateway};
-use paseka_engine::night::spend::Prices;
-use paseka_engine::night::{self, GIVE_UP_AFTER, Options, Pass, PassTotals, Settings, Stage, Stop};
+use paseka_engine::night::spend::{Prices, estimate_tokens};
+use paseka_engine::night::{self, Options, Pass, PassTotals, Settings, Stage, Stop};
+use paseka_engine::weekly_limit::FILE as WEEKLY_LIMITS;
 use paseka_engine::wire::c4g::StopReason;
 use paseka_engine::wire::{c7, c10};
+use real_garden::Garden;
 use serde_json::{Value, json};
 
 /// One seedbed record of the fake garden.
@@ -105,6 +124,12 @@ struct GardenState {
     live: Vec<(String, String, String)>,
     /// Under `Hinting::Entity`, the facts the edge accepted.
     facts: u64,
+    /// The people `summary_take` offers until their summary is stored.
+    due: Vec<c7::SummaryPerson>,
+    /// The people whose summary `summary_done` refuses.
+    refuses: Vec<&'static str>,
+    /// Every `summary_done` request.
+    summaries: Vec<c7::SummaryDoneRequest>,
     /// The methods among `reconcile_take` and `merge_take` that answer a body over the night
     /// client's limit.
     over_limit: Vec<&'static str>,
@@ -301,6 +326,7 @@ fn fake_garden(state: &Arc<Mutex<GardenState>>) -> FakeGateway {
         }),
     );
     merge_responders(&fake, state);
+    summary_responders(&fake, state);
     health_responder(&fake, state);
     let s = Arc::clone(state);
     fake.respond(
@@ -397,6 +423,52 @@ fn merge_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
     );
 }
 
+/// Most people of one `summary_take` page of the fake garden, as the size of a page bounds the
+/// real one's.
+const DUE_PAGE: usize = 3;
+
+/// `summary_take` offering the people due but those of `skip`, [`DUE_PAGE`] at a time, and
+/// `summary_done` recording its request and storing what `refuses` does not name.
+fn summary_responders(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
+    let s = Arc::clone(state);
+    fake.respond(
+        "POST /v1/summary_take",
+        Box::new(move |request| {
+            let take: c7::SummaryTakeRequest = serde_json::from_slice(&request.body).unwrap();
+            let skip = take.skip.unwrap_or_default();
+            let state = s.lock().unwrap();
+            let due: Vec<&c7::SummaryPerson> = state
+                .due
+                .iter()
+                .filter(|p| !skip.contains(&p.entity))
+                .collect();
+            let answer = json!({"people": due.iter().take(DUE_PAGE).collect::<Vec<_>>(),
+                "more": due.len() > DUE_PAGE});
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
+    let s = Arc::clone(state);
+    fake.respond(
+        "POST /v1/summary_done",
+        Box::new(move |request| {
+            let done: c7::SummaryDoneRequest = serde_json::from_slice(&request.body).unwrap();
+            let mut state = s.lock().unwrap();
+            let mut items = Vec::new();
+            for item in &done.items {
+                if state.refuses.contains(&item.entity.as_str()) {
+                    items.push(json!({"entity": item.entity, "outcome": "refused",
+                        "reason": "unknown_fact"}));
+                } else {
+                    state.due.retain(|p| p.entity != item.entity);
+                    items.push(json!({"entity": item.entity, "outcome": "stored"}));
+                }
+            }
+            state.summaries.push(done);
+            json_bytes(200, &serde_json::to_vec(&json!({"items": items})).unwrap())
+        }),
+    );
+}
+
 /// `health` with the facts waiting for hints, hinting those of `Hinting::After` once its polls
 /// are spent.
 fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
@@ -439,10 +511,14 @@ fn health_responder(fake: &FakeGateway, state: &Arc<Mutex<GardenState>>) {
 /// `dialogue` once a `sync` pulled them, whose forest keeps every `forest_put` and replaces a
 /// current record of the same session sharing a link, as the archive does.
 fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGateway {
+    archive_over(&fake_archive::entries("old-runtime", listed), pending)
+}
+
+/// [`fake_archive`] serving `entries`, which a test may add to between runs.
+fn archive_over(entries: &fake_archive::Entries, pending: Vec<c10::Listed>) -> FakeGateway {
     let fake = FakeGateway::start(vec![]);
-    let entries = fake_archive::entries("old-runtime", listed);
     let pending = Mutex::new(pending);
-    let pulled = Arc::clone(&entries);
+    let pulled = Arc::clone(entries);
     fake.respond(
         "POST /v1/sync",
         Box::new(move |_| {
@@ -481,7 +557,7 @@ fn fake_archive(listed: Vec<c10::Listed>, pending: Vec<c10::Listed>) -> FakeGate
             json_bytes(200, &serde_json::to_vec(&answer).unwrap())
         }),
     );
-    fake_archive::serve(&fake, &entries);
+    fake_archive::serve(&fake, entries);
     fake
 }
 
@@ -547,11 +623,14 @@ impl Rig {
     fn settings(&self) -> Settings {
         Settings {
             gateway: Some(self.gateway.socket().to_owned()),
+            qbd: self.dir.path("no-qbd"),
+            qbd_bearer_file: None,
             garden: Some(self.garden.socket().to_owned()),
             archive: Some(self.archive.socket().to_owned()),
             state: Some(self.dir.path("night")),
             route: "small".to_owned(),
-            max_usd: 1.0,
+            max_usd: Some(1.0),
+            weekly_share: night::DEFAULT_WEEKLY_SHARE,
             prices: Prices::DEFAULT,
             max_prompt_tokens: 60_000,
             max_tokens: 8_192,
@@ -560,8 +639,6 @@ impl Rig {
             judge_max_usd: 1.0,
             judge_batch: 25,
             sources: vec!["old-runtime".to_owned()],
-            separator: "/".to_owned(),
-            roles: vec!["user".to_owned(), "assistant".to_owned()],
             message_chars: 3_000,
             retry_base: Duration::from_millis(1),
             hint_wait: Duration::from_secs(10),
@@ -572,6 +649,7 @@ impl Rig {
             judge_min_cosine: 0.0,
             judge_backlog_first: false,
             person_min_facts: 1,
+            summary_min_facts: 1,
             min_matters: (0, 0),
         }
     }
@@ -1058,14 +1136,15 @@ fn about_screen(stage: &str) -> Vec<(String, Value)> {
 }
 
 /// The example answer of the system prompt of the first turn `gateway` received, the text after
-/// its last `using no other keys:` line, once the prompt is checked to define `about`.
-fn about_example(gateway: &FakeGateway) -> String {
+/// its last `using no other keys:` line, once the prompt is checked to define `about` and to hold
+/// each of `rules`.
+fn about_example(gateway: &FakeGateway, rules: &[&str]) -> String {
     let turn: Value = serde_json::from_slice(&gateway.requests()[0].body).unwrap();
     let system = turn["system"].as_str().unwrap();
     assert!(system.contains("about: one of owner, person, world, assistant, outsider"));
-    assert!(system.contains("outsider for a person or family the owner only discussed"));
-    assert!(system.contains("relatives, age or plans is written on that person's entity"));
-    assert!(system.contains("never on the owner's entity"));
+    for rule in rules {
+        assert!(system.contains(rule), "{rule}");
+    }
     system
         .rsplit_once("using no other keys:\n")
         .unwrap()
@@ -1101,7 +1180,14 @@ fn stage_a_drops_candidates_about_the_assistant_or_an_outsider_before_the_garden
     }
     let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
     assert_eq!(stop, Stop::Done);
-    let example = about_example(&rig.gateway);
+    let example = about_example(
+        &rig.gateway,
+        &[
+            "outsider for a person or family the owner only discussed",
+            "relatives, age or plans is written on that person's entity",
+            "never on the owner's entity",
+        ],
+    );
     let example = extract::parse_seed(&example, &["seed:1".to_owned()]).unwrap();
     assert_eq!(example.records[0][0].about, About::Person);
     let state = rig.state.lock().unwrap();
@@ -1155,7 +1241,13 @@ fn stage_c_drops_candidates_about_the_assistant_or_an_outsider_before_propose() 
     let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
     let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
-    let example = about_example(&rig.gateway);
+    let example = about_example(
+        &rig.gateway,
+        &[
+            "outsider for a person the owner only discussed",
+            "relatives, age or plans goes on that person's entity",
+        ],
+    );
     let example = extract::parse_history(&example, 3).unwrap();
     assert_eq!(example.candidates[0].about, About::Person);
     let state = rig.state.lock().unwrap();
@@ -1421,7 +1513,7 @@ fn the_spend_limit_stops_a_split_between_its_halves_and_the_next_run_resumes() {
     overflow_model(&rig.gateway, 100_000, |refs| refs.len() <= 2);
     seed_n(&rig, 4);
     let mut settings = rig.settings();
-    settings.max_usd = 0.15;
+    settings.max_usd = Some(0.15);
     let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed], None);
     assert_eq!(stop, Stop::SpendLimit);
     assert_eq!(turn_sizes(&rig.gateway), vec![4, 2]);
@@ -1497,9 +1589,7 @@ fn three_sessions_become_candidates_and_summaries_and_a_rerun_sends_nothing() {
         .collect();
     assert_eq!(sessions.len(), 3);
     assert_eq!(sessions[0]["forest"], 1);
-    assert_eq!(sessions[0]["forest_status"], "stored");
     assert_eq!(sessions[0]["from"], "2023-11-14T22:30:01Z");
-    assert_eq!(sessions[0]["to"], "2023-11-14T22:30:03Z");
     let puts = forest_puts(&rig.archive);
     assert_eq!(puts.len(), 3);
     let run = path
@@ -1613,10 +1703,15 @@ fn turn_texts(request: &Request) -> (String, String) {
 
 /// The bytes of a streamed turn answering `answer` with `input` and 50 output tokens.
 fn streamed(answer: &str, input: u64) -> Vec<u8> {
+    streamed_of(answer, input, 50)
+}
+
+/// The bytes of a streamed turn answering `answer` with `input` and `output` tokens.
+fn streamed_of(answer: &str, input: u64, output: u64) -> Vec<u8> {
     let events = [
         route(),
         text(answer),
-        usage_of(input, 50),
+        usage_of(input, output),
         stop(StopReason::End),
     ];
     let mut bytes = STREAM_HEAD.to_vec();
@@ -1632,6 +1727,42 @@ fn streamed(answer: &str, input: u64) -> Vec<u8> {
 struct InFlight {
     now: u32,
     most: u32,
+}
+
+/// Counts a call of the fake model in, waits up to two seconds until `wait_for` calls were in
+/// flight at once, and counts it out.
+fn meet(flight: &(Mutex<InFlight>, std::sync::Condvar), wait_for: u32) {
+    let (lock, wake) = flight;
+    let mut count = lock.lock().unwrap();
+    count.now += 1;
+    count.most = count.most.max(count.now);
+    wake.notify_all();
+    let (mut count, _) = wake
+        .wait_timeout_while(count, Duration::from_secs(2), |c| c.most < wait_for)
+        .unwrap();
+    count.now -= 1;
+}
+
+/// An answer of stage d calling every new fact of `prompt` a duplicate of its first hint.
+fn duplicates(prompt: &str) -> String {
+    let items: Vec<Value> = prompt
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| l.get("new").cloned())
+        .map(|new| {
+            json!({"ref": new["ref"], "verdicts": [
+                {"hint": new["hints"][0], "relation": "duplicate"}]})
+        })
+        .collect();
+    json!({ "items": items }).to_string()
+}
+
+/// An answer of stage c with the one fact `fact` on line 1.
+fn one_fact(fact: &str) -> String {
+    json!({"summary": "A conversation.", "candidates": [
+        {"entity": "Ada Example", "kind": "person", "fact": fact,
+         "message": 1, "confidence": 0.9, "about": "person"}]})
+    .to_string()
 }
 
 /// A model answering stage c with `fact(prompt)` on line 1, its first calls waiting up to two
@@ -1650,31 +1781,10 @@ fn parallel_model(
         Box::new(move |request| {
             let (system, prompt) = turn_texts(request);
             if system.starts_with("You check new facts") {
-                let items: Vec<Value> = prompt
-                    .lines()
-                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-                    .filter_map(|l| l.get("new").cloned())
-                    .map(|new| {
-                        json!({"ref": new["ref"], "verdicts": [
-                            {"hint": new["hints"][0], "relation": "duplicate"}]})
-                    })
-                    .collect();
-                return streamed(&json!({ "items": items }).to_string(), input);
+                return streamed(&duplicates(&prompt), input);
             }
-            let (lock, wake) = &*seen;
-            let mut count = lock.lock().unwrap();
-            count.now += 1;
-            count.most = count.most.max(count.now);
-            wake.notify_all();
-            let (mut count, _) = wake
-                .wait_timeout_while(count, Duration::from_secs(2), |c| c.most < wait_for)
-                .unwrap();
-            count.now -= 1;
-            drop(count);
-            let answer = json!({"summary": "A conversation.", "candidates": [
-                {"entity": "Ada Example", "kind": "person", "fact": fact(&prompt),
-                 "message": 1, "confidence": 0.9, "about": "person"}]});
-            streamed(&answer.to_string(), input)
+            meet(&seen, wait_for);
+            streamed(&one_fact(&fact(&prompt)), input)
         }),
     );
     flight
@@ -1689,7 +1799,7 @@ fn town_of(prompt: &str) -> String {
     format!("Ada Example lives in Town {town}.")
 }
 
-/// Stage c over the whole archive keeps `night.concurrency` calls in flight, each on a group
+/// Stage c keeps `night.concurrency` calls in flight, each on a group
 /// of its own, and one budget stops them all: no call starts once the spend and the calls in
 /// flight reach it, every call that started is charged and stored, and the next run sends the
 /// rest.
@@ -1701,7 +1811,7 @@ fn every_source_sends_groups_in_parallel_and_one_budget_stops_them_all() {
     settings.sources = vec!["*".to_owned()];
     settings.concurrency = 4;
     // One call charges 0.1 USD of input and 0.00025 of output: past 0.35 no call starts.
-    settings.max_usd = 0.35;
+    settings.max_usd = Some(0.35);
     let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::SpendLimit);
     assert_eq!(flight.0.lock().unwrap().most, 4, "four groups at once");
@@ -1721,7 +1831,7 @@ fn every_source_sends_groups_in_parallel_and_one_budget_stops_them_all() {
         .map(|l| l["group"].as_str().unwrap())
         .collect();
     assert_eq!(groups.len(), 4, "{groups:?}");
-    settings.max_usd = 10.0;
+    settings.max_usd = Some(10.0);
     let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
     assert_eq!(rig.turns(), 12, "the next run sends the rest");
@@ -1737,6 +1847,7 @@ fn every_source_packs_a_groups_small_units_into_one_call() {
     let mut settings = rig.settings();
     settings.sources = vec!["*".to_owned()];
     settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    settings.max_tokens = 5 * night::PACK_ANSWER_TOKENS;
     let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
     assert_eq!(rig.turns(), 1, "five small units, one call");
@@ -1761,6 +1872,87 @@ fn every_source_packs_a_groups_small_units_into_one_call() {
         serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("queue.json")).unwrap())
             .unwrap();
     assert_eq!(queue["units_done"], 5);
+}
+
+/// A pack holds no more units than their answers fit `max_tokens`, at
+/// [`night::PACK_ANSWER_TOKENS`] each: with the default 8,192 two (#1097).
+#[test]
+fn a_pack_holds_only_the_units_whose_answers_fit_max_tokens() {
+    let rig = Rig::new(Vec::new(), conversations(1, 5));
+    parallel_model(&rig.gateway, 2_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    assert_eq!(settings.max_tokens, night::DEFAULT_MAX_TOKENS);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let units: Vec<usize> = rig
+        .gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| turn_texts(r).1.matches("\nUnit: c-1/s-").count())
+        .collect();
+    assert_eq!(units, vec![2, 2, 1]);
+    assert_eq!(totals.sessions, 5);
+}
+
+/// The answer to a pack hits `max_tokens`: the pack is not sent again as it was, its units go
+/// one call each in the same run, and every one is done (#1097).
+#[test]
+fn a_pack_whose_answer_hits_max_tokens_is_split_into_its_units() {
+    let rig = Rig::new(Vec::new(), conversations(1, 4));
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(|request| {
+            let (_, prompt) = turn_texts(request);
+            if prompt.contains("short units of the group") {
+                let mut bytes = STREAM_HEAD.to_vec();
+                for event in [
+                    route(),
+                    text("{\"summary\": \"Four"),
+                    usage_of(2_000, 8_192),
+                    stop(StopReason::MaxTokens),
+                ] {
+                    bytes.extend(chunk(&line(&event)));
+                }
+                bytes.extend_from_slice(b"0\r\n\r\n");
+                return bytes;
+            }
+            let answer = json!({"summary": "A conversation.", "candidates": [
+                {"entity": "Ada Example", "kind": "person", "fact": town_of(&prompt),
+                 "message": 1, "confidence": 0.9, "about": "person"}]});
+            streamed(&answer.to_string(), 500)
+        }),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    settings.max_tokens = 4 * night::PACK_ANSWER_TOKENS;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let units: Vec<usize> = rig
+        .gateway
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/model/turn")
+        .map(|r| turn_texts(r).1.matches("\nUnit: c-1/s-").count())
+        .collect();
+    assert_eq!(
+        units,
+        vec![4, 1, 1, 1, 1],
+        "the pack once, then each unit alone"
+    );
+    assert_eq!((totals.sessions, totals.split, totals.malformed), (4, 1, 0));
+    assert_eq!(forest_puts(&rig.archive).len(), 4);
+    let lines: Vec<Value> = report(path.as_ref().unwrap())
+        .into_iter()
+        .filter(|l| l["type"] == "session")
+        .collect();
+    assert_eq!(lines[0]["outcome"], "split");
+    assert_eq!(lines[0]["units"], 4);
+    assert_eq!(lines[0]["why"], "the answer hit max_tokens");
+    assert_eq!(lines.iter().filter(|l| l["outcome"] == "done").count(), 4);
 }
 
 /// Two parallel callers propose the same fact in different words: the callers only call the
@@ -2011,7 +2203,7 @@ fn accepted_facts_reserve_the_judge_from_the_extraction_budget() {
     parallel_model(&rig.gateway, 1_000, 1, town_of);
     let mut settings = rig.settings();
     settings.sources = vec!["*".to_owned()];
-    settings.max_usd = 0.012;
+    settings.max_usd = Some(0.012);
     settings.judge_max_usd = 0.0;
     let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
     assert_eq!(stop, Stop::SpendLimit, "the judge has no budget of its own");
@@ -2082,10 +2274,244 @@ fn the_tail_an_earlier_night_left_is_judged_first() {
     assert!(backlog < first);
 }
 
+/// USD of one call of a model reporting 100,000 input tokens and 50 output tokens.
+const CALL_USD: f64 = 0.100_25;
+
+/// Settings of a night over the whole archive that judges the backlog first, a fact a call,
+/// under `max_usd` and `judge_max_usd`.
+fn backlog_settings(rig: &Rig, max_usd: f64, judge_max_usd: f64) -> Settings {
+    Settings {
+        sources: vec!["*".to_owned()],
+        judge_backlog_first: true,
+        judge_batch: 1,
+        max_usd: Some(max_usd),
+        judge_max_usd,
+        ..rig.settings()
+    }
+}
+
+/// Queues `n` facts an earlier night left for the judge.
+fn leave_hinted(rig: &Rig, n: u32) {
+    for f in 1..=n {
+        let new = (format!("f{f}"), format!("Ada owns {f} boats."));
+        hinted(
+            &rig.state,
+            "ada",
+            (&new.0, &new.1),
+            &[("f0", "Ada owns a boat.")],
+        );
+    }
+}
+
+/// The model turns after the first `skip`: whether each is a judge call, and its prompt.
+fn turns_after(rig: &Rig, skip: usize) -> Vec<(bool, String)> {
+    rig.gateway.requests()[skip..]
+        .iter()
+        .map(turn_texts)
+        .map(|(system, prompt)| (system.starts_with("You check new facts"), prompt))
+        .collect()
+}
+
+/// A judge's budget that ends in the middle of the first night's facts leaves the rest in the
+/// garden's queue and names their number; the second night judges every one of them before it
+/// extracts the new history, and leaves none.
+#[test]
+fn facts_one_night_defers_are_judged_by_the_next_before_it_extracts() {
+    let entries = fake_archive::entries("chats", conversations(5, 1));
+    let rig = Rig::with_archive(Vec::new(), archive_over(&entries, Vec::new()));
+    rig.state.lock().unwrap().hinting = Hinting::Entity;
+    answering(&rig.gateway, 100_000, |prompt| {
+        let ada = town_of(prompt);
+        let (entity, fact) = if ada.contains("Town 6") {
+            ("Cat Example", ada.replace("Ada", "Cat"))
+        } else {
+            ("Ada Example", ada)
+        };
+        json!({"summary": "A conversation.", "candidates": [
+            {"entity": entity, "kind": "person", "fact": fact, "message": 1,
+             "confidence": 0.9, "about": "person"}]})
+        .to_string()
+    });
+    let settings = backlog_settings(&rig, 1.0, 0.15);
+    let stages = [Stage::History, Stage::Judge];
+
+    let (stop, totals, path) = rig.run(&settings, &stages, None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert_eq!((totals.sessions, totals.judged), (5, 2));
+    let left: Vec<String> = rig
+        .state
+        .lock()
+        .unwrap()
+        .hinted
+        .iter()
+        .filter_map(|item| item.fact.fact_id.clone())
+        .collect();
+    assert_eq!(left.len(), 2, "four facts waited for the judge");
+    assert_eq!(totals.deferred, Some(2));
+    assert_eq!(report(&path.unwrap()).pop().unwrap()["deferred"], 2);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("; 2 facts deferred to the next night"),
+        "{line}"
+    );
+
+    let before = rig.turns();
+    grow(&entries, "chats", conversations(6, 1).split_off(5));
+    let (stop, totals, path) = rig.run(&settings, &stages, None);
+    let turns = turns_after(&rig, before);
+    let judges: Vec<bool> = turns.iter().map(|t| t.0).collect();
+    assert_eq!(judges, [true, true, false], "the judge first");
+    for (fact, (_, prompt)) in left.iter().zip(&turns) {
+        assert!(prompt.contains(&format!("\"{fact}\"")), "{fact}: {prompt}");
+    }
+    assert_eq!((totals.judge_backlog, totals.sessions), (2, 1));
+    assert_eq!(rig.state.lock().unwrap().hinted, []);
+    assert_eq!(totals.deferred, Some(0));
+    assert_eq!(report(&path.unwrap()).pop().unwrap()["deferred"], 0);
+    let line = totals.line(&stop, 1.0);
+    assert!(!line.contains("deferred"), "{line}");
+}
+
+/// A backlog larger than the judge's budget is judged whole on money of the extraction's, only
+/// what its calls cost over the judge's own, and the extraction runs on the rest.
+#[test]
+fn a_backlog_over_the_judges_budget_borrows_and_the_extraction_runs_on_the_rest() {
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    parallel_model(&rig.gateway, 100_000, 1, town_of);
+    leave_hinted(&rig, 3);
+    let settings = backlog_settings(&rig, 0.452, 0.15);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    let judges: Vec<bool> = turns_after(&rig, 0).iter().map(|t| t.0).collect();
+    assert_eq!(judges, [true, true, true, false, false, false]);
+    assert_eq!((totals.judge_backlog, totals.sessions), (3, 3));
+    assert!(
+        (totals.judge_reserved - (3.0 * CALL_USD - 0.15)).abs() < 1e-9,
+        "{}",
+        totals.judge_reserved
+    );
+    assert!(totals.usd <= 0.452 + 0.15, "{}", totals.usd);
+    assert_eq!(totals.deferred, Some(0));
+}
+
+/// A backlog larger than both budgets ends the run's money: no extraction call is sent, though
+/// one would fit what is left, the forget queue is still cleared, and the facts not judged are
+/// reported as deferred.
+#[test]
+fn a_backlog_over_both_budgets_sends_no_extraction_call_and_defers_the_rest() {
+    let rig = Rig::new(Vec::new(), conversations(6, 1));
+    parallel_model(&rig.gateway, 100_000, 1, town_of);
+    leave_hinted(&rig, 4);
+    // Its call costs about 0.03 USD of input, over the 0.019 the four before it leave.
+    let long = "Ada owns a boat. ".repeat(6_000);
+    hinted(
+        &rig.state,
+        "ada",
+        ("f5", &long),
+        &[("f0", "Ada owns a boat.")],
+    );
+    seed(&rig.state, "Ada likes tea.", "c8:1");
+    rig.state.lock().unwrap().queue = vec![(1, "f-1".to_owned(), false)];
+    let settings = backlog_settings(&rig, 0.27, 0.15);
+    let stages = [Stage::Forget, Stage::Seedbed, Stage::History, Stage::Judge];
+    let (stop, totals, _) = rig.run(&settings, &stages, None);
+    assert_eq!(stop, Stop::SpendLimit);
+    let judges: Vec<bool> = turns_after(&rig, 0).iter().map(|t| t.0).collect();
+    assert_eq!(judges, [true; 4]);
+    assert_eq!(
+        (totals.judge_backlog, totals.sessions, totals.taken),
+        (4, 0, 0)
+    );
+    assert!(totals.usd <= 0.27 + 0.15, "{}", totals.usd);
+    assert_eq!(totals.cleared, 1);
+    assert_eq!(totals.deferred, Some(1));
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("; 1 facts deferred to the next night"),
+        "{line}"
+    );
+}
+
+/// The reserve of new facts is taken from what the backlog left of the judge's budget: only the
+/// excess over that moves from the extraction's.
+#[test]
+fn after_a_backlog_the_reserve_counts_what_is_left_of_the_judges_budget() {
+    let rig = Rig::new(Vec::new(), history());
+    parallel_model(&rig.gateway, 100_000, 1, town_of);
+    leave_hinted(&rig, 2);
+    let mut settings = backlog_settings(&rig, 1.0, 0.25);
+    settings.judge_reserve_tokens = 20_000;
+    let (_, totals, _) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert_eq!((totals.judge_backlog, totals.accepted), (2, 3));
+    let each = Prices::DEFAULT.cost(&paseka_engine::wire::c4g::Usage {
+        input: 20_000,
+        output: 2_500,
+        cache_read: 0,
+        cache_write: 0,
+    });
+    let left = 0.25 - 2.0 * CALL_USD;
+    assert!(
+        (totals.judge_reserved - (3.0 * each - left)).abs() < 1e-9,
+        "{}",
+        totals.judge_reserved
+    );
+}
+
+/// The count of deferred facts holds those waiting for hints too, in a garden without an
+/// embedder, and is read after a failed extraction, whose failure the run still reports.
+#[test]
+fn deferred_counts_the_whole_queue_after_a_failed_extraction() {
+    let quota = fake_gateway::error_event(fake_gateway::gateway_error(
+        paseka_engine::wire::c4g::ErrorClass::QuotaExhausted,
+    ));
+    let rig = Rig::new(vec![Answer::Events(vec![route(), quota])], history());
+    three_hinted(&rig);
+    rig.state.lock().unwrap().earlier_waiting = 4;
+    let settings = Settings {
+        judge_max_usd: 0.0,
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History, Stage::Judge], None);
+    assert!(matches!(&stop, Stop::Failed(why) if why.contains("quota_exhausted")));
+    assert_eq!(report(&path.unwrap()).pop().unwrap()["deferred"], 7);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains("quota_exhausted") && line.contains("; 7 facts deferred to the next night"),
+        "{line}"
+    );
+}
+
+/// A `health` that fails after the last stage leaves the count unknown, not the run failed.
+#[test]
+fn a_failed_count_of_deferred_facts_is_named_and_the_run_keeps_its_stop() {
+    let rig = Rig::new(vec![turn(&judge_answer(), 1_200, 90)], Vec::new());
+    three_hinted(&rig);
+    rig.garden.answer_once(
+        "POST /v1/health",
+        json_bytes(
+            500,
+            br#"{"code":"store_failed","message":"disk I/O error"}"#,
+        ),
+    );
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Judge], None);
+    assert_eq!((&stop, totals.judged), (&Stop::Done, 3));
+    let total = report(&path.unwrap()).pop().unwrap();
+    assert_eq!(total.get("deferred"), Some(&Value::Null));
+    assert_eq!(total["stop"], "done");
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.contains(
+            "; the count of deferred facts could not be read: garden refused the call: 500 \
+             store_failed: disk I/O error"
+        ),
+        "{line}"
+    );
+}
+
 /// The fact-level screen of the extraction call: facts that concern neither the owner nor a
-/// close person, that will not matter in a month (a stricter bar for a retold one) and
-/// descriptions of code never reach the garden; the prompt asks for the owner's preferences,
-/// decisions and ties to people.
+/// close person, that will not matter in a year (a stricter bar for a retold one) and descriptions of code never reach the garden;
+/// the prompt asks for the owner's preferences, decisions and ties to people, and names what an old
+/// chat is full of: choices made once, errands and plans long past.
 #[test]
 fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
     let answer = json!({"summary": "A day.", "candidates": [
@@ -2133,10 +2559,76 @@ fn foreign_minor_retold_and_code_facts_never_reach_the_garden() {
         "their preferences and",
         "their decisions and why",
         "how they relate to people",
-        "will still matter in a month",
+        "will still matter a year after their line",
+        "often said in passing",
+        "A choice made once is no taste",
     ] {
         assert!(system.contains(asked), "{asked}");
     }
+}
+
+/// The proposals, the totals and the prompt of a night over the file `id` of `text`, unpacked on
+/// 2026-10-20, whose model states `candidates`.
+fn night_of_a_file(
+    id: &str,
+    text: &str,
+    candidates: &[Value],
+) -> (Vec<c7::ProposeRequest>, night::Totals, String) {
+    let file = of_kind("application/x-ndjson", 1, id, None, 1_792_497_600.0, text);
+    let answer = json!({"summary": "A chat.", "candidates": candidates}).to_string();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], vec![file]);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let proposed = rig.state.lock().unwrap().proposed.clone();
+    (proposed, totals, prompts(&rig).concat())
+}
+
+/// The month file of a chat export is saved years after its messages: a fact is observed when its
+/// line was written, a state the line tells as over is history by then, and the prompt shows no
+/// other date.
+#[test]
+fn a_fact_of_a_chat_export_is_dated_by_its_line_and_never_by_the_file() {
+    let month = concat!(
+        r#"{"id":1,"d":"2023-02-11T09:30:00","from":"Ada","me":false,"t":"I moved to Town 3"}"#,
+        "\n",
+        r#"{"id":2,"d":"2023-02-12T10:00:00","from":"Ada","me":false,"t":"I lived in Town 2"}"#,
+    );
+    let mut lived = ada("Ada Example lived in Town 2.", Some(2));
+    lived["ended"] = true.into();
+    let candidates = [ada("Ada Example lives in Town 3.", Some(1)), lived];
+    let (proposed, totals, prompt) = night_of_a_file("chats/7/2023-02.jsonl", month, &candidates);
+    let line = "[1] 2023-02-11 09:30 Ada: I moved to Town 3";
+    assert!(prompt.contains(line), "{prompt}");
+    assert!(!prompt.contains("2026-10-20"), "{prompt}");
+    let (first, second) = (1_676_107_800.0, 1_676_196_000.0);
+    let dates: Vec<_> = proposed
+        .iter()
+        .map(|p| (p.observed_at, p.valid_from, p.valid_to))
+        .collect();
+    let ended = (Some(second), Some(second - 86_400.0), Some(second));
+    assert_eq!(dates, [(Some(first), None, None), ended]);
+    assert_eq!((totals.screened_undated, totals.ended), (0, 1));
+}
+
+/// A line without a time in a file whose name is no period: a fact that names its own start is
+/// observed then, any other is dropped, since the garden would date it today.
+#[test]
+fn a_fact_no_source_dates_is_dropped_and_not_given_the_date_of_the_file() {
+    let undated = r#"{"id":3,"from":"Ada","me":false,"t":"I like tea, and since 2020 cocoa"}"#;
+    let mut cocoa = ada("Ada Example likes cocoa.", Some(1));
+    cocoa["valid_from"] = "2020-01-01".into();
+    let candidates = [ada("Ada Example likes tea.", Some(1)), cocoa];
+    let (proposed, totals, _) = night_of_a_file("chats/7/result.jsonl", undated, &candidates);
+    let start = Some(1_577_836_800.0);
+    assert_eq!(proposed.len(), 1);
+    assert_eq!(proposed[0].fact, "Ada Example likes cocoa.");
+    assert_eq!(
+        (proposed[0].observed_at, proposed[0].valid_from),
+        (start, start)
+    );
+    assert_eq!(totals.screened_undated, 1);
 }
 
 /// A person gets a card in the garden at once when a fact marks them close to the owner, else
@@ -2219,6 +2711,236 @@ fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
     assert_eq!(people["di example"]["proposed"]["preference"], 1);
 }
 
+/// Seconds from an old statement of a changing state to the end the night gives it.
+const STALE: u32 = 63_115_200;
+
+/// A candidate about the owner that sets `attribute`, without a stage's own keys.
+fn of_owner(attribute: &str, fact: &str) -> Value {
+    json!({"entity": "Owner", "kind": "person", "fact": fact, "attribute": attribute,
+        "confidence": 0.9, "about": "owner"})
+}
+
+#[test]
+fn stage_a_ends_an_old_changing_state_of_the_owner_two_years_after_the_record() {
+    let (written, said) = (1_700_000_000_u32, 1_500_000_000_u32);
+    let answer = json!({"records": [
+        {"ref": "seed:1", "candidates": [of_owner("employer", "The owner works at Initech."),
+            of_owner("birthday", "The owner's birthday is 2 June.")]},
+        {"ref": "seed:2", "candidates": [of_owner("home_city", "The owner lives in Town 1.")]}]});
+    let rig = Rig::new(vec![turn(&answer.to_string(), 500, 100)], Vec::new());
+    seed(&rig.state, "I work at Initech; born on 2 June.", "c8:1");
+    seed(&rig.state, "I live in Town 1.", "c8:2");
+    rig.state.lock().unwrap().seeds[1].candidate.observed_at = Some(f64::from(said));
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let state = rig.state.lock().unwrap();
+    let ends: Vec<Option<f64>> = state
+        .seeds
+        .iter()
+        .flat_map(|s| s.done.as_ref().unwrap())
+        .map(|c| c.valid_to)
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            Some(f64::from(written + STALE)),
+            None,
+            Some(f64::from(said + STALE))
+        ]
+    );
+    assert_eq!((totals.owner_aged, totals.people_aged), (2, 0));
+    assert_eq!(
+        report(path.as_ref().unwrap()).last().unwrap()["owner_aged"],
+        2
+    );
+}
+
+/// A rule of the assistant's work the model still puts on the owner goes to the assistant's own
+/// entity without its attribute; a rule of the owner's life stays theirs. Both prompts say so.
+#[test]
+fn a_rule_of_the_assistants_work_is_no_attribute_of_the_owner() {
+    let rule = of_owner("code_tasks_policy", "Coding tasks are kept on the board.");
+    let own = of_owner(
+        "morning_no_chats_rule",
+        "The owner opens no chats before nine.",
+    );
+    let told = "says nothing of the owner as a person";
+    let want = [
+        ("Assistant", c7::EntityKind::Item, None),
+        (
+            "owner",
+            c7::EntityKind::Person,
+            Some("morning_no_chats_rule"),
+        ),
+    ];
+    let check = |sent: &[c7::ProposeRequest], gateway: &FakeGateway| {
+        let sent: Vec<_> = sent
+            .iter()
+            .map(|p| {
+                (
+                    p.entity.as_deref().unwrap(),
+                    p.kind.unwrap(),
+                    p.attribute.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(sent, want);
+        assert!(turn_texts(&gateway.requests()[0]).0.contains(told));
+    };
+
+    let answer = json!({"records": [{"ref": "seed:1", "candidates": [rule, own]}]});
+    let rig = Rig::new(vec![turn(&answer.to_string(), 500, 100)], Vec::new());
+    seed(
+        &rig.state,
+        "Coding tasks go to the board; no chats before nine.",
+        "c8:1",
+    );
+    rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    let sent = rig.state.lock().unwrap().seeds[0].done.clone().unwrap();
+    check(&sent, &rig.gateway);
+
+    let candidates: Vec<Value> = [rule, own]
+        .into_iter()
+        .map(|mut c| {
+            c["message"] = 1.into();
+            c
+        })
+        .collect();
+    let answer = json!({"summary": "Two rules.", "candidates": candidates}).to_string();
+    let entries = vec![
+        entry(1, "s-1", "system", 0.0, "session row"),
+        entry(2, "s-1/m-1", "user", 1_700_000_001.0, "Two rules."),
+    ];
+    let rig = Rig::new(vec![turn(&answer, 500, 100)], entries);
+    rig.run(&rig.settings(), &[Stage::History], None);
+    check(&rig.state.lock().unwrap().proposed, &rig.gateway);
+}
+
+/// The Unix time `days` before now.
+fn ago(days: u32) -> u32 {
+    u32::try_from(unix_now()).unwrap() - days * 86_400
+}
+
+/// A rig of stage c over `entries` whose garden is the daemon of this build.
+fn real_garden_rig(
+    script: Vec<Answer>,
+    entries: &fake_archive::Entries,
+) -> (Rig, Settings, Garden) {
+    let rig = Rig::with_archive(script, archive_over(entries, Vec::new()));
+    let daemon = Garden::start(&rig.dir, "");
+    let mut settings = rig.settings();
+    settings.garden = Some(rig.dir.path("garden.sock"));
+    (rig, settings, daemon)
+}
+
+/// A stage c answer stating `facts` of the owner, attribute and text, in message 1.
+fn owner_said(facts: &[(&str, &str)]) -> Answer {
+    let candidates: Vec<Value> = facts
+        .iter()
+        .map(|(attribute, fact)| {
+            let mut candidate = of_owner(attribute, fact);
+            candidate["message"] = 1.into();
+            candidate
+        })
+        .collect();
+    let answer = json!({"summary": "The owner spoke of themself.", "candidates": candidates});
+    turn(&answer.to_string(), 500, 100)
+}
+
+/// The facts the real garden of `rig` finds for `q` now.
+fn found_now(rig: &Rig, q: &str) -> Vec<String> {
+    garden::Client::new(rig.dir.path("garden.sock"))
+        .search(&c7::SearchRequest {
+            q: q.to_owned(),
+            k: Some(10),
+            as_of: None,
+            private: Some(true),
+            no_miss: Some(true),
+            view: None,
+        })
+        .unwrap()
+        .facts
+        .into_iter()
+        .map(|f| f.fact)
+        .collect()
+}
+
+/// The versions the real garden of `rig` believes, with their start and end, by start: C7 answers
+/// a past time only with what the garden knew then, so they are read from its store.
+fn believed(rig: &Rig) -> Vec<(String, u32, Option<u32>)> {
+    let store = rusqlite::Connection::open(rig.dir.path("garden.sqlite3")).unwrap();
+    let mut rows = store
+        .prepare(
+            "SELECT text, valid_from, valid_to FROM facts WHERE superseded_at IS NULL
+             ORDER BY valid_from, text",
+        )
+        .unwrap();
+    rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn what_the_owner_said_years_ago_is_history_when_it_changes_and_current_when_it_lasts() {
+    let (work, birthday) = (
+        "The owner works at Initech.",
+        "The owner's birthday is 2 June.",
+    );
+    let at = ago(5 * 365);
+    let text = "I work at Initech and was born on 2 June.";
+    let entries = fake_archive::entries(
+        "old-runtime",
+        vec![entry(1, "s-1/m-1", "user", f64::from(at), text)],
+    );
+    let script = vec![owner_said(&[("employer", work), ("birthday", birthday)])];
+    let (rig, settings, _daemon) = real_garden_rig(script, &entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (totals.accepted, totals.digest, totals.owner_aged),
+        (2, 0, 1)
+    );
+    assert_eq!(found_now(&rig, "Initech birthday"), [birthday]);
+    assert_eq!(
+        believed(&rig),
+        [
+            (work.to_owned(), at, Some(at + STALE)),
+            (birthday.to_owned(), at, None)
+        ]
+    );
+}
+
+#[test]
+fn of_two_values_the_owner_stated_within_two_years_the_newer_is_current_in_either_order() {
+    let old = (ago(900), "The owner works at Initech.");
+    let new = (ago(600), "The owner works at Globex.");
+    for read in [[old, new], [new, old]] {
+        let mut nights = (1u64..).zip(read).map(|(n, (at, fact))| {
+            let text = format!("Night {n}. {fact}");
+            entry(n, &format!("s-{n}/m-1"), "user", f64::from(at), &text)
+        });
+        let entries = fake_archive::entries("old-runtime", nights.by_ref().take(1).collect());
+        let script = read.map(|(_, fact)| owner_said(&[("employer", fact)]));
+        let (rig, settings, _daemon) = real_garden_rig(script.into(), &entries);
+        for _ in read {
+            let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+            assert_eq!(stop, Stop::Done);
+            assert_eq!((totals.accepted, totals.digest), (1, 0), "{read:?}");
+            grow(&entries, "old-runtime", nights.by_ref().collect());
+        }
+        assert_eq!(found_now(&rig, "Initech Globex"), [new.1], "{read:?}");
+        assert_eq!(
+            believed(&rig),
+            [
+                (old.1.to_owned(), old.0, Some(new.0)),
+                (new.1.to_owned(), new.0, None)
+            ],
+            "{read:?}"
+        );
+    }
+}
+
 /// When the archive does not fit the budget every group with kept text gets a label: a full
 /// card for a group with enough text, a short card of one sample for the others.
 #[test]
@@ -2242,7 +2964,7 @@ fn every_group_with_text_gets_a_label_when_the_archive_does_not_fit() {
     });
     let mut settings = rig.settings();
     settings.sources = vec!["*".to_owned()];
-    settings.max_usd = 0.002;
+    settings.max_usd = Some(0.002);
     settings.prices = Prices {
         output: 0.0,
         ..Prices::DEFAULT
@@ -2282,7 +3004,7 @@ fn the_spend_limit_stops_a_run_mid_way_and_the_next_run_resumes() {
     let mut settings = rig.settings();
     // One call costs 0.1 + 0.05 USD: the second call's estimated input still fits under 0.2,
     // the third does not start once 0.3 is spent.
-    settings.max_usd = 0.2;
+    settings.max_usd = Some(0.2);
     let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::SpendLimit);
     assert_eq!(rig.turns(), 2);
@@ -2301,7 +3023,8 @@ fn the_spend_limit_stops_a_run_mid_way_and_the_next_run_resumes() {
         last["messages"][0]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("Session: s-3")
+            .contains("Unit: s-2\n"),
+        "the night sends the first and the last session before the middle one"
     );
 }
 
@@ -2317,14 +3040,13 @@ fn limit_sessions_ends_the_history_after_n_sessions() {
     assert_eq!(rig.turns(), 1);
 }
 
-/// A `sources` item of the `total` line: `source`, `state`, `taken`, and the reasons
-/// `role`, `no_session` and `not_reached` with every other reason at 0.
+/// A `sources` item of the `total` line: `source`, `state`, `taken`, and the reasons `role`,
+/// `earlier` and `not_reached`.
 fn source_counts(source: &str, state: &str, taken: u64, skipped: [u64; 3]) -> Value {
-    let [role, no_session, not_reached] = skipped;
+    let [role, earlier, not_reached] = skipped;
     json!({"source": source, "state": state, "taken": taken,
-        "skipped": role + no_session + not_reached,
-        "reasons": {"role": role, "no_session": no_session, "given_up": 0, "waiting": 0,
-            "earlier": 0, "not_reached": not_reached}})
+        "skipped": role + earlier + not_reached,
+        "reasons": {"role": role, "earlier": earlier, "not_reached": not_reached}})
 }
 
 #[test]
@@ -2336,23 +3058,21 @@ fn stage_c_counts_per_source_what_it_took_and_skipped_and_names_an_empty_source(
     assert_eq!(stop, Stop::Done);
     let line = totals.line(&stop, 1.0);
     assert!(
-        line.ends_with(
-            " in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3); nowhere empty"
-        ),
+        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 6); nowhere empty"),
         "{line}"
     );
     let total = report(path.as_ref().unwrap()).pop().unwrap();
     assert_eq!(
         total["sources"],
         json!([
-            source_counts("old-runtime", "walked", 6, [3, 3, 0]),
+            source_counts("old-runtime", "walked", 6, [6, 0, 0]),
             source_counts("nowhere", "empty", 0, [0, 0, 0]),
         ])
     );
 }
 
 #[test]
-fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reached() {
+fn a_session_limit_leaves_the_rest_of_its_source_not_reached_and_names_an_empty_source() {
     let rig = Rig::new(vec![turn(&history_answer(1), 100, 10)], history());
     let mut settings = rig.settings();
     settings.sources = vec!["old-runtime".to_owned(), "nowhere".to_owned()];
@@ -2361,8 +3081,7 @@ fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reache
     let line = totals.line(&stop, 1.0);
     assert!(
         line.ends_with(
-            " in 1 s; old-runtime taken 2 skipped 10 (role 3, no_session 3, not_reached 4) \
-             stopped; nowhere not_reached"
+            " in 1 s; old-runtime taken 2 skipped 10 (role 6, not_reached 4) stopped; nowhere empty"
         ),
         "{line}"
     );
@@ -2370,8 +3089,8 @@ fn a_session_limit_in_the_first_source_leaves_its_rest_and_the_second_not_reache
     assert_eq!(
         total["sources"],
         json!([
-            source_counts("old-runtime", "stopped", 2, [3, 3, 4]),
-            source_counts("nowhere", "not_reached", 0, [0, 0, 0]),
+            source_counts("old-runtime", "stopped", 2, [6, 0, 4]),
+            source_counts("nowhere", "empty", 0, [0, 0, 0]),
         ])
     );
 }
@@ -2393,7 +3112,7 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     assert_eq!(path, None);
     let line = totals.line(&stop, 1.0);
     assert!(
-        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 3, no_session 3)"),
+        line.ends_with(" in 1 s; old-runtime taken 6 skipped 6 (role 6)"),
         "{line}"
     );
     assert_eq!(
@@ -2435,33 +3154,6 @@ fn a_dry_run_sends_nothing_and_writes_nothing() {
     );
 }
 
-#[test]
-fn a_session_sent_again_after_a_cursor_reset_replaces_its_forest_record() {
-    let rig = Rig::new(
-        (1..=4)
-            .map(|n| turn(&history_answer(n.min(3)), 100, 10))
-            .collect(),
-        history(),
-    );
-    let (stop, _, _) = rig.run(&rig.settings(), &[Stage::History], None);
-    assert_eq!(stop, Stop::Done);
-    // The owner resets the cursor: the first session is sent again.
-    std::fs::remove_file(rig.dir.path("night").join("cursor.json")).unwrap();
-    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], Some(1));
-    assert_eq!(stop, Stop::SessionLimit);
-    assert_eq!(totals.sessions, 1);
-    let puts = forest_puts(&rig.archive);
-    assert_eq!(puts.len(), 4);
-    assert_eq!(puts[3].session, "s-1");
-    assert_eq!(puts[3].links, puts[0].links);
-    let line = report(path.as_ref().unwrap())
-        .into_iter()
-        .find(|l| l["type"] == "session")
-        .unwrap();
-    assert_eq!(line["forest"], 4);
-    assert_eq!(line["forest_replaced"], json!([1]));
-}
-
 /// Five sessions of one kept message pair each.
 fn five_sessions() -> Vec<c10::Listed> {
     let mut entries = Vec::new();
@@ -2477,32 +3169,27 @@ fn five_sessions() -> Vec<c10::Listed> {
     entries
 }
 
+/// The session sent second is malformed on three nights and answered on the fourth.
 #[test]
-fn a_failed_session_does_not_stop_the_walk_and_is_retried_until_given_up() {
+fn a_failed_session_does_not_stop_the_night_and_is_tried_again_on_every_later_one() {
+    const FAILED_NIGHTS: usize = 3;
     let malformed = || turn("not json", 100, 10);
     let mut script = vec![turn(&history_answer(1), 100, 10), malformed(), malformed()];
-    script.extend((3..=5).map(|n| turn(&history_answer(n), 100, 10)));
-    for _ in 1..GIVE_UP_AFTER {
+    script.extend((2..=4).map(|n| turn(&history_answer(n), 100, 10)));
+    for _ in 1..FAILED_NIGHTS {
         script.extend([malformed(), malformed()]);
     }
+    script.push(turn(&history_answer(5), 100, 10));
     let rig = Rig::new(script, five_sessions());
     let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
     assert_eq!(stop, Stop::DoneWithFailures);
     assert_eq!(rig.turns(), 6);
     assert_eq!(
-        (
-            totals.sessions,
-            totals.malformed,
-            totals.waiting,
-            totals.given_up
-        ),
-        (4, 1, 1, 0)
+        (totals.sessions, totals.malformed, totals.waiting),
+        (4, 1, 1)
     );
-    let sessions: Vec<String> = forest_puts(&rig.archive)
-        .into_iter()
-        .map(|p| p.session)
-        .collect();
-    assert_eq!(sessions, ["s-1", "s-3", "s-4", "s-5"]);
+    let done: Vec<String> = sessions(&rig).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(done, ["s-1", "s-2", "s-3", "s-4"]);
     let total = report(path.as_ref().unwrap()).pop().unwrap();
     assert_eq!(
         (&total["stop"], &total["waiting"]),
@@ -2511,50 +3198,35 @@ fn a_failed_session_does_not_stop_the_walk_and_is_retried_until_given_up() {
     let line = totals.line(&stop, 1.0);
     assert!(line.starts_with("paseka-engine night: done_with_failures "));
     assert!(line.contains(" malformed 1 ") && line.contains(" waiting 1 "));
+    assert!(
+        line.ends_with("; old-runtime taken 8 skipped 2 (not_reached 2) stopped"),
+        "{line}"
+    );
 
-    // The dry run counts the waiting session as one to send again.
-    let options = Options {
-        dry_run: true,
-        stages: vec![Stage::History],
-        limit_sessions: None,
-    };
-    let mut out = Vec::new();
-    night::run(&rig.settings(), &options, None, &mut out);
-    let dry: Value = serde_json::from_slice(&out).unwrap();
-    assert_eq!((&dry["sessions"], &dry["waiting"]), (&json!(1), &json!(1)));
+    let (_, dry) = dry_queue(&rig.settings(), None);
+    assert_eq!(dry["sessions"], 1);
 
-    for run in 2..=GIVE_UP_AFTER {
+    for night in 2..=FAILED_NIGHTS {
         let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::History], None);
-        assert_eq!(rig.turns(), 6 + 2 * (run as usize - 1));
-        assert_eq!((totals.sessions, totals.malformed), (0, 1));
+        assert_eq!(stop, Stop::DoneWithFailures);
+        assert_eq!(rig.turns(), 6 + 2 * (night - 1));
+        assert_eq!(
+            (totals.sessions, totals.malformed, totals.waiting),
+            (0, 1, 1)
+        );
         let session = report(path.as_ref().unwrap())
             .into_iter()
             .find(|l| l["type"] == "session")
             .unwrap();
-        assert_eq!(session["session"], "s-2");
-        if run < GIVE_UP_AFTER {
-            assert_eq!(stop, Stop::DoneWithFailures);
-            assert_eq!((totals.waiting, totals.given_up), (1, 0));
-            assert_eq!(session["outcome"], "left");
-        } else {
-            assert_eq!(stop, Stop::Done);
-            assert_eq!((totals.waiting, totals.given_up), (0, 1));
-            assert_eq!(session["outcome"], "given_up");
-        }
+        assert_eq!(
+            (&session["session"], &session["outcome"]),
+            (&json!("s-5"), &json!("left"))
+        );
     }
-    let turns = rig.turns();
     let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
-    assert_eq!(
-        rig.turns(),
-        turns,
-        "a rerun after the give-up sends nothing"
-    );
-    assert_eq!(
-        (totals.sessions, totals.malformed, totals.waiting),
-        (0, 0, 0)
-    );
-    assert_eq!(forest_puts(&rig.archive).len(), 4);
+    assert_eq!((totals.sessions, totals.waiting), (1, 0));
+    assert_eq!(forest_puts(&rig.archive).len(), 5);
 }
 
 /// A garden fact as `reconcile_take` gives it.
@@ -2758,7 +3430,7 @@ fn the_judge_has_a_budget_of_its_own() {
     three_hinted(&rig);
     seed(&rig.state, "Ada likes tea.", "c8:1");
     let starved = Settings {
-        max_usd: 0.0,
+        max_usd: Some(0.0),
         ..rig.settings()
     };
     let (stop, totals, _) = rig.run(&starved, &[Stage::Seedbed, Stage::Judge], None);
@@ -2836,14 +3508,14 @@ fn stage_d_waits_for_the_hints_of_the_facts_the_run_proposed() {
         "one extraction and one judge call"
     );
     assert_eq!(totals.judged, 3);
-    assert_eq!(sent(&at_once.garden, "POST /v1/health"), 2);
+    assert_eq!(sent(&at_once.garden, "POST /v1/health"), 3);
 
     let (slow, totals, lines) = hinting_run(Hinting::After(2), Duration::from_secs(10));
     assert_eq!(prompts(&slow), prompts(&at_once));
     assert_eq!(
         sent(&slow.garden, "POST /v1/health"),
-        4,
-        "the baseline, two polls with the run's fact waiting, one without"
+        5,
+        "the baseline, two polls with the run's fact waiting, one without, the last count"
     );
     assert_eq!((totals.judged, totals.hint_timeout), (3, None));
     assert!(totals.hint_wait >= 2.0, "two poll intervals");
@@ -2858,7 +3530,11 @@ fn stage_d_waits_for_the_hints_of_the_facts_the_run_proposed() {
     let (off, totals, _) = hinting_run(Hinting::Off, Duration::from_secs(10));
     assert_eq!(prompts(&off), prompts(&at_once));
     assert_eq!(totals.judged, 3);
-    assert_eq!(sent(&off.garden, "POST /v1/health"), 1, "the baseline only");
+    assert_eq!(
+        sent(&off.garden, "POST /v1/health"),
+        2,
+        "the baseline and the last count, no poll"
+    );
 
     let (unwaited, totals, _) = hinting_run(Hinting::After(2), Duration::ZERO);
     assert_eq!(prompts(&unwaited).len(), 1, "no judge call");
@@ -2903,8 +3579,8 @@ fn a_garden_that_never_hints_holds_stage_d_up_to_the_bound_and_the_timeout_is_na
     assert_eq!(totals.hint_timeout, Some(1));
     assert_eq!(
         sent(&rig.garden, "POST /v1/health"),
-        3,
-        "the baseline, a poll at the start and one when the bound runs out"
+        4,
+        "the baseline, a poll at the start, one when the bound runs out and the last count"
     );
     assert_eq!(rig.turns(), 2);
     assert_eq!(totals.judged, 3, "the facts the garden hinted are judged");
@@ -2942,6 +3618,46 @@ fn a_dry_run_estimates_the_judge_and_sends_nothing() {
     );
     assert_eq!(rig.turns(), 0);
     assert_eq!(rig.state.lock().unwrap().judged.len(), 0);
+}
+
+/// The dry run screens the hinted facts as the run does, so it counts no call for a fact that is
+/// far from all its hints.
+#[test]
+fn a_dry_run_of_the_judge_leaves_out_what_the_screen_settles() {
+    let rig = Rig::new(vec![], Vec::new());
+    three_hinted(&rig);
+    for item in &mut rig.state.lock().unwrap().hinted {
+        for hint in &mut item.hints {
+            hint.score = 0.5;
+        }
+    }
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::Judge],
+        limit_sessions: None,
+    };
+    let estimate = |min_cosine: f64| -> Value {
+        let settings = Settings {
+            judge_min_cosine: min_cosine,
+            ..rig.settings()
+        };
+        let mut out = Vec::new();
+        let (stop, _, _) = night::run(&settings, &options, None, &mut out);
+        assert_eq!(stop, Stop::Done);
+        serde_json::from_slice(&out).unwrap()
+    };
+    let whole = estimate(0.0);
+    assert_eq!((&whole["items"], &whole["calls"]), (&json!(3), &json!(1)));
+    let none = estimate(0.9);
+    assert_eq!((&none["items"], &none["calls"]), (&json!(0), &json!(0)));
+    rig.state.lock().unwrap().hinted[0].hints[0].score = 0.96;
+    let close = estimate(0.9);
+    assert_eq!((&close["items"], &close["calls"]), (&json!(1), &json!(1)));
+    assert!(
+        close["tokens_in"].as_u64().unwrap() < whole["tokens_in"].as_u64().unwrap(),
+        "only the close fact is in the call: {close} {whole}"
+    );
+    assert_eq!(rig.turns(), 0);
 }
 
 /// The judge's prompt lines are the ones `ci/judge_eval.py` renders for the judge eval: both
@@ -3693,7 +4409,7 @@ fn health(sync_error: Option<&'static str>) -> fake_gateway::Responder {
 }
 
 #[test]
-fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_first_window() {
+fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_stock() {
     let rig = Rig::with_archive(three_answers(), fake_archive(Vec::new(), history()));
     let mut settings = rig.settings();
     settings.sources = vec!["dialogue".to_owned()];
@@ -3708,13 +4424,13 @@ fn stage_c_reads_the_dialogue_the_archive_pulls_before_its_first_window() {
         .collect();
     assert_eq!(
         sessions,
-        ["s-1", "s-2", "s-3"].map(|s| ("dialogue".to_owned(), s.to_owned()))
+        ["s-1", "s-3", "s-2"].map(|s| ("dialogue".to_owned(), s.to_owned()))
     );
     assert_eq!((totals.sessions, totals.pulled), (3, 12));
     assert_eq!(totals.pull_error, None);
     let line = totals.line(&stop, 1.0);
     assert!(
-        line.ends_with(" in 1 s; dialogue taken 6 skipped 6 (role 3, no_session 3)"),
+        line.ends_with(" in 1 s; dialogue taken 6 skipped 6 (role 6)"),
         "{line}"
     );
     let total = report(path.as_ref().unwrap()).pop().unwrap();
@@ -3750,7 +4466,7 @@ fn a_pull_the_engine_did_not_finish_is_named_and_the_history_reads_the_archive_a
     let line = totals.line(&stop, 1.0);
     assert!(
         line.ends_with(&format!(
-            " in 1 s; archive pull failed: {why}; old-runtime taken 6 skipped 6 (role 3, no_session 3)"
+            " in 1 s; archive pull failed: {why}; old-runtime taken 6 skipped 6 (role 6)"
         )),
         "{line}"
     );
@@ -3782,4 +4498,1616 @@ fn a_pull_busy_on_every_try_is_named_with_its_tries_and_the_history_goes_on() {
             night::TRIES
         ))
     );
+}
+
+/// A rig of stage c over every source of `entries`, its model stating one fact a call.
+fn queue_rig(entries: &fake_archive::Entries) -> (Rig, Settings) {
+    let rig = Rig::with_archive(Vec::new(), archive_over(entries, Vec::new()));
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    (rig, settings)
+}
+
+/// The owner's entry `seq` of `id` saying `text`, stored at `put_at`.
+fn said(seq: u64, id: &str, put_at: f64, text: &str) -> c10::Listed {
+    fake_archive::stored(seq, id, "user", put_at, text)
+}
+
+/// Adds `listed` of `source` to `entries`.
+fn grow(entries: &fake_archive::Entries, source: &str, listed: Vec<c10::Listed>) {
+    let mut entries = entries.lock().unwrap();
+    entries.extend(listed.into_iter().map(|e| (source.to_owned(), e)));
+}
+
+#[test]
+fn a_done_session_that_gains_messages_sends_only_them_and_a_session_without_new_ones_nothing() {
+    let entries = fake_archive::of_sources(
+        [
+            (1, "family/1", "family 1: Ada Example lives in Town 1."),
+            (2, "family/2", "family 2: Ada Example likes tea."),
+            (3, "family/3", "family 3: Ada Example has a cat."),
+            (4, "work/1", "work 1: Ada Example works in Town 2."),
+            (5, "work/2", "work 2: Ada Example starts at nine."),
+        ]
+        .into_iter()
+        .map(|(seq, id, text)| ("chats", said(seq, id, 1_700_000_000.0, text)))
+        .collect(),
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((prompts(&rig).len(), totals.sessions), (2, 2));
+    grow(
+        &entries,
+        "chats",
+        vec![
+            said(
+                6,
+                "family/4",
+                1_700_100_000.0,
+                "family 4: Ada Example moved to Town 3.",
+            ),
+            said(
+                7,
+                "family/5",
+                1_700_100_001.0,
+                "family 5: Ada Example bought a bike.",
+            ),
+        ],
+    );
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(
+        prompts.len(),
+        3,
+        "one call, and none for the session without new messages"
+    );
+    let prompt = &prompts[2];
+    assert!(prompt.contains("Unit: family#2"), "{prompt}");
+    assert!(
+        prompt.contains("[1] ") && prompt.contains("family 4:"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("[2] ") && prompt.contains("family 5:"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("[3] "), "{prompt}");
+    for old in ["family 1:", "family 2:", "family 3:", "work "] {
+        assert!(!prompt.contains(old), "{old} sent again: {prompt}");
+    }
+    assert_eq!((totals.sessions, totals.messages), (1, 2));
+    let put = forest_puts(&rig.archive).pop().unwrap();
+    let seqs: Vec<u64> = put.links.iter().map(|l| l.seq).collect();
+    assert_eq!((put.session.as_str(), seqs), ("family#2", vec![6, 7]));
+    let stock = report(path.as_ref().unwrap())
+        .into_iter()
+        .find(|l| l["type"] == "stock")
+        .unwrap();
+    assert_eq!(stock["done_before"], 2);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (rig.turns(), totals.sessions),
+        (3, 0),
+        "the new part is done too"
+    );
+}
+
+#[test]
+fn a_done_source_of_ids_without_a_separator_sends_only_its_new_entry() {
+    let entries = fake_archive::entries(
+        "mail",
+        vec![
+            said(
+                1,
+                "msg-a1",
+                1_700_000_000.0,
+                "mail 1: Ada Example booked a flight.",
+            ),
+            said(
+                2,
+                "msg-b2",
+                1_700_000_001.0,
+                "mail 2: Ada Example renewed a passport.",
+            ),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 1, "the source's mail is one unit");
+    grow(
+        &entries,
+        "mail",
+        vec![said(
+            3,
+            "msg-c3",
+            1_700_100_000.0,
+            "mail 3: Ada Example joined a club.",
+        )],
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 2);
+    let prompt = &prompts[1];
+    assert!(prompt.contains("Unit: mail#2"), "{prompt}");
+    assert!(
+        prompt.contains("[1] ") && prompt.contains("mail 3:"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("mail 1:") && !prompt.contains("mail 2:"),
+        "{prompt}"
+    );
+    assert_eq!((totals.sessions, totals.messages), (1, 1));
+}
+
+/// Writes `lines` to the `queue-done.txt` of `rig` as a night at `written` left it; its path.
+fn done_file(rig: &Rig, lines: &str, written: f64) -> PathBuf {
+    let dir = rig.dir.path("night");
+    std::fs::create_dir_all(&dir).unwrap();
+    let done = dir.join("queue-done.txt");
+    std::fs::write(&done, lines).unwrap();
+    let at = std::time::UNIX_EPOCH + Duration::from_secs_f64(written);
+    std::fs::File::options()
+        .write(true)
+        .open(&done)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    done
+}
+
+/// A two-field line of `queue-done.txt` covers its unit's entries stored by the time the file
+/// was last written; the night after rewrites it with each unit's last `seq`, so a later entry is
+/// sent whenever it was stored.
+#[test]
+fn a_two_field_done_line_covers_what_was_stored_before_the_file_was_written() {
+    let written = 1_700_000_100.0;
+    let entries = fake_archive::entries(
+        "chats",
+        vec![
+            said(
+                1,
+                "family/1",
+                written - 50.0,
+                "family 1: Ada Example lives in Town 1.",
+            ),
+            said(
+                2,
+                "family/2",
+                written - 40.0,
+                "family 2: Ada Example likes tea.",
+            ),
+            said(
+                3,
+                "family/3",
+                written + 10.0,
+                "family 3: Ada Example moved to Town 3.",
+            ),
+            said(
+                4,
+                "family/4",
+                written + 20.0,
+                "family 4: Ada Example bought a bike.",
+            ),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let done = done_file(&rig, "chats\tfamily\n", written);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts_now = prompts(&rig);
+    assert_eq!(prompts_now.len(), 1);
+    let prompt = &prompts_now[0];
+    assert!(prompt.contains("Unit: family#2"), "{prompt}");
+    assert!(
+        prompt.contains("family 3:") && prompt.contains("family 4:"),
+        "{prompt}"
+    );
+    assert!(
+        !prompt.contains("family 1:") && !prompt.contains("family 2:"),
+        "{prompt}"
+    );
+    assert_eq!((totals.sessions, totals.messages), (1, 2));
+    let lines = std::fs::read_to_string(&done).unwrap();
+    assert_eq!(lines, "chats\tfamily\t2\nchats\tfamily#2\t4\n");
+    grow(
+        &entries,
+        "chats",
+        vec![said(
+            5,
+            "family/5",
+            written + 30.0,
+            "family 5: Ada Example joined a club.",
+        )],
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(
+        prompts.len(),
+        2,
+        "stored before the file's new time, and still sent"
+    );
+    assert!(prompts[1].contains("family 5:"), "{}", prompts[1]);
+    assert!(!prompts[1].contains("family 4:"), "{}", prompts[1]);
+    assert_eq!(totals.messages, 1);
+}
+
+/// Two nights over a list write `queue-done.txt` anew without reading the source of its two-field
+/// line; the line then still covers what was stored by its own time and nothing stored since.
+#[test]
+fn a_two_field_done_line_of_a_source_the_list_leaves_out_covers_the_same_entries_after_it() {
+    let written = 1_700_000_100.0;
+    let before = written - 50.0;
+    let after = written + 50.0;
+    let entries = fake_archive::of_sources(vec![
+        ("chats", said(1, "family/1", before, "I live in Town 1.")),
+        ("chats", said(2, "family/2", before, "I like tea.")),
+        ("chats", said(3, "family/3", after, "I moved to Town 3.")),
+        ("notes", said(4, "diary/1", before, "I bought a bike.")),
+    ]);
+    let (rig, whole) = queue_rig(&entries);
+    done_file(&rig, "chats\tfamily\n", written);
+    let listed = Settings {
+        sources: vec!["notes".to_owned()],
+        ..whole.clone()
+    };
+    let diary = ("diary".to_owned(), vec![4]);
+    for _ in 0..2 {
+        let (stop, _, _) = rig.run(&listed, &[Stage::History], None);
+        assert_eq!(stop, Stop::Done);
+        assert_eq!(sessions(&rig), std::slice::from_ref(&diary));
+    }
+    let family = ("family#2".to_owned(), vec![3]);
+    for _ in 0..2 {
+        let (stop, _, _) = rig.run(&whole, &[Stage::History], None);
+        assert_eq!(stop, Stop::Done);
+        assert_eq!(sessions(&rig), [diary.clone(), family.clone()]);
+    }
+}
+
+/// The `seq`s of each forest record by its session, in the order of the sessions.
+fn sessions(rig: &Rig) -> Vec<(String, Vec<u64>)> {
+    let mut sessions: Vec<(String, Vec<u64>)> = forest_puts(&rig.archive)
+        .into_iter()
+        .map(|p| (p.session, p.links.iter().map(|l| l.seq).collect()))
+        .collect();
+    sessions.sort_unstable();
+    sessions
+}
+
+#[test]
+fn a_file_without_an_author_is_a_session_of_its_whole_text() {
+    let long = |town: u32| {
+        (1..=60).fold(String::new(), |text, n| {
+            format!("{text}Line {n} of the diary of Town {town}.\n")
+        })
+    };
+    let (first, second) = (long(1), long(2));
+    let file = |seq, id, text: &str| of_kind("text/markdown", seq, id, None, 1_700_000_000.0, text);
+    let entries = fake_archive::entries(
+        "notes",
+        vec![
+            file(1, "diary/one.md", &first),
+            file(2, "diary/two.md", &second),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(totals.sessions, 2);
+    assert_eq!(
+        sessions(&rig),
+        [
+            ("diary/one.md".to_owned(), vec![1]),
+            ("diary/two.md".to_owned(), vec![2])
+        ]
+    );
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 2);
+    for (text, town) in [(&first, "Town 1."), (&second, "Town 2.")] {
+        let prompt = prompts.iter().find(|p| p.contains(town)).unwrap();
+        for line in text.lines() {
+            assert!(prompt.contains(line), "{line} is missing: {prompt}");
+        }
+    }
+}
+
+#[test]
+fn a_mail_thread_is_a_session_and_a_later_reply_opens_its_new_part() {
+    let (bo, cy) = ("Bo Example <bo@example.invalid>", "cy@example.invalid");
+    let mail = |seq, id, who, at, text| of_kind("message/rfc822", seq, id, Some(who), at, text);
+    let entries = fake_archive::entries(
+        "post",
+        vec![
+            mail(
+                1,
+                "18c1",
+                bo,
+                1_700_000_000.0,
+                "The house\n\nThe keys are in Town 1.",
+            ),
+            mail(
+                2,
+                "18c2",
+                bo,
+                1_700_000_100.0,
+                "The boat\n\nIt is moored in Town 2.",
+            ),
+            mail(
+                3,
+                "18c3",
+                cy,
+                1_700_000_200.0,
+                "Re: The house\n\nI took the keys.",
+            ),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.stock_groups, totals.sessions), (1, 2));
+    let (boat, house) = ("thread:\"the boat\"", "thread:\"the house\"");
+    let sent = [(boat.to_owned(), vec![2]), (house.to_owned(), vec![1, 3])];
+    assert_eq!(sessions(&rig), sent);
+    let thread = prompts(&rig)
+        .into_iter()
+        .find(|p| p.contains("The house"))
+        .unwrap();
+    let asked = thread.find(&format!("[1] 2023-11-14 22:13 {bo}: The house"));
+    let replied = thread.find(&format!("[2] 2023-11-14 22:16 {cy}: Re: The house"));
+    assert!(asked.is_some() && asked < replied, "{thread}");
+    assert!(!thread.contains("The boat"), "{thread}");
+    grow(
+        &entries,
+        "post",
+        vec![mail(
+            4,
+            "18c4",
+            bo,
+            1_700_100_000.0,
+            "RE: The house\n\nThank you.",
+        )],
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.sessions, totals.messages), (1, 1));
+    let [first, second] = sent;
+    assert_eq!(
+        sessions(&rig),
+        [first, second, (format!("{house}#2"), vec![4])]
+    );
+}
+
+#[test]
+fn a_calendar_event_is_in_the_session_of_the_day_it_happens() {
+    let event = |seq, id, who, at, text| of_kind("application/json", seq, id, who, at, text);
+    let (early, on_the_24th) = (1_797_000_000.0, 1_798_074_000.0);
+    let entries = fake_archive::entries(
+        "plans",
+        vec![
+            event(
+                1,
+                "ev1",
+                Some("bo@example.invalid"),
+                early,
+                "Dinner\n2026-12-24T19:00:00+01:00 to 2026-12-24T22:00:00+01:00\nTown 1.",
+            ),
+            event(
+                2,
+                "ev2",
+                Some("bo@example.invalid"),
+                on_the_24th,
+                "Skating\n2026-12-26T10:00:00+01:00 to 2026-12-26T11:00:00+01:00\nTown 2.",
+            ),
+            event(3, "ev3", None, early, "Holiday\n2026-12-24 to 2026-12-25"),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.sessions, totals.messages), (2, 3));
+    assert_eq!(
+        sessions(&rig),
+        [
+            ("day:2026-12-24".to_owned(), vec![1, 3]),
+            ("day:2026-12-26".to_owned(), vec![2])
+        ]
+    );
+}
+
+#[test]
+fn a_fact_a_named_counterpart_states_of_a_person_cites_their_message() {
+    let answer = json!({"summary": "Bo wrote of the move.", "candidates": [
+        ada("Ada Example lives in Town 3.", Some(2))]})
+    .to_string();
+    let chat = vec![
+        entry(1, "bo/1", "user", 1_700_000_000.0, "Any news from Ada?"),
+        entry(
+            2,
+            "bo/2",
+            "Bo Example",
+            1_700_000_060.0,
+            "Ada Example moved to Town 3.",
+        ),
+    ];
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], chat);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        prompts[0].contains("Bo Example: Ada Example moved to Town 3."),
+        "{}",
+        prompts[0]
+    );
+    let state = rig.state.lock().unwrap();
+    let proposed: Vec<(&str, &str)> = state
+        .proposed
+        .iter()
+        .map(|p| (p.fact.as_str(), p.source_ref.as_str()))
+        .collect();
+    let evidence = format!("archive:{:064x}", 2);
+    assert_eq!(
+        proposed,
+        [("Ada Example lives in Town 3.", evidence.as_str())]
+    );
+}
+
+#[test]
+fn a_list_of_sources_sends_their_files_mail_and_counterparts_and_no_other_source() {
+    let at = 1_700_000_000.0;
+    let bo = "Bo Example <bo@example.invalid>";
+    let house = "The house\n\nThe keys are in Town 2.";
+    let entries = fake_archive::of_sources(vec![
+        (
+            "notes",
+            of_kind("text/markdown", 1, "diary/one.md", None, at, "Town 1."),
+        ),
+        (
+            "post",
+            of_kind("message/rfc822", 2, "18c1", Some(bo), at, house),
+        ),
+        ("chats", entry(3, "bo/1", "user", at, "Any news?")),
+        (
+            "chats",
+            entry(4, "bo/2", "Bo Example", at, "I moved to Town 3."),
+        ),
+        ("other", entry(5, "cy/1", "user", at, "I live in Town 4.")),
+    ]);
+    let rig = Rig::with_archive(Vec::new(), archive_over(&entries, Vec::new()));
+    parallel_model(&rig.gateway, 1_000, 1, town_of);
+    let path = rig.dir.path("paseka.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "[qb]\nsocket = \"{}\"\n[garden]\nsocket = \"{}\"\n[memory]\nsocket = \"{}\"\n\
+             [night]\nstate = \"{}\"\nsources = \"post,notes,chats\"\n",
+            rig.gateway.socket().display(),
+            rig.garden.socket().display(),
+            rig.archive.socket().display(),
+            rig.dir.path("night").display(),
+        ),
+    )
+    .unwrap();
+    let config = Config::read(Some(&path), &|_| None).unwrap();
+    let settings = Settings::read(&config, &|_| None).unwrap();
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        sessions(&rig),
+        [
+            ("bo".to_owned(), vec![3, 4]),
+            ("diary/one.md".to_owned(), vec![1]),
+            ("thread:\"the house\"".to_owned(), vec![2]),
+        ]
+    );
+    let prompts = prompts(&rig);
+    assert_eq!(prompts.len(), 3);
+    for (unit, text) in [
+        ("Unit: diary/one.md\n", "Town 1."),
+        ("Unit: thread:\"the house\"\n", "Town 2."),
+        ("Unit: bo\n", "Bo Example: I moved to Town 3."),
+    ] {
+        assert!(
+            prompts.iter().any(|p| p.contains(unit) && p.contains(text)),
+            "{unit}: {prompts:?}"
+        );
+    }
+    let mut read: Vec<String> = rig
+        .archive
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/list")
+        .map(|r| serde_json::from_slice::<c10::ListRequest>(&r.body).unwrap())
+        .map(|list| list.source)
+        .collect();
+    read.sort_unstable();
+    read.dedup();
+    assert_eq!(read, ["chats", "notes", "post"]);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; post taken 1; notes taken 1; chats taken 2"),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    let named: Vec<&Value> = total["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["source"])
+        .collect();
+    assert_eq!(named, ["post", "notes", "chats"]);
+}
+
+/// Writes the walk's `cursor.json` into the state directory of `rig` and returns its path; each of
+/// `sources` with its `after` and its `retry` windows.
+fn walked(rig: &Rig, sources: &[(&str, u64, Value)]) -> PathBuf {
+    let sources: serde_json::Map<String, Value> = sources
+        .iter()
+        .map(|(source, after, retry)| {
+            let cursor = json!({"after": after, "window_end": null, "done": [], "failed": [],
+                "retry": retry});
+            ((*source).to_owned(), cursor)
+        })
+        .collect();
+    let dir = rig.dir.path("night");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cursor.json");
+    let cursor = json!({"version": 1, "sources": sources});
+    std::fs::write(&path, cursor.to_string()).unwrap();
+    path
+}
+
+#[test]
+fn what_the_walk_sent_is_not_sent_again_and_what_it_left_out_is() {
+    let at = 1_700_000_000.0;
+    let bo = "Bo Example <bo@example.invalid>";
+    let entries = fake_archive::of_sources(vec![
+        ("chats", entry(1, "ada/1", "user", at, "I live in Town 1.")),
+        (
+            "chats",
+            entry(2, "ada/2", "assistant", at, "Noted, Town 1."),
+        ),
+        ("chats", entry(3, "bo/1", "user", at, "Any news?")),
+        (
+            "chats",
+            entry(4, "bo/2", "Bo Example", at, "I moved to Town 2."),
+        ),
+        ("chats", entry(5, "bo/3", "user", at, "Congratulations.")),
+        (
+            "notes",
+            of_kind(
+                "text/markdown",
+                6,
+                "diary/one.md",
+                None,
+                at,
+                "A day in Town 3.",
+            ),
+        ),
+        ("old", entry(7, "m-7", "user", at, "I like Town 4.")),
+        (
+            "post",
+            of_kind(
+                "message/rfc822",
+                8,
+                "18c1",
+                Some(bo),
+                at,
+                "The house\n\nThe keys are in Town 5.",
+            ),
+        ),
+    ]);
+    let (rig, settings) = queue_rig(&entries);
+    let cursor = walked(
+        &rig,
+        &["chats", "notes", "old", "post"].map(|source| (source, 8_u64, json!([]))),
+    );
+    let before = std::fs::read(&cursor).unwrap();
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        sessions(&rig),
+        [
+            ("bo".to_owned(), vec![4, 5]),
+            ("diary/one.md".to_owned(), vec![6]),
+            ("old".to_owned(), vec![7]),
+            ("thread:\"the house\"".to_owned(), vec![8]),
+        ]
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((rig.turns(), totals.sessions), (4, 0));
+    assert_eq!(std::fs::read(&cursor).unwrap(), before);
+}
+
+#[test]
+fn a_session_that_failed_in_a_closed_window_of_the_walk_is_sent_from_that_window() {
+    for failed in ["family", "family#1"] {
+        let entries = fake_archive::entries(
+            "chats",
+            [
+                (1, "family/1"),
+                (2, "family/2"),
+                (3, "work/1"),
+                (4, "family/3"),
+                (5, "work/2"),
+            ]
+            .into_iter()
+            .map(|(seq, id)| said(seq, id, 1_700_000_000.0, "Ada Example lives in Town 1."))
+            .collect(),
+        );
+        let (rig, settings) = queue_rig(&entries);
+        let retry = json!([{"after": 1, "end": 5, "failed": [[failed, 1]]}]);
+        walked(&rig, &[("chats", 5, retry)]);
+        let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+        assert_eq!(stop, Stop::Done);
+        assert_eq!(
+            sessions(&rig),
+            [("family".to_owned(), vec![2, 4])],
+            "{failed}"
+        );
+    }
+}
+
+/// Four messages of 8,000 characters fill a part, so the session `bo` has three, and the night
+/// sends the first and the last before the middle one.
+#[test]
+fn a_part_left_pending_is_sent_from_what_the_walk_left_whatever_parts_are_done() {
+    let message = |n: u32| {
+        let who = if n == 6 { "Bo Example" } else { "user" };
+        let text = format!("Town {n}. {}", "x".repeat(8_000));
+        let at = f64::from(1_700_000_000 + n);
+        entry(u64::from(n), &format!("bo/{n}"), who, at, &text)
+    };
+    let entries = fake_archive::entries("chats", (1..=12).map(message).collect());
+    let (rig, mut settings) = queue_rig(&entries);
+    settings.message_chars = 9_000;
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], Some(2));
+    assert_eq!(stop, Stop::SessionLimit);
+    let head = ("bo".to_owned(), vec![1, 2, 3, 4]);
+    let tail = ("bo#3".to_owned(), vec![9, 10, 11, 12]);
+    assert_eq!(sessions(&rig), [head.clone(), tail.clone()]);
+    let tokens = || {
+        let units = std::fs::read_to_string(rig.dir.path("night").join("queue-units.tsv")).unwrap();
+        let middle = units.lines().find(|l| l.contains("\tbo#2\t")).unwrap();
+        middle.rsplit('\t').next().unwrap().parse::<u64>().unwrap()
+    };
+    let whole = tokens();
+    walked(&rig, &[("chats", 7, json!([]))]);
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], Some(0));
+    assert_eq!(stop, Stop::SessionLimit);
+    assert_eq!(tokens() * 4, whole * 3, "one message of four is left out");
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let middle = ("bo#2".to_owned(), vec![6, 7, 8]);
+    assert_eq!(sessions(&rig), [head, middle, tail]);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; chats taken 3 skipped 9 (earlier 9)"),
+        "{line}"
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((rig.turns(), totals.sessions), (3, 0));
+}
+
+#[test]
+fn a_session_the_walk_sent_whole_sends_only_the_messages_it_gains() {
+    let at = 1_700_000_000.0;
+    let entries = fake_archive::entries(
+        "chats",
+        vec![
+            said(1, "family/1", at, "I live in Town 1."),
+            said(2, "family/2", at, "I like tea."),
+        ],
+    );
+    let (rig, settings) = queue_rig(&entries);
+    walked(&rig, &[("chats", 2, json!([]))]);
+    let night = || {
+        let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+        assert_eq!(stop, Stop::Done);
+        sessions(&rig)
+    };
+    assert_eq!(night(), []);
+    let gain = |seq, id, text| grow(&entries, "chats", vec![said(seq, id, at, text)]);
+    gain(3, "family/3", "I moved to Town 3.");
+    let gained = ("family".to_owned(), vec![3]);
+    assert_eq!(night(), std::slice::from_ref(&gained));
+    gain(4, "family/4", "I bought a bike.");
+    assert_eq!(night(), [gained, ("family#2".to_owned(), vec![4])]);
+}
+
+#[test]
+fn a_cursor_that_is_not_the_walks_fails_the_queue_with_its_name() {
+    let (rig, settings) = queue_rig(&fake_archive::entries("chats", conversations(1, 1)));
+    let cursor = walked(&rig, &[]);
+    std::fs::write(&cursor, "{}").unwrap();
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    let Stop::Failed(why) = stop else {
+        panic!("{stop:?}");
+    };
+    assert!(why.contains("cursor.json"), "{why}");
+    assert_eq!(rig.turns(), 0);
+}
+
+/// A dry run of stage c: its summary line's source segments and the line it printed.
+fn dry_queue(settings: &Settings, limit: Option<u64>) -> (String, Value) {
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::History],
+        limit_sessions: limit,
+    };
+    let mut out = Vec::new();
+    let (stop, totals, path) = night::run(settings, &options, None, &mut out);
+    assert_eq!((&stop, path), (&Stop::Done, None));
+    let line = totals.line(&stop, 1.0);
+    let segments = line.split_once(" in 1 s").unwrap().1.to_owned();
+    (segments, serde_json::from_slice(&out).unwrap())
+}
+
+#[test]
+fn a_dry_run_of_the_queue_counts_what_the_run_then_sends_and_writes_nothing() {
+    let entries = fake_archive::entries("chats", conversations(2, 3));
+    let (rig, mut settings) = queue_rig(&entries);
+    settings.pack_tokens = 8_000;
+    settings.max_tokens = 3 * night::PACK_ANSWER_TOKENS;
+    let counts = |line: &Value| {
+        ["items", "sessions", "messages", "calls"].map(|key| line[key].as_u64().unwrap())
+    };
+    let (segments, whole) = dry_queue(&settings, None);
+    assert_eq!(whole["stage"], "c");
+    assert_eq!(counts(&whole), [6, 6, 6, 2]);
+    assert!(whole["tokens_in"].as_u64().unwrap() > 0, "{whole}");
+    assert!(whole["tokens_out"].as_u64().unwrap() > 0, "{whole}");
+    assert!(whole["usd"].as_f64().unwrap() > 0.0, "{whole}");
+    assert_eq!(segments, "; chats taken 6");
+    let (segments, first) = dry_queue(&settings, Some(1));
+    assert_eq!(counts(&first), [6, 3, 3, 1]);
+    assert_eq!(
+        segments,
+        "; chats taken 3 skipped 3 (not_reached 3) stopped"
+    );
+    let stateless = Settings {
+        state: None,
+        ..settings.clone()
+    };
+    assert_eq!(dry_queue(&stateless, None).1, whole);
+    assert!(!settings.state.as_ref().unwrap().exists());
+    assert_eq!(rig.gateway.requests().len(), 0);
+    assert_eq!(rig.garden.requests().len(), 0);
+    assert_eq!(sent(&rig.archive, "POST /v1/sync"), 0);
+    assert_eq!(sent(&rig.archive, "POST /v1/forest_put"), 0);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.sessions, totals.messages, totals.calls), (6, 6, 2));
+    assert_eq!(counts(&dry_queue(&settings, None).1), [6, 0, 0, 0]);
+}
+
+#[test]
+fn a_thread_of_two_mails_far_apart_is_read_without_the_pages_between_them() {
+    let mail = |seq: u64, who, text| {
+        let id = format!("18c{seq}");
+        let at = 1_700_000_000.0;
+        of_kind("message/rfc822", seq, &id, Some(who), at, text)
+    };
+    let mut listed = vec![mail(1, "bo@example.invalid", "The house\n\nTown 1.")];
+    listed.extend((2..=602).map(|seq| mail(seq, "noreply@example.invalid", "News\n\nA sale.")));
+    listed.push(mail(603, "cy@example.invalid", "Re: The house\n\nThanks."));
+    let (rig, settings) = queue_rig(&fake_archive::entries("post", listed));
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        sessions(&rig),
+        [("thread:\"the house\"".to_owned(), vec![1, 603])]
+    );
+    // Only the stock asks for the lengths of the texts.
+    let pages: Vec<(Option<u64>, Option<u64>)> = rig
+        .archive
+        .requests()
+        .iter()
+        .filter(|r| r.target() == "POST /v1/list")
+        .map(|r| serde_json::from_slice::<c10::ListRequest>(&r.body).unwrap())
+        .filter(|list| list.lengths.is_none())
+        .map(|list| (list.after, list.limit))
+        .collect();
+    assert_eq!(pages, [(Some(0), Some(1)), (Some(602), Some(1))]);
+}
+
+#[test]
+fn a_later_night_counts_as_taken_only_what_it_sent_and_the_rest_as_earlier() {
+    let at = 1_700_000_000.0;
+    let entries = fake_archive::of_sources(vec![
+        ("chats", said(1, "family/1", at, "I live in Town 1.")),
+        ("chats", said(2, "family/2", at, "I like tea.")),
+        ("chats", said(3, "work/1", at, "I work in Town 2.")),
+        ("quiet", said(4, "club/1", at, "I joined a club.")),
+    ]);
+    let (rig, settings) = queue_rig(&entries);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(" in 1 s; chats taken 3; quiet taken 1"),
+        "{line}"
+    );
+    grow(
+        &entries,
+        "chats",
+        vec![said(5, "family/3", at, "I moved to Town 3.")],
+    );
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let line = totals.line(&stop, 1.0);
+    assert!(
+        line.ends_with(
+            " in 1 s; chats taken 1 skipped 3 (earlier 3); quiet taken 0 skipped 1 (earlier 1)"
+        ),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    let counted: Vec<(&Value, &Value)> = total["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (&s["taken"], &s["reasons"]["earlier"]))
+        .collect();
+    assert_eq!(counted, [(&json!(1), &json!(3)), (&json!(0), &json!(1))]);
+}
+
+/// Now, in the whole seconds a run is started at.
+fn now() -> u64 {
+    unix_now().cast_unsigned()
+}
+
+/// Subscriptions at `at` with one login that spent `cost` USD in its weekly window, the share
+/// `used` of it, and with `more` logins of the same vendor that name no weekly window.
+fn subscriptions(at: u64, used: f64, cost: u32, more: &[&str]) -> Subscriptions {
+    let mut logins = vec![login("login-1", "vendor-a", &[weekly(used, at + 3 * DAY)])];
+    logins.extend(more.iter().map(|name| login(name, "vendor-a", &[])));
+    let lines = vec![
+        fake_limits::line(at - 5 * DAY, "login-1", 1),
+        fake_limits::line(at - DAY, "login-1", cost),
+    ];
+    Subscriptions::start(&Route::Ladder(&["vendor-a"]), &logins, Some(lines))
+}
+
+/// The settings of `rig` without `max_usd`, asking `subs` for the weekly limit and sending one
+/// seedbed record a call.
+fn weekly_settings(rig: &Rig, subs: &Subscriptions) -> Settings {
+    Settings {
+        gateway: Some(subs.gateway.socket().to_owned()),
+        qbd: subs.qbd.socket().to_owned(),
+        qbd_bearer_file: Some(subs.bearer_file()),
+        route: fake_limits::ROUTE.to_owned(),
+        max_usd: None,
+        prices: fake_limits::PRICES,
+        seed_batch: 1,
+        ..rig.settings()
+    }
+}
+
+/// A rig with `records` seedbed records, each a call of 0.1 USD of input.
+fn seedbed_rig(records: u64) -> Rig {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    overflow_model(&rig.gateway, 100_000, |_| true);
+    seed_n(&rig, records);
+    rig
+}
+
+/// The `budget` of the report's `total` line and the summary line of a run of stage a under
+/// `settings`, which must end `done` and name neither a login nor the bearer.
+fn done_with_budget(rig: &Rig, settings: &Settings) -> (Value, String) {
+    let (stop, totals, path) = rig.run(settings, &[Stage::Seedbed], None);
+    assert_eq!(stop, Stop::Done);
+    let total = report(&path.unwrap()).pop().unwrap();
+    let line = totals.line(&stop, 1.0);
+    for text in [total.to_string(), line.clone()] {
+        assert!(!text.contains("login-"), "{text}");
+        assert!(!text.contains(fake_limits::BEARER), "{text}");
+    }
+    (total["budget"].clone(), line)
+}
+
+#[test]
+fn a_nights_budget_is_a_share_of_its_subscriptions_weekly_limit() {
+    // The used share of the week and its cost, the night's share, its budget and its calls.
+    let cases = [
+        (0.5, 2, 0.05, 0.2, 2),
+        (0.25, 2, 0.05, 0.4, 4),
+        (0.25, 20, 0.05, 4.0, 6),
+        (0.5, 2, 0.1, 0.4, 4),
+    ];
+    for (used, cost, share, budget, calls) in cases {
+        let rig = seedbed_rig(6);
+        let subs = subscriptions(now(), used, cost, &[]);
+        let settings = Settings {
+            weekly_share: share,
+            ..weekly_settings(&rig, &subs)
+        };
+        let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed], None);
+        assert_eq!(rig.turns(), calls, "{budget}");
+        let ends = if calls < 6 {
+            Stop::SpendLimit
+        } else {
+            Stop::Done
+        };
+        assert_eq!(stop, ends, "{budget}");
+        let named = totals.budget.as_ref().unwrap();
+        assert!((named.usd - budget).abs() < 1e-9, "{named}");
+        let total = report(&path.unwrap()).pop().unwrap();
+        assert_eq!(
+            total["budget"],
+            json!({"source": "estimate", "used": used, "usd": named.usd})
+        );
+        let line = totals.line(&stop, 1.0);
+        let want = format!(
+            " budget {budget:.4} (estimate, {:.0}% of the week used) in 1 s",
+            used * 100.0
+        );
+        assert!(line.contains(&want), "{line}");
+    }
+}
+
+#[test]
+fn an_explicit_max_usd_wins_and_asks_for_no_limit() {
+    let subs = subscriptions(now(), 0.5, 10, &[]);
+    for (max_usd, calls, ends) in [(0.0, 0, Stop::SpendLimit), (5.0, 3, Stop::Done)] {
+        let rig = seedbed_rig(3);
+        let settings = Settings {
+            max_usd: Some(max_usd),
+            ..weekly_settings(&rig, &subs)
+        };
+        let (stop, totals, path) = rig.run(&settings, &[Stage::Seedbed], None);
+        assert_eq!((stop.clone(), rig.turns()), (ends, calls));
+        let total = report(&path.unwrap()).pop().unwrap();
+        assert_eq!(
+            total["budget"],
+            json!({"source": "max_usd", "usd": max_usd})
+        );
+        let line = totals.line(&stop, 1.0);
+        let want = format!(" budget {max_usd:.4} (max_usd) in 1 s");
+        assert!(line.contains(&want), "{line}");
+    }
+    assert_eq!(subs.qbd.requests(), []);
+    assert_eq!(subs.gateway.requests(), []);
+}
+
+#[test]
+fn a_night_without_a_known_limit_runs_on_the_default_and_names_the_reason() {
+    let known = subscriptions(now(), 0.5, 10, &[]);
+    let unused = subscriptions(now(), 0.04, 10, &[]);
+    let logins = [login(
+        "login-1",
+        "vendor-a",
+        &[weekly(0.5, now() + 3 * DAY)],
+    )];
+    let no_ledger = Subscriptions::start(&Route::Ladder(&["vendor-a"]), &logins, None);
+    let rig = seedbed_rig(1);
+    let no_key = Settings {
+        qbd_bearer_file: None,
+        ..weekly_settings(&rig, &known)
+    };
+    let no_qbd = Settings {
+        qbd: rig.dir.path("no-qbd"),
+        ..weekly_settings(&rig, &known)
+    };
+    let cases = [
+        ("api.qbd_bearer_file is not set", no_key),
+        ("qbd cannot be reached", no_qbd),
+        ("404", weekly_settings(&rig, &no_ledger)),
+        ("is 0.04, under 0.05", weekly_settings(&rig, &unused)),
+    ];
+    for (want, settings) in cases {
+        let (budget, line) = done_with_budget(&rig, &settings);
+        assert_eq!(budget["source"], "default", "{want}");
+        assert_eq!(budget["usd"], json!(1.0), "{want}");
+        let reason = budget["reason"].as_str().unwrap();
+        assert!(reason.contains(want), "{want}: {reason}");
+        let named = format!(" budget 1.0000 (default: {reason}) in 1 s");
+        assert!(line.contains(&named), "{line}");
+    }
+    assert_eq!(known.qbd.requests(), [], "no bearer, no question");
+}
+
+#[test]
+fn a_stored_estimate_stands_in_for_fourteen_days() {
+    let rig = seedbed_rig(1);
+    let subs = subscriptions(now(), 0.04, 10, &[]);
+    let settings = Settings {
+        weekly_share: 0.1,
+        ..weekly_settings(&rig, &subs)
+    };
+    let made = now() - 2 * DAY;
+    let state = settings.state.as_ref().unwrap();
+    store_estimate(state, made, "login-1", "vendor-a");
+    let (budget, line) = done_with_budget(&rig, &settings);
+    let day = paseka_engine::zone::rfc3339(made.cast_signed())[..10].to_owned();
+    assert_eq!(
+        budget,
+        json!({"source": "last estimate", "date": day, "usd": 2.0})
+    );
+    let want = format!(" budget 2.0000 (last estimate of {day}) in 1 s");
+    assert!(line.contains(&want), "{line}");
+
+    store_estimate(state, now() - 15 * DAY, "login-1", "vendor-a");
+    let (budget, _) = done_with_budget(&rig, &settings);
+    assert_eq!(budget["source"], "default");
+    let reason = budget["reason"].as_str().unwrap();
+    assert!(reason.contains("over 14 days old"), "{reason}");
+}
+
+#[test]
+fn a_budget_from_an_estimate_names_how_many_logins_it_leaves_out() {
+    let rig = seedbed_rig(1);
+    let without = ["login-2", "login-3"];
+    let current = subscriptions(now(), 0.5, 10, &without);
+    let (budget, line) = done_with_budget(&rig, &weekly_settings(&rig, &current));
+    assert_eq!(
+        (&budget["source"], &budget["left_out"]),
+        (&json!("estimate"), &json!(2))
+    );
+    assert!(line.contains(", logins left out: 2) in 1 s"), "{line}");
+
+    let stored = subscriptions(now(), 0.04, 10, &without[..1]);
+    let (budget, line) = done_with_budget(&rig, &weekly_settings(&rig, &stored));
+    assert_eq!(
+        (&budget["source"], &budget["left_out"]),
+        (&json!("last estimate"), &json!(1))
+    );
+    assert!(line.contains(", logins left out: 1) in 1 s"), "{line}");
+}
+
+/// The reserve of the accepted facts leaves an estimated budget as it leaves `max_usd`: the
+/// extraction stops sooner and the judge works without a budget of its own.
+#[test]
+fn the_judges_reserve_comes_out_of_an_estimated_budget() {
+    let subs = subscriptions(now(), 0.5, 1, &[]);
+    let run_with = |judge_reserve_tokens: u64| {
+        let rig = Rig::new(Vec::new(), conversations(6, 1));
+        rig.state.lock().unwrap().hinting = Hinting::Entity;
+        parallel_model(&rig.gateway, 1_000, 1, town_of);
+        let settings = Settings {
+            sources: vec!["*".to_owned()],
+            weekly_share: 0.006,
+            judge_max_usd: 0.0,
+            judge_reserve_tokens,
+            ..weekly_settings(&rig, &subs)
+        };
+        rig.run(&settings, &[Stage::History, Stage::Judge], None).1
+    };
+    let unreserved = run_with(0);
+    assert_eq!((unreserved.sessions, unreserved.judged), (6, 0));
+    let reserved = run_with(2_000);
+    assert!((1..6).contains(&reserved.sessions), "{}", reserved.sessions);
+    assert!(reserved.judge_reserved > 0.0);
+    assert!(reserved.judged >= 1);
+    assert!(reserved.usd <= 0.012 + 1e-9, "{}", reserved.usd);
+    let budget = reserved.budget.unwrap();
+    assert!((budget.usd - 0.012).abs() < 1e-9, "{budget}");
+    assert!(matches!(budget.source, Source::Estimate { .. }), "{budget}");
+}
+
+#[test]
+fn a_dry_run_and_a_run_without_extraction_ask_for_no_limit() {
+    let subs = subscriptions(now(), 0.5, 10, &[]);
+    let rig = seedbed_rig(1);
+    let settings = weekly_settings(&rig, &subs);
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::Seedbed, Stage::History],
+        limit_sessions: None,
+    };
+    let (stop, totals, path) = night::run(&settings, &options, None, &mut Vec::new());
+    assert_eq!((stop, path), (Stop::Done, None));
+    assert_eq!(totals.budget, None);
+    let state = settings.state.as_ref().unwrap();
+    assert!(!state.exists());
+
+    let (stop, _, path) = rig.run(&settings, &[Stage::Forget, Stage::Judge], None);
+    assert_eq!(stop, Stop::Done);
+    let total = report(&path.unwrap()).pop().unwrap();
+    assert_eq!(total["budget"], Value::Null);
+    assert!(!state.join(WEEKLY_LIMITS).exists());
+    assert_eq!(subs.qbd.requests(), []);
+    assert_eq!(subs.gateway.requests(), []);
+}
+
+/// The settings of a `paseka.toml` with `night` as its `[night]` section, under the variable
+/// `env`.
+fn read_night(night: &str, env: Option<(&str, &str)>) -> Result<Settings, String> {
+    let dir = Scratch::new();
+    let path = dir.path("paseka.toml");
+    std::fs::write(&path, format!("[night]\n{night}\n")).unwrap();
+    let env = |name: &str| {
+        env.filter(|(key, _)| *key == name)
+            .map(|(_, value)| OsString::from(value))
+    };
+    let config = Config::read(Some(&path), &env).map_err(|e| e.to_string())?;
+    Settings::read(&config, &env).map_err(|e| e.to_string())
+}
+
+#[test]
+fn the_budget_keys_are_read_and_a_share_outside_its_range_is_refused() {
+    let keys = |night: &str, env| {
+        let settings = read_night(night, env).unwrap();
+        (settings.max_usd, settings.weekly_share)
+    };
+    assert_eq!(keys("", None), (None, 0.05));
+    assert_eq!(
+        keys("max_usd = \"0\"\nweekly_share = \"0.2\"", None),
+        (Some(0.0), 0.2)
+    );
+    assert_eq!(keys("weekly_share = 1", None), (None, 1.0));
+    assert_eq!(
+        keys("max_usd = \"2.5\"", Some(("PASEKA_NIGHT_MAX_USD", "0"))),
+        (Some(0.0), 0.05)
+    );
+    assert_eq!(
+        keys(
+            "weekly_share = \"0.2\"",
+            Some(("PASEKA_NIGHT_WEEKLY_SHARE", "0.1"))
+        ),
+        (None, 0.1)
+    );
+    for share in ["0", "-0.1", "1.01", "half"] {
+        let why = read_night(&format!("weekly_share = \"{share}\""), None).unwrap_err();
+        assert!(why.contains("night.weekly_share"), "{share}: {why}");
+    }
+}
+
+/// Makes the people `names` due a summary in the fake garden, each with one fact.
+fn due(state: &Arc<Mutex<GardenState>>, names: &[&str]) {
+    let people = names.iter().map(|name| {
+        let fact = garden_fact(&format!("f-{name}"), &format!("{name} keeps bees."));
+        c7::SummaryPerson {
+            entity: format!("id-{name}"),
+            name: (*name).to_owned(),
+            aliases: Vec::new(),
+            aliases_cut: false,
+            owner: false,
+            facts: vec![fact],
+            facts_cut: false,
+            basis: format!("basis-{name}"),
+        }
+    });
+    state.lock().unwrap().due.extend(people);
+}
+
+/// The people of a stage g prompt: the id the call gives each, the name and the first fact's id.
+fn people_of(prompt: &str) -> Vec<(String, String, String)> {
+    let lines: Vec<Value> = prompt
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let field = |value: &Value| value.as_str().unwrap().to_owned();
+    lines
+        .windows(2)
+        .filter(|pair| pair[0]["person"].is_object())
+        .map(|pair| {
+            let (person, fact) = (&pair[0]["person"], &pair[1]["fact"]);
+            (
+                field(&person["id"]),
+                field(&person["name"]),
+                field(&fact["id"]),
+            )
+        })
+        .collect()
+}
+
+/// A stage g answer with one statement a person of `prompt`, resting on their first fact.
+fn summaries_of(prompt: &str) -> String {
+    let people: Vec<Value> = people_of(prompt)
+        .into_iter()
+        .map(|(id, name, fact)| {
+            json!({"person": id, "statements": [
+                {"text": format!("About {name}."), "facts": [fact]}]})
+        })
+        .collect();
+    json!({ "people": people }).to_string()
+}
+
+/// A model answering every call of stage g by [`summaries_of`], but a call that names `bad` with
+/// text that is no JSON; each turn reports 1,000 input tokens.
+fn summary_model(gateway: &FakeGateway, bad: &'static str) {
+    gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            assert_eq!(system, night::person_summary::SUMMARY_SYSTEM);
+            let malformed = people_of(&prompt).iter().any(|(_, name, _)| name == bad);
+            if malformed {
+                return streamed("I cannot tell.", 1_000);
+            }
+            streamed(&summaries_of(&prompt), 1_000)
+        }),
+    );
+}
+
+/// The names of the people of each call of stage g, in order.
+fn asked(rig: &Rig) -> Vec<Vec<String>> {
+    asked_after(rig, 0)
+}
+
+/// [`asked`] after the first `skip` calls, which another stage made.
+fn asked_after(rig: &Rig, skip: usize) -> Vec<Vec<String>> {
+    prompts(rig)[skip..]
+        .iter()
+        .map(|prompt| people_of(prompt).into_iter().map(|p| p.1).collect())
+        .collect()
+}
+
+/// [`asked`] of a run whose other stages called the model too.
+fn asked_of_stage_g(rig: &Rig) -> Vec<Vec<String>> {
+    let calls = rig.gateway.requests();
+    calls
+        .iter()
+        .map(turn_texts)
+        .filter(|(system, _)| system == night::person_summary::SUMMARY_SYSTEM)
+        .map(|(_, prompt)| people_of(&prompt).into_iter().map(|p| p.1).collect())
+        .collect()
+}
+
+/// The people of the fake garden still due a summary.
+fn still_due(rig: &Rig) -> Vec<String> {
+    let state = rig.state.lock().unwrap();
+    state.due.iter().map(|p| p.name.clone()).collect()
+}
+
+#[test]
+fn stage_g_hands_the_summaries_of_every_take_to_summary_done() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    due(&rig.state, &["Ada", "Bruno", "Celia", "Dmitri"]);
+    summary_model(&rig.gateway, "");
+    let settings = Settings {
+        summary_min_facts: 7,
+        ..rig.settings()
+    };
+    let (stop, totals, path) = rig.run(&settings, &[Stage::PersonSummaries], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        asked(&rig),
+        [vec!["Ada", "Bruno"], vec!["Celia"], vec!["Dmitri"]]
+    );
+    assert_eq!(still_due(&rig).len(), 0);
+
+    let state = rig.state.lock().unwrap();
+    let mut stored = Vec::new();
+    for done in &state.summaries {
+        assert_eq!(
+            (done.model.as_str(), done.prompt_version.as_str()),
+            ("model-a", night::person_summary::SUMMARY_PROMPT_VERSION)
+        );
+        for item in &done.items {
+            let statement = &item.statements[0];
+            stored.push([
+                item.entity.as_str(),
+                item.basis.as_str(),
+                statement.text.as_str(),
+                statement.facts[0].as_str(),
+            ]);
+        }
+    }
+    assert_eq!(
+        stored,
+        [
+            ["id-Ada", "basis-Ada", "About Ada.", "f-Ada"],
+            ["id-Bruno", "basis-Bruno", "About Bruno.", "f-Bruno"],
+            ["id-Celia", "basis-Celia", "About Celia.", "f-Celia"],
+            ["id-Dmitri", "basis-Dmitri", "About Dmitri.", "f-Dmitri"],
+        ]
+    );
+    let mut takes = Vec::new();
+    for request in rig.garden.requests() {
+        if request.target() == "POST /v1/summary_take" {
+            let take: c7::SummaryTakeRequest = serde_json::from_slice(&request.body).unwrap();
+            takes.push(take.min_facts);
+        } else {
+            assert_eq!(
+                request.target(),
+                "POST /v1/summary_done",
+                "the stage writes nothing else"
+            );
+        }
+    }
+    assert_eq!(takes, [7, 7]);
+
+    let counts = totals.summaries.as_ref().unwrap();
+    assert_eq!((counts.written, counts.refused, counts.left), (4, 0, 0));
+    assert_eq!((counts.calls, totals.calls), (3, 3));
+    assert!(counts.usd > 0.0 && (counts.usd - totals.usd).abs() < 1e-12);
+    let line = totals.line(&stop, 1.0);
+    let segment = format!(
+        "; summaries written 4 refused 0 left 0 calls 3 usd {:.4}",
+        counts.usd
+    );
+    assert!(line.contains(&segment), "{line}");
+    let lines = report(path.as_ref().unwrap());
+    assert_eq!(lines.last().unwrap()["summaries"]["written"], 4);
+    assert!(
+        !lines.iter().any(|l| l.to_string().contains("Ada")),
+        "the report holds counts, no names or ids"
+    );
+}
+
+/// A malformed answer costs the people of its call and a refusal the one refused; the run goes
+/// on, asks nobody twice, and the next run asks exactly those left again.
+#[test]
+fn a_bad_answer_or_a_refusal_leaves_only_its_people_until_the_next_run() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    due(&rig.state, &["Ada", "Bruno", "Celia", "Dmitri"]);
+    rig.state.lock().unwrap().refuses = vec!["id-Celia"];
+    summary_model(&rig.gateway, "Bruno");
+    let (stop, totals, path) = rig.run(&rig.settings(), &[Stage::PersonSummaries], None);
+    assert_eq!(stop, Stop::Done);
+    let first = [vec!["Ada", "Bruno"], vec!["Celia"], vec!["Dmitri"]];
+    assert_eq!(asked(&rig), first, "each person once");
+    let counts = totals.summaries.as_ref().unwrap();
+    assert_eq!((counts.written, counts.refused, counts.left), (1, 1, 2));
+    assert_eq!(counts.calls, 3);
+    assert_eq!(still_due(&rig), ["Ada", "Bruno", "Celia"]);
+    let lines = report(path.as_ref().unwrap());
+    let outcomes: Vec<(&Value, &Value)> = lines
+        .iter()
+        .filter(|l| l["type"] == "summary")
+        .map(|l| (&l["outcome"], &l["reasons"]))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            (&json!("left"), &Value::Null),
+            (&json!("done"), &json!(["unknown_fact"])),
+            (&json!("done"), &json!([])),
+        ]
+    );
+
+    let (_, totals, _) = rig.run(&rig.settings(), &[Stage::PersonSummaries], None);
+    assert_eq!(asked(&rig)[3..], first[..2]);
+    let counts = totals.summaries.as_ref().unwrap();
+    assert_eq!((counts.written, counts.refused, counts.left), (0, 1, 2));
+}
+
+/// A stage g answer for the one person under `id`.
+fn one_summary(id: &str, input: u64) -> Answer {
+    let answer = json!({"people": [{"person": id, "statements": [
+        {"text": "Keeps bees.", "facts": ["f"]}]}]});
+    turn(&answer.to_string(), input, 200)
+}
+
+#[test]
+fn stage_g_runs_on_its_share_after_a_spent_extraction_and_ends_with_it() {
+    // Stage c has 0.315 of the 0.35 USD and spends 0.31505 in one call. Each call of stage g costs
+    // 0.011: after two the rest covers no third.
+    let rig = Rig::new(
+        vec![
+            turn(&history_answer(1), 315_000, 10),
+            one_summary("p0", 10_000),
+            one_summary("p1", 10_000),
+        ],
+        history(),
+    );
+    due(&rig.state, &["Ada", "Bruno", "Celia"]);
+    let settings = Settings {
+        max_usd: Some(0.35),
+        ..rig.settings()
+    };
+    let stages = [Stage::History, Stage::PersonSummaries];
+    let (stop, totals, _) = rig.run(&settings, &stages, None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert_eq!(totals.sessions, 1);
+    assert_eq!(asked_after(&rig, 1), [["Ada"], ["Bruno"]]);
+    assert_eq!(totals.summaries.as_ref().unwrap().written, 2);
+    assert_eq!(still_due(&rig), ["Celia"]);
+    assert!(totals.usd <= 0.35, "{}", totals.usd);
+}
+
+/// A night over a history it cannot finish on 1 USD, at the default concurrency and pack size,
+/// where every unit's answer takes 2,500 output tokens. The owner has more facts than one prompt
+/// holds, and two people are due behind them.
+fn exhausted_night(settings: impl FnOnce(&mut Settings), stages: &[Stage]) -> (Rig, night::Totals) {
+    let rig = Rig::new(Vec::new(), conversations(8, 12));
+    due(&rig.state, &["Olga", "Ada", "Bruno"]);
+    {
+        let mut state = rig.state.lock().unwrap();
+        state.hinting = Hinting::Entity;
+        let owner = &mut state.due[0];
+        owner.owner = true;
+        owner.facts = (0..600)
+            .map(|n| garden_fact(&format!("f-{n}"), &format!("Olga keeps bees in hive {n}.")))
+            .collect();
+    }
+    let flight = Arc::new((Mutex::new(InFlight::default()), std::sync::Condvar::new()));
+    let seen = Arc::clone(&flight);
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(move |request| {
+            let (system, prompt) = turn_texts(request);
+            let input = estimate_tokens(&system) + estimate_tokens(&prompt);
+            if system.starts_with("You check new facts") {
+                return streamed(&duplicates(&prompt), input);
+            }
+            if system == night::person_summary::SUMMARY_SYSTEM {
+                return streamed_of(&summaries_of(&prompt), input, 500);
+            }
+            meet(&seen, 4);
+            let units = prompt.lines().filter(|l| l.starts_with("Unit: ")).count() as u64;
+            streamed_of(&one_fact(&town_of(&prompt)), input, 2_500 * units)
+        }),
+    );
+    let mut wanted = Settings {
+        sources: vec!["*".to_owned()],
+        concurrency: night::DEFAULT_CONCURRENCY,
+        pack_tokens: night::DEFAULT_PACK_TOKENS,
+        max_usd: Some(1.0),
+        ..rig.settings()
+    };
+    settings(&mut wanted);
+    let (stop, totals, _) = rig.run(&wanted, stages, None);
+    assert_eq!(stop, Stop::SpendLimit);
+    assert!(totals.sessions < 96, "{}", totals.sessions);
+    assert_eq!(flight.0.lock().unwrap().most, 4, "four calls at once");
+    (rig, totals)
+}
+
+/// The answers of the calls in flight when the history meets its limit are covered by its own
+/// part, so the owner and the people behind them get their summaries within the run's budget.
+#[test]
+fn an_exhausted_history_leaves_stage_g_the_owner_and_the_people_behind_them() {
+    let (rig, totals) = exhausted_night(|_| {}, &[Stage::History, Stage::PersonSummaries]);
+    assert_eq!(asked_of_stage_g(&rig), [vec!["Olga"], vec!["Ada", "Bruno"]]);
+    let summaries = totals.summaries.unwrap();
+    assert_eq!((summaries.written, summaries.left), (3, 0));
+    assert!(totals.usd - summaries.usd > 0.7, "{}", totals.usd);
+    assert!(totals.usd <= 1.0, "{}", totals.usd);
+}
+
+/// The reserve of the accepted facts goes to the judge without the money of the calls in flight.
+#[test]
+fn the_judges_reserve_leaves_stage_g_its_share() {
+    let reserve = |settings: &mut Settings| {
+        settings.judge_max_usd = 0.0;
+        settings.judge_reserve_tokens = 20_000;
+    };
+    let stages = [Stage::History, Stage::Judge, Stage::PersonSummaries];
+    let (_, totals) = exhausted_night(reserve, &stages);
+    assert!(totals.judge_reserved > 0.0 && totals.judged > 0);
+    assert_eq!(totals.summaries.unwrap().written, 3);
+    assert!(totals.usd <= 1.0, "{}", totals.usd);
+}
+
+#[test]
+fn what_the_extraction_spent_over_its_part_comes_out_of_the_share() {
+    // Stage c has 0.315 of the 0.35 USD and spends 0.345: the 0.005 left cover no call.
+    let rig = Rig::new(vec![turn(&history_answer(1), 340_000, 1_000)], history());
+    due(&rig.state, &["Ada"]);
+    let settings = Settings {
+        max_usd: Some(0.35),
+        ..rig.settings()
+    };
+    let stages = [Stage::History, Stage::PersonSummaries];
+    let (stop, totals, _) = rig.run(&settings, &stages, None);
+    assert_eq!((stop, rig.turns()), (Stop::SpendLimit, 1));
+    assert!(totals.usd <= 0.35, "{}", totals.usd);
+}
+
+#[test]
+fn stage_g_alone_has_the_whole_budget_and_beside_the_extraction_its_share() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    due(&rig.state, &["Ada", "Bruno"]);
+    summary_model(&rig.gateway, "");
+    let settings = Settings {
+        max_usd: Some(0.05),
+        ..rig.settings()
+    };
+    let stages = [Stage::Seedbed, Stage::PersonSummaries];
+    let (stop, totals, _) = rig.run(&settings, &stages, None);
+    assert_eq!((stop, rig.turns()), (Stop::SpendLimit, 0));
+    assert_eq!(totals.budget.unwrap().source, Source::MaxUsd);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::PersonSummaries], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(asked(&rig), [["Ada", "Bruno"]]);
+    assert!((totals.budget.unwrap().usd - 0.05).abs() < 1e-12);
+}
+
+#[test]
+fn a_failed_extraction_still_runs_stage_g_and_reports_the_failure() {
+    let quota = fake_gateway::error_event(fake_gateway::gateway_error(
+        paseka_engine::wire::c4g::ErrorClass::QuotaExhausted,
+    ));
+    let rig = Rig::new(
+        vec![
+            Answer::Events(vec![route(), quota]),
+            one_summary("p0", 1_000),
+        ],
+        history(),
+    );
+    due(&rig.state, &["Ada"]);
+    let stages = [Stage::History, Stage::PersonSummaries];
+    let (stop, totals, _) = rig.run(&rig.settings(), &stages, None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(totals.summaries.unwrap().written, 1);
+}
+
+#[test]
+fn nobody_due_makes_no_model_call_and_reaches_no_limit() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    let settings = Settings {
+        max_usd: Some(0.0),
+        ..rig.settings()
+    };
+    let (stop, totals, _) = rig.run(&settings, &[Stage::PersonSummaries], None);
+    assert_eq!((stop, rig.turns()), (Stop::Done, 0));
+    assert_eq!(totals.summaries, Some(night::stages::Summaries::default()));
+    assert_eq!(sent(&rig.garden, "POST /v1/summary_done"), 0);
+}
+
+#[test]
+fn a_dry_run_of_stage_g_estimates_everyone_due_and_sends_nothing() {
+    let rig = Rig::new(Vec::new(), Vec::new());
+    due(&rig.state, &["Ada", "Bruno", "Celia", "Dmitri"]);
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::PersonSummaries],
+        limit_sessions: None,
+    };
+    let mut out = Vec::new();
+    let (stop, totals, path) = night::run(&rig.settings(), &options, None, &mut out);
+    assert_eq!((stop, path), (Stop::Done, None));
+    assert_eq!(totals.summaries, None);
+    let line: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(
+        (&line["stage"], &line["items"], &line["calls"]),
+        (&json!("g"), &json!(4), &json!(3))
+    );
+    assert!(line["usd"].as_f64().unwrap() > 0.0);
+    assert_eq!(rig.turns(), 0);
+    let targets: Vec<String> = rig.garden.requests().iter().map(Request::target).collect();
+    assert_eq!(targets, ["POST /v1/summary_take"; 2]);
+}
+
+/// The daemon of this build stores what stage g wrote for the facts it offered, so the person is
+/// not due again.
+#[test]
+fn the_real_garden_stores_a_summary_and_the_next_run_asks_for_none() {
+    let text = "I was born on 2 June.";
+    let entries = fake_archive::entries(
+        "old-runtime",
+        vec![entry(1, "s-1/m-1", "user", f64::from(ago(30)), text)],
+    );
+    let script = vec![owner_said(&[(
+        "birthday",
+        "The owner's birthday is 2 June.",
+    )])];
+    let (rig, settings, _daemon) = real_garden_rig(script, &entries);
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    summary_model(&rig.gateway, "");
+    for written in [1, 0] {
+        let (stop, totals, _) = rig.run(&settings, &[Stage::PersonSummaries], None);
+        assert_eq!(stop, Stop::Done);
+        let counts = totals.summaries.unwrap();
+        assert_eq!((counts.written, counts.refused), (written, 0));
+        assert_eq!(counts.calls, written);
+    }
+}
+
+#[test]
+fn the_least_facts_of_a_summary_are_read_within_their_bounds() {
+    let facts = |night: &str, env| read_night(night, env).map(|s| s.summary_min_facts);
+    let variable = Some(("PASEKA_NIGHT_SUMMARY_MIN_FACTS", "8"));
+    assert_eq!(facts("", None), Ok(5));
+    assert_eq!(facts("summary_min_facts = 100", None), Ok(100));
+    assert_eq!(facts("summary_min_facts = 12", variable), Ok(8));
+    for bad in ["0", "101"] {
+        let why = facts(&format!("summary_min_facts = {bad}"), None).unwrap_err();
+        assert!(why.contains("night.summary_min_facts"), "{bad}: {why}");
+    }
 }

@@ -1,4 +1,4 @@
-//! The dashboard's own code from `src/web/` under Node on the stand-in DOM of `tests/dom.mjs`. Without `node` each
+//! The dashboard's own code from `crates/dashboard/src/web/` under Node on the stand-in DOM of `tests/dom.mjs`. Without `node` each
 //! test fails when `CI` is set and is skipped otherwise.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Runs `tests/<script>` on `src/web` and fails with its output unless it exits 0.
+/// Runs `tests/<script>` on the client's files and fails with its output unless it exits 0.
 fn node(script: &str) {
     let runs = Command::new("node")
         .arg("--version")
@@ -23,7 +23,7 @@ fn node(script: &str) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let out = Command::new("node")
         .arg(manifest.join("tests").join(script))
-        .arg(manifest.join("src/web"))
+        .arg(manifest.join("../dashboard/src/web"))
         .output()
         .unwrap();
     assert!(
@@ -43,9 +43,10 @@ fn an_answered_question_turns_green_and_leaves_and_already_answered_is_no_error(
 }
 
 /// Settings → Connectors shows each live check's state from the host and its failure as the page's error, and a
-/// plugin of class `connector` lives on its connector page instead of Functions and Settings → Plugins.
+/// plugin of class `connector` lives on its connector page instead of Plugins and Settings → Plugins; the Plugins page
+/// links to the page of each plugin that is on, developer ones included.
 #[test]
-fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_functions() {
+fn the_connectors_page_shows_the_hosts_checks_and_a_connector_plugin_leaves_plugins() {
     node("connectors_node.mjs");
 }
 
@@ -115,12 +116,26 @@ fn text_settings_are_a_line_and_a_multiline_field_saved_as_typed() {
     node("text_settings_node.mjs");
 }
 
+/// Settings → General: a refused goal-nudge value shows the page's own text in its language, never the host's English
+/// with the raw key, and the field goes back to the stored value.
+#[test]
+fn a_refused_core_setting_is_localized_and_the_field_keeps_the_stored_value() {
+    node("core_refusal_node.mjs");
+}
+
 /// One order on a tab: the day's summary on one line (red only out of its target), the day's records, the Monday to
 /// Sunday week, no catalogue or 30-day chart on the nutrition tab; a table's main columns until "In detail", dates
 /// with their month, a table of months headed "Month".
 #[test]
 fn a_tab_is_the_days_summary_records_and_week_with_brief_tables() {
     node("tab_order_node.mjs");
+}
+
+/// Nutrition from the package's real web view: the day, the week and an opened meal with its items show all nine values,
+/// the day each with its goal; an unknown value is a dash, a known zero 0, and a sum that lacks a part says so.
+#[test]
+fn nutrition_shows_all_nine_values_of_the_day_the_week_and_a_meal() {
+    node("nutrition_node.mjs");
 }
 
 /// The page of a card of the agents' board: a head's action of another day than the one the card was made on names its
@@ -142,9 +157,63 @@ fn sub_tabs_draw_their_own_blocks_and_cards_show_what_is_missing_at_a_glance() {
 /// The shared calendar (ADR-0187): the week is the last 7 days by default and from Monday or from Sunday by the setting,
 /// and the page asks the host for exactly those days; the month grid starts on the setting's weekday; a cell is green,
 /// amber or grey only by the plugin's state and today stays plain; the totals are the plugin's; the places of the goals
-/// and the important days hold before anything answers them; Today draws its tiles, the goals due and the summary line
-/// from the same answer; a past day lists its layers with links into the plugins on that day; Agents is the board.
+/// and the important days hold before anything answers them; Today draws its tiles with their goals and bars, a running
+/// day never missed, and always the rolling seven days, and a refusal of a plugin, of the days, of the questions or of
+/// the goals leaves its other blocks; a past day lists its layers with links into the plugins on that day, and only the
+/// people of its summary that have an id lead to their card; Agents is the board; the sections are Today, Goals, People,
+/// Me, Agents, Plugins and Settings, and a stored theme of an older client changes nothing.
 #[test]
 fn the_calendar_week_follows_the_setting_and_reads_only_the_plugins_days() {
     node("calendar_node.mjs");
+}
+
+/// Goals: each live goal in the column of its step's owner and one that looks done apart, with its due and draft marks;
+/// its people as links, or in words that they are not known now; an opened goal's closing condition and journal with the
+/// server's times, linked only at `https`; each change as one request with its exact body, its controls locked until the
+/// goal is read again; a refusal and a lost connection leave the server's state; a cut list, a failed read and an empty
+/// list each in their own words; closed goals read only behind the switch; markup in a gist is text.
+#[test]
+fn the_goals_page_shows_each_goal_and_only_what_the_server_says_of_a_change() {
+    node("goals_page_node.mjs");
+}
+
+/// People: the search asks once the typing pauses and no older answer replaces a newer one; the tiles keep the server's
+/// order and load page by page; the star is locked while saved, and refused or lost shows the server's mark. A person's
+/// card, also at the id of someone merged away: summary, confirmed values, live goals, and folded with their counts all
+/// facts, other versions, contradictions and, only there, what is not confirmed for long; each failure, whole or of one
+/// part, a cut list and an empty card each in their own words; markup is text and only an `https` source a link. The
+/// owner's one tile and the section Me open one page: the card with its values by topic and without goals, or that there
+/// is no owner; only there is Me the marked section, on the list and the other cards it is People.
+#[test]
+fn people_are_found_and_marked_and_a_card_shows_what_the_garden_holds() {
+    node("people_node.mjs");
+}
+
+/// Agents: every card the board answers is in one of three columns with the server's counts, what waits for the owner
+/// first and marked, what was done today leading the done ones; the schedule is folded at first; an unread board or
+/// schedule says so and leaves the other. Plugins: a tile per plugin with its main number of today and the link to its
+/// page; one without days, one that is off, a refused one, a developer one and failed days each show as such, and the
+/// switch turns a plugin on.
+#[test]
+fn agents_has_three_columns_and_plugins_a_tile_with_todays_number_each() {
+    node("agents_plugins_node.mjs");
+}
+
+/// Settings: a change on each page sends exactly its requests: General, the plugins' list, a plugin's page and a
+/// connector package's, Connectors, Models, a core prompt and the search; the language and the week stay in the browser.
+/// A model switch answered late does not draw over another page, a failed "Sign out" keeps the page and says so, and an
+/// unsaved edit of a prompt outlives the answer to a proposal.
+/// Each page marks its sub-tab, and the prompts stand behind the warning.
+#[test]
+fn a_change_on_each_page_of_settings_sends_its_request() {
+    node("settings_node.mjs");
+}
+
+/// Today's meetings: the page is drawn while they are out and opening it again shares the request; a calendar not
+/// connected, a day without meetings and a failure with "Try again" have their own words, a refusal being a failure; all-day
+/// meetings, a time of another day with its date, a repeated meeting, a missing title and a cut list are said; a title is
+/// whole and text. The refused proposals of the agents are said.
+#[test]
+fn today_shows_the_days_meetings_and_tells_a_failure_from_a_free_day() {
+    node("meetings_node.mjs");
 }

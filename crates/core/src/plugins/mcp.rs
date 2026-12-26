@@ -23,7 +23,14 @@ use super::Host;
 use super::host::SETTINGS_TOOL;
 use super::host::aim_agent::{AIM_CLOSE, AIM_STEP, AIM_UPDATE, aim_tools};
 use super::host::goals::GOAL_NUDGES_TOOL;
+use super::host::now;
 use super::manifest::text_in;
+use super::skill_manage::{self, SKILL_MANAGE};
+
+/// The Russian description of [`GOAL_NUDGES_TOOL`], a locale file.
+const GOAL_NUDGES_RU: &str = include_str!("mcp_goal_nudges.ru.txt");
+/// The Russian description of [`SETTINGS_TOOL`], a locale file.
+const SETTINGS_RU: &str = include_str!("mcp_settings.ru.txt");
 
 /// The endpoint's path.
 pub const PATH: &str = "/mcp";
@@ -484,8 +491,8 @@ impl Server {
         };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
         let answer = match method {
-            "ping" => rpc_result(&id, &json!({})),
-            "tools/list" => rpc_result(&id, &self.list()),
+            "ping" => rpc_result(&id, json!({})),
+            "tools/list" => rpc_result(&id, self.list()),
             "tools/call" => self.call(&id, &params),
             _ => rpc_error(&id, METHOD_NOT_FOUND, "Method not found"),
         };
@@ -515,27 +522,24 @@ impl Server {
             "serverInfo": {"name": "paseka-plugins", "version": BUILD_VERSION},
             "instructions": "The tools of the owner's enabled product plugins. Each plugin's program does the arithmetic, the checks and the storage: report the numbers its answers give and never add numbers yourself.",
         });
-        Answer::json(200, &rpc_result(id, &result)).with("Mcp-Session-Id", session)
+        Answer::json(200, &rpc_result(id, result)).with("Mcp-Session-Id", session)
     }
 
     /// The `tools/list` result: the `agent` tools of the enabled plugins, the host's
     /// [`SETTINGS_TOOL`] while an enabled plugin has settings, and its [`GOAL_NUDGES_TOOL`]
-    /// while an enabled plugin has a `[goals]` (ADR-0143 section 5), and the core goals' tools
-    /// `aim_close`, `aim_update` and `aim_step` (ADR-0189, amendment of 2026-12-19).
+    /// while an enabled plugin has a `[goals]` or `aim_reminders` is on (ADR-0143 section 5), and
+    /// the core goals' tools `aim_close`, `aim_update` and `aim_step` (ADR-0189, amendment of
+    /// 2026-12-19), and the agent's own skill writer `skill_manage` while `engine.skills_dir` is
+    /// set (ADR-0195 section 2).
     pub fn list(&self) -> Value {
         let lang = self.host.settings().lang;
-        let mut tools: Vec<Value> = self
-            .host
-            .agent_tools()
-            .iter()
-            .map(|(package, tool)| {
-                json!({
-                    "name": tool.name,
-                    "description": text_in(&tool.description, lang),
-                    "inputSchema": package.input_schema(tool),
-                })
-            })
-            .collect();
+        let mut tools = self.host.agent_tools(|package, tool| {
+            object([
+                ("name", json!(tool.name)),
+                ("description", json!(text_in(&tool.description, lang))),
+                ("inputSchema", package.input_schema(tool)),
+            ])
+        });
         let with_settings = self.host.packages().iter().any(|p| {
             self.host.enabled(p.name())
                 && p.manifest.setting.as_ref().is_some_and(|s| !s.is_empty())
@@ -547,7 +551,10 @@ impl Server {
             tools.push(goal_nudges_tool(lang));
         }
         tools.extend(aim_tools());
-        json!({ "tools": tools })
+        if self.host.settings().skills_dir.is_some() {
+            tools.push(skill_manage::tool());
+        }
+        object([("tools", Value::Array(tools))])
     }
 
     fn call(&self, id: &Value, params: &Value) -> Value {
@@ -559,6 +566,24 @@ impl Server {
             Some(Value::Object(map)) => map.clone(),
             Some(_) => return rpc_error(id, INVALID_PARAMS, "arguments must be an object"),
         };
+        if name == SKILL_MANAGE
+            && let Some(dir) = &self.host.settings().skills_dir
+        {
+            let output = skill_manage::call(dir, &arguments, now());
+            let failed = output["success"] != json!(true);
+            eprintln!(
+                "paseka-plugins: {name} {}",
+                if failed { "refused" } else { "ok" }
+            );
+            return rpc_result(
+                id,
+                json!({
+                    "content": [{"type": "text", "text": output.to_string()}],
+                    "structuredContent": output,
+                    "isError": failed,
+                }),
+            );
+        }
         let lang = self.host.settings().lang;
         let host_tool = match name {
             SETTINGS_TOOL => Some(self.host.agent_settings(&arguments, lang)),
@@ -586,7 +611,7 @@ impl Server {
                     })
                 }
             };
-            return rpc_result(id, &result);
+            return rpc_result(id, result);
         }
         let Some(package) = self
             .host
@@ -616,19 +641,14 @@ impl Server {
                 })
             }
         };
-        rpc_result(id, &result)
+        rpc_result(id, result)
     }
 }
 
 /// The host's [`GOAL_NUDGES_TOOL`] as `tools/list` shows it, its description in `lang`.
 fn goal_nudges_tool(lang: &str) -> Value {
     let description = if lang == "ru" {
-        "Подсказки по целям: настройки (тихие часы, вкл/выкл, как часто, не напоминать про какие \
-         плагины) и пауза. С `set` меняет только то, что владелец назвал в этом разговоре («реже» \
-         — goal_nudges_intensity: rarely). Тона у подсказки нет: она звучит вашим обычным \
-         голосом, а пожелание владельца о нём («подкалывай пожёстче») запомните в памяти. `pause_until` (`YYYY-MM-DD` или `today`) останавливает подсказки до конца того \
-         дня: «не сегодня», «отстань до понедельника»; вызывайте с `today` и после разговора о \
-         здоровье, самочувствии или переживаниях о еде и теле. Пустая строка снимает паузу."
+        GOAL_NUDGES_RU.trim_end()
     } else {
         "Goal nudges: their settings (quiet hours, on or off, how often, which plugins never) and \
          the pause. With `set`, change only what the owner named in this conversation (\"less \
@@ -659,10 +679,7 @@ fn goal_nudges_tool(lang: &str) -> Value {
 /// The host's [`SETTINGS_TOOL`] as `tools/list` shows it, its description in `lang`.
 fn settings_tool(lang: &str) -> Value {
     let description = if lang == "ru" {
-        "Настройки включённого плагина (цели, время напоминаний) со значениями на сегодня. С `set` \
-         меняет их так, как владелец попросил в этом разговоре: только названные им значения, \
-         ничего не придумывая; датированные действуют с `valid_from` (по умолчанию с сегодня). \
-         Диапазон пишется `мин-макс`, например `2000-2200`; пустая строка снимает значение."
+        SETTINGS_RU.trim_end()
     } else {
         "An enabled plugin's settings (targets, reminder times) with their values in force today. \
          With `set`, change them as the owner asked in this conversation: only values the owner \
@@ -689,8 +706,22 @@ fn settings_tool(lang: &str) -> Value {
     })
 }
 
-fn rpc_result(id: &Value, result: &Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+fn rpc_result(id: &Value, result: Value) -> Value {
+    object([
+        ("jsonrpc", json!("2.0")),
+        ("id", id.clone()),
+        ("result", result),
+    ])
+}
+
+/// The object of `fields`, which it takes: `json!` copies every value put into it.
+fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
+    Value::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {

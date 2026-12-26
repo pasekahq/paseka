@@ -5,9 +5,11 @@
 //! it runs and done here under its lock when it does not; `check DIR` loads a package folder as
 //! the host would, with no config, daemon or install; `install SOURCE` puts an own plugin's
 //! package folder or archive into `plugins.dir` and `remove NAME` takes it away again
-//! (ADR-0177 section 12); `exec` is the launcher of one program run.
+//! (ADR-0177 section 12); `skills-curate` runs the skills' curator by hand and prints its report
+//! (ADR-0195 section 3); `exec` is the launcher of one program run.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -26,8 +28,9 @@ use paseka_contracts::plugin_client::{ClientOp, ClientRequest, PluginEntry, Plug
 use paseka_core::cli::{flags, version};
 use paseka_core::connectors::Launch;
 use paseka_core::plugins::host::now;
-use paseka_core::plugins::manifest::Package;
-use paseka_core::plugins::{Host, Settings, client, install, mcp, run};
+use paseka_core::plugins::manifest::{self, Package};
+use paseka_core::plugins::skill_curator::{self, Pass, State, Trigger};
+use paseka_core::plugins::{Host, Settings, client, core_skills, install, mcp, run};
 
 const USAGE: &str = "usage: paseka-plugins --version
        paseka-plugins serve [--config PATH]
@@ -35,6 +38,7 @@ const USAGE: &str = "usage: paseka-plugins --version
        paseka-plugins enable NAME [--config PATH]
        paseka-plugins disable NAME [--config PATH]
        paseka-plugins check DIR
+       paseka-plugins skills-curate [--dry-run] [--config PATH]
        paseka-plugins install DIR|ARCHIVE [--config PATH]
        paseka-plugins remove NAME [--yes] [--config PATH]
        paseka-plugins exec NAME STORE PROGRAM --read PACKAGE --direct -- PROGRAM
@@ -91,6 +95,20 @@ fn main() -> ExitCode {
                 .collect();
             match flags(rest.into_iter(), ["--config"]) {
                 Some([config]) => remove_package(config.as_deref(), &name, yes),
+                None => usage(),
+            }
+        }
+        Some("skills-curate") => {
+            let mut dry_run = false;
+            let rest: Vec<OsString> = args
+                .filter(|a| {
+                    let flag = a == "--dry-run";
+                    dry_run |= flag;
+                    !flag
+                })
+                .collect();
+            match flags(rest.into_iter(), ["--config"]) {
+                Some([config]) => skills_curate(config.as_deref(), dry_run),
                 None => usage(),
             }
         }
@@ -171,6 +189,8 @@ fn serve(flag: Option<&Path>) -> ExitCode {
         Ok(tcp) => tcp,
         Err(e) => return fail(&format!("bind {}: {e}", settings.listen)),
     };
+    // The ready line names the bound address, so `plugins.listen` may ask for port 0.
+    let mcp_addr = tcp.local_addr().unwrap_or(settings.listen);
     let socket = match client::bind(&settings.socket) {
         Ok(socket) => socket,
         Err(e) => return fail(&e),
@@ -179,6 +199,20 @@ fn serve(flag: Option<&Path>) -> ExitCode {
         Ok(host) => Arc::new(host),
         Err(e) => return fail(&e),
     };
+    // The core's skills, read-only in their own layer, before the engine may list them (ADR-0195
+    // section 1); a failure is said and the host serves on.
+    if let Some(dir) = &host.settings().skills_dir {
+        match core_skills::sync(dir) {
+            Ok(synced) if synced != core_skills::Synced::default() => say(&format!(
+                "core skills: {} written, {} removed in {}",
+                synced.written,
+                synced.removed,
+                dir.join(core_skills::LAYER).display()
+            )),
+            Ok(_) => {}
+            Err(e) => say(&format!("core skills: {e}")),
+        }
+    }
     let server = Arc::new(mcp::Server::new(Arc::clone(&host), token));
     let spawned = thread::Builder::new()
         .name("mcp".into())
@@ -206,12 +240,14 @@ fn serve(flag: Option<&Path>) -> ExitCode {
         .collect();
     say(&format!(
         "ready: mcp {} socket {} plugins [{}]",
-        host.settings().listen,
+        mcp_addr,
         host.settings().socket.display(),
         names.join(", ")
     ));
     if host.settings().inbox.is_none() {
-        say("no inbox.root and inbox.socket: the evening summary is not sent");
+        say(
+            "no inbox.root and inbox.socket: the evening summary is not sent and plugin notifications are dropped",
+        );
     }
     // The goal states may be stale after a stop (a new package, a missed write): fetch them once.
     host.refresh_all_goals();
@@ -224,7 +260,8 @@ fn serve(flag: Option<&Path>) -> ExitCode {
 /// summary when its time has come (ADR-0139), runs the plugins' due jobs (ADR-0151), sends the
 /// core goals' morning summary, their due-day message and the lone goal nudge when they are due
 /// (ADR-0143) and sleeps until the next boundary, the next due delivery, a retry, the summary's
-/// time, the next job, the messages' time or a wake-up, for ever.
+/// time, the next job, the messages' time, the skills' curator's night (ADR-0195 section 3) or a
+/// wake-up, for ever.
 fn run_loop(host: &Host) {
     loop {
         let now = now();
@@ -251,6 +288,8 @@ fn run_loop(host: &Host) {
         let lone = host.lone_message(now);
         // The fold events of the plugins' notifies over their hourly limit (ADR-0177 section 14).
         let folds = host.notify_folds(now);
+        // The skills' curator, once a logical day after the night gardener (ADR-0195 section 3).
+        let curator = skill_curator::nightly(host, now);
         let now = paseka_core::plugins::host::now();
         let mut next = host.next_boundary(now).min(now + MAX_SLEEP);
         if let Some(retry) = retry {
@@ -275,6 +314,9 @@ fn run_loop(host: &Host) {
             next = next.min(at.max(now));
         }
         if let Some(at) = folds {
+            next = next.min(at.max(now));
+        }
+        if let Some(at) = curator {
             next = next.min(at.max(now));
         }
         let wait = u64::try_from(next - now).unwrap_or(0);
@@ -312,6 +354,7 @@ fn console_request(op: ClientOp, plugin: Option<&str>, enabled: Option<bool>) ->
         goal: None,
         edit: None,
         entry: None,
+        people: None,
     }
 }
 
@@ -411,7 +454,8 @@ fn print(text: &str) -> ExitCode {
 
 /// Installs the own plugin of `source` (ADR-0177 section 12) and prints what it did, the rights
 /// the package asks for and how to turn it on; a plugin that was on stays on, and when its
-/// package changed it is turned on again, which runs its migrations.
+/// package changed it is turned on again, which runs its migrations. When the host cannot say
+/// whether it is on, or that turn fails, the package stays in place and the exit code is 1.
 fn install_package(flag: Option<&Path>, source: &Path) -> ExitCode {
     let settings = match settings(flag) {
         Ok(settings) => settings,
@@ -445,29 +489,42 @@ fn install_package(flag: Option<&Path>, source: &Path) -> ExitCode {
     let on = console(settings.clone(), &request)
         .and_then(|v| serde_json::from_value::<Vec<PluginEntry>>(v).map_err(|e| e.to_string()))
         .map(|entries| entries.iter().any(|e| e.name == name && e.enabled));
-    match on {
+    let failure = match on {
         Ok(true) if installed.changed => {
             let request = console_request(ClientOp::Toggle, Some(name), Some(true));
             match console(settings, &request) {
-                Ok(_) => text.push_str("it is on and runs this package now\n"),
-                Err(e) => {
-                    let _ = writeln!(
-                        text,
-                        "it was on, and turning it on again failed: {e}; fix the package and \
-                         install it again"
-                    );
+                Ok(_) => {
+                    text.push_str("it is on and runs this package now\n");
+                    None
                 }
+                Err(e) => Some(format!(
+                    "{name} was on, and turning it on again failed: {e}; fix the package and \
+                     install it again"
+                )),
             }
         }
-        Ok(true) => text.push_str("it is on\n"),
-        Ok(false) | Err(_) => {
+        Ok(true) => {
+            text.push_str("it is on\n");
+            None
+        }
+        Ok(false) => {
             let _ = writeln!(
                 text,
                 "it is off; turn it on with: paseka plugin enable {name}"
             );
+            None
         }
+        Err(e) => Some(format!(
+            "the package is in place, but whether {name} is on is not known: {e}; when the host \
+             answers, see it with: paseka plugin list, and run its migrations with: paseka plugin \
+             enable {name}"
+        )),
+    };
+    let printed = print(&text);
+    match failure {
+        Some(line) => fail(&line),
+        None => printed,
     }
-    print(&text)
 }
 
 /// The line of a removal's answer.
@@ -534,6 +591,44 @@ fn remove_package(flag: Option<&Path>, name: &str, yes: bool) -> ExitCode {
         return fail(&e);
     }
     print(&format!("removed {}\n", removal_line(&removed)))
+}
+
+/// Runs one pass of the skills' curator over `engine.skills_dir` and prints its report; with
+/// `dry_run` it moves and writes nothing (ADR-0195 section 3). A pass by hand runs whatever the
+/// day and leaves the nightly pass's day as it is.
+fn skills_curate(flag: Option<&Path>, dry_run: bool) -> ExitCode {
+    let settings = match settings(flag) {
+        Ok(settings) => settings,
+        Err(e) => return refuse(&e),
+    };
+    let Some(skills_dir) = settings.skills_dir.clone() else {
+        return fail("engine.skills_dir is not set: there are no skills to curate");
+    };
+    let now = now();
+    let mut state = State::read(&settings.state);
+    let since = state.since.unwrap_or(now);
+    let (packages, _) = manifest::discover(&settings.dir);
+    let tools = skill_curator::known_tools(&packages);
+    let pass = Pass {
+        skills_dir: &skills_dir,
+        state_dir: &settings.state,
+        tools: &tools,
+        now,
+        since,
+        dry_run,
+        trigger: Trigger::Manual,
+    };
+    let report = match skill_curator::curate(&pass) {
+        Ok(report) => report,
+        Err(e) => return fail(&e),
+    };
+    if !dry_run && state.since.is_none() {
+        state.since = Some(now);
+        if let Err(e) = state.write(&settings.state) {
+            say(&e);
+        }
+    }
+    print(&report.text())
 }
 
 /// Loads the package folder `dir` as the host does, its name checked only by the grammar:

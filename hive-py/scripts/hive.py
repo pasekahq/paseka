@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hive (Улей) CLI. The config comes from --config or HIVE_CONFIG.
+"""Hive CLI. The config comes from --config or HIVE_CONFIG.
 
   hive.py create --title T --goal G (--acceptance 'CMD' | --accept-review 'CRITERIA') --step 1..5 --source S --created-by secretary
                  [--review] [--body B] [--type T] [--idem KEY] [--hold | --not-before TIMESTAMP]
@@ -74,7 +74,9 @@
 import argparse
 import datetime as dt
 import json
+import os
 import re
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -152,6 +154,8 @@ def print_inspect(s, tz):
     if q.get('slots'):
         where += f"  slots {q['slots']['used']}/{q['slots']['limit_for_this_card']}"
     print(f"  board: {where}")
+    if s['owner_question']:
+        print(f"  asks the owner{', while its head works' if s['working'] else ''}: {s['owner_question']['question']}")
     if c['result']:
         print(f"  result: {c['result'].splitlines()[0][:240]}")
     if q.get('budget_wait'):
@@ -237,6 +241,18 @@ def print_health(h, tz):
     for x in h['series']:
         print(f"  {x['id']} next {ts(x['schedule']['next_start'], tz)} runs {x['schedule']['created']}  {x['title'][:80]}")
     print(f"outbox unpublished: {h['outbox']['unpublished']}")
+
+
+def refusal(e, path):
+    """One line for an error of reading the config or opening the store, which names the file or the key; `path` is the
+    file when the error does not."""
+    if isinstance(e, KeyError):
+        return f'config: missing key {e.args[0]}'
+    if isinstance(e, OSError):
+        return f'{e.filename or path}: {e.strerror or e}'
+    if isinstance(e, sqlite3.Error):
+        return f'{path}: {e}'
+    return ' '.join(str(e).split())
 
 
 def main(argv=None):
@@ -467,7 +483,11 @@ def main(argv=None):
     if a.cmd == 'board' and a.limit < 1:
         ap.error('argument --limit: must be a positive number of cards')
 
-    cfg = store.load_config(a.config)
+    try:
+        cfg = store.load_config(a.config)
+    except (ValueError, OSError, KeyError) as e:
+        print(f"hive: {refusal(e, a.config or os.environ.get('HIVE_CONFIG'))}", file=sys.stderr)
+        return 1
     tz = cfg['owner_tz']
     cancellers = (cfg['owner_actor'], 'secretary', 'steward')
     if a.cmd == 'cancel' and a.by not in cancellers:
@@ -479,8 +499,8 @@ def main(argv=None):
     # A CLI write waits busy_timeout (30 s) per attempt; ride out a stuck writer before failing.
     try:
         conn = store.connect(cfg['db'], begin_retries=0 if a.cmd in ('daemon', 'tick') else 2)
-    except store.OldStore as e:
-        print(f'hive: {e}', file=sys.stderr)
+    except (store.OldStore, OSError, sqlite3.Error) as e:
+        print(f"hive: {refusal(e, cfg['db'])}", file=sys.stderr)
         return 1
 
     if a.cmd == 'migrate':
@@ -617,7 +637,7 @@ def main(argv=None):
                 elif e['finished_at'] is not None:
                     detail = f"{e['state']} {ts(e['finished_at'], tz)}"
                 else:
-                    detail = e['state']
+                    detail = 'working, asks the owner' if e['owner_question'] else e['state']
                 print(f"  {e['id']}  {detail}  {e['title']}")
         return 0
 
@@ -630,6 +650,8 @@ def main(argv=None):
             print(json.dumps(card, ensure_ascii=False, default=str, indent=1))
             return 0
         print(f"{card['id']} [{card['state']}] {card['title']}\n  goal: {card['goal']}\n  acceptance: {card['acceptance']}")
+        if card['owner_question']:
+            print(f"  asks the owner{', while its head works' if card['working'] else ''}: {card['owner_question']['question']}")
         print(f"  step {card['step']} · review {'on' if card['review'] else 'off'} · round {card['round']} · by {card['created_by']} · source {card['source']}")
         print(f"  workdir: {card['workdir'] or '—'}  result: {card['result'] or '—'}")
         print(f"  assignee: {card['assignee'] or '—'} · on unavailable: {card['on_unavailable']} · not before: {ts(card['not_before'], tz)}")

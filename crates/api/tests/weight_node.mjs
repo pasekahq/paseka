@@ -3,15 +3,12 @@
 // stat shows the last weigh-in in kg with its time and sources; the series' bars start at the answer's `floor`, a day
 // without a weigh-in drawn as unknown; the ledger names each weigh-in's sources; the form's date starts at the shown
 // day and a save sends the view's `args` with the fields' values, an empty field left out; "Sources" names weigh-ins.
-// usage: node weight_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// usage: node weight_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, block, loadClient, makeDocument, webView } from './dom.mjs';
 
 const dir = process.argv[2];
-const WEB_VIEW = JSON.parse(fs.readFileSync(path.join(dir, '../../../../plugins/activity/views/web.json'), 'utf8'));
+const WEB_VIEW = webView(dir, 'activity');
 const ACTIVITY = { name: 'activity', version: '0.4.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: ['steps_day', 'workout', 'weight'], writes: ['weight'] };
 const GARMIN = { name: 'garmin', version: '0.3.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps, workouts and weigh-ins.', has_program: true, tabs: ['settings'], settings_count: 2, reads: [], writes: ['steps_day', 'workout', 'weight'] };
 const CONNECTED = { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY', state: 'connected', observed: 'the exchange answered 200' };
@@ -68,10 +65,6 @@ function fetch(url, opts) {
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -92,18 +85,16 @@ const sandbox = {
   localStorage: { getItem: function (k) { return k === 'paseka.lang' ? 'en' : null; }, setItem: function () {} },
 };
 sandbox.window = sandbox;
-vm.createContext(sandbox);
 
 async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
 const main = document.getElementById('main');
-function block(id) { return main.all().find(function (e) { return e.getAttribute('id') === 'c-' + id; }) || null; }
 
-for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+loadClient(dir, sandbox);
 await settle();
 
 // The stat: the last weigh-in in kg, with its time and sources in place of a target.
 {
-  const b = block('weight');
+  const b = block(main, 'weight');
   check(b !== null, 'a stat "Weight"');
   if (b) {
     check(b.querySelector('h2').textContent === 'Weight', 'the stat\'s title, got «' + b.querySelector('h2').textContent + '»');
@@ -117,7 +108,7 @@ await settle();
 
 // The series: bars from the floor 77, the day without a weigh-in unknown, never 0.
 {
-  const b = block('weight_days');
+  const b = block(main, 'weight_days');
   check(b !== null, 'a series "Weight, 90 days"');
   if (b) {
     const bars = b.all().filter(function (e) { return e.getAttribute('class') && e.getAttribute('class').indexOf('series-bar') === 0; });
@@ -135,14 +126,14 @@ await settle();
 
 // The ledger: each weigh-in with its time, weight and sources.
 {
-  const b = block('weigh_ins');
+  const b = block(main, 'weigh_ins');
   const text = b ? b.textContent : '';
   check(text.indexOf('07:52') >= 0 && text.indexOf('78.45 kg') >= 0 && text.indexOf('Garmin, scale + by hand') >= 0, 'the ledger names the weigh-in and its sources, got «' + text + '»');
 }
 
 // The form: weight, day (the shown day) and time; a save sends origin web with the fields, without the empty time.
 {
-  const b = block('weight_log');
+  const b = block(main, 'weight_log');
   check(b !== null, 'a form "Log weight"');
   if (b) {
     const inputs = b.querySelectorAll('input');

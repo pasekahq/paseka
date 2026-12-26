@@ -238,6 +238,17 @@ fn the_sockets_check_passes_only_when_every_named_path_is_a_socket() {
 /// `paseka-inbox doctor --config config` under `dir` with a fake `systemctl` as the only command
 /// on `PATH` and the connectors' checks sent to `checks`: its exit status and stdout.
 fn doctor_on(dir: &Path, config: &Path, checks: Option<&Checks>) -> (Option<i32>, String) {
+    doctor_with(dir, config, checks, &[])
+}
+
+/// [`doctor_on`] with the environment variables `env` set, the engine's web settings of the
+/// environment unset otherwise.
+fn doctor_with(
+    dir: &Path,
+    config: &Path,
+    checks: Option<&Checks>,
+    env: &[(&str, &Path)],
+) -> (Option<i32>, String) {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).expect("bin");
     let systemctl = bin.join("systemctl");
@@ -260,6 +271,10 @@ fn doctor_on(dir: &Path, config: &Path, checks: Option<&Checks>) -> (Option<i32>
     if let Some(checks) = checks {
         command.env("PASEKA_CONNECTOR_TEST_URL", &checks.url);
     }
+    for var in WEB_ENV {
+        command.env_remove(var);
+    }
+    command.envs(env.iter().copied());
     let output = command
         .args(["doctor", "--config"])
         .arg(config)
@@ -707,6 +722,41 @@ fn the_engine_executor_is_a_header_line_of_the_hive_config() {
     assert!(!doctor::engine_executor("[executors.engine.extra]\n"));
 }
 
+#[test]
+fn a_reminder_send_that_may_outlast_its_tools_call_gets_a_warning() {
+    let dir = Scratch::new();
+    let hive = dir.0.join("hive.toml");
+    let on = |server: &str, reminders: &str| {
+        fs::write(&hive, reminders).expect("hive config");
+        let text = format!("[hive_mcp]\nhive_config = \"{}\"\n{server}", hive.display());
+        doctor::reminders(&config(&dir.0, &text))
+    };
+    let warning = |send: &str, server: &str| {
+        Some(ok(&format!(
+            "ok reminders: [reminders] notify_timeout_s = {send} in {} is not below \
+             hive_mcp.timeout = {server} in {}, so a slow reminder send is cut off unrecorded and \
+             the owner may get it twice; set notify_timeout_s = 90",
+            hive.display(),
+            dir.0.join("paseka.toml").display()
+        )))
+    };
+    let equal = "[reminders]\nretry_s = 60\nnotify_timeout_s = 120  # one send\n\n[watchdog]\n";
+    assert_eq!(on("timeout = 120\n", equal), warning("120", "120"));
+    assert_eq!(on("", equal), warning("120", "120"));
+    assert_eq!(on("timeout = 60\n", equal), warning("120", "60"));
+    assert_eq!(on("timeout = 121\n", equal), None);
+    assert_eq!(on("", "[reminders]\nnotify_timeout_s = 90\n"), None);
+    assert_eq!(on("", "[reminders]\nretry_s = 60\n"), None);
+    assert_eq!(
+        on("", "[other]\nnotify_timeout_s = 500\n[reminders]\n"),
+        None
+    );
+    fs::remove_file(&hive).expect("remove");
+    let text = format!("[hive_mcp]\nhive_config = \"{}\"\n", hive.display());
+    assert_eq!(doctor::reminders(&config(&dir.0, &text)), None);
+    assert_eq!(doctor::reminders(&config(&dir.0, "[engine]\n")), None);
+}
+
 /// The hive line of `paseka doctor` on the `paseka.toml` `text` under the scratch `HOME` `dir`.
 fn hive_line_on(dir: &Path, text: &str) -> String {
     let path = dir.join("paseka.toml");
@@ -784,9 +834,15 @@ const WEB_WARNING: &str = "ok web: engine.web_helper is unset, so the agent has 
 fn a_config_without_the_web_helper_gets_a_warning_naming_it_and_the_same_exit_code() {
     let dir = Scratch::new();
     let without = "[engine]\ndefault_route = \"main\"\n";
-    let with = "[engine]\ndefault_route = \"main\"\nweb_helper = \"/opt/example/bin/paseka-web\"\n";
-    assert_eq!(doctor::web(&config(&dir.0, without)), Some(ok(WEB_WARNING)));
-    assert_eq!(doctor::web(&config(&dir.0, with)), None);
+    let with = format!(
+        "[engine]\ndefault_route = \"main\"\nweb_helper = \"{}\"\n{WEB_REST}",
+        helper(&dir.0).display()
+    );
+    assert_eq!(
+        doctor::web(&config(&dir.0, without), &no_env),
+        Some(ok(WEB_WARNING))
+    );
+    assert_eq!(doctor::web(&config(&dir.0, &with), &no_env), None);
 
     let path = dir.0.join("paseka.toml");
     fs::write(&path, without).expect("config");
@@ -799,7 +855,7 @@ fn a_config_without_the_web_helper_gets_a_warning_naming_it_and_the_same_exit_co
         [WEB_WARNING],
         "{stdout}"
     );
-    fs::write(&path, with).expect("config");
+    fs::write(&path, &with).expect("config");
     let (code_with, stdout) = doctor_on(&dir.0, &path, None);
     assert_eq!(
         stdout.lines().filter(|l| l.starts_with("ok web:")).count(),
@@ -807,6 +863,111 @@ fn a_config_without_the_web_helper_gets_a_warning_naming_it_and_the_same_exit_co
         "{stdout}"
     );
     assert_eq!(code_without, code_with);
+}
+
+/// The engine's environment variables of its web settings.
+const WEB_ENV: [&str; 3] = [
+    "PASEKA_ENGINE_WEB_HELPER",
+    "PASEKA_ENGINE_WEB_BASE_URL",
+    "PASEKA_ENGINE_WEB_STORE",
+];
+
+/// An executable stand-in for `paseka-web` under `dir`.
+fn helper(dir: &Path) -> std::path::PathBuf {
+    let path = dir.join("paseka-web");
+    fs::write(&path, "#!/bin/sh\nexit 0\n").expect("helper");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    path
+}
+
+/// The settings the engine requires together with the web helper.
+const WEB_REST: &str =
+    "web_base_url = \"https://api.example.com\"\nweb_store = \"/var/example/web\"\n";
+
+/// An environment without any variable.
+fn no_env(_: &str) -> Option<std::ffi::OsString> {
+    None
+}
+
+#[test]
+fn a_web_helper_set_only_in_the_engines_environment_gets_no_warning() {
+    let dir = Scratch::new();
+    let helper = helper(&dir.0);
+    let text = format!("[engine]\ndefault_route = \"main\"\n{WEB_REST}");
+    let env =
+        |name: &str| (name == "PASEKA_ENGINE_WEB_HELPER").then(|| helper.clone().into_os_string());
+    assert_eq!(doctor::web(&config(&dir.0, &text), &env), None);
+
+    let path = dir.0.join("paseka.toml");
+    fs::write(&path, &text).expect("config");
+    let (_, stdout) = doctor_with(
+        &dir.0,
+        &path,
+        None,
+        &[("PASEKA_ENGINE_WEB_HELPER", helper.as_path())],
+    );
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|l| l.starts_with("ok web:"))
+            .collect::<Vec<_>>(),
+        Vec::<&str>::new(),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_missing_or_unexecutable_web_helper_or_an_unset_web_store_gets_a_warning_naming_it() {
+    let dir = Scratch::new();
+    let helper = helper(&dir.0);
+    let missing = dir.0.join("gone/paseka-web");
+    let text = format!(
+        "[engine]\ndefault_route = \"main\"\nweb_helper = \"{}\"\n{WEB_REST}",
+        missing.display()
+    );
+    assert_eq!(
+        doctor::web(&config(&dir.0, &text), &no_env),
+        Some(ok(&format!(
+            "ok web: the web helper {} cannot be read: No such file or directory, so the engine \
+             fails at start or at the first web call; run deploy/bootstrap.sh again, which sets \
+             them, or fix them in paseka.toml",
+            missing.display()
+        )))
+    );
+
+    let plain = dir.0.join("plain");
+    fs::write(&plain, "#!/bin/sh\n").expect("plain");
+    fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("chmod");
+    let text = format!(
+        "[engine]\ndefault_route = \"main\"\nweb_helper = \"{}\"\n{WEB_REST}",
+        plain.display()
+    );
+    let line = doctor::web(&config(&dir.0, &text), &no_env).expect("a warning");
+    assert!(line.ok, "{line:?}");
+    assert!(
+        line.text.starts_with(&format!(
+            "ok web: the web helper {} is not executable, ",
+            plain.display()
+        )),
+        "{line:?}"
+    );
+
+    let text = format!(
+        "[engine]\ndefault_route = \"main\"\nweb_helper = \"{}\"\n\
+         web_base_url = \"https://api.example.com\"\n",
+        helper.display()
+    );
+    assert_eq!(
+        doctor::web(&config(&dir.0, &text), &no_env),
+        Some(ok(
+            "ok web: engine.web_store is unset, so the engine fails at start or at the first web \
+             call; run deploy/bootstrap.sh again, which sets them, or fix them in paseka.toml"
+        ))
+    );
+    let store = |name: &str| {
+        (name == "PASEKA_ENGINE_WEB_STORE").then(|| std::ffi::OsString::from("/var/example/web"))
+    };
+    assert_eq!(doctor::web(&config(&dir.0, &text), &store), None);
 }
 
 /// The process `pid` in the cgroup of `unit` under the fake process tree `proc`: its executable

@@ -361,6 +361,15 @@
           "description": "The card's title.",
           "maxLength": 200
         },
+        "working": {
+          "type": "boolean",
+          "description": "Whether a head of the card runs now. Independent of `owner_question`: a head that asked goes on working. Absent when the hive cannot tell."
+        },
+        "owner_question": {
+          "type": "string",
+          "description": "The question the card asks the owner, from its ask to the owner's answer, whether or not a head still runs; at most 500 characters. Absent when it asks nothing.",
+          "maxLength": 500
+        },
         "result_line": {
           "type": "string",
           "description": "First line of the card's result once it has one (the outcome, a block or a cancel reason), at most 500 characters.",
@@ -623,6 +632,15 @@
           "description": "The card's title.",
           "maxLength": 200
         },
+        "working": {
+          "type": "boolean",
+          "description": "Whether a head of the card runs now. Independent of `owner_question`: a head that asked goes on working. Absent when the hive cannot tell."
+        },
+        "owner_question": {
+          "type": "string",
+          "description": "The question the card asks the owner, from its ask to the owner's answer, whether or not a head still runs; at most 500 characters. Absent when it asks nothing.",
+          "maxLength": 500
+        },
         "result_line": {
           "type": "string",
           "description": "First line of the card's result, at most 500 characters.",
@@ -849,7 +867,7 @@
     },
     "HiveAskInput": {
       "type": "object",
-      "description": "A head asks the owner a clarifying question on its card while it runs (`hive.py ask`, ADR-0140 section 11): the card waits for the owner in state `blocked`, wait `owner`, shown in the board's column `waiting` as waiting for the owner's answer, while the head goes on; the question reaches the owner inbox once, as a `task_blocked` event of the card with `owner_question`. Refused for a card without a running head. The asker is not an input: the server sets it from its config.",
+      "description": "A head asks the owner a clarifying question on its card while it runs (`hive.py ask`, ADR-0140 section 11): the card waits for the owner in state `blocked`, wait `owner`, while the head goes on, and on the board it stays in progress marked with the question until the head stops, then waits for the owner's answer in the column `waiting`; the question reaches the owner inbox once, as a `task_blocked` event of the card with `owner_question`. Refused for a card without a running head. The asker is not an input: the server sets it from its config.",
       "properties": {
         "card_id": {
           "type": "string",

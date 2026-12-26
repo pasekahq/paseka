@@ -2,6 +2,7 @@
 dispatcher only polls, stops, reruns and cancels it through the engine client, and never sends it or starts a head."""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -9,7 +10,10 @@ from pathlib import Path
 
 import pytest
 from fake_delivery import FakeAdapter
-from test_hive import ROOT, Clock, dots_card, env, hive_cli  # noqa: F401
+from fake_gateway import answer
+from test_hive import (ROOT, Clock, before_next_lock, dots_card, env, events_of, hive_cli, mk,  # noqa: F401
+                       ticks_before)
+from test_resources import enable
 from hive import api, delivery, dispatcher, inspect, store, wake
 
 FAKE_ENGINE = Path(__file__).with_name('fake_engine.py')
@@ -99,6 +103,70 @@ def test_registration_before_the_dispatchers_first_tick_with_resources_on_record
     assert (last['card'], last['run'], last['bypass'], last['bypassed']) == (out['id'], run['id'], None, None)
 
 
+def test_a_registration_with_a_free_slot_records_no_reason_of_a_closed_host_gate(turns, monkeypatch):
+    cfg, conn, d, _ = turns
+    enable(cfg, conn, monkeypatch, some=90)
+    d.tick()
+    cid, _ = d.register_turn('turn-7', 'first words', 'find the cheapest flight', 'first words of the owner',
+                             'owner session s-1', 'secretary')
+    [run] = worker_runs(conn, cid)
+    gate = store.meta_get(conn, 'resource_gate')[0]
+    assert gate['reason'] == 'io PSI some'
+    assert {k: v for k, v in gate['last_urgent'].items() if k != 'at'} == {
+        'card': cid, 'run': run['id'], 'bypass': None, 'bypassed': None}
+
+
+def test_a_registration_is_journaled_whole_and_bypasses_only_a_full_pool(turns, monkeypatch):
+    cfg, conn, d, _ = turns
+    enable(cfg, conn, monkeypatch)
+    d.clock = lambda: 1000.0
+    bypassed = []
+    for turn in ('turn-1', 'turn-2', 'turn-3'):
+        cid, created = d.register_turn(turn, 'first words', 'find the cheapest flight', 'first words of the owner',
+                                       '  owner session s-1  ', 'secretary')
+        [run] = worker_runs(conn, cid)
+        [registered, claimed] = [e for e in api.get(conn, cid)['events'] if e['kind'] in ('turn_registered', 'claimed')]
+        bypassed.append(claimed['data'].pop('bypass'))
+        assert created and re.fullmatch('h_[0-9a-f]{8}', cid)
+        assert Path(run['run_dir']).parent == Path(cfg['workspaces'], cid, '.hive')
+        assert (registered['kind'], registered['actor'], registered['data']) == (
+            'turn_registered', 'secretary', {'run': run['id'], 'job': turn, 'details': 'owner session s-1'})
+        assert claimed['data'] == {'run': run['id'], 'role': 'worker', 'round': 1, 'executor': 'engine',
+                                   'admission_class': 'urgent'}
+    assert bypassed == [None, None, 'cap']  # concurrency 2
+    assert store.meta_get(conn, 'resource_gate')[0]['last_urgent'] == {
+        'card': cid, 'run': run['id'], 'bypass': 'cap', 'bypassed': None, 'at': 1000.0}
+
+
+def test_no_tick_runs_while_a_turn_is_registered(turns, monkeypatch):
+    _, _, d, _ = turns
+    ticks = ticks_before(monkeypatch, d, 'cas_card')
+    d.register_turn('turn-7', 'first words', 'find the cheapest flight', 'first words of the owner',
+                    'owner session s-1', 'secretary')
+    assert ticks == [{'skipped': 'another dispatcher holds the lock'}]
+
+
+def test_a_config_without_executors_refuses_a_turn(env):
+    cfg, conn, d = env
+    del cfg['executors']
+    with pytest.raises(api.CardError) as refused:
+        d.register_turn('turn-7', 'first words', 'find the cheapest flight', 'first words of the owner',
+                        'owner session s-1', 'secretary')
+    assert str(refused.value) == 'no [executors.engine] in the config: the hive cannot reach a turn'
+
+
+def test_queued_turns_run_again_up_to_the_urgent_limit(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cfg['concurrency'] = 1
+    ids = [register(monkeypatch, capsys, cfg, f'turn-{n}')['id'] for n in range(4)]
+    conn.execute("UPDATE runs SET status='interrupted', handled=1")
+    conn.execute("UPDATE cards SET state='queued'")
+    launched = d.launch()
+    assert [worker_runs(conn, cid)[-1]['id'] for cid in ids[:3]] == launched
+    assert api.card_row(conn, ids[3])['state'] == 'queued'
+    assert calls(cfg) == [('rerun', [f'turn-{n}']) for n in range(3)]
+
+
 def test_a_second_registration_changes_only_the_title_and_the_description(turns, monkeypatch, capsys):
     cfg, conn, _, _ = turns
     first = register(monkeypatch, capsys, cfg, 'turn-7')
@@ -150,6 +218,17 @@ def test_an_overload_stop_requeues_the_turn_and_a_free_slot_reruns_it_with_the_s
     assert not any(cmd == 'send' for cmd, _ in calls(cfg))
 
 
+def test_a_turn_that_answered_before_its_overload_stop_took_effect_is_done_not_rerun(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    store.event(conn, cid, 'overload_stop', {'run': worker_runs(conn, cid)[0]['id']})
+    reply(cfg, 'turn-7', 'the cheapest flight leaves on Tuesday')
+    clock.offset = 61
+    d.tick()
+    assert api.card_row(conn, cid)['state'] == 'done'
+    assert [r['status'] for r in worker_runs(conn, cid)] == ['exited']
+
+
 def test_inspect_shows_the_turns_state_step_elapsed_time_and_last_tool(turns, monkeypatch, capsys):
     cfg, _, _, _ = turns
     cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
@@ -183,6 +262,19 @@ def test_accept_review_gives_a_registered_turn_a_judge(turns, monkeypatch, capsy
     [request] = gateway.requests
     assert 'names the fare and the day' in request['messages'][0]['content'][0]['text']
     assert api.card_row(conn, cid)['state'] == 'done'
+
+
+def test_a_judges_rework_blocks_a_turn_with_its_reason_as_feedback(turns, monkeypatch, capsys, gateway):
+    cfg, conn, d, clock = turns
+    gateway.script = [answer('VERDICT: rework\nName the day.')]
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    assert hive_cli(monkeypatch, cfg, 'accept-review', cid, 'names the fare and the day') == 0
+    reply(cfg, 'turn-7', 'The cheapest is 84 EUR.')
+    clock.offset = 61
+    d.tick()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['block_reason'], card['feedback']) == ('blocked', 'judge rework: Name the day.',
+                                                                       'Name the day.')
 
 
 def client_calls(cfg, verb):
@@ -632,3 +724,154 @@ def test_the_daemon_woken_by_a_notice_publishes_the_turns_result_within_two_seco
     assert calls(cfg) == [('get', ['turn-7', '--json'])]
     assert api.card_row(conn, cid)['state'] == 'done'
     assert [e['kind'] for e in kinds_of(conn, cid, 'secretary_event')] == ['task_result']
+
+
+# ── one pass over the steers, the nudges or the overload of turns ────────
+
+def running_turns(turns, monkeypatch, capsys, count):
+    """[(card, run)] of `count` running turns, jobs turn-1 and on."""
+    cfg, conn, _, _ = turns
+    cards = [register(monkeypatch, capsys, cfg, f'turn-{n}')['id'] for n in range(1, count + 1)]
+    return [(cid, worker_runs(conn, cid)[0]['id']) for cid in cards]
+
+
+def test_the_steers_of_turns_and_the_stops_of_heads_count_together(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cfg['concurrency'] = 3
+    d.spawn, d.kill = lambda *args: None, lambda run: None
+    steered = [cid for cid, _ in running_turns(turns, monkeypatch, capsys, 2)] + [mk(conn, '[ok] a head without input')]
+    d.tick()
+    for cid in steered:
+        api.steer(conn, cid, 'only direct flights', actor='owner')
+    assert d.stop_for_steers() == 3
+    assert sorted(args for args, _ in client_calls(cfg, 'steer')) == [['turn-1'], ['turn-2']]
+    assert len(kinds_of(conn, steered[2], 'steer_stop')) == 1
+
+
+def test_a_turn_gets_every_new_steer_once_in_order(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    [(cid, _)] = running_turns(turns, monkeypatch, capsys, 1)
+    assert d.stop_for_steers() == 0
+    for text in ('only direct flights', 'return trip too'):
+        api.steer(conn, cid, text, actor='owner')
+    assert d.stop_for_steers() == 2
+    api.steer(conn, cid, 'in May', actor='owner')
+    assert d.stop_for_steers() == 1
+    assert [text for _, text in client_calls(cfg, 'steer')] == ['only direct flights', 'return trip too', 'in May']
+
+
+def test_a_turn_that_is_not_running_yet_gets_no_steer(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    [(cid, rid)] = running_turns(turns, monkeypatch, capsys, 1)
+    api.steer(conn, cid, 'only direct flights', actor='owner')
+    conn.execute("UPDATE runs SET status='starting' WHERE id=?", (rid,))
+    assert (d.stop_for_steers(), calls(cfg)) == (0, [])
+
+
+def test_a_failed_steer_call_is_journaled_whole_and_not_counted(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    [(cid, rid)] = running_turns(turns, monkeypatch, capsys, 1)
+    sid = api.steer(conn, cid, 'only direct flights', actor='owner')
+    fail_verb(cfg, 'steer')
+    assert d.stop_for_steers() == 0
+    assert kinds_of(conn, cid, 'turn_steer_failed') == [
+        {'run': rid, 'job': 'turn-1', 'steer': sid, 'error': 'exit 1: steer refused\n'}]
+
+
+NUMBERS = ''.join(map(str, range(300)))  # 790 characters
+
+
+@pytest.mark.parametrize('command,error', [
+    (['/nonexistent/engine'], "FileNotFoundError: [Errno 2] No such file or directory: '/nonexistent/engine'"),
+    ([sys.executable, '-c', "import sys; print(''.join(map(str, range(300)))); sys.exit(3)"],
+     'exit 3: ' + f'{NUMBERS}\n'[-500:])], ids=['no-client', 'stdout-only'])
+def test_the_error_of_a_steer_call_names_what_went_wrong(turns, monkeypatch, capsys, command, error):
+    """A client silent on stderr is quoted by the last 500 characters of its stdout."""
+    cfg, conn, d, _ = turns
+    [(cid, _)] = running_turns(turns, monkeypatch, capsys, 1)
+    api.steer(conn, cid, 'only direct flights', actor='owner')
+    cfg['executors']['engine']['command'] = command
+    assert d.stop_for_steers() == 0
+    assert [e['error'] for e in kinds_of(conn, cid, 'turn_steer_failed')] == [error]
+
+
+def test_each_turn_is_nudged_once_it_has_run_an_interval(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    assert cfg['head_wait_nudge']['interval_s'] == 1200
+    cards = running_turns(turns, monkeypatch, capsys, 3)
+    for (_, rid), started_at in zip(cards, (8000, 8000, 9000)):
+        conn.execute('UPDATE runs SET started_at=? WHERE id=?', (started_at, rid))
+
+    def waited():
+        return [[e['waited_s'] for e in kinds_of(conn, cid, 'wait_nudge')] for cid, _ in cards]
+    d.clock = lambda: 10000
+    assert (d.nudge_waits(), waited()) == (2, [[2000], [2000], []])
+    d.clock = lambda: 10200
+    assert (d.nudge_waits(), waited()) == (1, [[2000], [2000], [1200]])
+
+
+def test_a_turn_that_ends_before_its_nudge_is_written_does_not_keep_the_next_one_from_its_own(turns, monkeypatch,
+                                                                                               capsys):
+    """The query's order is open, so an ended turn stands on each side of the running one."""
+    cfg, conn, d, clock = turns
+    (_, first), (cid, _), (_, last) = running_turns(turns, monkeypatch, capsys, 3)
+    clock.offset = cfg['head_wait_nudge']['interval_s'] + 5
+    before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='exited' WHERE id IN (?,?)", (first, last)))
+    assert d.nudge_waits() == 1
+    assert [args for args, _ in client_calls(cfg, 'steer')] == [['turn-2']]
+    assert len(kinds_of(conn, cid, 'wait_nudge')) == 1
+
+
+@pytest.mark.parametrize('failing,kind,outcome', [
+    (False, 'wait_nudge_live', {'vendor': 'engine', 'session': 'turn-1'}),
+    (True, 'wait_nudge_failed', {'error': 'exit 1: steer refused\n'})], ids=['taken', 'refused'])
+def test_the_outcome_of_a_nudge_is_journaled_whole(turns, monkeypatch, capsys, failing, kind, outcome):
+    cfg, conn, d, clock = turns
+    [(cid, rid)] = running_turns(turns, monkeypatch, capsys, 1)
+    if failing:
+        fail_verb(cfg, 'steer')
+    clock.offset = cfg['head_wait_nudge']['interval_s'] + 5
+    assert d.nudge_waits() == 1
+    [nudge] = events_of(conn, cid, 'wait_nudge')
+    assert [e['data'] for e in events_of(conn, cid, kind)] == [{'run': rid, 'nudge': nudge['id'], **outcome}]
+
+
+def shed(d):
+    d.shed_overload(dispatcher.lanes(d.cfg)[0])
+
+
+def test_the_newest_turns_over_the_limit_are_stopped_and_journaled_whole(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cfg['concurrency'] = 1
+    cards = running_turns(turns, monkeypatch, capsys, 5)
+    shed(d)
+    assert [kinds_of(conn, cid, 'overload_stop') for cid, _ in cards] == [[], [], [], *(
+        [{'run': rid, 'round': 1, 'role': 'worker', 'count': count, 'limit': 3}]
+        for (_, rid), count in zip(cards[3:], (4, 5)))]
+    assert [(r['status'], r['error']) for cid, _ in cards for r in worker_runs(conn, cid)] == (
+        [('running', None)] * 3 + [('interrupted', 'stopped for overload')] * 2)
+
+
+def test_a_turn_that_ends_before_its_overload_stop_does_not_keep_the_next_one_running(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cfg['concurrency'] = 1
+    cards = running_turns(turns, monkeypatch, capsys, 5)
+    before_next_lock(monkeypatch, lambda: conn.execute("UPDATE runs SET status='exited' WHERE id=?", (cards[4][1],)))
+    shed(d)
+    assert client_calls(cfg, 'cancel') == [(['turn-4'], None)]
+
+
+def test_a_turn_whose_overload_stop_failed_is_asked_again_and_no_other_is_stopped_for_it(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    cfg['concurrency'] = 1
+    cards = running_turns(turns, monkeypatch, capsys, 4)
+    fail_verb(cfg, 'cancel')
+    shed(d)
+    shed(d)
+    assert [r['status'] for cid, _ in cards for r in worker_runs(conn, cid)] == ['running'] * 4
+    fail_verb(cfg, 'cancel', failing=False)
+    shed(d)
+    assert client_calls(cfg, 'cancel') == [(['turn-4'], None)] * 3
+    [stopped] = worker_runs(conn, cards[3][0])
+    assert (stopped['status'], stopped['error']) == ('interrupted', 'stopped for overload')
+    assert len(kinds_of(conn, cards[3][0], 'overload_stop')) == 1

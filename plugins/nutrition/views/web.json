@@ -17,9 +17,13 @@
         "protein_g",
         "fat_g",
         "carbs_g",
-        "fibre_g",
+        "sat_fat_g",
+        "sat_fat_share",
+        "free_sugar_g",
         "free_sugar_share",
-        "sat_fat_share"
+        "fibre_g",
+        "caffeine_mg",
+        "salt_g"
       ]
     },
     {
@@ -53,10 +57,13 @@
         "protein_g",
         "fat_g",
         "carbs_g",
-        "fibre_g",
-        "free_sugar_share",
+        "sat_fat_g",
         "sat_fat_share",
-        "caffeine_mg"
+        "free_sugar_g",
+        "free_sugar_share",
+        "fibre_g",
+        "caffeine_mg",
+        "salt_g"
       ]
     },
     {

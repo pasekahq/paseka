@@ -1,0 +1,4 @@
+{
+  "error": "the owner's Google grant cannot be used: the grant has no secret GOOGLE_OAUTH_CLIENT; the owner grants Google on the dashboard (Settings, Connectors)",
+  "no_grant": true
+}

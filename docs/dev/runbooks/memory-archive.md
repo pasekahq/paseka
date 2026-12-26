@@ -143,7 +143,8 @@ Expected: `exit 0` and the last line `import: <lines> lines, <stored> stored, <d
 duplicate, <refused> refused` with `<lines>` the count of `wc -l`; every refused line is one log
 line `import: line <n>: refused <code>` (`invalid_request`: not an import line or bad base64, or
 an upload whose parts did not hash to its id; `conflict`: the `(source, external_id)` is stored
-with other bytes; `too_large`: the members but `bytes_b64` over 4 MiB), and a line refused before
+with other bytes, and the import, unlike the connectors' runner, stores no version under
+`<external_id>#<at>`; `too_large`: the members but `bytes_b64` over 4 MiB), and a line refused before
 any request adds its reason: `import: line <n>: refused invalid_request: bytes_path <path>: No
 such file or directory (os error 2)` or `...: the original's SHA-256 is <hash>, not the line's
 id <id>`. A progress line `import: at line <n>: ...` comes every 10,000 lines. Each small line
@@ -231,5 +232,6 @@ Fail: the reply says the archive is not configured: `memory.socket` is unset in 
 engine reads, or the engine was not restarted; it says the archive did not answer: the engine's
 unit cannot reach `<RUNTIME_DIR>/paseka/memory.sock` (case (b) without the drop-in of step 3).
 
-Roll back: remove `[memory]` from `paseka.toml` and restart the engine; its archive tools then answer
-that the archive is not configured.
+Roll back: remove `[memory]` from `paseka.toml` and restart the engine; it then offers no
+`archive_read`, and `archive_search` only while the garden is configured, answering that the
+archive is not configured.

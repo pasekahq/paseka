@@ -1,7 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The C6 server of `paseka-engine serve` (ADR-0008, ADR-0028): HTTP/1.1 JSON over a Unix
 //! socket, one request per connection, answered on the accepting thread except a held
-//! `turn_events` or `inbox_turns`, which waits on a thread of its own (ADR-0031, ADR-0036). A
+//! `turn_events` or `inbox_turns` and every `day_meetings`, which wait on a thread of their own
+//! (ADR-0031, ADR-0036, ADR-0194). A
 //! session runs one turn at a time on a thread of its own and queues the turns submitted
 //! meanwhile; turns of different sessions run at the same time. `interrupt` stops the running
 //! turn at once; `inject` records an inbox event in the journal and starts its turn in the free
@@ -18,7 +19,8 @@
 //! id, and `steer_turn` queues a steer for a running turn's next model request (ADR-0140).
 //! The journal's record of a detached turn answers for it once memory no longer holds it, and
 //! [`lose_detached`] ends `lost` at the start every one a stop left running. `day_summary`
-//! answers the stored summary of a past day or has the runner start writing it (ADR-0188). A
+//! answers the stored summary of a past day or has the runner start writing it (ADR-0188), and
+//! `day_meetings` the meetings of a date from the connected calendar (ADR-0194). A
 //! stop drains the server ([`Stopper::drain`], ADR-0170): no turn starts any more, the running
 //! turns go on to their end within a bound and the attached ones still running then are
 //! interrupted, a queued turn is handed back unstarted, and the outcome of each ended turn and
@@ -49,8 +51,8 @@ use paseka_contracts::config::Language;
 use paseka_contracts::generated::c4g::{Message, Role};
 use paseka_contracts::generated::c6::{
     Ack, AnswerDetachedRequest, CorePromptDecideRequest, CorePromptHistory, CorePromptRequest,
-    CorePromptRestoreRequest, CorePromptSetRequest, CorePrompts, DaySummaryAnswer,
-    DaySummaryRequest, Delivery, DeliveryReport, DetachedTurn as DetachedStatus,
+    CorePromptRestoreRequest, CorePromptSetRequest, CorePrompts, DayMeetings, DayMeetingsRequest,
+    DaySummaryAnswer, DaySummaryRequest, Delivery, DeliveryReport, DetachedTurn as DetachedStatus,
     DetachedTurnRequest, DetachedTurnState, DraftBugReport, DraftBugReportRequest, Empty,
     Error as WireError, ErrorCode, IdleStatus, InboxTurns, InboxTurnsRequest, InjectRequest,
     InjectResponse, InterruptRequest, InterruptResponse, JobResults, JobResultsRequest, JobsDone,
@@ -100,9 +102,8 @@ pub const DEFAULT_DETACH_AFTER: Duration = Duration::from_secs(90);
 /// The hand-off of a detached turn in English, written without a model call.
 pub const HAND_OFF_EN: &str = "This will take a bit, I'm on it. \
     Feel free to keep writing, I'll send the answer here when it's ready.";
-/// The hand-off of a detached turn in Russian, written without a model call.
-pub const HAND_OFF_RU: &str = "Это займёт какое-то время, я работаю над этим. \
-    Можешь писать дальше, ответ пришлю сюда, как будет готово.";
+/// The hand-off of a detached turn in Russian, a locale file.
+const HAND_OFF_RU: &str = include_str!("hand_off.ru.txt");
 
 /// The answer of a detached turn the engine stopped with it, in English (ADR-0140 section 3).
 pub const LOST_EN: &str = "The engine restarted while this task ran in the background, so it \
@@ -121,6 +122,10 @@ pub const NO_ANSWER_TWICE: &str =
 pub const TITLE_CHARS: usize = 80;
 /// Most characters of the first-words description of a turn's card.
 pub const DESCRIPTION_CHARS: usize = 400;
+/// Most characters of the `goal` of a turn's card, the hive's limit of `hive_register_turn`.
+pub const GOAL_CHARS: usize = 8_000;
+/// The end of a `goal` cut to [`GOAL_CHARS`]; the owner session holds the whole message.
+pub const GOAL_CUT: &str = "\n[message cut; the whole of it is in the owner session]";
 /// Most tool names a turn's [`Progress`] keeps, the latest.
 pub const KEPT_TOOLS: usize = 32;
 /// The message of a C6 call refused because it would start a turn while the server drains
@@ -175,20 +180,19 @@ pub struct Drained {
 /// The hand-off line of a detached turn in `language`.
 pub fn hand_off(language: Language) -> &'static str {
     match language {
-        Language::Ru => HAND_OFF_RU,
+        Language::Ru => HAND_OFF_RU.trim_end(),
         Language::En => HAND_OFF_EN,
     }
 }
 
-/// When `serve` detaches a top-level owner turn under the settings of `config`, `env` being the
-/// value of `engine.detach_after`'s variable, with the hand-off in the install language; none
-/// when the setting turns it off.
+/// When `serve` detaches a top-level owner turn under the settings of `config`, with the
+/// hand-off in the install language; none when the setting turns it off.
 ///
 /// # Errors
 /// [`config::Error`] of `engine.detach_after` or of the install language.
 pub fn detaching(
     config: &Config,
-    env: Option<OsString>,
+    env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<Detaching>, config::Error> {
     let Some(after) = config.timeout(config::DETACH_AFTER, env, DEFAULT_DETACH_AFTER)? else {
         return Ok(None);
@@ -568,6 +572,21 @@ pub trait Runner: Send + Sync {
         ))
     }
 
+    /// The owner's meetings of one date (C6 `day_meetings`, ADR-0194), or its error class and
+    /// message; called on a thread of its own. A runner without a calendar answers `not_found`.
+    ///
+    /// # Errors
+    /// The error class and message of the C6 `Error` reply.
+    fn day_meetings(
+        &self,
+        _request: &DayMeetingsRequest,
+    ) -> Result<DayMeetings, (ErrorCode, String)> {
+        Err((
+            ErrorCode::NotFound,
+            "this runtime reads no calendar".to_owned(),
+        ))
+    }
+
     /// The answer to one call on the core's prompts (C6 `core_prompts`, `core_prompt`,
     /// `core_prompt_set`, `core_prompt_restore`, `core_prompt_decide`; ADR-0138), or its error
     /// class and message. A runner without a prompts store answers `not_found`.
@@ -640,7 +659,7 @@ pub struct TurnCard {
     pub turn: TurnId,
     /// Its title.
     pub title: String,
-    /// The owner's words, verbatim.
+    /// The owner's words, verbatim up to [`GOAL_CHARS`], a longer message ending in [`GOAL_CUT`].
     pub goal: String,
     /// What the turn does.
     pub description: String,
@@ -656,11 +675,20 @@ impl TurnCard {
         Self {
             turn: turn.to_owned(),
             title: first_words(prompt, TITLE_CHARS),
-            goal: prompt.clone(),
+            goal: goal(prompt),
             description: first_words(prompt, DESCRIPTION_CHARS),
             details: format!("Owner session: {}\nTurn: {turn}", input.request.session),
         }
     }
+}
+
+/// The `goal` of a card for the owner's message `prompt`.
+fn goal(prompt: &str) -> String {
+    if prompt.chars().count() <= GOAL_CHARS {
+        return prompt.to_owned();
+    }
+    let kept = GOAL_CHARS - GOAL_CUT.chars().count();
+    prompt.chars().take(kept).chain(GOAL_CUT.chars()).collect()
 }
 
 /// The words of `text` from its first, one space apart, as many as fit `max` characters; a first
@@ -802,6 +830,7 @@ pub fn is_route_alias(text: &str) -> bool {
 enum Method {
     AnswerDetached,
     CorePrompt(PromptMethod),
+    DayMeetings,
     DaySummary,
     DetachedTurn,
     DraftBugReport,
@@ -1719,7 +1748,8 @@ impl Server {
     /// Serves one accepted connection: checks the peer uid before reading, then reads one
     /// request, answers it with `Connection: close` and closes. A connection that fails or
     /// times out is closed without an answer. A `turn_events` or `inbox_turns` that has to wait
-    /// is answered from a thread of its own, which holds the connection until then.
+    /// and every `day_meetings` is answered from a thread of its own, which holds the connection
+    /// until then.
     pub fn serve(&self, stream: &UnixStream) {
         let answer = match rustix::net::sockopt::socket_peercred(stream) {
             Ok(cred) if cred.uid.as_raw() == self.uid => self.answer(stream),
@@ -1878,7 +1908,8 @@ impl Server {
     }
 
     /// Runs `method` on its input `body` before `deadline`; `Err` is a C6 `Error` reply and
-    /// none is a `turn_events` or `inbox_turns` whose answer is written to `stream` elsewhere.
+    /// none is a `turn_events`, `inbox_turns` or `day_meetings` whose answer is written to `stream`
+    /// elsewhere.
     fn dispatch(
         &self,
         method: Method,
@@ -1907,6 +1938,7 @@ impl Server {
             | Method::AnswerDetached => {
                 return self.handle(method, input).map(Some);
             }
+            Method::DayMeetings => return self.day_meetings(stream, input),
             Method::DaySummary => return self.day_summary(input).map(Some),
             Method::DraftBugReport => {
                 let request: DraftBugReportRequest =
@@ -1982,6 +2014,30 @@ impl Server {
         }
         .map_err(|_| error(ErrorCode::Internal, "answer does not serialize"))?;
         Ok(Some((200, out)))
+    }
+
+    /// Has a thread of its own ask the runner for the meetings of `input` and answer `stream`, as
+    /// the calendar may take seconds.
+    fn day_meetings(&self, stream: &UnixStream, input: Value) -> Result<Option<Reply>, Reply> {
+        let request: DayMeetingsRequest =
+            serde_json::from_value(input).map_err(|_| invalid_body())?;
+        let failed = |_: io::Error| error(ErrorCode::Internal, "cannot hold the answer");
+        let held = stream.try_clone().map_err(failed)?;
+        let (shared, timeout) = (Arc::clone(&self.shared), self.timeout);
+        std::thread::Builder::new()
+            .name("day-meetings".to_owned())
+            .spawn(move || {
+                let reply = match shared.runner.day_meetings(&request) {
+                    Ok(answer) => serde_json::to_vec(&answer).map_or_else(
+                        |_| error(ErrorCode::Internal, "answer does not serialize"),
+                        |out| (200, out),
+                    ),
+                    Err((code, message)) => error(code, &message),
+                };
+                send(&held, &reply, timeout);
+            })
+            .map_err(failed)?;
+        Ok(None)
     }
 
     /// The `200` answer of `day_summary` with its `input`, or its C6 error (ADR-0188).
@@ -2761,6 +2817,7 @@ impl Server {
         let spawned = std::thread::Builder::new().spawn(move || {
             let ending = run(
                 &shared,
+                &id,
                 &rerun.input,
                 &rerun.interrupt,
                 &rerun.detach,
@@ -2939,7 +2996,7 @@ fn drive(
                 shared.appended.notify_all();
             }
         };
-        let ending = run(shared, &input, &interrupt, &detach, &mut interim);
+        let ending = run(shared, &id, &input, &interrupt, &detach, &mut interim);
         let ended = now();
         let mut guard = lock(&shared.lanes);
         let lanes = &mut *guard;
@@ -2999,6 +3056,7 @@ fn end_detached_run(shared: &Shared, id: &str, mut ending: Ending, mut ended: f6
                 drop(lanes);
                 ending = run(
                     shared,
+                    id,
                     &rerun.input,
                     &rerun.interrupt,
                     &rerun.detach,
@@ -3013,6 +3071,12 @@ fn end_detached_run(shared: &Shared, id: &str, mut ending: Ending, mut ended: f6
                 answer: None,
                 ..ending
             };
+            let session = lanes
+                .detached_by_id(id)
+                .map_or_else(String::new, |detached| {
+                    detached.input.request.session.clone()
+                });
+            log_unended(id, &session, &ending);
         }
         lanes.end_detached(&shared.writer, id, ending, ended);
         shared.appended.notify_all();
@@ -3079,12 +3143,14 @@ fn compact_idle(
     }
 }
 
-/// Runs `input` under `interrupt` and `detach`, handing `interim` its interim texts; its ending,
-/// decided as its handle is finished, under the handle's lock: a turn an `interrupt` claimed first
-/// ends `interrupted`. A runner that panics ends its turn `failed` in unwind builds. Its seat and
-/// steers close as it returns, a steer it never took said in one stderr line.
+/// Runs turn `id` of `input` under `interrupt` and `detach`, handing `interim` its interim texts;
+/// its ending, decided as its handle is finished, under the handle's lock: a turn an `interrupt`
+/// claimed first ends `interrupted`. A runner that panics ends its turn `failed` in unwind builds.
+/// Its seat and steers close as it returns, a steer it never took said in one stderr line, and
+/// an ending without an answer in another ([`log_unended`]).
 fn run(
     shared: &Shared,
+    id: &str,
     input: &Input,
     interrupt: &Interrupt,
     detach: &Detach,
@@ -3101,7 +3167,10 @@ fn run(
     let finished = interrupt.finish();
     match ran {
         Err(payload) => panicked(payload.as_ref()),
-        Ok(ending) if finished => ending,
+        Ok(ending) if finished => {
+            log_unended(id, &input.request.session, &ending);
+            ending
+        }
         // An interrupted turn still hands over the reactions it recorded, as the reference set
         // each one at its call, and whether its tools ran.
         Ok(ending) => Ending {
@@ -3339,6 +3408,25 @@ fn commit(
     }
     shared.appended.notify_all();
     Some(steps)
+}
+
+/// One stderr line for turn `id` of `session` that ended `failed`, `quota_exhausted` or
+/// `context_exhausted`: its id, session, outcome and line, never the prompt; the journal of the
+/// unit then shows why every turn fails, such as a gateway socket that cannot be reached.
+fn log_unended(id: &str, session: &str, ending: &Ending) {
+    if !matches!(
+        ending.outcome,
+        TurnOutcome::Failed | TurnOutcome::QuotaExhausted | TurnOutcome::ContextExhausted
+    ) {
+        return;
+    }
+    let line = ending.line.as_deref().unwrap_or("no line");
+    let line = line.strip_prefix("paseka-engine: ").unwrap_or(line);
+    eprintln!(
+        "paseka-engine: turn {id} of session {session} ended {}: {}",
+        ending.outcome.as_str(),
+        line.replace('\n', " ")
+    );
 }
 
 /// The `failed` ending of a turn whose runner panicked with `payload`, its line also written to
@@ -3672,6 +3760,7 @@ fn method(line: &str) -> Result<Method, Reply> {
         Some("core_prompt_set") => Method::CorePrompt(PromptMethod::Set),
         Some("core_prompt_restore") => Method::CorePrompt(PromptMethod::Restore),
         Some("core_prompt_decide") => Method::CorePrompt(PromptMethod::Decide),
+        Some("day_meetings") => Method::DayMeetings,
         Some("day_summary") => Method::DaySummary,
         Some("detached_turn") => Method::DetachedTurn,
         Some("draft_bug_report") => Method::DraftBugReport,

@@ -14,7 +14,10 @@ use paseka_garden::rerank::{NoReranker, Reranker};
 use paseka_garden::search::{Hit, PointerGate, SearchError};
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
-use support::{ADMIN_FACT, ADMIN_SECTION, admin_section, lift_admin_fact};
+use support::{
+    ADMIN_FACT, ADMIN_SECTION, admin_section, cand, fact_ids, lift_admin_fact, open_gate, pointed,
+    searched, settle,
+};
 
 fn garden(config: ApiConfig) -> Garden {
     garden_with(config, Box::new(NoReranker))
@@ -29,42 +32,18 @@ fn garden_with(config: ApiConfig, reranker: Box<dyn Reranker>) -> Garden {
     )
 }
 
-/// Every lexical candidate becomes a pointer: in a store of a few facts bm25 stays near zero,
-/// far below the default gate, which is set on a larger corpus.
-fn open_gate() -> ApiConfig {
-    ApiConfig {
-        pointers: PointerGate {
-            min_cosine: 0.0,
-            min_lexical: 0.0,
-            ..PointerGate::default()
-        },
-        ..ApiConfig::default()
-    }
-}
-
 fn propose(g: &mut Garden, entity: &str, fact: &str, now: i64) -> c7::ProposeResponse {
     let req = c7::ProposeRequest {
-        fact: fact.into(),
-        entity: Some(entity.into()),
         source_ref: "msg:7".into(),
         valid_from: Some(now as f64),
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
         attribute: fact.contains("lives").then(|| "address".into()),
-        valid_to: None,
-        source_kind: Some(c7::SourceKind::Owner),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand(entity, fact)
     };
     decided(g, &req, now)
 }
 
-/// The answer to `req` on the night path at `now`: written into the seedbed, then processed at
-/// once; a candidate refused at the write answers its refusal.
+/// The answer to `req` on the night path at `now`: written into the seedbed, processed at once
+/// and let in by the judge; a candidate refused at the write answers its refusal.
 fn decided(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> c7::ProposeResponse {
     let written = g.garden_propose(req, now).unwrap();
     if written.status != c7::ProposalStatus::Seeded {
@@ -77,6 +56,7 @@ fn decided(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> c7::ProposeRes
         }],
     };
     let mut items = g.garden_seedbed_done(&done, now).unwrap().items;
+    settle(&mut g.store_mut(), now);
     items.remove(0).outcomes.remove(0)
 }
 
@@ -183,26 +163,20 @@ fn a_fact_dated_before_the_epoch_comes_back_from_search_and_its_entity_with_its_
     );
 }
 
+/// A private fact about Ada from `msg:9` without a source kind or a `valid_from`.
+fn cardiologist() -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        source_ref: "msg:9".into(),
+        source_kind: None,
+        private: Some(true),
+        ..cand("Ada Example", "Ada Example sees a cardiologist.")
+    }
+}
+
 #[test]
 fn private_facts_need_the_private_flag() {
     let mut g = garden(ApiConfig::default());
-    let req = c7::ProposeRequest {
-        fact: "Ada Example sees a cardiologist.".into(),
-        entity: Some("Ada Example".into()),
-        source_ref: "msg:9".into(),
-        valid_from: None,
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: None,
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: Some(true),
-        pin: None,
-    };
+    let req = cardiologist();
     decided(&mut g, &req, 100);
     let public = g
         .garden_search(&search("cardiologist", None, false), 200)
@@ -366,21 +340,13 @@ fn digest_and_resolve_over_the_wire_types() {
     let mut g = garden(ApiConfig::default());
     propose(&mut g, "Ada Example", "Ada lives at 3 Old Road.", 100);
     let weak = c7::ProposeRequest {
-        fact: "Ada lives at 7 Sample Lane.".into(),
-        entity: Some("Ada Example".into()),
         source_ref: "https://example.invalid/directory".into(),
         valid_from: Some(500.0),
         kind: None,
-        domain: None,
         attribute: Some("address".into()),
-        valid_to: None,
         source_kind: Some(c7::SourceKind::Internet),
-        observed_at: None,
-        confidence: None,
         ttl_kind: Some(c7::TtlKind::Place),
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand("Ada Example", "Ada lives at 7 Sample Lane.")
     };
     let r = decided(&mut g, &weak, 500);
     assert_eq!(r.status, c7::ProposalStatus::Queued);
@@ -519,23 +485,7 @@ fn an_empty_search_is_a_garden_miss() {
 #[test]
 fn pointers_to_private_facts_need_the_private_flag() {
     let mut g = garden(open_gate());
-    let req = c7::ProposeRequest {
-        fact: "Ada Example sees a cardiologist.".into(),
-        entity: Some("Ada Example".into()),
-        source_ref: "msg:9".into(),
-        valid_from: None,
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: None,
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: Some(true),
-        pin: None,
-    };
+    let req = cardiologist();
     decided(&mut g, &req, 100);
     let public = g.garden_pointers(&pointers("cardiologist"), 200).unwrap();
     assert_eq!(public.pointers.len(), 0);
@@ -643,21 +593,8 @@ fn duplicate(g: &mut Garden, entity: &str, fact: &str, source: &str, now: i64) {
 
 fn fixed_request(entity: &str, fact: &str) -> c7::ProposeRequest {
     c7::ProposeRequest {
-        fact: fact.into(),
-        entity: Some(entity.into()),
-        source_ref: "msg:1".into(),
         valid_from: Some(100.0),
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
-        valid_to: None,
-        source_kind: Some(c7::SourceKind::Owner),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand(entity, fact)
     }
 }
 
@@ -929,13 +866,7 @@ fn a_candidate_equal_to_a_forgotten_record_writes_a_new_record() {
 
 /// Fact ids `search` answers for `q` at `now`.
 fn found_ids(g: &mut Garden, q: &str, private: bool, now: i64) -> Vec<String> {
-    g.garden_search(&search(q, None, private), now)
-        .unwrap()
-        .response
-        .facts
-        .into_iter()
-        .map(|f| f.fact_id.unwrap())
-        .collect()
+    fact_ids(searched(g, None, q, None, Some(private), None, now))
 }
 
 #[test]
@@ -1029,20 +960,11 @@ fn a_private_record_is_found_only_with_private() {
         found_ids(&mut g, "therapist", true, 300),
         std::slice::from_ref(&written.proposal_id)
     );
-    let pointed = |g: &Garden, private| {
-        let req = c7::PointersRequest {
-            private,
-            ..pointers("therapist")
-        };
-        g.garden_pointers(&req, 300)
-            .unwrap()
-            .pointers
-            .into_iter()
-            .map(|p| p.fact_id)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(pointed(&g, None), Vec::<String>::new());
-    assert_eq!(pointed(&g, Some(true)), [written.proposal_id]);
+    assert_eq!(pointed(&g, None, "therapist", None, None, 300), [""; 0]);
+    assert_eq!(
+        pointed(&g, None, "therapist", None, Some(true), 300),
+        [written.proposal_id]
+    );
 }
 
 #[test]

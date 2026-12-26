@@ -1,41 +1,19 @@
 # Release and install
 
-The `release` job of every CI run builds every static `x86_64-unknown-linux-musl` binary of the
-release, the list `BINS` of `ci/release.sh`: the CLI `paseka`, the programs of the units, the
-privileged helper `paseka-priv`, the garden's embedder helper `paseka-garden-embed` with the encoder
-engine (ADR-0075, ADR-0104), the plugins' host `paseka-plugins` with the first-party plugins'
-programs, the dashboard `paseka-api`, the connector runner `paseka-connectors` with its grant
-holder `paseka-connectors-https` and the custom connector wrapper `paseka-connector-custom`. Beside
-them go the plugin packages of `plugins/`, the hive of `hive-py/` ([Hive](#hive)) and the
-connectors of `CONNECTORS`, each `connectors/<name>/` with its binary `paseka-connector-<name>` and
-its `connector.json` of `deploy/connectors/<name>/`: Gmail `gmail` and Calendar `calendar`
-(ADR-0191) and the test connector `test`. Job `architecture` fails when a `[[bin]]` of the
-workspace is neither released nor listed with why the owner never runs it in `ci/release_bins.py`,
-and when the installer's binary lists differ from `BINS`. On a push to
-`main` or a manual run it builds twice, the second time from a clean target directory at another
-path, and fails unless both builds give the same `SHA256SUMS`, which lists every file by its
-relative path. It also fails unless `deploy/install.sh --verify` accepts the release, so the release
-holds and lists every binary the installer expects (ADR-0042 section 10, ADR-0056 section 6,
-ADR-0070, ADR-0075, ADR-0104).
+Paseka is published as GitHub releases of `pasekahq/paseka`. A plain `v0.M.P`, the weekly Saturday
+release, is a stable one, which GitHub marks latest; a tag with a `-` (a nightly
+`v0.1.1-nightly.20261210`, a candidate `v0.1.1-rc.1`) is a pre-release (ADR-0153). A release has
+four assets to install from: `paseka-x86_64-unknown-linux-musl.tar.gz`, which holds every static
+binary, the plugin packages, the connectors Gmail and Calendar, the hive ([Hive](#hive)) and
+`SHA256SUMS` listing every file; its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`;
+the garden's embedder model `paseka-garden-e5-small.paseka-infer`; and its sha256 line
+`paseka-garden-e5-small.paseka-infer.sha256`. The release notes hold the build identity,
+`SHA256SUMS`, the model's line and the eval metrics table. How a release is built and published:
+[docs/dev/release.md](dev/release.md).
 
-A release is a tag `v*` on `main` or on a release branch `release/*`. Its push starts the workflow
-`Release` (ADR-0112), which builds the same way, refuses a tag whose commit is on neither or whose
-build identity is not
-`<tag>-0-g<sha>`, and publishes the GitHub release `<tag>` with four assets:
-`paseka-x86_64-unknown-linux-musl.tar.gz` (`SHA256SUMS` and every file it lists, by relative path
-with its mode), its sha256 line `paseka-x86_64-unknown-linux-musl.tar.gz.sha256`, the garden's
-embedder model `paseka-garden-e5-small.paseka-infer` and its sha256 line
-`paseka-garden-e5-small.paseka-infer.sha256` (ADR-0171); the release notes hold the identity,
-`SHA256SUMS` and the model's line. A tag with a `-` (`v0.1.0-alpha`, a nightly
-`v0.1.1-nightly.20261210`, a candidate `v0.1.1-rc.1`) is a pre-release; a plain `v0.M.P`, the
-weekly Saturday release, is a stable one, which GitHub marks latest (ADR-0153). The
-`release` job of every CI run makes the same archive and line and checks them unpacked, and job
-`model` of the workflow `encoder.yml` builds the model asset on a change of the encoder or the
-garden, so only the publishing differs.
-
-After publishing, the workflow adds keyless sigstore build provenance of every asset in one
-bundle, `paseka-x86_64-unknown-linux-musl.intoto.jsonl` (ADR-0120). From the directory of the
-downloaded assets, for each `<asset>`:
+Each of the four has keyless sigstore build provenance, in one bundle
+`paseka-x86_64-unknown-linux-musl.intoto.jsonl` (ADR-0120). From the directory of the downloaded
+assets, for each `<asset>`:
 
 ```sh
 gh attestation verify <asset> --repo pasekahq/paseka \
@@ -43,23 +21,8 @@ gh attestation verify <asset> --repo pasekahq/paseka \
   --signer-workflow pasekahq/paseka/.github/workflows/release.yml
 ```
 
-The first two pre-releases, `v0.1.0-alpha` and `v0.1.0-alpha.2`, came out before the provenance
-and carry instead cosign signatures `<asset>.sigstore.json` of the archive and of its line, made
-after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from (ADR-0173).
-
-Also after publishing, job `metrics` (`ci/release_metrics.py`) appends the eval metrics table
-under "Eval metrics" to the release notes and attaches the release metrics file
-`paseka-evals-release-metrics.json` (ADR-0125). The pinned `./paseka-evals table` builds both
-from this release's profile reports, the artifact `evals-fast` of the newest successful `ci.yml` run
-and the artifact `evals-long` of the newest successful `assurance.yml` run of the tagged commit or
-an ancestor, against the metrics file of the previous release: the newest earlier stable
-release for a stable tag, the newest earlier release of any kind for a pre-release. A profile
-without a report this release keeps its previous figures and shows the date and release of its last
-run; a previous release without the file means no comparison. The same job attaches
-`paseka-metrics.jsonl` (ADR-0180 section 5 item 4): the `paseka-metric` records of the newest
-artifacts `metrics-evals-snapshot` and `metrics-night-replay` of a run of the tagged commit or an
-ancestor, one record per line; with no such artifact there is no file. A failure of the job leaves the
-release and its notes as published.
+`gh attestation` needs `gh` 2.49 or newer; Ubuntu 24.04 packages 2.45, so take a newer one from
+[cli/cli](https://github.com/cli/cli/releases).
 
 On a fresh Ubuntu 24.04 host, as root, one command installs the newest stable release for the account
 that owns the deployment (`deploy/bootstrap.sh`, ADR-0114); put the account's name for `<account>`
@@ -88,8 +51,8 @@ Run as the account, it checks the archive against its `.sha256` line, has `deplo
 --verify` check `SHA256SUMS` before it writes anything, installs through `deploy/install.sh`, asks on the terminal
 for the language, on a fresh install the model subscription (`claude`, the default on Enter, or
 `chatgpt`), the bot token (not echoed, never printed), the owner's Telegram id (sending
-`/start` to the Telegram bot `@userinfobot` gets it as the reply) and the bot's name (`Ботик` for
-`ru`, `Buzz` for `en`), writes `paseka.toml` from `deploy/paseka.toml.in`, the language as
+`/start` to the Telegram bot `@userinfobot` gets it as the reply) and the bot's name (by default `Buzz` for
+`en` and a Russian name for `ru`), writes `paseka.toml` from `deploy/paseka.toml.in`, the language as
 `engine.language` in it, and the token file `telegram.token` beside it, both mode 0600,
 writes the bot's persona `SOUL.md` from `deploy/SOUL.md.in` with its name and language when none
 exists, and enables and starts the units of the profile with `systemctl --user`: `full` on a fresh
@@ -107,7 +70,8 @@ directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh 
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
 current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
 named and `LANG` gives the default), rewrites only the
-keys of the answers, adds the template's keys it lacks,
+keys of the answers, adds the template's keys it lacks (`api.qbd_bearer_file` only once root mode
+below made the qbd bearer),
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
 files its list `install.manifest` names with the bytes it names, that list and the garden's model,
@@ -128,17 +92,20 @@ release artifact after its sha256 check (a qb of that version or higher is kept 
 mismatched download is refused before any write), the group `qb-clients` with the account in it,
 qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
 `/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role `paseka` with a ladder of
-two steps, `claude-sonnet-5-6` and `claude-opus-5-6`, the gateway as a client by
+two steps, the latest Sonnet and the latest Opus the login serves, today `claude-sonnet-5-6` and
+`claude-opus-5-6` ([models](#claude-models)), the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
-names, `main` on the Opus step and `compact` and `small` on the Sonnet one, the qbd bearer and
-the credential directory (0600 and 0700) and qb's user unit `qb-gateway.service`, enabled. With
+names, `main` on the Opus step and `compact` and `small` on the Sonnet one, and with the usage
+ledger, one line per model call in `~/.config/qb/usage` (0700); the qbd bearer and the credential
+directory (0600 and 0700); and qb's user unit `qb-gateway.service`, enabled. With
 `--provider chatgpt` the pair comes from `deploy/qb/chatgpt/`: `qbd.toml` with the vendor
 `openai`, one ChatGPT subscription login `chatgpt-1` and the role `paseka` with the steps
 `gpt-6-luna` (effort medium) and `gpt-6-sol` (effort low), and `gateway.toml` with that login of
 kind `chatgpt_oauth`, `main` on the `gpt-6-sol` step and `compact` and `small` on the
-`gpt-6-luna` one, without the hive's routes and front, and the usage ledger in
-`~/.config/qb/usage` (0700). A
-rerun replaces the two files with the release's while they are as the script wrote them and
+`gpt-6-luna` one and the same usage ledger, without the hive's routes and front. The account
+install then sets `api.qbd_bearer_file` in `paseka.toml` to the qbd bearer
+`~/.config/qb/credentials/qbd-bearer`, with which the dashboard shows the logins' state and
+limits. A rerun replaces qb's two files with the release's while they are as the script wrote them and
 keeps an edited one (see the upgrade below). With a terminal it then runs `qb login`
 as the account: open the printed URL on any device, sign in with the Claude account of the
 subscription and paste the `code#state` the page shows (not echoed). For ChatGPT, sign in with
@@ -197,7 +164,8 @@ the user drop-ins of that runbook's part 6.3, and enables the system engine; its
 profile `system` and the system unit. `--sandbox` installs the engine's sandbox drop-ins, with `--profile system` also
 `--deny <path>` for drop-in 10 and `--owner-full-access` for 40. Without root, `--user` and `--profile
 system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the system units, qb
-binary, qbd files, group and gateway files it installed new, runs the account's uninstall and
+binary, qbd files, group and gateway files it installed new and the usage ledger, runs the
+account's uninstall and
 turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
 the state, the qb credentials and a qb or qbd that was there before, and names them. The record
 is `/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
@@ -214,15 +182,10 @@ mkdir <release-dir> && tar -xzf <download-dir>/paseka-x86_64-unknown-linux-musl.
 <checkout>/deploy/install.sh <release-dir>
 ```
 
-A commit without a tag installs from its CI run instead: the artifact
-`paseka-x86_64-unknown-linux-musl` on the run's summary page (Actions, the `CI` run of `<commit>`,
-Artifacts; the download needs a GitHub login) holds the release's files and `SHA256SUMS`, which is
-also the `SHA256SUMS` notice of the `release` job, readable without a login, beside the `toolchain`
-notice with the `rustc` and `cargo` versions the build used.
-`unzip paseka-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
-check and `tar` above, from a checkout of `<commit>`. `ci/release.sh <out-dir>` in a checkout of a
-tag or commit, with that toolchain, its musl target and `musl-tools`, builds the same files and
-`SHA256SUMS`.
+An older `gh`, such as Ubuntu 24.04's, downloads only after `gh auth login`. Without `gh`, take the
+files from `https://github.com/pasekahq/paseka/releases/download/<tag>/<asset>`.
+
+A commit without a tag installs from its CI run instead: [docs/dev/release.md](dev/release.md#installing-a-commit-without-a-tag).
 
 The script needs no root: it checks every file of `SHA256SUMS` before it copies anything, puts the
 binaries into `$HOME/.local/bin` (mode 0755) and the units of `deploy/systemd` into
@@ -269,8 +232,8 @@ whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead
 names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
 refused`), the qb gateway answers C4G `health` and the routes the turns run on
 (`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
-are `ready` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the login command
-below), and
+are `ready` or `degraded` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the
+login command below), and
 a login of the account's gateway config `~/.config/qb/gateway.toml` (the one `deploy/bootstrap.sh`
 writes) that can serve them has its credential file: qb reads a login that was never signed in
 `ready` until the first turn, so on a fresh install before `qb login` the line is `FAIL qb: ...,
@@ -295,7 +258,8 @@ installed, no hive.toml` without either; a hive of another release, or a `hive.t
 hive, is a `FAIL` naming the install to run; ADR-0158; while `engine.detach_after` is on, as by
 default, a line without `hive.toml` adds that no long owner turn moves to the background, and a
 `hive.toml` without `[executors.engine]` is a `FAIL` naming the table to add, ADR-0140) and its services run that release (an
-`ok rollout` warning per one that does not, [Hive](#hive)), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
+`ok rollout` warning per one that does not, [Hive](#hive)), a reminder send of the hive is shorter than the tools call that runs it (an
+`ok reminders` warning when it is not), the bot token answers `getMe` (through `paseka-tg getme` beside it, which prints the bot's name and never the
 token), whether a release newer than these binaries is out on the install's channel (`update`,
 ADR-0153: the channel `bootstrap.channel` beside `paseka.toml` records, `stable` without one;
 asked of GitHub's release API with `curl`, or of `PASEKA_GITHUB_API` when set; for stable the
@@ -304,10 +268,14 @@ line says; for nightly the newest release, pre-releases included): `ok update: v
 channel stable, newer than the installed v0.1.0; rerun the install command to upgrade
 (docs/install.md, Upgrade)`, else `ok update: v0.1.0 on channel stable, the newest release`; this
 line is always `ok`, also as `ok update: not checked: <why>` when the API cannot be reached, so
-neither an available release nor an offline host fails doctor, a warning when `paseka.toml` has
-no `engine.web_helper`, without which the agent has no web tools (`ok web: engine.web_helper is
-unset, so the agent has no web_search and web_extract; run deploy/bootstrap.sh again, which sets
-it, or set engine.web_helper to the installed paseka-web`; none while it is set), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
+neither an available release nor an offline host fails doctor, a warning when neither
+`paseka.toml`'s `engine.web_helper` nor the variable `PASEKA_ENGINE_WEB_HELPER` names the web
+helper, without which the agent has no web tools (`ok web: engine.web_helper is unset, so the agent
+has no web_search and web_extract; run deploy/bootstrap.sh again, which sets it, or set
+engine.web_helper to the installed paseka-web`), and while it is set a warning naming a helper that
+is not an executable file and an unset `engine.web_base_url` or `engine.web_store`, on which the
+engine fails (`ok web: engine.web_store is unset, so the engine fails at start or at the first web
+call; ...`; none when all three are in order), and, one line per connector of the registry named by the connector (ADR-0159 section 6),
 the connector's key in the stash passes its live check (through `paseka-tg connector <name>`
 beside it, which sends the key only in the check's request), `garmin`, `exa`, `groq`, `github`,
 `cloudflare` and `google` in that order ([connectors](connectors.md#the-connector-registry)): `ok garmin: not connected: no
@@ -411,8 +379,10 @@ lacks ([connectors](connectors.md#the-released-connectors-gmail-and-calendar)). 
 without `[connectors]` (profile `minimal`, or a file of an older release before a rerun) leaves
 `paseka-connectors` off: its runner exits 2 with `paseka-connectors: missing connectors.dir`. The night gardener
 (`paseka-night.timer`, ADR-0078, `docs/dev/runbooks/night-gardener.md`) sorts the seedbed and the
-dialogue into the garden's facts every night on route `small`, within `night.max_usd`, which is
-only a notional cap on a subscription login. It also installs the garden's embedder model
+archive into the garden's facts every night on route `small`. It spends about 5% of the weekly
+limit of the subscriptions behind that route (`night.weekly_share`), or 1 USD while that limit is
+not known, as without root mode; `night.max_usd` sets a fixed budget instead. On a subscription
+login these USD are only a notional cap. It also installs the garden's embedder model
 (ADR-0171): from a release downloaded by tag, its asset `paseka-garden-e5-small.paseka-infer`
 (multilingual-e5-small converted for paseka's encoder, about 121 MiB), downloaded only when the
 installed model lacks the bytes of the asset's `.sha256` line, or with `--model FILE` that file
@@ -478,6 +448,28 @@ restart, the upgrade first waits for the owner's running turn as before, then st
 which finishes or hands back its turns (ADR-0170), restarts qb, and starts the engine again,
 also when the run fails after the stop.
 
+### Claude models
+
+The two steps of `/etc/qb/qbd.toml` name a family and not a version:
+`family = "opus", version = "latest"` and `family = "sonnet", version = "latest"`. qb's gateway runs
+the newest version of the family the login serves. When a new one comes out, it tries it with one
+small request, switches when that answers, and goes back to the version before when the new one
+refuses turns; each of these is a line of `journalctl --user -u qb-gateway`. Neither a new release
+of paseka nor an edit is needed.
+
+To stay on one version, pin it (only in releases newer than v0.1.3, which refuses these
+flags): run the install again as root with
+`--claude-opus claude-opus-5-5` (or `--claude-sonnet <id>`), or write `model = "<id>"` on the step in
+`/etc/qb/qbd.toml` yourself and restart `qbd`. Every later run keeps the pin and says so, and
+`--claude-opus latest` undoes it.
+
+An install of a release before this one gets the latest models with its next upgrade. In a
+`qbd.toml` you edited, the upgrade changes only the two model ids that release wrote by default,
+`claude-opus-5-5` and `claude-sonnet-5-5`, right in the file, and keeps the file before as
+`qbd.toml.bak.<time>`; `FILE.new` need not be merged for that. Any other model id there counts as
+your pin and stays, also `claude-opus-5-6` in a file you edited; an install that has 5.6 because a
+release wrote it, in a file nobody edited, moves to the latest too.
+
 ### Channels
 
 `--channel stable`, the default, installs the weekly Saturday release, the one GitHub marks latest;
@@ -527,9 +519,11 @@ table as `paseka doctor`'s `hive` line prints it and restart `paseka-hive.servic
 
 To turn the hive on by hand, write `~/.config/paseka/hive.toml` from
 `~/.local/share/paseka/hive/current/config.example.toml`: every deployment key there has a synthetic
-value to replace, and `hive-py/AGENTS.md` ("Config") lists them. Then run the bootstrap command
+value to replace, and `hive-py/AGENTS.md` ("Config") lists them. Its `[texts]` paths are relative to
+`hive.toml`, so copy the directory `texts/` beside the example too. Then run the bootstrap command
 again. While `hive.toml` exists it enables and starts the dispatcher `paseka-hive.service` and the
-timers of the daily steward `paseka-hive-steward.timer` (07:30 host time) and of the worktree
+timers of the daily steward `paseka-hive-steward.timer` (07:30 host time, which must lie between 07:00 and
+12:00 of `owner_tz`: after a change of either zone move the timer) and of the worktree
 rotation `paseka-hive-rotation.timer` (every 4 hours from 07:10). With `install.sh` alone:
 
 ```sh

@@ -85,8 +85,8 @@ impl GuardrailConfig {
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
         let d = Self::default();
-        let switch = |s: Setting, default| config.switch(s, env(s.env), default);
-        let count = |s: Setting, default| config.positive(s, env(s.env), default);
+        let switch = |s: Setting, default| config.switch(s, env, default);
+        let count = |s: Setting, default| config.positive(s, env, default);
         Ok(Self {
             warnings_enabled: switch(config::GUARDRAIL_WARNINGS, d.warnings_enabled),
             hard_stop_enabled: switch(config::GUARDRAIL_HARD_STOP, d.hard_stop_enabled),
@@ -117,7 +117,7 @@ impl GuardrailConfig {
             stall_guards: switch(config::STALL_GUARDS, d.stall_guards),
             max_web_searches: config.count(
                 config::GUARDRAIL_MAX_WEB_SEARCHES,
-                env(config::GUARDRAIL_MAX_WEB_SEARCHES.env),
+                env,
                 d.max_web_searches,
             )?,
         })
@@ -500,7 +500,7 @@ fn nonzero_exit(call: &ToolCall, content: &str) -> bool {
     if call.name != "terminal" {
         return false;
     }
-    match serde_json::from_str::<Map<String, Value>>(content) {
+    match serde_json::from_slice::<Map<String, Value>>(content.as_bytes()) {
         Ok(result) => match result.get("exit_code") {
             None | Some(Value::Null) => false,
             Some(code) => code.as_f64() != Some(0.0),
@@ -563,7 +563,7 @@ fn recovery_hint(tool: &str, count: usize) -> String {
 
 /// SHA-256 of a result: of its canonical JSON when it parses as JSON, else of its text.
 fn result_hash(result: &str) -> [u8; 32] {
-    let digest = match serde_json::from_str::<Value>(result) {
+    let digest = match serde_json::from_slice::<Value>(result.as_bytes()) {
         Ok(value) => {
             let mut text = String::new();
             canonical(&value, &mut text);

@@ -1,14 +1,17 @@
 //! The system prompt: the whole render of a synthetic brain, skills directory and repository
 //! against its golden file, the core tier with its overrides and its token ceiling, the texts
-//! about an optional tool only with that tool, the skills index switched on and without a
-//! directory, the bot name line, the memory blocks over their limits, the cut of a long SOUL.md,
-//! the zone of the `Conversation started` line and the reuse of a stored prompt.
+//! about an optional tool only with that tool, the skills index switched on, without a directory
+//! and over files of any encoding, line break and length, the bot name line, the memory blocks
+//! over their limits, the cut of a long SOUL.md, the zone of the `Conversation started` line and
+//! the reuse of a stored prompt.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod fake_gateway;
+mod zone_files;
 
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use fake_gateway::{Scratch, copy_tree};
@@ -19,6 +22,7 @@ use paseka_engine::config::Config;
 use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, Kind, Offered};
 use paseka_engine::prompt::{self, Brain, CONTEXT_FILE_MAX_CHARS, Error, Host};
 use paseka_engine::skills::Skills;
+use zone_files::central_european_zone;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/prompt");
 const SKILLS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/skills");
@@ -26,44 +30,12 @@ const SKILLS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixture
 const WINTER: i64 = 1_767_268_800;
 /// Wednesday, 2026-07-01 12:00:00 UTC.
 const SUMMER: i64 = 1_782_907_200;
-/// Every optional tool the prompt can name: the web tools and the hive.
+/// Every optional tool the prompt can name: the web tools, the hive and `skill_manage`.
 const ALL: Offered = Offered {
     web: true,
     hive: true,
+    skills: true,
 };
-
-/// A `TZif` file of zone `name` under `dir` without transitions: one local time type of
-/// `offset` and `abbrev`, then the POSIX rule `footer`.
-fn zone_file(dir: &Path, name: &str, offset: i32, abbrev: &str, footer: &str) {
-    let header = |out: &mut Vec<u8>| {
-        out.extend_from_slice(b"TZif2");
-        out.extend_from_slice(&[0; 15]);
-        let chars = u32::try_from(abbrev.len() + 1).unwrap();
-        for count in [0u32, 0, 0, 0, 1, chars] {
-            out.extend_from_slice(&count.to_be_bytes());
-        }
-    };
-    let data = |out: &mut Vec<u8>| {
-        out.extend_from_slice(&offset.to_be_bytes());
-        out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(abbrev.as_bytes());
-        out.push(0);
-    };
-    let mut bytes = Vec::new();
-    header(&mut bytes);
-    data(&mut bytes);
-    header(&mut bytes);
-    data(&mut bytes);
-    bytes.extend_from_slice(format!("\n{footer}\n").as_bytes());
-    let path = dir.join(name);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
-/// UTC+1, UTC+2 from the last Sunday of March to the last of October.
-fn central_european_zone(dir: &Path, name: &str) {
-    zone_file(dir, name, 3600, "CET", "CET-1CEST,M3.5.0,M10.5.0/3");
-}
 
 /// The fixture brain, skills and repository copied into a scratch root with a git repository
 /// at `repo`, the skill `pruning` disabled, the skills index off, every optional tool offered, the
@@ -102,6 +74,7 @@ fn setup() -> Setup {
         },
         skills_index: false,
         web: true,
+        skill_manage: true,
         core: Core::defaults(None, ALL, Language::En),
     };
     let host = Host {
@@ -267,6 +240,109 @@ fn a_missing_skills_directory_or_one_without_skills_leaves_the_index_out() {
     assert!(!built.contains("<available_skills>"));
 }
 
+/// The skills index over `files`, each a path below the skills directory and its bytes, and
+/// over `links`, each a path below it and the file it links to.
+fn index_over(files: &[(String, Vec<u8>)], links: &[(&str, &str)]) -> String {
+    let mut s = setup();
+    s.brain.skills_index = true;
+    s.brain.skills.dir = s.root.path("odd");
+    let at = |rel: &str| {
+        let path = s.root.path("odd").join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        path
+    };
+    for (rel, bytes) in files {
+        fs::write(at(rel), bytes).unwrap();
+    }
+    for (rel, target) in links {
+        symlink(target, at(rel)).unwrap();
+    }
+    prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap()
+}
+
+/// Longer than any part of a skill file the engine reads at a time.
+fn long_body() -> Vec<u8> {
+    "A line of the body.\n".repeat(2000).into_bytes()
+}
+
+#[test]
+fn the_skills_index_reads_the_frontmatter_of_a_long_file_in_any_encoding_and_line_break() {
+    let shown: &[u8] = b"---\nname: shown\ndescription: Kept.\n---\n";
+    let crlf: &[u8] = b"---\r\nname: shown\r\ndescription: Kept.\r\n---\r\n";
+    let cr: &[u8] = b"---\rname: shown\rdescription: Kept.\r---\r";
+    let spaced: &[u8] = b"---\nname: shown\ndescription: Kept.\n--- \t\xc2\xa0\n";
+    let unclosed: &[u8] = b"---\nname: shown\ndescription: Kept.\n--- x\n";
+    let bom: &[u8] = b"\xef\xbb\xbf";
+    let long = long_body();
+    let body = long.as_slice();
+    let kept = "    - shown: Kept.";
+    let bare = "    - odd";
+    let cases: [(&str, &[&[u8]], &str); 12] = [
+        ("LF", &[shown, body], kept),
+        ("CRLF", &[crlf, body], kept),
+        ("CR", &[cr, body], kept),
+        ("spaces after the closing dashes", &[spaced, body], kept),
+        ("a byte order mark", &[bom, shown, body], kept),
+        ("two byte order marks", &[bom, bom, shown, body], bare),
+        ("a line before the dashes", &[b"\n", shown, body], bare),
+        ("no closing line", &[unclosed, body], bare),
+        ("a closing line cut short", &[unclosed, body, b"---"], bare),
+        (
+            "invalid frontmatter",
+            &[b"---\nowner: \xff\n", &shown[4..], body],
+            bare,
+        ),
+        ("invalid body", &[shown, body, b"\xff", body], bare),
+        (
+            "a last character cut short",
+            &[shown, body, b"\xe2\x82"],
+            bare,
+        ),
+    ];
+    for (what, parts, line) in cases {
+        let built = index_over(&[("odd/SKILL.md".to_owned(), parts.concat())], &[]);
+        assert!(built.contains(&format!("\n{line}\n")), "{what}: {built}");
+    }
+}
+
+#[test]
+fn the_skills_index_reads_a_closing_line_and_a_character_at_any_offset() {
+    // The engine reads 8 KiB at a time, and these closing lines lie on every side of that.
+    let mut files = Vec::new();
+    for length in 8150..8230 {
+        let head = format!("---\nname: skill-{length}\ndescription: Kept.\n# ");
+        let fill = "#".repeat(length - head.len());
+        let text = format!("{head}{fill}\r\n---\r\n{}", "\u{20ac}".repeat(9000));
+        files.push((format!("cut/{length}/SKILL.md"), text.into_bytes()));
+    }
+    let built = index_over(&files, &[]);
+    for length in 8150..8230 {
+        let line = format!("\n    - skill-{length}: Kept.\n");
+        assert!(built.contains(&line), "{length}: {built}");
+    }
+}
+
+#[test]
+fn the_skills_index_names_a_file_it_cannot_read_and_a_category_without_its_description() {
+    let described: &[u8] = b"---\ndescription: Kept.\n---\n";
+    let good = [described, long_body().as_slice()].concat();
+    let mut bad = good.clone();
+    bad.push(0xff);
+    let files = [
+        ("good/DESCRIPTION.md", good),
+        ("bad/DESCRIPTION.md", bad),
+        ("bad/plain/SKILL.md", Vec::new()),
+    ]
+    .map(|(rel, bytes)| (rel.to_owned(), bytes));
+    let links = [
+        ("good/device/SKILL.md", "/dev/zero"),
+        ("good/failing/SKILL.md", "/proc/self/mem"),
+    ];
+    let built = index_over(&files, &links);
+    let want = "\n  bad:\n    - plain\n  good: Kept.\n    - device\n    - failing\n";
+    assert!(built.contains(want), "{built}");
+}
+
 #[test]
 fn the_working_directory_is_read_past_a_home_line_without_one_after_it() {
     let s = setup();
@@ -377,7 +453,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
     let built = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
     let soul = fs::read_to_string(&s.brain.soul).unwrap();
     assert!(built.starts_with(&format!(
-        "{}\n\n{rendered}\n\n# Finishing the job\n",
+        "{}\n\n{rendered}\n\n# Talking to the owner\n",
         soul.trim()
     )));
 
@@ -392,6 +468,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
             "no_unfiled_promises",
             "no_irreversible_deletion",
             "task_delegation",
+            "owner_channel",
             "task_completion",
             "parallel_tool_calls",
             "memory_guidance",
@@ -484,11 +561,13 @@ fn the_core_tier_fits_its_token_ceiling() {
     );
 }
 
-/// The settings that offer the web tools and the hive: `engine.web_helper` and an MCP server
-/// named `hive`.
+/// The settings that offer the web tools, the hive and `skill_manage`: `engine.web_helper`, an
+/// MCP server named `hive`, and the plugin host's server `plugins` with `engine.skills_dir`.
 const OFFERING: &str = "[engine]\nweb_helper = \"/srv/fixture/bin/paseka-web\"\n\
-                        mcp_servers = \"hive\"\n\n[engine.mcp.hive]\n\
-                        url = \"http://127.0.0.1:9/mcp\"\n";
+                        skills_dir = \"/srv/fixture/skills\"\n\
+                        mcp_servers = \"hive,plugins\"\n\n[engine.mcp.hive]\n\
+                        url = \"http://127.0.0.1:9/mcp\"\n\n[engine.mcp.plugins]\n\
+                        url = \"http://127.0.0.1:8741/mcp\"\n";
 
 #[test]
 fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
@@ -516,6 +595,7 @@ fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
     s.brain.skills_index = true;
     s.brain.core = bare;
     s.brain.web = false;
+    s.brain.skill_manage = false;
     let without = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
     for absent in [
         "web_search",
@@ -523,6 +603,7 @@ fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
         "# Long and background work",
         "Knowledge base index",
         "skill tool",
+        "skill_manage",
     ] {
         assert!(!without.contains(absent), "{absent}: {without}");
     }
@@ -530,17 +611,22 @@ fn a_text_about_an_optional_tool_comes_only_with_the_tool() {
 
     s.brain.core = offering;
     s.brain.web = true;
+    s.brain.skill_manage = true;
     let with = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
     for present in [
         "Use web_search and the retrieval tools of your MCP servers",
         "basic tools like web_search or terminal.",
         "# Long and background work\nA clearly big task: create a hive card for it at once with \
          hive_create",
+        "Procedures and workflows belong in skills, not memory.\nIf you've discovered a new way \
+         to do something, solved a problem that could be necessary later, save it as a skill \
+         with the skill tool. When you work out a non-trivial workflow, record it with \
+         skill_manage for future reuse.\n",
+        "If a skill has issues, fix it with skill_manage(action='patch').\nAfter difficult",
     ] {
         assert!(with.contains(present), "{present}: {with}");
     }
-    // No configuration has a tool that writes a skill or a file the prompt points to as an index.
-    assert!(!with.contains("skill tool"), "{with}");
+    // No configuration has a file the prompt points to as an index.
     assert!(!with.contains("Knowledge base index"), "{with}");
 }
 

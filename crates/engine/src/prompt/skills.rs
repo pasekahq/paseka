@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::skills::frontmatter::{self, Mapping};
-use crate::skills::{Skills, index_files, matches_platform, py_str, read_text, truthy};
+use crate::skills::{Skills, index_files, matches_platform, py_str, read_frontmatter, truthy};
 use crate::tools::{file_name, py_strip};
 
 /// Longest description of a skill in the index; a longer one is cut to end in `...`.
@@ -22,8 +22,9 @@ approaches. Load the skill even if you think you could handle the task with basi
 {basic_tools}. Skills also encode the user's preferred approach, conventions, and \
 quality standards for tasks like code review, planning, and testing \u{2014} load them even for \
 tasks you already know how to do, because the skill defines how it should be done here.\n\
-After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing \
-steps, had wrong commands, or needed pitfalls you discovered, update it before finishing.\n\
+{manage}After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was \
+missing steps, had wrong commands, or needed pitfalls you discovered, update it before \
+finishing.\n\
 \n\
 <available_skills>\n";
 
@@ -36,9 +37,12 @@ const WITH_WEB: &str = "web_search or terminal";
 /// The basic tool [`HEAD`] names without `web_search`: a text about a tool comes with its tool.
 const WITHOUT_WEB: &str = "terminal";
 
-/// The index of `skills`, naming `web_search` only when `web` is offered; empty when the
-/// directory is absent or shows no skill.
-pub(super) fn index(skills: &Skills, web: bool) -> String {
+/// The sentence of [`HEAD`] that names `skill_manage`, there only when it is offered.
+const MANAGE: &str = "If a skill has issues, fix it with skill_manage(action='patch').\n";
+
+/// The index of `skills`, naming `web_search` only when `web` is offered and `skill_manage`
+/// only when `manage` is; empty when the directory is absent or shows no skill.
+pub(super) fn index(skills: &Skills, web: bool, manage: bool) -> String {
     let dir = &skills.dir;
     if !dir.exists() {
         return String::new();
@@ -107,17 +111,16 @@ pub(super) fn index(skills: &Skills, web: bool) -> String {
             }
         }
     }
-    let head = HEAD.replace("{basic_tools}", if web { WITH_WEB } else { WITHOUT_WEB });
+    let head = HEAD
+        .replace("{basic_tools}", if web { WITH_WEB } else { WITHOUT_WEB })
+        .replace("{manage}", if manage { MANAGE } else { "" });
     format!("{head}{}{TAIL}", lines.join("\n"))
 }
 
 /// The frontmatter and index description of a skill file shown on this platform; a file
 /// that cannot be read shows with neither.
 fn parse_skill_file(path: &Path) -> Option<(Mapping, String)> {
-    let Ok(text) = read_text(path, false) else {
-        return Some((Vec::new(), String::new()));
-    };
-    let (frontmatter, _) = frontmatter::parse(&text);
+    let frontmatter = read_frontmatter(path, false).unwrap_or_default();
     if !matches_platform(&frontmatter) {
         return None;
     }
@@ -143,10 +146,9 @@ fn prompt_description(frontmatter: &Mapping) -> String {
 fn category_descriptions(dir: &Path) -> BTreeMap<String, String> {
     let mut descriptions = BTreeMap::new();
     for file in index_files(dir, "DESCRIPTION.md") {
-        let Ok(text) = read_text(&file, false) else {
+        let Ok(frontmatter) = read_frontmatter(&file, false) else {
             continue;
         };
-        let (frontmatter, _) = frontmatter::parse(&text);
         let Some(description) = frontmatter::get(&frontmatter, "description").filter(|v| truthy(v))
         else {
             continue;

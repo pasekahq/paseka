@@ -17,11 +17,15 @@
 //! The crate reads no environment or config and opens no socket: the caller hands it the
 //! directory and the values ([`default_dir`] takes the variables as arguments).
 
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-mod b64;
+// Public for the fuzz target `stash_b64` (fuzz/), not an interface of the stash.
+#[doc(hidden)]
+pub mod b64;
 pub mod connectors;
 pub mod form;
 pub mod oauth;
@@ -236,5 +240,22 @@ mod tests {
         );
         assert_eq!(default_dir(None, None), None);
         assert_eq!(default_dir(None, Some(OsStr::new("h"))), None);
+    }
+
+    #[test]
+    fn an_invalid_field_is_named_with_its_limit() {
+        for (invalid, text) in [
+            (
+                Invalid::Name,
+                "the name must be 1 to 64 letters, digits, _, . or -",
+            ),
+            (
+                Invalid::Comment,
+                "the comment is longer than 200 characters",
+            ),
+            (Invalid::Value, "the value must be 1 to 2048 bytes"),
+        ] {
+            assert_eq!(invalid.to_string(), text);
+        }
     }
 }

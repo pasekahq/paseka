@@ -95,7 +95,7 @@ impl Target {
     /// non-empty string without whitespace, an endpoint not `https://`, a bucket outside
     /// `[a-z0-9-]`.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(text) else {
+        let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(text.as_bytes()) else {
             return Err("the value is not a JSON object".to_owned());
         };
         let field = |name: &str| match fields.get(name) {
@@ -194,5 +194,14 @@ mod tests {
                 .unwrap_err()
                 .starts_with("bucket")
         );
+    }
+
+    #[test]
+    fn debug_names_the_type_and_the_bucket_without_the_secret_key() {
+        let target = Target::derive("0123abcd", "token-id-0000", "abc", "paseka-vm");
+        let shown = format!("{target:?}");
+        assert!(shown.starts_with("Target"), "{shown}");
+        assert!(shown.contains("paseka-vm"), "{shown}");
+        assert!(!shown.contains(&target.secret_access_key), "{shown}");
     }
 }

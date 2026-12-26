@@ -73,6 +73,7 @@ impl Bed {
             archive: archive.socket().to_owned(),
             plugins: host.socket.clone(),
             gateway: scratch.path("unused.sock"),
+            garden: None,
             owner: OWNER.to_owned(),
             route: "small".to_owned(),
             language: Language::En,

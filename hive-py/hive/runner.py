@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -40,18 +41,21 @@ REPORT_TAIL_LIMIT = 2500
 TMPFS_ROOT = os.environ.get('HIVE_HEAD_TMPFS', '/dev/shm')
 TMPFS_MIN_FREE_MB = 1024
 TMP_VARS = ('TMPDIR', 'TMP', 'TEMP', 'SQLITE_TMPDIR')
-TMPFS_STALE_S = 48 * 3600  # leftovers of a SIGKILLed runner; no head lives this long
+TMPFS_STALE_S = 48 * 3600  # leftovers of a SIGKILLed runner
 
 
-def head_tmpdir(run_id, root=None, min_free_mb=TMPFS_MIN_FREE_MB):
+def head_tmpdir(run_id, root=None, min_free_mb=TMPFS_MIN_FREE_MB, active=()):
     """Create a private per-run scratch dir on tmpfs; None (keep the default /tmp) when tmpfs is
-    disabled, missing or nearly full. Pages written there are charged to the run's memory cgroup."""
+    disabled, missing or nearly full. Pages written there are charged to the run's memory cgroup.
+    Removes the dirs of other runs untouched for TMPFS_STALE_S but those of the `active` run ids: a head
+    has no timeout, and its dir's own time stands still while it works deeper in it."""
+    kept = tuple(f'hive-run-{n}-' for n in active)
     root = TMPFS_ROOT if root is None else root
     if not root:
         return None
     try:
         for old in Path(root).glob('hive-run-*'):
-            if time.time() - old.stat().st_mtime > TMPFS_STALE_S:
+            if not old.name.startswith(kept) and time.time() - old.stat().st_mtime > TMPFS_STALE_S:
                 shutil.rmtree(old, ignore_errors=True)
         fs = os.statvfs(root)
         if fs.f_bavail * fs.f_frsize < min_free_mb * 1024 ** 2:
@@ -80,6 +84,32 @@ def read_env_files(files):
     return env
 
 
+class Stop:
+    """The runner's stop flag, set by its SIGTERM handler. A Python signal handler runs again inside itself when a second
+    SIGTERM lands while it runs (the dispatcher repeats a stop on each of its passes), so setting the flag takes no lock:
+    a `threading.Event` there waits forever on the lock its interrupted `set()` holds, and the head never gets its SIGTERM.
+    `set()` writes a byte into a non-blocking pipe, which wakes `wait()`; `is_set()` and `wait()` answer like an Event's."""
+
+    def __init__(self):
+        self.flag = False
+        self.r, self.w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+
+    def set(self):
+        self.flag = True
+        try:
+            os.write(self.w, b'x')
+        except BlockingIOError:  # the pipe is full: a byte is already there to wake wait()
+            pass
+
+    def is_set(self):
+        return self.flag
+
+    def wait(self, timeout=None):
+        if not self.flag:
+            select.select([self.r], [], [], timeout)
+        return self.flag
+
+
 def outlive_leftovers(unit, stopping):
     """Stay the main process of the run's unit while its cgroup holds processes the head left running, until they
     end or a stop arrives: systemd kills the unit's cgroup only when its main process exits or the unit is stopped."""
@@ -101,7 +131,7 @@ def main(argv=None):
     run_dir = Path(row['run_dir'])
     job = json.loads((run_dir / 'job.json').read_text())
     script_cfg = store.load_config(a.config) if job.get('script', False) else None
-    proc, stopping = None, threading.Event()
+    proc, stopping = None, Stop()
     session = None
 
     def term(*_):
@@ -141,7 +171,8 @@ def main(argv=None):
         report_file.rename(inherited)
     started = time.time()
     status, code, err = 'exited', None, None
-    tmpdir = None if is_script else head_tmpdir(a.run_id)
+    active = [r['id'] for r in conn.execute("SELECT id FROM runs WHERE status IN ('starting','running')")]
+    tmpdir = None if is_script else head_tmpdir(a.run_id, active=active)
     keeps_leftovers = job['role'] == 'worker' and not is_script and row['member'] is None and row['unit'] is not None
     try:
         try:
@@ -219,7 +250,7 @@ def main(argv=None):
             source, report = 'file', report_file.read_text(errors='replace')
         else:
             source, report = ('fallback' if last else 'none'), last
-        report = report or ''
+        report = heads.storable(report or '')
         report_sha256 = hashlib.sha256(report.encode('utf-8')).hexdigest()
         verdict = heads.parse_verdict(report) if job['role'] == 'reviewer' else None
         outcome = 'ok' if status == 'exited' and code == 0 else status if status != 'exited' else f'exit {code}'

@@ -21,8 +21,11 @@
 //! the row taken (ADR-0051 section 5).
 //!
 //! Each entity merge is a row of `merge_journal` that [`Store::unmerge`] reverses, and every
-//! verdict on a pair of entities a row of `merge_verdicts`. Each decision of the owner is also a
-//! row of the append-only `decision_journal` ([`crate::decisions`]).
+//! verdict on a pair of entities a row of `merge_verdicts`. Each split of an entity is a row of
+//! `split_journal` that [`Store::unsplit`] reverses. The owner's marks of important
+//! people are rows of `important_people` ([`crate::people`]), and the summaries of people the night
+//! wrote rows of `person_summaries`. Each decision of the owner is also a row of the append-only
+//! `decision_journal` ([`crate::decisions`]).
 
 mod entities;
 mod facts;
@@ -31,6 +34,7 @@ mod merges;
 mod rows;
 mod schema;
 mod seedbed;
+mod splits;
 mod unit;
 mod vectors;
 mod visibility;
@@ -49,10 +53,12 @@ pub use self::entities::parse_domains;
 pub(crate) use self::entities::{load_entity, norm};
 pub(crate) use self::merges::merge_keys;
 pub use self::merges::{MergeOrigin, MergeRecord, MergeVerdict, Merged, Sameness};
+pub(crate) use self::rows::{HOLDS, JUDGED};
 pub use self::schema::{ALPHA9_VERSION, SCHEMA_VERSION};
 pub use self::seedbed::{
     Changed, Cleared, ForgetQueued, ForgetRef, HISTORY_REF_PREFIX, Indexed, SeedMark, SeedRecord,
 };
+pub use self::splits::{Split, SplitInto, SplitOrder, Unsplit};
 pub use self::vectors::{ModelChecks, PASSAGE_TRIES, ResidentVector};
 pub use self::visibility::{Link, LinkReason};
 pub(crate) use self::visibility::{add_sources, link, unlink};

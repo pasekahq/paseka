@@ -1,0 +1,18 @@
+{
+  "answers": [
+    {
+      "status": "known",
+      "person": {
+        "entity": "owner",
+        "name": "Ada Example",
+        "owner": true
+      }
+    },
+    {
+      "status": "ambiguous"
+    },
+    {
+      "status": "unknown"
+    }
+  ]
+}

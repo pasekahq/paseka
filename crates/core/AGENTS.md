@@ -191,7 +191,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   ops `goals_context` (the gate and filters on the stored rows only, at most one offer, recorded in
   `goal_offer`) and `goals_nudged` count a used offer toward N and M and pause 30 minutes after a
   skipped one (an offer unreported for 10 minutes is skipped); the MCP face lists the host's
-  `goal_nudges` tool while an enabled plugin has `[goals]`. The gate is the pure `goals::gate`,
+  `goal_nudges` tool while an enabled plugin has `[goals]` or `aim_reminders` is on. The gate is the pure `goals::gate`,
   tested with a fake clock. A plugin turned on during a logical day (`core_state`
   `goal_nudges.turned_on.<plugin>`, stored by the first refresh of its goals after it was off)
   takes no part in that day's offers or lone message (ADR-0143, amendment of 2026-12-06). With the
@@ -224,7 +224,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
-  names a contract other than C12 1.0.x, 1.1.x or 1.2.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
+  names a contract other than C12 1.0.x to 1.4.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
   the version before a break for one release, none now); a refused
   package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
   `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed
@@ -249,10 +249,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `plugins/layer/rule.rs`. `Host::open` opens it; `tests/layer.rs` drives
   it with synthetic records and `tests/plugin_data.rs` through the host.
 - The core's goals' store `plugins::aims` (ADR-0189; `aim` is the code name, plugin goals own
-  `goals`) owns `<plugins.state>/aims.sqlite` (the registry's pragmas, `user_version` 1, a file of
-  another version refused): each goal, a `revision` row for its creation and each edit or change
-  of state, in the same transaction, naming a source or an actor, and a journal whose every entry
-  has a source `<writer>:<what>:<native id>`, trimmed to the limit on append and by `cleanup`.
+  `goals`) owns `<plugins.state>/aims.sqlite` (the registry's pragmas, `user_version` 2; a file of
+  version 1 is upgraded at open in one transaction, one of a later version refused, so an older
+  host does not start on an upgraded file): each goal, a `revision` row for its creation and each
+  edit or change of state, in the same transaction, naming a source or an actor, a journal whose
+  every entry has a source `<writer>:<what>:<native id>`, trimmed to the limit on append and by
+  `cleanup`, and the goal's people, up to 20 entity ids of the garden kept as given (a merge is the
+  reader's to resolve) with whether they were ever looked for, set without a revision or an entry.
   `Host::open` opens it, and `goals_context` reads its goals in-process: a due goal (a draft's
   still-needed ask and a closure the run made included) rides in the goal nudges' offers under
   their budget, and a used offer moves it to its next reminder, kept per goal in the registry's
@@ -265,17 +268,48 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `core:goals:<day>:morning` with every due goal line no used offer of the day carried, and
   `goals_context` leaves out the goals it carried for the rest of the day. A `done` goal the
   reminders will not report is marked reported, so `goals_context` does not read its history
-  again. Other processes reach it only
-  through the client ops `aims_list`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`,
-  ADR-0189 section 3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
+  again. Other processes reach it only through the client ops `aims_list`, `aims_heads`,
+  `aims_people_pending`, `aim_*` and `aims_cleanup` (`plugins/host/aim_ops.rs`, ADR-0189 section
+  3), one store call each. The dashboard's feed (`plugins/host/aim_feed.rs`,
   ADR-0189 section 12) reads it in-process: the core's entry `goals` of `days` and the op
-  `aims_today`, on the reminders' due rules. The secretary's turn (`plugins/host/aim_agent.rs`,
+  `aims_today`, on the reminders' due rules, reading no closed goal but the `done` ones due in the
+  range. The secretary's turn (`plugins/host/aim_agent.rs`,
   ADR-0189, amendment of 2026-12-19) reads it in-process too: `goals_context`'s answer carries
   `aims`, the `<goals-live>` block of the live goals (never a done or rejected one, at most 20 lines
   and 6 KiB), and the MCP face lists `aim_close`, `aim_update` and `aim_step`, which write as the
   actor `owner` with journal sources `chat:owner_tool:<unix seconds>`; `tests/aim_agent.rs` covers
-  both. `tests/aims.rs` drives the store,
+  both. `tests/aims.rs` drives the store and the upgrade of `tests/fixtures/aims-v1.sql`,
   `tests/aim_reminders.rs` the reminders with synthetic goals and a fake clock,
   `tests/aim_ops.rs` the ops over the client socket, and `tests/aim_feed.rs` the feed.
+- The core's skills (`plugins/core_skills.rs`, ADR-0195 section 1): every file of the
+  directory `src/plugins/core_skills/` (one directory with a `SKILL.md` per skill; English,
+  nothing personal), built in with `include_str!` (a unit test keeps `FILES` equal to the
+  tree), written by `paseka-plugins serve` at its start into `core/` of `engine.skills_dir` with
+  mode 0444 through a temporary file and a rename; the layer's manifest `.paseka-core.manifest`
+  bounds what a later release removes, and no other file of the layer is touched. The lint of a
+  skill (`plugins/skill_lint.rs`, ported, ADR-0195 section 4) runs in CI on every shipped skill in
+  `tests/skills_lint.rs`; an error there fails the build, a warning is printed.
+- The skills' curator (`plugins/skill_curator.rs`, ported, ADR-0195 section 3) changes only the
+  agent's own skills of `engine.skills_dir`, never `core/`, a `plugin-<name>/` or a dot
+  directory, and never deletes: an own skill unused for 90 days (the newest of its last line in
+  the engine's `.usage.log`, its `SKILL.md`'s mtime and the curator's first night) or the less
+  recently active of two with one name or one body moves into `.archive/<dir>-<unix>/` with a
+  `.curator.json` note; one unused for 30 days, or with a lint error (`skill_lint` with the tools
+  of `PASEKA_TOOLS`, which `tests/skills_lint.rs` keeps equal to the sources' family words, and
+  of the installed packages), is only reported. A pass drops the usage log's lines older than 90
+  days and appends one line of counts to `<plugins.state>/skills-curator.jsonl`. The daemon's
+  loop runs `skill_curator::nightly` once a logical day at `NIGHT_AT` (05:00 local, after the
+  night gardener), its first night only recorded in `skills-curator.state`, and sleeps until its
+  next time; `paseka-plugins skills-curate [--dry-run]` runs a pass by hand and prints its
+  report. The pass takes the time as an argument, so its unit tests use a fixed clock;
+  `tests/skills_curator.rs` runs the command.
+- The agent's own skill writer `skill_manage` (`plugins/skill_manage.rs`, ported, ADR-0195
+  section 2) is a tool of the MCP face, listed and called only while `engine.skills_dir` is set:
+  it writes only the agent's own layer, never `core/` or a `plugin-<name>/` directory (by name,
+  category, found skill or a path through a link), refuses a new skill whose name any skill
+  holds, writes files through a temporary file and a rename with mode 0644, attaches the lint to
+  a created skill as advice, and `delete` moves the skill to `.archive/<name>-<unix time>/` with
+  the curator's `.curator.json` note (reason `deleted`), deleting nothing. Its unit tests cover every action and refusal;
+  `tests/plugins.rs` calls it over the daemon's MCP face.
 - Talk to other modules only through `paseka-contracts` and the wire; a new dependency needs an ADR.
 - Check: as the root `AGENTS.md`, "Commands", says.

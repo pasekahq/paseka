@@ -322,7 +322,7 @@ def index_query(ctx: Ctx) -> C.Result:
         # Idle: no request, no work left; daemon and helper must not wake (verify is 24 h off).
         # The worker's last work is the dense hints of every new fact (ADR-0096 section 1). A
         # hinted fact stays in `reconcile_queue` as `hinted` until the night's judge, which this
-        # scenario does not run, so the work is done when no row is `waiting` any more. A fact
+        # scenario runs after the idle, so the work is done when no row is `waiting` any more. A fact
         # the dense side cannot hint would wait edge::HINT_WAIT (1 h) for lexical hints from the
         # night's take, which never comes here, and fail the first check; a lexical fallback of
         # the worker's own hints fails the second. With the helper up there must be neither.
@@ -353,7 +353,11 @@ def index_query(ctx: Ctx) -> C.Result:
             res.check("helper dirty memory after 10 min idle", after[1]["dirty_kb"] <= BUDGET[E5]["idle_dirty_kb"],
                       after[1]["dirty_kb"], BUDGET[E5]["idle_dirty_kb"])
         res.metrics["idle"] = {"before": before, "after": after}
-        # Recall: quiescent searches against the reference neighbours.
+        # Recall: quiescent searches against the reference neighbours, over every fact once the
+        # judge let it in.
+        res.metrics["judged"] = C.judge(d.sock)
+        left = d.health()["reconcile"]
+        res.check("no fact waits for the judge", (left["waiting"], left["hinted"]) == (0, 0), left, "0, 0")
         recall(res, ctx, d, E5)
     finally:
         sampler.stop_.set()
@@ -1013,7 +1017,7 @@ def start_states(ctx: Ctx) -> C.Result:
 
 def upgrade(ctx: Ctx) -> C.Result:
     """The store of v0.1.0-alpha.9 (`fixture`) opened by this daemon and helper on that release's
-    e5-small asset, as an owner's upgrade keeps both (ADR-0173): schema 17 upgraded in place to 21,
+    e5-small asset, as an owner's upgrade keeps both (ADR-0173): schema 17 upgraded in place to 22,
     the dense side ready, every query answered from the start, every fact and vector kept without an embedding
     again, and every vector equal to this helper's bytes."""
     res = C.Result("upgrade")
@@ -1043,8 +1047,8 @@ def upgrade(ctx: Ctx) -> C.Result:
     copy = C.store_copy(d.root, d.root / "after.sqlite3")
     after = C.integrity(copy)
     kept = {k: v[:2] for k, v in C.store_vectors(copy).items()}
-    res.check("schema 17 upgraded to 21", before["user_version"] == 17 and after["user_version"] == 21,
-              [before["user_version"], after["user_version"]], "17 -> 21")
+    res.check("schema 17 upgraded to 25", before["user_version"] == 17 and after["user_version"] == 25,
+              [before["user_version"], after["user_version"]], "17 -> 25")
     res.check("dense side ready on the release's model", up is not None, up, 300)
     res.check("every query answered from the start", bool(load.rows) and not errors,
               {"queries": len(load.rows), "errors": len(errors), "first": errors[:3]}, 0)

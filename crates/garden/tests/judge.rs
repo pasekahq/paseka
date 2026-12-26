@@ -10,29 +10,22 @@ use paseka_garden::api::{ApiError, Garden};
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
 use paseka_garden::model::FactId;
 use paseka_garden::wire::c7;
-use support::{current, hint, lexical_garden};
+use support::{
+    JUDGE, accept, cand, current, done, entity_id, hint, lexical_garden, searched, settle, taken,
+    verdict,
+};
 
 const DAY: i64 = 86_400;
 const T0: i64 = 1_800_000_000;
-const JUDGE: &str = "scripted judge-v1";
 
+/// [`cand`] about Ada Example from `msg:<from>`, valid from `from` to `to`, as `source` said it.
 fn candidate(fact: &str, source: c7::SourceKind, from: i64, to: Option<i64>) -> c7::ProposeRequest {
     c7::ProposeRequest {
-        fact: fact.into(),
-        entity: Some("Ada Example".into()),
         source_ref: format!("msg:{from}"),
         valid_from: Some(from as f64),
-        kind: Some(c7::EntityKind::Person),
-        domain: None,
-        attribute: None,
         valid_to: to.map(|t| t as f64),
         source_kind: Some(source),
-        observed_at: None,
-        confidence: None,
-        ttl_kind: None,
-        secret_ref: None,
-        private: None,
-        pin: None,
+        ..cand("Ada Example", fact)
     }
 }
 
@@ -41,51 +34,10 @@ fn write(g: &mut Garden, fact: &str, source: c7::SourceKind, now: i64) -> String
     accept(g, &candidate(fact, source, now, None), now)
 }
 
-/// Writes `req` through the seedbed and the edge at `now`; the fact's id.
-fn accept(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> String {
-    let seeded = g.garden_propose(req, now).unwrap();
-    let done = c7::SeedbedDoneRequest {
-        items: vec![c7::SeedbedDoneItem {
-            r#ref: seeded.proposal_id,
-            candidates: None,
-        }],
-    };
-    let items = g.garden_seedbed_done(&done, now).unwrap().items;
-    let outcome = &items[0].outcomes[0];
-    assert_eq!(outcome.status, c7::ProposalStatus::Accepted, "{}", req.fact);
-    outcome.fact_id.clone().unwrap()
-}
-
-fn verdict(hint: &str, relation: c7::ReconcileRelation, note: &str) -> c7::ReconcileVerdict {
-    c7::ReconcileVerdict {
-        hint: hint.into(),
-        relation,
-        note: Some(note.into()),
-    }
-}
-
-fn done(
-    g: &mut Garden,
-    items: Vec<(String, Vec<c7::ReconcileVerdict>)>,
-    now: i64,
-) -> Vec<c7::ReconcileDoneItem> {
-    let req = c7::ReconcileDoneRequest {
-        judge: JUDGE.into(),
-        items: items
-            .into_iter()
-            .map(|(fact_id, verdicts)| c7::ReconcileJudged { fact_id, verdicts })
-            .collect(),
-        stats: None,
-    };
-    let answer = g.garden_reconcile_done(&req, now).unwrap();
-    assert!(answer.failed.is_none(), "{:?}", answer.failed);
-    answer.items
-}
-
 fn texts_at(g: &Garden, known_at: i64) -> Vec<String> {
     let mut t: Vec<String> = g
         .store()
-        .facts_of(&"ada-example".into_id(), known_at, known_at)
+        .facts_of(&entity_id("ada-example"), known_at, known_at)
         .unwrap()
         .into_iter()
         .map(|f| f.text)
@@ -94,20 +46,10 @@ fn texts_at(g: &Garden, known_at: i64) -> Vec<String> {
     t
 }
 
-trait IntoId {
-    fn into_id(self) -> paseka_garden::model::EntityId;
-}
-
-impl IntoId for &str {
-    fn into_id(self) -> paseka_garden::model::EntityId {
-        paseka_garden::model::EntityId(self.into())
-    }
-}
-
 /// The texts of the facts of Ada valid at `valid_at` as known at `known_at`.
 fn held(g: &Garden, valid_at: i64, known_at: i64) -> Vec<String> {
     g.store()
-        .facts_of(&"ada-example".into_id(), valid_at, known_at)
+        .facts_of(&entity_id("ada-example"), valid_at, known_at)
         .unwrap()
         .into_iter()
         .map(|f| f.text)
@@ -150,19 +92,7 @@ fn repeated(g: &mut Garden) -> (String, String) {
 fn take_lists_the_hinted_facts_with_their_hints_in_queue_order() {
     let mut g = lexical_garden(&[], &[]);
     let (dog, new) = repeated(&mut g);
-    let take = |g: &mut Garden, after| {
-        g.garden_reconcile_take(
-            &c7::ReconcileTakeRequest {
-                limit: None,
-                after,
-                hint: None,
-            },
-            T0 + DAY + 2,
-        )
-        .unwrap()
-        .items
-    };
-    let items = take(&mut g, None);
+    let items = taken(&mut g, None, T0 + DAY + 2);
     assert_eq!(items.len(), 1);
     let item = &items[0];
     assert_eq!(item.fact.fact_id.as_deref(), Some(new.as_str()));
@@ -178,7 +108,7 @@ fn take_lists_the_hinted_facts_with_their_hints_in_queue_order() {
         [dog]
     );
     let seq = item.seq;
-    assert_eq!(take(&mut g, Some(seq)), []);
+    assert_eq!(taken(&mut g, Some(seq), T0 + DAY + 2), []);
     assert_eq!(
         paseka_garden::judge::stats(g.store())
             .unwrap()
@@ -560,21 +490,9 @@ fn a_supersede_the_rank_forbids_is_recorded_as_a_contradiction_search_shows() {
     assert_eq!(digest[0].conflicts_with.as_deref(), Some(tea.as_str()));
     assert_eq!(digest[0].note.as_deref(), Some("tea only vs coffee"));
 
-    let found = g
-        .garden_search(
-            &c7::SearchRequest {
-                q: "Ada tea coffee".into(),
-                k: Some(5),
-                as_of: None,
-                private: None,
-                no_miss: Some(true),
-                view: None,
-            },
-            T0 + 2 * DAY,
-        )
-        .unwrap()
-        .response
-        .facts;
+    let at = T0 + 2 * DAY;
+    settle(&mut g.store_mut(), at);
+    let found = searched(&mut g, None, "Ada tea coffee", None, None, Some(5), at);
     for f in &found {
         let other = if f.fact_id.as_deref() == Some(tea.as_str()) {
             &coffee

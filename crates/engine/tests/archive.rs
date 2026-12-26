@@ -16,7 +16,9 @@ use fake_gateway::{FakeGateway, Scratch, json_bytes};
 use journal_turns::append_turn;
 use paseka_engine::journal::marks::Target;
 use paseka_engine::journal::{Journal, Turn};
-use paseka_engine::tools::{ArchiveRead, ArchiveSearch, Context, Interrupt, Output, Registry};
+use paseka_engine::tools::{
+    ArchiveRead, ArchiveSearch, Context, Interrupt, Output, Registry, Tool as _,
+};
 use paseka_engine::wire::{c7, c10};
 use paseka_engine::{archive, garden};
 use real_garden::Garden;
@@ -922,4 +924,23 @@ fn fake_archive_without_forest(hits: Vec<c10::Hit>) -> FakeGateway {
         }),
     );
     fake
+}
+
+#[test]
+fn the_filters_name_the_tiers_they_narrow() {
+    let tool = ArchiveSearch::new("journal.sqlite3".into(), 1, None, None).definition();
+    let text = |name: &str| {
+        let property = &tool.input_schema["properties"][name];
+        property["description"].as_str().unwrap().to_lowercase()
+    };
+    for name in ["source", "since", "until"] {
+        assert!(text(name).contains("forest"), "{name}: {}", text(name));
+    }
+    for name in ["who", "kind"] {
+        assert!(
+            text(name).starts_with("archive only"),
+            "{name}: {}",
+            text(name)
+        );
+    }
 }

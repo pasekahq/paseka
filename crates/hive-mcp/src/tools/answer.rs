@@ -20,6 +20,15 @@ macro_rules! to_value {
     };
 }
 
+/// The object `value` with its field `name` set to `field`, moved into it: a long field goes from
+/// the C2 output to its JSON without a copy.
+fn with_field(mut value: Value, name: &str, field: Value) -> Value {
+    if let Value::Object(fields) = &mut value {
+        fields.insert(name.to_owned(), field);
+    }
+    value
+}
+
 /// `text` cut to at most `max` characters.
 fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
@@ -147,21 +156,26 @@ pub fn answer(call: &Call, exit: &Exit) -> Result<Value, Refusal> {
         Call::Inspect(_) => {
             let snap: Value =
                 serde_json::from_str(&stdout).map_err(|_| bad_answer(call, "no JSON snapshot"))?;
-            to_value!(
-                &inspected(snap).ok_or_else(|| bad_answer(call, "no card_id, card or state"))?
-            )
+            let mut out =
+                inspected(snap).ok_or_else(|| bad_answer(call, "no card_id, card or state"))?;
+            let snapshot = std::mem::take(&mut out.snapshot);
+            with_field(to_value!(&out), "snapshot", Value::Object(snapshot))
         }
         Call::Health => {
             let snap: Value =
                 serde_json::from_str(&stdout).map_err(|_| bad_answer(call, "no JSON snapshot"))?;
-            to_value!(
-                &healthy(snap).ok_or_else(|| bad_answer(call, "no dispatcher, slots or queue"))?
-            )
+            let mut out =
+                healthy(snap).ok_or_else(|| bad_answer(call, "no dispatcher, slots or queue"))?;
+            let snapshot = std::mem::take(&mut out.snapshot);
+            with_field(to_value!(&out), "snapshot", Value::Object(snapshot))
         }
         Call::File(_) => {
-            let out: HiveFileOutput =
+            let mut out: HiveFileOutput =
                 serde_json::from_str(&stdout).map_err(|_| bad_answer(call, "no JSON file"))?;
-            to_value!(&out)
+            match out.text.take() {
+                None => to_value!(&out),
+                Some(text) => with_field(to_value!(&out), "text", Value::String(text)),
+            }
         }
         Call::Steer(_)
         | Call::Cancel(_)
@@ -206,6 +220,8 @@ fn inspected(snap: Value) -> Option<HiveInspectOutput> {
     let waiting_on = snap["heads"]["heads"]
         .as_array()
         .and_then(|heads| heads.iter().find_map(|h| waiting_line(&h["waiting_on"])));
+    let working = snap["working"].as_bool();
+    let owner_question = asked(&snap);
     let Value::Object(snapshot) = snap else {
         return None;
     };
@@ -214,11 +230,20 @@ fn inspected(snap: Value) -> Option<HiveInspectOutput> {
         state,
         round,
         title,
+        working,
+        owner_question,
         result_line,
         report_line,
         waiting_on,
         snapshot,
     })
+}
+
+/// The question a card row or an inspect snapshot says it asks the owner.
+fn asked(card: &Value) -> Option<String> {
+    card["owner_question"]["question"]
+        .as_str()
+        .map(|q| cut(q, MAX_LINE_CHARS))
 }
 
 /// One line of a head's `waiting_on`: the command, how long it has run, the pull requests and
@@ -282,6 +307,8 @@ fn status(row: &Value) -> Option<CardStatus> {
         state: cut(row["state"].as_str()?, 32),
         round: row["round"].as_u64()?,
         title: row["title"].as_str().map(|t| cut(t, MAX_TITLE_CHARS)),
+        working: row["working"].as_bool(),
+        owner_question: asked(row),
         result_line: None,
         report_line: None,
     })

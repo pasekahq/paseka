@@ -96,7 +96,11 @@ reference agent has no day summary.
    already reaches Unix sockets only.
 7. **The dashboard.** `GET /api/days/<day>/summary` asks C6 `day_summary` with `generate` true
    and passes the answer through after checking it against C6, adding `generated_local`, the
-   install's `YYYY-MM-DD HH:MM` of `generated_at`. Without `engine.c6_socket` it is refused
+   install's `YYYY-MM-DD HH:MM` of `generated_at`, and to each of its `people` whose name the garden
+   knows as one person's, not the owner's, that person's id as `entity`. When the garden is off,
+   refuses or does not answer, the summary comes whole without the ids and with `people_refusal`
+   (ADR-0130 section 4). The stored summary has names only and does not change. Without
+   `engine.c6_socket` it is refused
    `not_configured`; an engine without the method is `unavailable`. The client polls a `pending`
    day.
 

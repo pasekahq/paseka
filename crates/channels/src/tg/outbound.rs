@@ -16,8 +16,8 @@ use super::media::{self, Media};
 use super::sent::SentTexts;
 use crate::bot_api::{self, Client, Clock, Config, ErrorKind, Sender, TextMessage};
 use crate::render::{
-    MediaReply, OutgoingText, SendOptions, SendPlan, TYPING_COOLDOWN, TYPING_SEND_TIMEOUT,
-    TypingFailure, TypingRefresh, is_markup_rejection, plan_reply,
+    MAX_MESSAGE_LEN, MediaReply, OutgoingText, SendOptions, SendPlan, TYPING_COOLDOWN,
+    TYPING_SEND_TIMEOUT, TypingFailure, TypingRefresh, is_markup_rejection, plan_reply, utf16_len,
 };
 
 /// Head of the resend after a delivery failed for a reason other than the network.
@@ -49,11 +49,43 @@ struct Delivery {
     once: Option<mpsc::Sender<bool>>,
     /// Not a text: set `text` as the bot's emoji reaction on this message (ADR-0088).
     react: Option<i64>,
-    /// Send `text` as one plain message with `markup` (ADR-0128), without the send plan, the
-    /// `MEDIA:` files or the delivery retry.
+    /// Send `text` as a plain message with `markup` (ADR-0128), several when it is over
+    /// Telegram's limit, without the send plan, the `MEDIA:` files or the delivery retry.
     plain: bool,
     /// The `reply_markup` of a plain message.
     markup: Option<Value>,
+}
+
+/// `text` as messages of at most [`MAX_MESSAGE_LEN`]: whole when it fits, else cut at line ends,
+/// and inside a line only when the line alone is longer. Nothing is added and only the line feeds
+/// at the cuts and blank messages are left out.
+fn plain_parts(text: &str) -> Vec<String> {
+    if utf16_len(text) <= MAX_MESSAGE_LEN {
+        return vec![text.to_owned()];
+    }
+    let mut parts = vec![String::new()];
+    let mut used = 0;
+    for line in text.split_inclusive('\n') {
+        if used + utf16_len(line) > MAX_MESSAGE_LEN {
+            parts.push(String::new());
+            used = 0;
+        }
+        for c in line.chars() {
+            if used + c.len_utf16() > MAX_MESSAGE_LEN {
+                parts.push(String::new());
+                used = 0;
+            }
+            if let Some(part) = parts.last_mut() {
+                part.push(c);
+            }
+            used += c.len_utf16();
+        }
+    }
+    parts
+        .iter()
+        .map(|part| part.trim_end_matches('\n').to_owned())
+        .filter(|part| !part.trim().is_empty())
+        .collect()
 }
 
 enum Typing {
@@ -264,7 +296,7 @@ impl Outbound {
                         continue;
                     }
                     if job.plain {
-                        worker.send_plain(job.chat_id, job.reply_to, job.text, job.markup);
+                        worker.send_plain(job.chat_id, job.reply_to, &job.text, job.markup);
                         continue;
                     }
                     match job.once {
@@ -470,17 +502,28 @@ impl Worker {
         }
     }
 
-    /// One plain `sendMessage` of `text` with `markup`, through the sender's own attempts; a
-    /// failure is one stderr line that names neither the text nor the markup.
-    fn send_plain(&self, chat_id: i64, reply_to: Option<i64>, text: String, markup: Option<Value>) {
-        let message = TextMessage {
-            reply_to,
-            reply_markup: markup,
-            ..TextMessage::plain(chat_id, text)
-        };
-        match self.sender.send_message(&message) {
-            Ok(sent) => self.texts.record(chat_id, sent.message_id, &message.text),
-            Err(err) => eprintln!("paseka-tg: message to chat {chat_id} failed: {err}"),
+    /// A plain `sendMessage` of each of the [`plain_parts`] of `text`, the first a reply and the
+    /// last with `markup`, through the sender's own attempts. A failure is one stderr line that
+    /// names neither the text nor the markup, and the parts after it are not sent: a report's
+    /// commands, its last lines, never come without the text before them.
+    fn send_plain(&self, chat_id: i64, reply_to: Option<i64>, text: &str, markup: Option<Value>) {
+        let mut reply_to = reply_to;
+        let mut markup = markup;
+        let mut parts = plain_parts(text).into_iter().peekable();
+        while let Some(part) = parts.next() {
+            let last = parts.peek().is_none();
+            let message = TextMessage {
+                reply_to: reply_to.take(),
+                reply_markup: if last { markup.take() } else { None },
+                ..TextMessage::plain(chat_id, part)
+            };
+            match self.sender.send_message(&message) {
+                Ok(sent) => self.texts.record(chat_id, sent.message_id, &message.text),
+                Err(err) => {
+                    eprintln!("paseka-tg: message to chat {chat_id} failed: {err}");
+                    return;
+                }
+            }
         }
     }
 
@@ -613,5 +656,30 @@ fn typing_failure(err: &bot_api::Error) -> TypingFailure {
         retry_after: err.retry_after(),
         description: err.description.clone(),
         io: matches!(err.kind, ErrorKind::Network | ErrorKind::Io),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_text_over_the_limit_is_cut_at_line_ends_and_loses_nothing() {
+        assert_eq!(plain_parts("short\n"), ["short\n"]);
+        let line = "é".repeat(1500);
+        let text = [line.as_str(); 5].join("\n");
+        let parts = plain_parts(&text);
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| utf16_len(p) <= MAX_MESSAGE_LEN));
+        assert_eq!(parts.join("\n"), text);
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_cut_between_characters() {
+        // Two UTF-16 units each, so an odd offset would split one.
+        let text = format!("a{}", "🐝".repeat(5000));
+        let parts = plain_parts(&text);
+        assert!(parts.iter().all(|p| utf16_len(p) <= MAX_MESSAGE_LEN));
+        assert_eq!(parts.concat(), text);
     }
 }

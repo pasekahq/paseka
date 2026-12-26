@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import pytest
-from test_hive import env, hive_cli  # noqa: F401
+from test_hive import before_next_lock, env, hive_cli  # noqa: F401
 from test_cron_schedule import stamp
 from hive import api, dispatcher, heads, store
 
@@ -197,6 +197,24 @@ def test_missed_materialization_skips_daytime_catchup(night):
     assert card['schedule']['next_start'] == stamp('2026-11-10T03:00:00+02:00')
 
 
+@pytest.mark.parametrize('when,periods', [('04:59:59', [1]), ('05:00:00', [])])
+def test_a_late_occurrence_is_caught_up_only_before_the_end_of_its_window(night, when, periods):
+    _, conn, d, _, _, _, create = night
+    sid = create()
+    d.advance_series(stamp(f'2026-11-09T{when}+02:00'))
+    card = api.get(conn, sid)
+    assert [i['period'] for i in card['instances']] == periods
+    assert card['schedule']['skipped'] == 1 - len(periods)
+
+
+def test_a_punctual_occurrence_at_the_end_of_its_window_is_not_counted_as_missed(night):
+    _, conn, d, _, _, _, create = night
+    sid = create(cron='0 5 * * *')
+    d.advance_series(stamp('2026-11-09T05:00:10+02:00'))
+    card = api.get(conn, sid)
+    assert ([i['period'] for i in card['instances']], card['schedule']['skipped']) == ([1], 0)
+
+
 @pytest.mark.parametrize('before,due,end,inside', [
     ('2026-03-28T23:00:00+02:00', '2026-03-29T04:00:00+03:00',
      '2026-03-29T05:00:00+03:00', '2026-03-29T04:30:00+03:00'),
@@ -237,6 +255,30 @@ def test_admitted_run_finishes_after_deadline_under_existing_timeout(night, monk
     child = api.get(conn, cid)
     assert (child['state'], child['result']) == ('done', 'completed')
     assert len(child['runs']) == len(spawns) == 1
+
+
+def test_every_occurrence_still_waiting_at_the_end_of_its_window_is_cancelled_and_counted(night):
+    _, conn, d, clock, _, _, create = night
+    series = [create() for _ in range(3)]
+    clock[0] = stamp('2026-11-09T03:00:00+02:00')
+    d.tick()
+    created, queued, blocked = (api.get(conn, sid)['instances'][0]['id'] for sid in series)
+    conn.execute("UPDATE cards SET state='created' WHERE id=?", (created,))
+    conn.execute("UPDATE cards SET state='blocked', wait_reason=? WHERE id=?", (api.WAIT_DEPENDENCY, blocked))
+    clock[0] = stamp('2026-11-09T05:00:00+02:00')
+    assert d.expire_script_windows() == 3
+    cards = [api.card_row(conn, cid) for cid in (created, queued, blocked)]
+    assert [(c['state'], c['wait_reason']) for c in cards] == [('cancelled', None)] * 3
+
+
+def test_an_occurrence_that_failed_before_the_lock_is_not_expired(night, monkeypatch):
+    _, conn, d, clock, _, _, _ = night
+    _, cid = materialize(night)
+    clock[0] = stamp('2026-11-09T05:00:00+02:00')
+    before_next_lock(monkeypatch, lambda: conn.execute(
+        "UPDATE cards SET state='blocked', wait_reason=NULL WHERE id=?", (cid,)))
+    assert d.expire_script_windows() == 0
+    assert api.card_row(conn, cid)['state'] == 'blocked'
 
 
 def test_jobs_without_window_keep_delayed_admission(night):

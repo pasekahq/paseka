@@ -23,11 +23,12 @@ script_defer_s = 900       # a script that exits 75 is queued again this many se
 script_defer_max = 6       # deferrals of one card before the next exit 75 blocks it
 review_same_vendor_fallback = true
 max_rounds = 1000000
-heartbeat_stale_s = 120    # a run this long (at least 120 s) past its step timeout is killed -> timeout
+heartbeat_stale_s = 120    # a script run this long (at least 120 s) past its script_timeout is killed -> timeout; a head has none
 spawn_grace_s = 90         # 'starting' run with no process after this long -> crashed
 gate_timeout_s = 300
 held_long_s = 259200       # observer alert after a created hold exceeds three days
 pick_window = 12           # recent runs considered by the weighted head pick
+live_steer_grace_s = 90    # a running head that has not taken a steer from its live input this long is stopped and its round resumed
 launcher = "systemd"       # "systemd" (systemd-run --user, survives dispatcher restarts) | "popen"
 
 # Keys a head's environment gets besides its vendor home, PATH, locale and terminal keys.
@@ -87,7 +88,7 @@ unclaimed_s = 180
 claim_silence_s = 300
 retry_s = 60
 max_attempts = 20
-notify_timeout_s = 120
+notify_timeout_s = 90
 
 # The stall watchdog (ADR-0101): `hive.py watchdog`, a oneshot its timer runs every 5 minutes. Each condition below that
 # holds makes one alert, a `watchdog_alert` the secretary claims and sends like a reminder; unclaimed or silent it goes
@@ -128,6 +129,12 @@ wait_on_finished = 3600
 base_s = 300
 max_s = 3600
 
+# A vendor (or a via path) whose head failed on the provider's side starts no head for base_s, doubled per failure in a
+# row up to max_s; its next head that exits 0 ends the count.
+[provider_cooldown]
+base_s = 60
+max_s = 3600
+
 # Expected seconds of one head run per step: `hive.py observe` lists a card running past 1.5 times it as stuck,
 # and a watch lease must exceed it. It stops no head; [head_liveness] stops a dead one.
 [timeouts]
@@ -158,6 +165,7 @@ codex  = { model = "codex-small",  effort = "medium" }
 # that hands HIVE_TAG to qb; a tagged card's heads run only on such a vendor.
 [vendors.claude]
 disabled = false
+live_input = true          # a worker head takes steers while it runs; false = a steer stops it and starts another
 weight = 1.0
 daily_runs = 0             # optional daily ceiling on head launches per local day; 0 or no key = off (the default). The weekly limit under [budget] is the usual guard
 binary = ["/srv/hive/bin/claude", "claude"]
@@ -166,6 +174,7 @@ tag_launcher = true
 
 [vendors.codex]
 disabled = true
+live_input = true
 weight = 1.0
 binary = ["/srv/hive/bin/codex", "codex"]
 home = "/srv/hive/account"
@@ -197,7 +206,7 @@ refuse_task_types = ["код", "code"]
 
 # The engine's client: the executor of a `turn` card, an owner turn the engine detached and registered with
 # `register-turn`; its run holds a head slot (urgent lane) and its job is the turn's id. The dispatcher never sends it:
-# `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files} = the turn's final answer),
+# `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files, failed} = the turn's final answer),
 # `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel, the
 # overload stop and timeout_s; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 =
 # running), `steer JOB` hands the turn a steer or a wait nudge read from stdin (exit 0 = queued for the turn).

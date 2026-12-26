@@ -40,8 +40,7 @@ use paseka_engine::config::Config;
 use paseka_engine::hive::TURN_ENDED_TIMEOUT;
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{
-    Detaching, HAND_OFF_EN, HAND_OFF_RU, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, detaching,
-    lost,
+    Detaching, HAND_OFF_EN, KEPT_REPORTS, NO_ANSWER_TWICE, RERUN_PROMPT, detaching, hand_off, lost,
 };
 use serde_json::{Value, json};
 
@@ -296,12 +295,13 @@ fn the_hand_off_is_the_install_language_s_in_the_event_and_in_the_owner_history(
     fake.release();
     ended(s, SESSION, &turn);
 
-    assert_eq!(detached[1]["text"], HAND_OFF_RU);
+    let line = hand_off(Language::Ru);
+    assert_eq!(detached[1]["text"], line);
     assert_eq!(
         texts(&journal(&dir), 1),
         [
             said(1, "user", "Посчитай звёзды."),
-            said(1, "assistant", HAND_OFF_RU),
+            said(1, "assistant", line),
         ]
     );
 }
@@ -555,7 +555,7 @@ fn with_the_detach_unset_turns_detach_after_ninety_seconds_and_a_shorter_owner_t
     let path = settings(&dir, &fake, Some(&hive), "");
     let file = Config::read(Some(path.as_path()), &|_| None).unwrap();
     assert_eq!(
-        detaching(&file, None).unwrap(),
+        detaching(&file, &|_| None).unwrap(),
         Some(Detaching {
             after: Duration::from_secs(90),
             hand_off: HAND_OFF_EN.to_owned(),
@@ -882,6 +882,31 @@ fn a_detached_turn_is_registered_once_as_a_card_with_the_owner_s_words_and_its_c
         })]
     );
     assert_eq!(hive_calls(&hive, "hive_cancel"), Vec::<Value>::new());
+}
+
+#[test]
+fn a_turn_on_a_message_over_the_card_s_limit_detaches_with_its_goal_cut() {
+    for (length, cut) in [(8_000, false), (8_001, true), (20_000, true)] {
+        let (fake, _dir, engine, hive) = engine(vec![held("There are 42.")], "", |_| {});
+        let s = &engine.socket;
+        // Two bytes a character: the limit counts characters.
+        let prompt = "\u{436}".repeat(length);
+
+        let turn = owner(s, &prompt);
+        until_detached(s, SESSION, &turn);
+        fake.release();
+        ended(s, SESSION, &turn);
+
+        let calls = hive_calls(&hive, "hive_register_turn");
+        let goal = calls[0]["goal"].as_str().unwrap();
+        assert_eq!(goal.chars().count(), 8_000, "{length}");
+        let kept = goal.trim_start_matches('\u{436}');
+        assert_eq!(
+            kept.is_empty(),
+            !cut,
+            "{length}: the cut is marked: {kept:?}"
+        );
+    }
 }
 
 #[test]

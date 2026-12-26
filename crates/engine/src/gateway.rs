@@ -6,7 +6,7 @@ use std::fmt;
 use std::io::{self, BufWriter, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -38,7 +38,8 @@ const MAX_CONNECT_PAUSE: Duration = Duration::from_millis(16);
 /// Why a gateway call or a turn failed.
 #[derive(Debug)]
 pub enum Error {
-    /// Connecting, writing or reading failed.
+    /// Connecting, writing or reading failed. A failure of a [`Client`]'s connect or send names
+    /// the socket's path in its text.
     Io(io::Error),
     /// The connect timeout passed, or the gateway sent nothing for one idle timeout.
     Timeout,
@@ -120,7 +121,10 @@ impl fmt::Display for Malformed {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) => write!(f, "gateway socket: {e}"),
+            Self::Io(e) => match e.get_ref().and_then(|e| e.downcast_ref::<AtSocket>()) {
+                Some(at) => write!(f, "gateway socket {at}"),
+                None => write!(f, "gateway socket: {e}"),
+            },
             Self::Timeout => f.write_str("gateway timed out"),
             Self::Rejected { status, error } => {
                 write!(
@@ -146,6 +150,40 @@ impl std::error::Error for Error {
             Self::Io(e) => Some(e),
             _ => None,
         }
+    }
+}
+
+/// An I/O failure on the socket at a path; its text is `<path>: <failure>`. Wrapped in an
+/// [`io::Error`] of the failure's kind, so [`Error::lost`] and the callers' matches on the kind
+/// still hold.
+#[derive(Debug)]
+struct AtSocket {
+    socket: PathBuf,
+    error: io::Error,
+}
+
+impl AtSocket {
+    /// `error` on `socket`, as an [`Error::Io`] whose text names the path.
+    fn wrap(socket: &Path, error: io::Error) -> Error {
+        Error::Io(io::Error::new(
+            error.kind(),
+            Self {
+                socket: socket.to_path_buf(),
+                error,
+            },
+        ))
+    }
+}
+
+impl fmt::Display for AtSocket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.socket.display(), self.error)
+    }
+}
+
+impl std::error::Error for AtSocket {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
     }
 }
 
@@ -192,7 +230,7 @@ impl Client {
         let mut length = Count(0);
         serde_json::to_writer(&mut length, request).map_err(|e| Error::Io(e.into()))?;
         let body = Body::Turn(request, length.0);
-        let (stream, unsent) = self.send("POST /v1/model/turn", Some(body))?;
+        let (stream, unsent) = self.send("POST /v1/model/turn", None, Some(body))?;
         let local = stream.try_clone().map_err(Error::Io)?;
         let cancelled = Arc::new(AtomicBool::new(false));
         Ok(Turn {
@@ -230,7 +268,7 @@ impl Client {
     }
 
     /// Sends one request and returns the body of its `200` answer, read before `deadline`.
-    fn call(
+    pub(crate) fn call(
         &self,
         line: &str,
         body: Option<&[u8]>,
@@ -253,7 +291,30 @@ impl Client {
         deadline: Option<Instant>,
         max: usize,
     ) -> Result<(u16, Vec<u8>), Error> {
-        let (stream, unsent) = self.send(line, body.map(Body::Bytes))?;
+        let (stream, unsent) = self.send(line, None, body.map(Body::Bytes))?;
+        self.answer(stream, unsent, deadline, max)
+    }
+
+    /// `GET target` with `bearer`, one token of printable ASCII, as its `Authorization`: the
+    /// status and the body of at most [`MAX_BODY`] bytes.
+    pub(crate) fn get_with_bearer(
+        &self,
+        target: &str,
+        bearer: &str,
+    ) -> Result<(u16, Vec<u8>), Error> {
+        let (stream, unsent) = self.send(&format!("GET {target}"), Some(bearer), None)?;
+        self.answer(stream, unsent, None, MAX_BODY)
+    }
+
+    /// The status and the `Content-Length` body of at most `max` bytes that answer the request
+    /// sent on `stream`; `unsent` is the failure of its write.
+    fn answer(
+        &self,
+        stream: UnixStream,
+        unsent: Option<io::Error>,
+        deadline: Option<Instant>,
+        max: usize,
+    ) -> Result<(u16, Vec<u8>), Error> {
         let mut conn = Conn::new(stream, Arc::new(AtomicBool::new(false)), self.idle_timeout);
         conn.deadline = deadline;
         conn.head()
@@ -266,17 +327,22 @@ impl Client {
             .map_err(|e| unread(e, unsent))
     }
 
-    /// Connects and writes `<line> HTTP/1.1`, the headers and `body`. A write the gateway cut
-    /// by closing the connection still returns the stream, with that failure: the gateway may
-    /// answer from the head alone and close before it reads the body.
+    /// Connects and writes `<line> HTTP/1.1`, the headers, `bearer` among them, and `body`. A
+    /// write the gateway cut by closing the connection still returns the stream, with that
+    /// failure: the gateway may answer from the head alone and close before it reads the body.
     fn send(
         &self,
         line: &str,
+        bearer: Option<&str>,
         body: Option<Body<'_>>,
     ) -> Result<(UnixStream, Option<io::Error>), Error> {
         let stream = self.connect()?;
         let mut out = BufWriter::new(&stream);
         let written = write!(out, "{line} HTTP/1.1\r\nHost: localhost\r\n")
+            .and_then(|()| match bearer {
+                Some(bearer) => write!(out, "Authorization: Bearer {bearer}\r\n"),
+                None => Ok(()),
+            })
             .and_then(|()| match body {
                 Some(body) => write!(
                     out,
@@ -306,13 +372,24 @@ impl Client {
             {
                 Ok((stream, Some(e)))
             }
-            Err(e) => Err(io_error(e)),
+            Err(e) => Err(match io_error(e) {
+                Error::Io(e) => AtSocket::wrap(&self.socket, e),
+                other => other,
+            }),
         }
     }
 
     /// A blocking stream with the idle timeout on reads and writes. A Unix connect waits only
     /// while the listen backlog is full, which a non-blocking connect reports as `EAGAIN`.
     fn connect(&self) -> Result<UnixStream, Error> {
+        self.open_stream().map_err(|e| match e {
+            Error::Io(e) => AtSocket::wrap(&self.socket, e),
+            other => other,
+        })
+    }
+
+    /// [`Client::connect`] without the socket's path in a failure.
+    fn open_stream(&self) -> Result<UnixStream, Error> {
         let addr = SocketAddrUnix::new(self.socket.as_path()).map_err(|e| Error::Io(e.into()))?;
         let fd = rustix::net::socket_with(
             AddressFamily::UNIX,

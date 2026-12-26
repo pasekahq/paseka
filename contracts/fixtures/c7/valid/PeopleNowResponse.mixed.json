@@ -1,0 +1,29 @@
+{
+  "answers": [
+    {
+      "status": "person",
+      "entity": "bob-sample"
+    },
+    {
+      "status": "unknown"
+    },
+    {
+      "status": "person",
+      "entity": "bob-sample"
+    },
+    {
+      "status": "not_person"
+    }
+  ],
+  "people": [
+    {
+      "entity": "bob-sample",
+      "name": "Bob Sample",
+      "owner": false,
+      "merged": [
+        "bob-old",
+        "rob-sample"
+      ]
+    }
+  ]
+}

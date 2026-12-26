@@ -4,8 +4,9 @@ without an active cooldown writes nothing."""
 import json
 import time
 
-from test_hive import env, mk, hive_cli, dots_card, dots_calls, dots_dispatcher, dots_state, Clock  # noqa: F401
-from hive import api, heads, store
+from test_hive import (env, mk, hive_cli, dots_card, dots_calls, dots_dispatcher, dots_state, Clock,  # noqa: F401
+                       ticks_before)
+from hive import api, dispatcher, heads, store
 
 
 def cleared(conn):
@@ -79,3 +80,18 @@ def test_clearing_an_executor_cooldown_lets_the_next_tick_send(env, monkeypatch,
     d.tick()
     assert [c['cmd'] for c in dots_calls(cfg)] == ['send']
     assert api.get(conn, cid)['state'] == 'running'
+
+
+def test_no_tick_runs_while_a_clear_that_names_no_actor_lifts_a_cooldown_as_the_secretary(env, monkeypatch):
+    _, conn, d = env
+    store.meta_set(conn, 'provider_cooldown:codex', {'failures': 1, 'until': time.time() + 3600})
+    ticks = ticks_before(monkeypatch, d, 'meta_delete')
+    d.clear_cooldown('codex', 'login renewed')
+    assert ticks == [{'skipped': 'another dispatcher holds the lock'}]
+    assert [e['actor'] for e in cleared(conn)] == ['secretary']
+
+
+def test_a_cooldown_is_active_until_its_time_comes(env):
+    _, conn, _ = env
+    store.meta_set(conn, 'provider_cooldown:codex', {'failures': 1, 'until': 1000.0})
+    assert [[c['name'] for c in dispatcher.cooldowns(conn, now)] for now in (999.5, 1000.0)] == [['codex'], []]

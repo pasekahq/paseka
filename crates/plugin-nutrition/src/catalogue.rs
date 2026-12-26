@@ -39,9 +39,11 @@ pub struct Product {
     pub sources: BTreeMap<String, String>,
     /// Whether it is archived.
     pub archived: bool,
+    /// Whether the owner made this version; a built-in product of the seed is not theirs.
+    pub own: bool,
 }
 
-const PRODUCT_COLUMNS: &str = "id, key, version, name, aliases, brand, barcode, unit, piece_g, portion, per_100, sources, archived";
+const PRODUCT_COLUMNS: &str = "id, key, version, name, aliases, brand, barcode, unit, piece_g, portion, per_100, sources, archived, origin = 'owner'";
 
 fn product_row(r: &Row<'_>) -> rusqlite::Result<Product> {
     let aliases: String = r.get(4)?;
@@ -61,6 +63,7 @@ fn product_row(r: &Row<'_>) -> rusqlite::Result<Product> {
         per_100: serde_json::from_str(&per_100).unwrap_or_default(),
         sources: serde_json::from_str(&sources).unwrap_or_default(),
         archived: r.get(12)?,
+        own: r.get(13)?,
     })
 }
 
@@ -124,12 +127,22 @@ fn rank(p: &Product, query: &str) -> Option<u8> {
     names.iter().any(|n| n.contains(query)).then_some(2)
 }
 
-/// The current, not archived product named exactly `name` (name, key, alias or barcode).
+/// The order among products that match `query` (lower case) equally well: the owner's before a
+/// built-in one, then one of that very name, key or barcode before one of that alias.
+fn preference(p: &Product, query: &str) -> (bool, bool) {
+    let named =
+        p.name.to_lowercase() == query || p.key == query || p.barcode.as_deref() == Some(query);
+    (!p.own, !named)
+}
+
+/// The current, not archived product named exactly `name` (name, key, alias or barcode); of
+/// several the first by [`preference`].
 pub(crate) fn resolve_product(conn: &Connection, name: &str) -> Result<Option<Product>, Fail> {
     let query = name.trim().to_lowercase();
     Ok(current_products(conn)?
         .into_iter()
-        .find(|p| !p.archived && rank(p, &query) == Some(0)))
+        .filter(|p| !p.archived && rank(p, &query) == Some(0))
+        .min_by_key(|p| preference(p, &query)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,7 +162,13 @@ pub(crate) fn find(conn: &Connection, args: &FindArgs) -> Result<Value, Fail> {
         .filter(|p| !p.archived)
         .filter_map(|p| rank(&p, &query).map(|r| (r, p)))
         .collect();
-    hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    // An exact match comes in the order `resolve_product` takes it.
+    let exact = |(r, p): &(u8, Product)| (*r == 0).then(|| preference(p, &query));
+    hits.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| exact(a).cmp(&exact(b)))
+            .then_with(|| a.1.name.cmp(&b.1.name))
+    });
     let limit = args.limit.unwrap_or(5).clamp(1, 20);
     let candidates: Vec<Value> = hits
         .iter()
@@ -278,6 +297,7 @@ fn merged(
         per_100: Values::new(),
         sources: BTreeMap::new(),
         archived: false,
+        own: true,
     });
     let mut kept = Vec::new();
     for (k, v) in &args.per_100 {

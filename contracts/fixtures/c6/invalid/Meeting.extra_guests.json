@@ -1,0 +1,8 @@
+{
+  "all_day": true,
+  "starts_before": false,
+  "ends_after": false,
+  "guests": [
+    "ann@example.invalid"
+  ]
+}

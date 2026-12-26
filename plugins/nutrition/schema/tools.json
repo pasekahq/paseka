@@ -687,7 +687,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fat_g, carbs_g, fibre_g, caffeine_mg, free_sugar_share, sat_fat_share: Stat}, targets, weight?: the last weigh-in on or before the day as Stat fields {value (kg), unit: kg, target: null, state: unknown, note: its local time} with {day, local_at}, absent when there is none}"
+      "description": "{day, meals, items, totals: {nutrient: {value, complete, estimated}}, complete, stats: {energy_kcal, protein_g, fat_g, carbs_g, sat_fat_g, free_sugar_g, fibre_g, caffeine_mg, salt_g, free_sugar_share, sat_fat_share: Stat, with a note when some items lack the value}, targets, weight?: the last weigh-in on or before the day as Stat fields {value (kg), unit: kg, target: null, state: unknown, note: its local time} with {day, local_at}, absent when there is none}"
     }
   },
   "nutrition_evening": {
@@ -752,7 +752,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{from, to, days: [{day, today, items, complete, totals (with free_sugar_share and sat_fat_share, % of energy), states: {nutrient: met|under|over as nutrition_day judges it; empty on a day without a meal}}], sums, averages (complete days only; a share is the share of the summed grams in the summed energy), averages_days: {nutrient: days averaged}, averages_states: {nutrient: met|under|over of the average against the mean target of its days}, averages_goals: {nutrient: {min, max, days with a target}}, totals_without_today: whether exclude_today left today out}"
+      "description": "{from, to, days: [{day, today, items, complete, totals (with free_sugar_share and sat_fat_share, % of energy), states: {nutrient: met|under|over as nutrition_day judges it; empty on a day without a meal}, partial: [the totals some of the day's items lack]}], sums, sums_partial: [the sums that leave out a day some of whose items lack the value], averages (complete days only; a share is the share of the summed grams in the summed energy), averages_days: {nutrient: days averaged}, averages_states: {nutrient: met|under|over of the average against the mean target of its days}, averages_goals: {nutrient: {min, max, days with a target}}, totals_without_today: whether exclude_today left today out}"
     }
   },
   "nutrition_days": {
@@ -784,7 +784,7 @@
     },
     "output": {
       "type": "object",
-      "description": "C12 Days (ADR-0187): {from, to, layers: [{id: food, label, unit: kcal, days: [{day, state: met|missed|no_data|open, value?: kcal, lines?: [protein, meals, over or under by]}], total: {sum?, average?, met, judged} of the days before today}]}"
+      "description": "C12 Days (ADR-0187): {from, to, layers: [{id: food, label, unit: kcal, days: [{day, state: met|missed|no_data|open, value?: kcal, goal?: {min?, max?, text} in force that day, lines?: [protein, meals, over or under by]}], total: {sum?, average?, met, judged} of the days before today}]}"
     }
   },
   "nutrition_waiting": {

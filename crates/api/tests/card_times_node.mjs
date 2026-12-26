@@ -2,12 +2,9 @@
 // stand-in DOM of `dom.mjs`, drawing `#/board/<id>` from a card the API answers as it does on the install. A card made
 // yesterday at 11:20 whose head acts today at 10:00 must not read as if the head acted before the card was made: the
 // card's "created" says its day, so each action says its day too whenever it is not the day the card was made.
-// usage: node card_times_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// usage: node card_times_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, loadClient, makeDocument } from './dom.mjs';
 
 const dir = process.argv[2];
 const TODAY = '2026-12-12';
@@ -54,10 +51,6 @@ function fetch(url, opts) {
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -78,12 +71,11 @@ const sandbox = {
   localStorage: { getItem: function (k) { return k === 'paseka.lang' ? 'en' : null; }, setItem: function () {} },
 };
 sandbox.window = sandbox;
-vm.createContext(sandbox);
 
 async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
 const main = document.getElementById('main');
 
-for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+loadClient(dir, sandbox);
 await settle();
 
 const created = main.all().find(function (e) { return e.tagName === 'P' && /^created /.test(e.textContent); });

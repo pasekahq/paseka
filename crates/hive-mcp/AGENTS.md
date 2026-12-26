@@ -46,7 +46,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   run already ended), become `<text>`.
 - The CLI runs as an argv vector (values as `--flag=value`, positionals after `--`), never a
   shell, with the environment cleared to `hive::KEPT_ENV` and `HIVE_CONFIG`, one run at a time,
-  within `hive_mcp.timeout` and the stdout and stderr caps.
+  within `hive_mcp.timeout` and the stdout and stderr caps. It leads a process group of its own, and
+  the timeout kills the group: a send it started must not go on after the tool's error.
 - Nothing is logged but the tool, the card id, the outcome and the time; never the token or a
   field value.
 - It does not import, link or ship anything of `hive-py/` (ADR-0068 section 1.3);

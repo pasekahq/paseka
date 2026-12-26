@@ -39,7 +39,8 @@ skipping every drop-in with one line naming ``--sandbox``; with ``--sandbox`` an
 parameters it adds the drop-ins 05, 10, 20 and 30 filled and not 40, skips a drop-in whose
 parameters are not given with one line naming it, adds 40 only with ``--owner-full-access``, leaves
 a foreign file of the drop-in directory as it was, replaces and names a changed shipped file, says
-that a second run changes nothing and changes nothing, and a run without ``--sandbox`` names the
+that a second run changes nothing and changes nothing, names a mode-only drift as a change, names
+and keeps an installed drop-in whose parameters were removed, and a run without ``--sandbox`` names the
 sandbox's drop-ins it keeps; it refuses an unknown key, a relative path and a run without root or
 ``--root`` with one line before writing, and ``--params`` or ``--owner-full-access`` without
 ``--sandbox`` with its usage.
@@ -1250,15 +1251,14 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"exit {done.returncode}, removed {removed(done)}, want the files {files}: "
                           f"{done.stdout[-1500:]} {done.stderr.strip()}")
         garmin = share / "plugins/garmin"
-        shipped = released(nxt)
-
-        def emptied(path: Path) -> bool:
-            """Whether ``path`` is a directory under ``share`` the release ships no file under."""
-            rel = path.relative_to(share).as_posix() if path.is_relative_to(share) else None
-            return rel is not None and not any(name.startswith(f"{rel}/") for name in shipped)
-
-        if str(garmin / "schema") not in dirs or any(Path(p).exists() or not emptied(Path(p)) for p in dirs):
-            raise Failure(f"the removed directories {dirs} are not the emptied ones the release no longer ships")
+        # Of the removed files' directories, those that hold neither a file of the release nor one kept.
+        left = {share / name for name in released(nxt)} | set(owner)
+        plugins = share / "plugins"
+        emptied = {str(p) for name in files for p in Path(name).parents
+                   if plugins in p.parents and not any(p in kept.parents for kept in left)}
+        if str(garmin / "evals") not in emptied or sorted(dirs) != sorted(emptied) \
+                or any(Path(p).exists() for p in dirs):
+            raise Failure(f"the removed directories {dirs} are not the emptied ones {sorted(emptied)}")
         expect_installed(nxt, other, units, done, owner=owner)
         migrate = migrated(nxt, other, work / "store-alpha9")
         return (f"no manifest: the {len(files)} files of install-alpha9.manifest with its bytes "
@@ -1640,6 +1640,26 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"the run changed {changed}, not only {target}")
         return f"a changed {DROPINS[2]} is replaced by its filled template and named; nothing else"
 
+    def system_drift() -> str:
+        unit = full / "etc/systemd/system" / SYSTEM_UNITS[0]
+        unit.chmod(0o600)
+        done = installer.system(sys_home, full_args)
+        expect_system(full, done, (*DROPINS, FULL_ACCESS), tuple(PARAMS), tuple(FOREIGN))
+        if f"mode 0644 set on {unit}" not in done.stdout or "nothing changed in" in done.stdout:
+            raise Failure(f"a mode-only drift of {unit} is not named as a change")
+        health = full / DROPIN_DIR / DROPINS[3]
+        before = snapshot(full)
+        args = ("--sandbox", "--params",
+                str(params_file(work / "params-deny-only", ("PASEKA_HOST_DENY",))), "--root", str(full))
+        done = installer.system(sys_home, args)
+        lines = [line for line in done.stdout.splitlines() if DROPINS[3] in line]
+        if done.returncode != 0 or snapshot(full) != before or len(lines) != 1 \
+                or not lines[0].startswith(f"kept {health}: no "):
+            raise Failure(f"{health} with its keys removed from the parameters is not named "
+                          f"kept and left in place: {lines}")
+        return (f"a mode-only drift of {SYSTEM_UNITS[0]} is set and named, not 'nothing changed'; "
+                f"{DROPINS[3]} with its keys removed is kept and named: {lines[0]!r}")
+
     def system_refused() -> str:
         if os.getuid() == 0:
             raise Failure("runs as root, where a run without --root writes /etc")
@@ -1700,6 +1720,7 @@ def run(release: Path, work: Path) -> bool:
         check("install --system --owner-full-access beside foreign drop-ins", system_full),
         check("install --system idempotent", system_again),
         check("install --system replaces a changed drop-in", system_replaced),
+        check("install --system names a mode drift and a kept drop-in without its keys", system_drift),
         check("install --system refusals", system_refused),
     ]
     return all(results)

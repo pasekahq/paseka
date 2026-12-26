@@ -3,15 +3,12 @@
 // night, the stat shows last night's hours with its interval and sources, the ledger lists the period's sleeps, and the
 // form sends bed, waking and the shown day to `activity_sleep_log`; with no sleep, the stat shows no value and the
 // ledger its empty line, and nothing fails.
-// usage: node sleep_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// usage: node sleep_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, block, loadClient, makeDocument, webView } from './dom.mjs';
 
 const dir = process.argv[2];
-const WEB_VIEW = JSON.parse(fs.readFileSync(path.join(dir, '../../../../plugins/activity/views/web.json'), 'utf8'));
+const WEB_VIEW = webView(dir, 'activity');
 const ACTIVITY = { name: 'activity', version: '0.5.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight, sleep.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: ['steps_day', 'workout', 'weight', 'sleep'], writes: ['weight', 'sleep'] };
 const NIGHT = {
   id: 3, revision: 2, kind: 'night', day: '2030-01-15', start_local: '2030-01-15 01:30', end_local: '2030-01-15 09:00',
@@ -73,10 +70,6 @@ async function tab(sleep) {
   const document = makeDocument();
   const html = document.documentElement;
   html.setAttribute('lang', 'en');
-  html.setAttribute('data-theme', 'tetrad');
-  const theme = new Element('link');
-  theme.setAttribute('id', 'theme');
-  html.appendChild(theme);
   for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
     const el = new Element(tag);
     el.setAttribute('id', id);
@@ -96,13 +89,10 @@ async function tab(sleep) {
     localStorage: { getItem: function (k) { return k === 'paseka.lang' ? 'en' : null; }, setItem: function () {} },
   };
   sandbox.window = sandbox;
-  vm.createContext(sandbox);
-  for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+  loadClient(dir, sandbox);
   await settle();
   return { main: document.getElementById('main'), requests: requests };
 }
-
-function block(main, id) { return main.all().find(function (e) { return e.getAttribute('id') === 'c-' + id; }) || null; }
 
 // A night: last night's hours with its interval and sources, the period's sleeps, and the form.
 {

@@ -135,6 +135,7 @@ pub(super) fn run(call: &AssistantCall, serve: impl FnOnce(&UnixStream) + Send) 
                 result: Some(object(value)),
                 untrusted: kind.untrusted().then_some(true),
                 error: None,
+                no_grant: None,
             },
             Err(why) => failure(why),
         }
@@ -147,6 +148,7 @@ pub(super) fn failure(why: impl Into<String>) -> AssistantReply {
         result: None,
         untrusted: None,
         error: Some(why.into()),
+        no_grant: None,
     }
 }
 
@@ -974,6 +976,7 @@ impl Tool<'_> {
             "to": rfc3339(to),
             "count": events.len(),
             "events": events,
+            "more": listed.get("nextPageToken").is_some(),
         }))
     }
 
@@ -1375,6 +1378,31 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_of_events_says_whether_google_holds_more() {
+        let google = FakeGoogle::start();
+        let gate = Gate::default();
+        let window = json!({"from": "2026-12-15T22:59:59Z", "to": "2026-12-16T23:00:00Z"});
+        let when = |time: &str| json!({"dateTime": format!("2026-12-16T{time}:00+01:00")});
+        let mut page = json!({"items": [{
+            "id": "evt0001", "summary": "Review", "start": when("09:30"), "end": when("10:00")
+        }]});
+        for more in [false, true] {
+            if more {
+                page["nextPageToken"] = json!("page-2");
+            }
+            google.route("GET", EVENTS, 200, &page);
+            let listed = result(&ask(
+                &google,
+                &gate,
+                ("calendar_events", &window, "0:0"),
+                None,
+            ));
+            assert_eq!(listed["more"], more);
+            assert_eq!(listed["events"][0]["start"], "2026-12-16T09:30:00+01:00");
+        }
+    }
+
+    #[test]
     fn a_label_is_found_or_created_and_set_on_the_message() {
         let google = FakeGoogle::start();
         let modify = format!("{MESSAGE}/18c0000000000001/modify");
@@ -1410,7 +1438,7 @@ mod tests {
             let (engine, runner) = UnixStream::pair().expect("pair");
             let mut writer = &engine;
             writeln!(writer, "{line}").expect("call");
-            assistant::answer(&runner, |_: &UnixStream| {});
+            assistant::answer(&runner, false, |_: &UnixStream| {});
             let mut reply = String::new();
             BufReader::new(&engine)
                 .read_line(&mut reply)

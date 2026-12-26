@@ -2,6 +2,7 @@
 
 Status: accepted
 Date: 2026-11-30
+Amended by: ADR-0185 (decisions 9 and 10: `aws-lc-rs` in place of ring; the uploader's size budget).
 Affects: crates/intake, bin:paseka-intake, crates/feedback, bin:paseka-feedback-upload, crates/channels, dep:ureq, dep:paseka-contracts, dep:rusqlite, dep:serde_json, dep:sha2, contract:C9, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/intake, ci/budgets.sh, ci/release.sh, deploy/install.sh, ci/install_run.py, ci/release_assets_run.py, .github/workflows/ci.yml, docs/paseka.example.toml
 Relates to: ADR-0127 (feedback; this amends its sections 9.1 to 9.3, 12, 13, 14 and open questions 2 and 8), ADR-0131 (the crate `paseka-feedback`), ADR-0134 (`/feedback` and `/bug` in `paseka-tg`), ADR-0015 (ureq with rustls), ADR-0130 (the hand-written HTTP of `paseka-api`), ADR-0001 (budgets)
 
@@ -111,8 +112,8 @@ request with no registration and nothing public.
     when it holds `rustls`; the uploader `paseka-feedback-upload` is its own binary with a first
     budget of 2 MiB (measured 1,696,688 B at opt-level `z`: the floor of the ADR-0015 stack of
     ureq, rustls, ring and webpki roots on its own, which `paseka-tg` carries as well; compiling
-    out the stack's log statements changed nothing); `paseka-intake` gets 2 MiB (measured
-    1,483,520 B). No existing budget is raised.
+    out the stack's log statements changed nothing); `paseka-intake` gets 1,835,008 B
+    (1.75 MiB; first measured 1,483,520 B). No existing budget is raised.
 
 ## Consequences
 

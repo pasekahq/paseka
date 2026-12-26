@@ -1,16 +1,18 @@
 //! The night gardener, `paseka-engine night` (ADR-0078): once per run it clears the facts the
 //! garden's forget queue reaches (stage b), sorts the seedbed through the extraction model into
-//! the garden's edge (stage a), sorts the history of the configured archive sources session
-//! by session (stage c), judges the new facts the garden hinted against their earlier ones
-//! (stage d, ADR-0096) and the pairs of entities that may be one (stage e, ADR-0178). It is an
-//! owner-designed addition, not a port.
+//! the garden's edge (stage a), sorts the history of the configured archive sources unit by
+//! unit (stage c, ADR-0186), judges the new facts the garden hinted against their earlier ones
+//! (stage d, ADR-0096) and the pairs of entities that may be one (stage e, ADR-0178), and writes
+//! the due summaries of people (stage g). It is an owner-designed addition, not a port.
 
+pub mod budget;
 pub mod client;
 pub mod extract;
 pub mod inventory;
 pub mod judge;
 pub mod merge_judge;
 pub mod people;
+pub mod person_summary;
 pub mod render;
 pub mod spend;
 pub mod stages;
@@ -24,24 +26,28 @@ use paseka_contracts::routes;
 
 use crate::config::{self, Config, Fault, Setting};
 
-pub use stages::{
-    GIVE_UP_AFTER, Options, Pass, PassTotals, Stage, Stop, TRIES, Totals, merge_pass, run,
-};
+pub use stages::{Options, Pass, PassTotals, Stage, Stop, TRIES, Totals, merge_pass, run};
 
 /// The C4G route alias of every extraction call.
 pub const ROUTE: Setting = Setting {
     key: "night.route",
     env: "PASEKA_NIGHT_ROUTE",
 };
-/// The directory of the cursor and the run reports.
+/// The directory of the queue's files and the run reports.
 pub const STATE: Setting = Setting {
     key: "night.state",
     env: "PASEKA_NIGHT_STATE",
 };
-/// Most USD one run spends.
+/// Most USD stages a, c and g spend in one run; unset, [`budget::RunBudget`] decides.
 pub const MAX_USD: Setting = Setting {
     key: "night.max_usd",
     env: "PASEKA_NIGHT_MAX_USD",
+};
+/// The share of the route's weekly subscription limit stages a, c and g spend in one run without
+/// [`MAX_USD`].
+pub const WEEKLY_SHARE: Setting = Setting {
+    key: "night.weekly_share",
+    env: "PASEKA_NIGHT_WEEKLY_SHARE",
 };
 /// USD per million uncached input tokens.
 pub const PRICE_INPUT: Setting = Setting {
@@ -98,23 +104,13 @@ pub const SOURCES: Setting = Setting {
     key: "night.sources",
     env: "PASEKA_NIGHT_SOURCES",
 };
-/// The separator of a history entry's `external_id`.
-pub const SEPARATOR: Setting = Setting {
-    key: "night.separator",
-    env: "PASEKA_NIGHT_SEPARATOR",
-};
-/// The `who` values a transcript keeps.
-pub const ROLES: Setting = Setting {
-    key: "night.roles",
-    env: "PASEKA_NIGHT_ROLES",
-};
 /// Most characters of one history message.
 pub const MESSAGE_CHARS: Setting = Setting {
     key: "night.message_chars",
     env: "PASEKA_NIGHT_MESSAGE_CHARS",
 };
 
-/// Parallel extraction calls of stage c over the whole archive.
+/// Parallel extraction calls of stage c.
 pub const CONCURRENCY: Setting = Setting {
     key: "night.concurrency",
     env: "PASEKA_NIGHT_CONCURRENCY",
@@ -122,8 +118,10 @@ pub const CONCURRENCY: Setting = Setting {
 
 /// Defaults of ADR-0078.
 pub const DEFAULT_ROUTE: &str = routes::SMALL;
-/// Default [`MAX_USD`].
+/// USD of stages a, c and g without [`MAX_USD`] and without a weekly limit.
 pub const DEFAULT_MAX_USD: f64 = 1.0;
+/// Default [`WEEKLY_SHARE`].
+pub const DEFAULT_WEEKLY_SHARE: f64 = 0.05;
 /// Default [`MAX_PROMPT_TOKENS`].
 pub const DEFAULT_MAX_PROMPT_TOKENS: u64 = 60_000;
 /// Least and most [`MAX_PROMPT_TOKENS`].
@@ -142,10 +140,6 @@ pub const DEFAULT_JUDGE_MAX_USD: f64 = 0.5;
 pub const DEFAULT_JUDGE_BATCH: usize = 25;
 /// Most new facts of one judge call, and of one `reconcile_take` page.
 pub const MAX_JUDGE_BATCH: usize = 100;
-/// Default [`SEPARATOR`].
-pub const DEFAULT_SEPARATOR: &str = "/";
-/// Default [`ROLES`].
-pub const DEFAULT_ROLES: [&str; 2] = ["user", "assistant"];
 /// Default [`MESSAGE_CHARS`].
 pub const DEFAULT_MESSAGE_CHARS: usize = 3_000;
 /// Least and most [`MESSAGE_CHARS`].
@@ -156,11 +150,17 @@ pub const DEFAULT_RETRY_BASE: Duration = Duration::from_secs(1);
 /// token, embeds about a thousand facts of 40 tokens in it.
 pub const DEFAULT_HINT_WAIT: Duration = Duration::from_secs(600);
 
-/// The facts about a person stage c over the whole archive holds before the person gets a card
-/// in the garden, unless a fact marks the person close to the owner (ADR-0186 section 8).
+/// The facts about a person stage c holds before the person gets a card in the garden, unless a
+/// fact marks the person close to the owner (ADR-0186 section 8).
 pub const PERSON_MIN_FACTS: Setting = Setting {
     key: "night.person_min_facts",
     env: "PASEKA_NIGHT_PERSON_MIN_FACTS",
+};
+
+/// The facts a person who is neither the owner nor marked important needs for a summary of stage g.
+pub const SUMMARY_MIN_FACTS: Setting = Setting {
+    key: "night.summary_min_facts",
+    env: "PASEKA_NIGHT_SUMMARY_MIN_FACTS",
 };
 
 /// Stage c's parallel extraction calls by default, and the most (ADR-0186).
@@ -169,10 +169,28 @@ pub const DEFAULT_CONCURRENCY: usize = 4;
 pub const MAX_CONCURRENCY: usize = 16;
 /// Most estimated tokens of a pack of a group's small units sent in one call (ADR-0186).
 pub const DEFAULT_PACK_TOKENS: u64 = 8_000;
+/// Output tokens one unit's answer takes, thinking included, when it is sent alone: the 95th
+/// percentile of 836 such answers on route `small`, 3,466 (paseka-evals `gardener-schema`,
+/// 2026-12-24). A pack holds at most `max_tokens` over this many units (ADR-0186 section 7), and a
+/// call of stage g counts it for each person.
+pub const PACK_ANSWER_TOKENS: u64 = 3_500;
 /// Default [`PERSON_MIN_FACTS`], and the most.
 pub const DEFAULT_PERSON_MIN_FACTS: usize = 3;
 /// See [`DEFAULT_PERSON_MIN_FACTS`].
 pub const MAX_PERSON_MIN_FACTS: usize = 100;
+/// Default [`SUMMARY_MIN_FACTS`]: fewer facts are read as fast as a summary of them.
+pub const DEFAULT_SUMMARY_MIN_FACTS: usize = 5;
+/// Most [`SUMMARY_MIN_FACTS`].
+pub const MAX_SUMMARY_MIN_FACTS: usize = 100;
+/// The share of the run's budget set aside for stage g before stages a and c, which beside it start
+/// a call only when their own part covers the expected answer too. At [`DEFAULT_MAX_USD`] and the
+/// default prices it covers three calls of [`MAX_SUMMARY_PROMPT_TOKENS`] with their answers: the
+/// owner's and two for the people behind them, on a night whose history ends on its limit too.
+pub const SUMMARY_SHARE: f64 = 0.1;
+/// Most estimated input tokens of one call of stage g, whatever [`MAX_PROMPT_TOKENS`] allows:
+/// about 250 facts, so that the owner, first in line and due after most nights, does not take
+/// the money of everyone behind.
+pub const MAX_SUMMARY_PROMPT_TOKENS: u64 = 12_000;
 /// Estimated judge input tokens the extraction sets aside from its budget for each fact the
 /// garden accepts, moved to the judge's budget (ADR-0186 section 8). Measured on one archive: a
 /// fact the judge was asked about cost 470 to 600 input tokens, and about two in three accepted
@@ -183,8 +201,8 @@ pub const DEFAULT_JUDGE_RESERVE_TOKENS: u64 = 450;
 /// (ADR-0186 section 8): the near-duplicates of two archives were 0.92 and over, the facts of one
 /// entity it called different from 0.84 up.
 pub const DEFAULT_JUDGE_MIN_COSINE: f64 = 0.9;
-/// The least `matters` (0 to 3) of a candidate stage c over the whole archive proposes; a
-/// retold one needs [`DEFAULT_MIN_MATTERS_RETOLD`].
+/// The least `matters` (0 to 3) of a candidate stage c proposes; a retold one needs
+/// [`DEFAULT_MIN_MATTERS_RETOLD`].
 pub const DEFAULT_MIN_MATTERS: u8 = 1;
 /// See [`DEFAULT_MIN_MATTERS`].
 pub const DEFAULT_MIN_MATTERS_RETOLD: u8 = 2;
@@ -194,6 +212,10 @@ pub const DEFAULT_MIN_MATTERS_RETOLD: u8 = 2;
 pub struct Settings {
     /// The C4G socket of the gateway (`qb.socket`).
     pub gateway: Option<PathBuf>,
+    /// qbd's C4 socket (`api.qbd_socket`).
+    pub qbd: PathBuf,
+    /// The file holding the bearer of a qbd client (`api.qbd_bearer_file`).
+    pub qbd_bearer_file: Option<PathBuf>,
     /// The C7 socket of the garden (`garden.socket`).
     pub garden: Option<PathBuf>,
     /// The C10 socket of the archive (`memory.socket`).
@@ -202,8 +224,10 @@ pub struct Settings {
     pub state: Option<PathBuf>,
     /// The route alias of every call.
     pub route: String,
-    /// The spend limit of a run in USD.
-    pub max_usd: f64,
+    /// The spend limit of stages a, c and g in USD, when the owner set one.
+    pub max_usd: Option<f64>,
+    /// The share of the weekly limit they spend otherwise, above 0 and at most 1.
+    pub weekly_share: f64,
     /// The prices of the route.
     pub prices: spend::Prices,
     /// Most estimated input tokens of one call.
@@ -218,20 +242,16 @@ pub struct Settings {
     pub judge_max_usd: f64,
     /// New facts per judge call.
     pub judge_batch: usize,
-    /// The archive sources of stage c, in order.
+    /// The archive sources of stage c, each once, in order.
     pub sources: Vec<String>,
-    /// The separator of an entry's `external_id`.
-    pub separator: String,
-    /// The `who` values a transcript keeps.
-    pub roles: Vec<String>,
     /// Most characters of one history message.
     pub message_chars: usize,
     /// The wait before the first repeat of a call; each later wait doubles it.
     pub retry_base: Duration,
     /// Longest wait before stage d for the hints of the facts this run proposed.
     pub hint_wait: Duration,
-    /// Stage c's extraction calls in flight at once over the whole archive, each on a group of
-    /// its own, all spending from the one budget.
+    /// Stage c's extraction calls in flight at once, each on a group of its own, all spending from
+    /// the one budget.
     pub concurrency: usize,
     /// The builder of the thread of stage c's `n`th parallel caller, from 1. Not a key:
     /// [`caller_thread()`].
@@ -251,8 +271,10 @@ pub struct Settings {
     pub judge_backlog_first: bool,
     /// Facts about a person held before the person gets a card; 1 proposes every fact at once.
     pub person_min_facts: usize,
-    /// The least `matters` of a candidate stage c over the whole archive proposes, and of a
-    /// retold one. Not keys: [`DEFAULT_MIN_MATTERS`], [`DEFAULT_MIN_MATTERS_RETOLD`].
+    /// Facts of a person neither the owner nor important who gets a summary.
+    pub summary_min_facts: usize,
+    /// The least `matters` of a candidate stage c proposes, and of a retold one. Not
+    /// keys: [`DEFAULT_MIN_MATTERS`], [`DEFAULT_MIN_MATTERS_RETOLD`].
     pub min_matters: (u8, u8),
 }
 
@@ -271,7 +293,7 @@ impl Settings {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
-        let optional_path = |setting: Setting| match config.path(setting, env(setting.env)) {
+        let optional_path = |setting: Setting| match config.path(setting, env) {
             Ok(path) => Ok(Some(path)),
             Err(config::Error::Missing(_)) => Ok(None),
             Err(e) => Err(e),
@@ -282,63 +304,62 @@ impl Settings {
             fault: Fault::Invalid(rule),
         };
         let route = config
-            .text(ROUTE, env(ROUTE.env))?
+            .text(ROUTE, env)?
             .unwrap_or_else(|| DEFAULT_ROUTE.to_owned());
         if !crate::serve::is_route_alias(&route) {
             return Err(invalid(ROUTE, "must be a qb route alias"));
         }
         let usd = |setting: Setting, default: f64| {
-            let value = config.number(setting, env(setting.env), default)?;
+            let value = config.number(setting, env, default)?;
             if value < 0.0 {
                 return Err(invalid(setting, "must be 0 or more"));
             }
             Ok(value)
         };
-        let max_usd = usd(MAX_USD, DEFAULT_MAX_USD)?;
+        let max_usd = config.optional_number(MAX_USD, env)?;
+        if max_usd.is_some_and(|limit| limit < 0.0) {
+            return Err(invalid(MAX_USD, "must be 0 or more"));
+        }
+        let weekly_share = config.number(WEEKLY_SHARE, env, DEFAULT_WEEKLY_SHARE)?;
+        if weekly_share <= 0.0 || weekly_share > 1.0 {
+            return Err(invalid(WEEKLY_SHARE, "must be above 0 and at most 1"));
+        }
         let prices = spend::Prices {
             input: usd(PRICE_INPUT, spend::Prices::DEFAULT.input)?,
             output: usd(PRICE_OUTPUT, spend::Prices::DEFAULT.output)?,
             cache_read: usd(PRICE_CACHE_READ, spend::Prices::DEFAULT.cache_read)?,
             cache_write: usd(PRICE_CACHE_WRITE, spend::Prices::DEFAULT.cache_write)?,
         };
-        let max_prompt_tokens = wide(config.positive(
-            MAX_PROMPT_TOKENS,
-            env(MAX_PROMPT_TOKENS.env),
-            narrow(DEFAULT_MAX_PROMPT_TOKENS),
-        )?);
+        let max_prompt_tokens =
+            wide(config.positive(MAX_PROMPT_TOKENS, env, narrow(DEFAULT_MAX_PROMPT_TOKENS))?);
         let (low, high) = PROMPT_TOKENS_RANGE;
         if !(low..=high).contains(&max_prompt_tokens) {
             return Err(invalid(MAX_PROMPT_TOKENS, "must be 1000 to 100000"));
         }
-        let max_tokens =
-            wide(config.positive(MAX_TOKENS, env(MAX_TOKENS.env), narrow(DEFAULT_MAX_TOKENS))?);
+        let max_tokens = wide(config.positive(MAX_TOKENS, env, narrow(DEFAULT_MAX_TOKENS))?);
         let timeout = config
-            .timeout(TIMEOUT, env(TIMEOUT.env), DEFAULT_TIMEOUT)?
+            .timeout(TIMEOUT, env, DEFAULT_TIMEOUT)?
             .unwrap_or(config::MAX_TIMEOUT);
-        let seed_batch = config.positive(SEED_BATCH, env(SEED_BATCH.env), DEFAULT_SEED_BATCH)?;
+        let seed_batch = config.positive(SEED_BATCH, env, DEFAULT_SEED_BATCH)?;
         if seed_batch > MAX_SEED_BATCH {
             return Err(invalid(SEED_BATCH, "must be 1 to 100"));
         }
         let judge_max_usd = usd(JUDGE_MAX_USD, DEFAULT_JUDGE_MAX_USD)?;
-        let judge_batch =
-            config.positive(JUDGE_BATCH, env(JUDGE_BATCH.env), DEFAULT_JUDGE_BATCH)?;
+        let judge_batch = config.positive(JUDGE_BATCH, env, DEFAULT_JUDGE_BATCH)?;
         if judge_batch > MAX_JUDGE_BATCH {
             return Err(invalid(JUDGE_BATCH, "must be 1 to 100"));
         }
-        let sources = config.names(SOURCES, env(SOURCES.env));
+        let mut sources: Vec<String> = Vec::new();
+        for source in config.names(SOURCES, env) {
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
         let every = sources.len() == 1 && sources[0] == inventory::ALL;
         if !every && sources.iter().any(|s| !is_source(s)) {
             return Err(invalid(SOURCES, "must list archive source names"));
         }
-        let separator = config
-            .text(SEPARATOR, env(SEPARATOR.env))?
-            .unwrap_or_else(|| DEFAULT_SEPARATOR.to_owned());
-        let mut roles = config.names(ROLES, env(ROLES.env));
-        if roles.is_empty() {
-            roles = DEFAULT_ROLES.iter().map(|&r| r.to_owned()).collect();
-        }
-        let message_chars =
-            config.positive(MESSAGE_CHARS, env(MESSAGE_CHARS.env), DEFAULT_MESSAGE_CHARS)?;
+        let message_chars = config.positive(MESSAGE_CHARS, env, DEFAULT_MESSAGE_CHARS)?;
         let (low, high) = MESSAGE_CHARS_RANGE;
         if !(low..=high).contains(&message_chars) {
             return Err(invalid(MESSAGE_CHARS, "must be 200 to 16384"));
@@ -357,13 +378,24 @@ impl Settings {
             DEFAULT_PERSON_MIN_FACTS,
             MAX_PERSON_MIN_FACTS,
         )?;
+        let summary_min_facts = bounded(
+            config,
+            env,
+            SUMMARY_MIN_FACTS,
+            DEFAULT_SUMMARY_MIN_FACTS,
+            MAX_SUMMARY_MIN_FACTS,
+        )?;
         Ok(Self {
             gateway: optional_path(config::QB_SOCKET)?,
+            qbd: optional_path(config::QBD_SOCKET)?
+                .unwrap_or_else(|| PathBuf::from(config::DEFAULT_QBD_SOCKET)),
+            qbd_bearer_file: optional_path(config::QBD_BEARER_FILE)?,
             garden: optional_path(config::GARDEN_SOCKET)?,
             archive: optional_path(config::MEMORY_SOCKET)?,
             state: optional_path(STATE)?,
             route,
             max_usd,
+            weekly_share,
             prices,
             max_prompt_tokens,
             max_tokens,
@@ -372,8 +404,6 @@ impl Settings {
             judge_max_usd,
             judge_batch,
             sources,
-            separator,
-            roles,
             message_chars,
             retry_base: DEFAULT_RETRY_BASE,
             hint_wait: DEFAULT_HINT_WAIT,
@@ -384,6 +414,7 @@ impl Settings {
             judge_min_cosine: DEFAULT_JUDGE_MIN_COSINE,
             judge_backlog_first: true,
             person_min_facts,
+            summary_min_facts,
             min_matters: (DEFAULT_MIN_MATTERS, DEFAULT_MIN_MATTERS_RETOLD),
         })
     }
@@ -395,8 +426,8 @@ pub fn caller_thread(n: usize) -> std::thread::Builder {
 }
 
 impl Settings {
-    /// Whether stage c walks every source of the archive through the queue
-    /// ([`inventory::ALL`]) rather than the configured sources in order.
+    /// Whether stage c reads every source the archive names ([`inventory::ALL`]) rather than the
+    /// listed ones.
     #[must_use]
     pub fn every_source(&self) -> bool {
         self.sources.len() == 1 && self.sources[0] == inventory::ALL
@@ -411,7 +442,7 @@ fn bounded(
     default: usize,
     most: usize,
 ) -> Result<usize, config::Error> {
-    let n = config.positive(setting, env(setting.env), default)?;
+    let n = config.positive(setting, env, default)?;
     if n > most {
         return Err(config::Error::Item {
             key: setting.key.to_owned(),

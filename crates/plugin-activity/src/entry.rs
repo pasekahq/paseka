@@ -1,6 +1,6 @@
 //! The entries (ADR-0147 sections 5 to 7): one from the owner's words with its checks, a question
-//! instead of a guess (a kind the owner has not got, an amount not named), a duplicate within the
-//! hour refused, a correction in place with its revision, and the open questions.
+//! instead of a guess (a kind the owner has not got, an amount not named), a duplicate within five
+//! minutes refused, a correction in place with its revision, and the open questions.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use crate::tools::{
     Ctx, Done, Entry, Fail, Kind, entries_between, entry_by_id, entry_json, find_kind, internal,
     invalid, judged_on, kind_by_id, kind_names, not_found, unit_label, value_of,
 };
-use crate::{amount, kind, report, time};
+use crate::{amount, kind, report, russian, time};
 
 fn chat_origin() -> String {
     "chat".to_owned()
@@ -21,8 +21,9 @@ fn chat_origin() -> String {
 /// Where an entry may come from in phase 1 (a source's `source:<name>` comes with phase 2).
 pub const ORIGINS: [&str; 2] = ["chat", "web"];
 
-/// How near in time two entries of one kind and amount are a duplicate (ADR-0147 section 7).
-pub const DUPLICATE_SECONDS: i64 = 3600;
+/// How near in time two entries of one kind and amount are a duplicate (ADR-0147 section 7): a
+/// repeated delivery of the same message lands within seconds; a second set comes minutes later.
+pub const DUPLICATE_SECONDS: i64 = 300;
 
 /// The arguments of `activity_log`; also the draft a question holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,7 +64,7 @@ fn words_of(words: &str) -> Result<String, Fail> {
     Ok(words.to_owned())
 }
 
-/// An entry of the owner's own of the same kind and amount within the hour of `at`, other than
+/// An entry of the owner's own of the same kind and amount within five minutes of `at`, other than
 /// `except`; a device's entry is never a duplicate, it is a question (ADR-0141 section 4).
 fn duplicate_of(
     conn: &Connection,
@@ -110,8 +111,8 @@ fn ask(
 /// The options of a new kind's question.
 fn new_kind_options(ctx: &Ctx) -> Vec<String> {
     vec![
-        ctx.say("Создать и записать", "Create and log").to_owned(),
-        ctx.say("Не создавать", "Don't create").to_owned(),
+        ctx.say("create", "Create and log").to_owned(),
+        ctx.say("dont_create", "Don't create").to_owned(),
     ]
 }
 
@@ -127,13 +128,22 @@ fn ask_new_kind(conn: &Connection, ctx: &Ctx, draft: &LogArgs) -> Result<Value, 
         .and_then(|v| amount::parse_value(v).ok())
         .map(|m| amount::shown(m, ctx.ru));
     let question = match (&amount, ctx.ru) {
-        (Some(a), true) => {
-            format!("Новый вид активности: «{name}» ({unit})? Записать {a} — «{words}».")
-        }
+        (Some(a), true) => russian::fill(
+            russian::text("ask.new_kind_log"),
+            &[
+                ("name", &name),
+                ("unit", &unit),
+                ("amount", a),
+                ("words", words),
+            ],
+        ),
         (Some(a), false) => {
             format!("A new kind of activity: «{name}» ({unit})? Log {a} — «{words}».")
         }
-        (None, true) => format!("Новый вид активности: «{name}» ({unit})? «{words}»"),
+        (None, true) => russian::fill(
+            russian::text("ask.new_kind"),
+            &[("name", &name), ("unit", &unit), ("words", words)],
+        ),
         (None, false) => format!("A new kind of activity: «{name}» ({unit})? «{words}»"),
     };
     ask(
@@ -151,7 +161,10 @@ fn ask_amount(conn: &Connection, ctx: &Ctx, k: &Kind, draft: &LogArgs) -> Result
     let unit = unit_label(&k.unit, ctx.ru);
     let words = draft.words.trim();
     let question = if ctx.ru {
-        format!("Сколько ({unit}): «{words}»?")
+        russian::fill(
+            russian::text("ask.amount"),
+            &[("unit", &unit), ("words", words)],
+        )
     } else {
         format!("How much ({unit}): «{words}»?")
     };
@@ -212,7 +225,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
         let asked = ask_new_kind(conn, ctx, &draft)?;
         return Ok(nothing(
             asked,
-            "Ничего не записано: такого вида у владельца нет. Спросите одной строкой, создать ли его; вид создаётся только после «да».",
+            "note.no_kind",
             "Nothing stored: the owner has no such kind. Ask in one line whether to create it; a kind is created only after a yes.",
         ));
     };
@@ -232,7 +245,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
             let asked = ask_amount(conn, ctx, &k, &draft)?;
             return Ok(nothing(
                 asked,
-                "Ничего не записано: количество не названо. Спросите владельца одной строкой.",
+                "note.no_amount",
                 "Nothing stored: the amount was not named. Ask the owner in one line.",
             ));
         }
@@ -244,7 +257,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
         return Err(Fail {
             code: RefusalCode::Duplicate,
             message: format!(
-                "entry {id} has the same kind and amount within the hour; log it again with \
+                "entry {id} has the same kind and amount within five minutes; log it again with \
                  force = true only when the owner says it is another one"
             ),
         });
@@ -274,7 +287,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
     if let Some(asked) = conflict {
         result["asked"] = json!({"id": asked});
         result["note"] = json!(ctx.say(
-            "Записано. С часов за этот день уже есть запись того же вида: она пока не считается, пока владелец не ответит в «Ждёт вас», что оставить.",
+            "note.conflict",
             "Logged. The watch has an entry of the same kind that day: it does not count until the owner answers in «Waiting for you» which to keep.",
         ));
     }
@@ -285,7 +298,7 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
 /// owner or the amount is not named.
 ///
 /// # Errors
-/// The refusals of the checks, an archived kind, a duplicate within the hour.
+/// The refusals of the checks, an archived kind, a duplicate within five minutes.
 pub fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Done, Fail> {
     let tx = conn.transaction()?;
     let done = log_in(&tx, ctx, args, Lacking::Ask)?;
@@ -486,12 +499,24 @@ fn yes_or_no(text: &str) -> Option<bool> {
     }
 }
 
-/// The first amount in the owner's text: `30`, `5,2 км`.
-fn amount_in(text: &str) -> Option<Value> {
-    text.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
+/// The one amount in the owner's text: `30`, `5,2 km`, `10 000`; none when it names no number.
+///
+/// # Errors
+/// More than one number: which of them is the amount is not guessed.
+fn amount_in(text: &str) -> Result<Option<Value>, Fail> {
+    let text = amount::groups_joined(text);
+    let mut numbers = text
+        .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
         .map(|w| w.trim_matches(['.', ',']))
-        .find(|w| !w.is_empty() && amount::parse(w).is_ok())
-        .map(|w| Value::String(w.to_owned()))
+        .filter(|w| !w.is_empty());
+    let first = numbers.next();
+    if numbers.next().is_some() {
+        return Err(invalid(
+            "the answer holds more than one number; give the amount as the owner meant it, the \
+             question stays open",
+        ));
+    }
+    Ok(first.map(|w| Value::String(w.to_owned())))
 }
 
 /// The answer's reply as it is recorded: the option, the text, or the amount given.
@@ -599,7 +624,10 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<Value, Fa
     let done = match (kind_of.as_str(), draft) {
         ("new_kind", Some(draft)) => apply_new_kind(conn, ctx, answer, &reply, &options, draft)?,
         ("amount", Some(mut draft)) => {
-            draft.amount = answer.amount.clone().or_else(|| amount_in(&reply));
+            draft.amount = match &answer.amount {
+                Some(a) => Some(a.clone()),
+                None => amount_in(&reply)?,
+            };
             draft.force = draft.force || answer.force;
             Some(log_in(conn, ctx, &draft, Lacking::Refuse)?)
         }

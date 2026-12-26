@@ -5,7 +5,8 @@
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::time::Instant;
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use paseka_contracts::BUILD_VERSION;
 
@@ -14,29 +15,52 @@ pub const MAX_HEAD: usize = 16 * 1024;
 /// The most bytes of a request body.
 pub const MAX_BODY: usize = 1024 * 1024;
 
-/// A stream whose every read ends by one deadline: a client that sends its request a byte at a
-/// time cannot hold a connection past the deadline (a timeout per read alone would let it).
-pub struct Deadline<'a> {
-    stream: &'a TcpStream,
+/// A stream that a single read waits on for a bounded time.
+pub trait Timed {
+    /// One read of at most `wait`, which is not zero.
+    ///
+    /// # Errors
+    /// Those of the read, a timeout among them.
+    fn read_within(&self, wait: Duration, buf: &mut [u8]) -> io::Result<usize>;
+}
+
+impl Timed for TcpStream {
+    fn read_within(&self, wait: Duration, buf: &mut [u8]) -> io::Result<usize> {
+        self.set_read_timeout(Some(wait))?;
+        let mut stream = self;
+        stream.read(buf)
+    }
+}
+
+impl Timed for UnixStream {
+    fn read_within(&self, wait: Duration, buf: &mut [u8]) -> io::Result<usize> {
+        self.set_read_timeout(Some(wait))?;
+        let mut stream = self;
+        stream.read(buf)
+    }
+}
+
+/// A stream whose every read ends by one deadline: a peer that sends a byte at a time cannot hold
+/// a connection past the deadline (a timeout per read alone would let it).
+pub struct Deadline<'a, S> {
+    stream: &'a S,
     until: Instant,
 }
 
-impl<'a> Deadline<'a> {
+impl<'a, S: Timed> Deadline<'a, S> {
     /// Reads of `stream` until `until`.
-    pub fn new(stream: &'a TcpStream, until: Instant) -> Self {
+    pub fn new(stream: &'a S, until: Instant) -> Self {
         Self { stream, until }
     }
 }
 
-impl Read for Deadline<'_> {
+impl<S: Timed> Read for Deadline<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(left))?;
-        let mut stream = self.stream;
-        stream.read(buf)
+        self.stream.read_within(left, buf)
     }
 }
 
@@ -68,27 +92,7 @@ impl Request {
     /// The value of the query parameter `name` percent-decoded, `+` as a space; none when it is
     /// absent or does not decode to UTF-8.
     pub fn param_decoded(&self, name: &str) -> Option<String> {
-        let raw = self.param(name)?.as_bytes();
-        let mut bytes = Vec::with_capacity(raw.len());
-        let mut at = 0;
-        while at < raw.len() {
-            match raw[at] {
-                b'%' => {
-                    let hex = std::str::from_utf8(raw.get(at + 1..at + 3)?).ok()?;
-                    bytes.push(u8::from_str_radix(hex, 16).ok()?);
-                    at += 3;
-                }
-                b'+' => {
-                    bytes.push(b' ');
-                    at += 1;
-                }
-                byte => {
-                    bytes.push(byte);
-                    at += 1;
-                }
-            }
-        }
-        String::from_utf8(bytes).ok()
+        percent_decoded(&self.param(name)?.replace('+', " "))
     }
 
     /// The value of the first header `name` (lowercase).
@@ -98,6 +102,22 @@ impl Request {
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
     }
+}
+
+/// `text` percent-decoded, `+` kept; none when it does not decode to UTF-8.
+pub fn percent_decoded(text: &str) -> Option<String> {
+    let mut rest = text.bytes();
+    let mut bytes = Vec::with_capacity(text.len());
+    while let Some(byte) = rest.next() {
+        if byte == b'%' {
+            let mut digit = || char::from(rest.next()?).to_digit(16);
+            let (high, low) = (digit()?, digit()?);
+            bytes.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// An answer.
@@ -331,7 +351,6 @@ mod tests {
     fn a_request_sent_a_byte_at_a_time_ends_at_the_deadline() {
         use std::io::Write as _;
         use std::net::TcpListener;
-        use std::time::Duration;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();

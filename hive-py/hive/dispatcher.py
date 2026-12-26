@@ -25,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, store, heads, reminder, resources, wait_nudge
+from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, store, heads, reminder, resources, wait_nudge
 
 REPO = Path(__file__).resolve().parents[1]
 EXCERPT = 2500
@@ -53,6 +53,7 @@ SCRIPT_DEFER_EXIT = 75  # EX_TEMPFAIL: the script asks to be run again later
 UNKNOWN_EXIT = SCRIPT_DEFER_EXIT
 UNKNOWN_RETRY_S = 900
 UNKNOWN_MAX = 96
+UNSTARTED_EXIT = 126  # the shell's code for a command it cannot run: the acceptance itself could not be started
 STUCK_ROUNDS = 2
 BREAK_LINES = 20
 BREAK_CHARS = 2000
@@ -64,6 +65,15 @@ HEADS_SLICE = 'hive-heads.slice'
 URGENT_SLICE = 'hive-urgent.slice'
 # The workspace rule for a long step: start it detached, write no result line and end the turn.
 RESULT_LINE_RE = re.compile(r'[\s\ufeff*#>_`]*RESULT\s*:', re.I)
+MARKDOWN = '*#>_`'
+
+
+def result_token(line, token):
+    """Whether `line` is a RESULT line with the word `token` ([NEWS], [SERIES-STOPPED]), Markdown marks around it
+    aside."""
+    return bool(RESULT_LINE_RE.match(line)) and token in (word.strip(MARKDOWN) for word in line.split())
+
+
 # «RESULT: disputed ...»: the worker says the task itself is wrong (its premise, a required artifact, its acceptance)
 # and shows why. Neither the gate nor the judge fails such a round; the card waits for its author (api.WAIT_DISPUTED).
 DISPUTED_RE = re.compile(r'(?:disputed|оспорено)\b', re.I)
@@ -108,6 +118,8 @@ class Dispatcher:
         self._urgent_host_limit = None
         self._floors_ok = False
         self._nudged_at = None
+        # A candidate of the current launch found no room (launch_room).
+        self._launch_exhausted = False
         # Runs whose unit stop failed in this tick: wake_after_processes tries each once per tick (advance runs twice).
         self._stop_failed = set()
 
@@ -206,6 +218,10 @@ class Dispatcher:
             summary['advanced'] += self.advance()   # a just-finished fast fake/gate may complete in the same tick
             summary['nudged'] = self.nudge_waits()
             summary['published'] = self.publish()
+            # Last, once a tick: a hanging Telegram holds up only what the next tick would do.
+            if sent := reminder.fallback(self):
+                summary['advanced'] += sent
+                summary['published'] += self.publish()
             with store.tx(self.conn):
                 store.meta_set(self.conn, 'dispatcher_tick', summary)
             return summary
@@ -317,7 +333,6 @@ class Dispatcher:
                 if store.cas_card(self.conn, c, 'queued'):
                     store.event(self.conn, c['id'], 'queued')
                     n += 1
-        n += reminder.fallback(self)
         n += self.stop_for_steers()
         n += self.poll_external(now)
         n += self.wake_after_processes()
@@ -375,14 +390,14 @@ class Dispatcher:
                 period = None
                 if s['series_cron'] is not None:
                     if api.series_open(s, len(instances)):
-                        n += self.advance_cron(s, last, now)
+                        n += self.advance_cron(s, now)
                         s = self.conn.execute('SELECT * FROM cards WHERE id=?', (s['id'],)).fetchone()
                         instances = store.instance_states(self.conn, s['id'])
                         last = instances[-1] if instances else None
                 else:
                     period = api.due_period(s, now) if api.series_open(s, len(instances)) else None
                 if period is not None:
-                    n += self.run_period(s, period, last, now)
+                    n += self.run_period(s, period, now)
                     s = self.conn.execute('SELECT * FROM cards WHERE id=?', (s['id'],)).fetchone()
                     instances = store.instance_states(self.conn, s['id'])
                     last = instances[-1] if instances else None
@@ -395,7 +410,7 @@ class Dispatcher:
                         n += 1
         return n
 
-    def advance_cron(self, s, last, now):
+    def advance_cron(self, s, now):
         """Under the series write lock: consume elapsed cron occurrences exactly once."""
         from .schedule import due_cron, same_local_day
         due = due_cron(s, now)
@@ -411,7 +426,7 @@ class Dispatcher:
             from .schedule import occurrence_window
             catchable = now < occurrence_window(s['series_start_window'], s['series_tz'], start)[1]
         else:
-            catchable = same_local_day(s['series_tz'] or self.cfg['owner_tz'], start, now)
+            catchable = same_local_day(s['series_tz'], start, now)
         late = s['series_misfire'] == 'skip' and start <= now - 60 and not catchable
         missed = following <= now or late
         if expired or missed:
@@ -423,7 +438,7 @@ class Dispatcher:
                                   series_due=following, series_skipped=s['series_skipped'] + period - first + 1):
                 raise RuntimeError('CAS lost under write lock')
         else:
-            self.run_period(s, period, last, now, start=start, following=following)
+            self.run_period(s, period, now, start=start, following=following)
         return 1
 
     def queue_series_missed(self, s, period, start, now):
@@ -456,7 +471,7 @@ class Dispatcher:
                     n += 1
         return n
 
-    def run_period(self, s, period, last, now, start=None, following=None):
+    def run_period(self, s, period, now, start=None, following=None):
         """Inside a tx. Create the instance of `period` or skip it on overlap; periods missed since series_next are
         counted as skipped in the same single event."""
         first = s['series_next']
@@ -745,8 +760,9 @@ class Dispatcher:
         return False
 
     def acceptance(self, c):
-        """Run a card acceptance command with the dispatcher gate environment."""
-        workdir = c['workdir'] or str(heads.prepare_workspace(self.cfg, c))
+        """Run a card acceptance command with the dispatcher gate environment. A command that cannot be started (its
+        workspace is gone) answers UNSTARTED_EXIT with the error as its output: a result the caller records, since an
+        exception here would leave the card due and its check claimed again on every tick."""
         started = self.clock()
         env = {**self.cfg['gate_env'], 'LANG': os.environ.get('LANG', 'C.UTF-8'), 'HIVE_CARD': c['id']}
         # Gates may inspect user services. Keep their bus connection, without
@@ -754,23 +770,21 @@ class Dispatcher:
         for key in ('XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'):
             if os.environ.get(key):
                 env[key] = os.environ[key]
-        # A separate session lets the timeout kill all descendants, including background children.
-        p = subprocess.Popen(['bash', '-c', c['acceptance']], cwd=workdir, env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
+        # A separate session lets the timeout kill the descendants, background children among them. One in a session of its
+        # own is out of its reach and not waited for: the exit code of the command counts (pipes.communicate).
         try:
-            out, _ = p.communicate(timeout=store.gate_timeout(self.cfg, c))
-            code = p.returncode
-            if len(out) > 4000:
-                out = '[sha256:' + hashlib.sha256(out.encode()).hexdigest() + ']\n' + out[-4000:]
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            p.communicate()
-            code, out = 124, 'gate timeout'
-        return code, out, started
+            workdir = c['workdir'] or str(heads.prepare_workspace(self.cfg, c))
+            p = subprocess.Popen(['bash', '-c', c['acceptance']], cwd=workdir, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        except OSError as e:
+            return UNSTARTED_EXIT, f'acceptance not started: {type(e).__name__}: {e}', started
+        raw, _, timed_out = pipes.communicate(p, store.gate_timeout(self.cfg, c))
+        if timed_out:
+            return 124, 'gate timeout', started
+        out = raw.decode('utf-8', 'replace').replace('\r\n', '\n').replace('\r', '\n')
+        if len(out) > 4000:
+            out = '[sha256:' + hashlib.sha256(out.encode()).hexdigest() + ']\n' + out[-4000:]
+        return p.returncode, out, started
 
     def schedule_gate(self, c, mode):
         """Persist a claim, then detach a gate process; never wait under dispatcher.lock.
@@ -810,8 +824,7 @@ class Dispatcher:
     @staticmethod
     def scheduled_wait(c):
         """Unchanged results are expected while waiting for an external event."""
-        return (c['recheck_every'] is not None or c['kind'] == 'recurring'
-                or c['card_class'] == 'series_run')
+        return c['recheck_every'] is not None or c['card_class'] == 'series_run'
 
     def repeated_report(self, c, r):
         if self.scheduled_wait(c):
@@ -1182,7 +1195,10 @@ class Dispatcher:
         passed = code == 0
         attempt = c['recheck_attempts'] + 1
         gate_round = c['round'] + attempt
-        next_due = c['recheck_due'] + c['recheck_every']
+        # A check that is late, after a dispatcher's outage for example, stands for all it missed: the next one waits a
+        # whole interval from now, or the missed ones would run back to back and use up recheck_max.
+        base = max(c['recheck_due'], self.clock())
+        next_due = base + c['recheck_every']
         with store.tx(self.conn):
             cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
             if (cur['state'] != 'done' or cur['version'] != c['version'] or cur['recheck_due'] != c['recheck_due']
@@ -1190,7 +1206,7 @@ class Dispatcher:
                     or cur['recheck_max'] is not None and cur['recheck_attempts'] >= cur['recheck_max']):
                 return 0
             if code == UNKNOWN_EXIT and self.gate_unknown(cur, out, {'recheck_attempt': attempt}, 'done', 'recheck_due',
-                                                         c['recheck_due']):
+                                                         base):
                 return 1
             self.conn.execute('INSERT OR REPLACE INTO gates(card_id,round,command,exit_code,passed,output,at,duration_s) VALUES(?,?,?,?,?,?,?,?)',
                               (c['id'], gate_round, c['acceptance'], code, int(passed), out, self.clock(),
@@ -1633,7 +1649,7 @@ class Dispatcher:
         Reads the units' cgroups and /proc only; never stops a head. A running turn, which has no unit, is nudged on
         its own running time, each nudge one `steer JOB` of the engine client (nudge_turns). Returns the number of
         nudges journaled."""
-        section = self.cfg.get('head_wait_nudge') or wait_nudge.config(self.cfg)
+        section = self.cfg['head_wait_nudge']
         now = self.clock()
         if not section['interval_s'] or (self._nudged_at is not None and now - self._nudged_at < wait_nudge.CHECK_S):
             return 0
@@ -1782,16 +1798,11 @@ class Dispatcher:
             time.sleep(0.1)
 
     def stop_waited_processes(self, card_id):
-        """Stop the unit, and with it the processes, of the run whose leftovers the cancelled card waited on."""
-        last = self.conn.execute("""SELECT kind FROM events WHERE card_id=? AND kind IN ('process_wait','process_ended')
-                                     ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
-        if last is not None and last['kind'] == 'process_wait':
-            r, _ = self.process_wait(card_id)
-        else:  # a card cancelled before its gate decided on the leftovers of its last worker run
-            r = self.conn.execute("""SELECT * FROM runs WHERE card_id=? AND role='worker' AND member IS NULL
-                                     ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
-            if r is None or r['status'] != 'exited' or not r['unit']:
-                return
+        """Stop the unit, and with it the processes, that the latest worker run of the cancelled card left behind."""
+        r = self.conn.execute("""SELECT * FROM runs WHERE card_id=? AND role='worker' AND member IS NULL
+                                 ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
+        if r is None or r['status'] != 'exited' or not r['unit']:
+            return
         if self.alive(r):  # the unit lives only while its runner does, so its pid is still the runner's
             self.kill(r)
             self.await_exit(r)
@@ -1803,6 +1814,9 @@ class Dispatcher:
             run = self.conn.execute("SELECT report FROM runs WHERE card_id=? AND role='worker' ORDER BY id DESC LIMIT 1", (c['id'],)).fetchone()
             result = run['report'] if state == 'done' and run is not None else reason
         fields = {'finished_at': now, 'result': result, **fields}
+        if state == 'done' and c['state'] != 'done' and c['recheck_due'] is not None:
+            due = now + c['recheck_every']  # the watch starts when the card is done, not when it was created
+            fields.setdefault('recheck_due', due if c['recheck_until'] is None or due < c['recheck_until'] else None)
         if state == 'blocked':
             fields['block_reason'] = reason
         if not store.cas_card(self.conn, c, state, **fields):
@@ -1835,12 +1849,12 @@ class Dispatcher:
         last = workers[-1] if workers else None
         gate = self.conn.execute('SELECT * FROM gates WHERE card_id=? ORDER BY id DESC LIMIT 1', (card_id,)).fetchone()
         report = (last['report'] or '') if last else ''
-        result_line = report.splitlines()[0] if report else ''
+        result_line = (report.strip().splitlines() or [''])[0]  # as the other readers of the RESULT line find it
+        news = result_token(result_line, '[NEWS]')
         payload = {
             'result_line': result_line,
-            'result': {'news': result_line.startswith('RESULT:') and '[NEWS]' in result_line.split(),
-                       'series_stopped': bool(c['series_stopped']) or (
-                           result_line.startswith('RESULT:') and '[SERIES-STOPPED]' in result_line.split())},
+            'result': {'news': news, 'series_stopped': bool(c['series_stopped'])
+                       or result_token(result_line, '[SERIES-STOPPED]')},
             'card_class': c['card_class'], 'owner_visible': bool(c['owner_visible']),
             'loop_stopped': bool(self.conn.execute("SELECT 1 FROM events WHERE card_id=? AND kind='loop_stopped'", (card_id,)).fetchone()),
             'source': 'hive', 'card_id': card_id, 'state': state, 'reason': reason, 'title': c['title'],
@@ -1853,9 +1867,7 @@ class Dispatcher:
             'steers': [{k: s[k] for k in ('id', 'by', 'delivery', 'run')} for s in api.steer_deliveries(self.conn, card_id)],
             'workdir': c['workdir'], 'next_actor': 'secretary',
             'how_to_read': f"{self.cfg['card_show_command']} {card_id}",
-            'note': (self.cfg['texts']['series_news_note'] if c['card_class'] == 'series_run'
-                     and result_line.startswith('RESULT:') and '[NEWS]' in result_line.split() else
-                     self.cfg['texts']['result_note'])}
+            'note': self.cfg['texts']['series_news_note' if c['card_class'] == 'series_run' and news else 'result_note']}
         if state == 'done':
             row = self.conn.execute("SELECT data FROM events WHERE card_id=? AND kind='judge' ORDER BY id DESC LIMIT 1",
                                     (card_id,)).fetchone()
@@ -1898,7 +1910,7 @@ class Dispatcher:
         """Stop the newest urgent-lane head runs while the lane is overloaded (head_room of an urgent start below
         zero), counting runs already stopping as gone; handle_run requeues each card when its run ends. A turn card's
         run is stopped by its engine client's `cancel`, asked again each tick until it answers. An ordinary run or a
-        panel member is never stopped. Returns the runs stopped."""
+        panel member is never stopped."""
         rows = self.conn.execute(f"""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
             WHERE r.status IN ('starting','running') AND c.lane=? AND {api.HEAD_SLOT}
             AND r.member IS NULL AND {api.URGENT_RUN} ORDER BY r.started_at DESC, r.id DESC""", (lane.name,)).fetchall()
@@ -1907,7 +1919,6 @@ class Dispatcher:
             if r['vendor'] == store.ENGINE:
                 self.stop_turn(r, 'stopped for overload')
         over = -self.head_room(lane, urgent=True) - len(stopping)
-        n = 0
         for r in [r for r in rows if not self.stopped_for_overload(r)][:max(0, over)]:
             with store.tx(self.conn):
                 cur = self.conn.execute('SELECT * FROM runs WHERE id=?', (r['id'],)).fetchone()
@@ -1921,7 +1932,6 @@ class Dispatcher:
                                   (self.clock(), cur['id']))
             if cur['vendor'] == store.ENGINE:
                 self.stop_turn(cur, 'stopped for overload')
-                n += 1
                 continue
             self.kill(cur)
             if not self.alive(cur):
@@ -1929,8 +1939,6 @@ class Dispatcher:
                     self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
                                          error='stopped for overload' WHERE id=? AND status='running'""",
                                       (self.clock(), cur['id']))
-            n += 1
-        return n
 
     def stopped_for_overload(self, r):
         return self.conn.execute("""SELECT 1 FROM events WHERE card_id=? AND kind='overload_stop'
@@ -1955,20 +1963,18 @@ class Dispatcher:
             return self.urgent_room()
         # A detached gate can finish between two candidates. Once a higher-class
         # candidate was refused, defer lower classes to the next tick as well.
-        if getattr(self, '_launch_exhausted', False) and getattr(self, '_launching', False):
+        if self._launch_exhausted:
             return False
         room = self.resource_room()
-        if not room and getattr(self, '_launching', False):
+        if not room:
             self._launch_exhausted = True
         return room
 
     def launch(self):
-        self._launch_exhausted = False
-        self._launching = True
         try:
             return self.launch_ordered()
         finally:
-            self._launching = False
+            self._launch_exhausted = False
 
     def launch_ordered(self):
         launched = []
@@ -2631,7 +2637,7 @@ class Dispatcher:
                 continue
             final = r['card_state'] in store.TERMINAL and r['card_wait'] is None
             if final or now - r['started_at'] > ec['timeout_s']:
-                n += self.reap_external(r, now, final, margin)
+                n += self.reap_external(r, now, margin)
                 continue
             if r['end_notice'] == api.END_DUE:
                 with store.tx(self.conn):
@@ -2672,8 +2678,8 @@ class Dispatcher:
                               files=[Path(f).name for f in answer['files']])
         return n
 
-    def reap_external(self, r, now, final, margin):
-        """End the active external run `r` of a final card (`final`) or one older than its executor's timeout_s. A
+    def reap_external(self, r, now, margin):
+        """End the active external run `r` of a final card or one older than its executor's timeout_s. A
         non-turn run ends at once, `timeout` past timeout_s, else `interrupted`. A turn ends once the engine client's
         `cancel JOB` stopped it or said the engine has no such turn (stop_turn, asked again each tick; for a cancelled
         card Dispatcher.stop_cancelled_runs asked it this tick); without either it is still reaped, as run_reaped,
@@ -2816,12 +2822,12 @@ class Dispatcher:
 
     def deliver(self, o):
         """Hand outbox row `o` to the delivery adapter: its payload with the card's class and visibility, the
-        summaries bounded and the last worker report as `text`."""
+        summaries bounded and the last worker report as `text`, the whole cut to the wire limit (delivery.bounded)."""
         payload = json.loads(o['payload'])
         card = self.conn.execute('SELECT card_class,owner_visible FROM cards WHERE id=?', (o['card_id'],)).fetchone()
         if card is not None:
             payload.update(card_class=card['card_class'], owner_visible=bool(card['owner_visible']))
-        # Bound duplicated summary fields before adding worker text (64 KiB wire limit).
+        # Bound duplicated summary fields before adding worker text.
         for field, limit in (('result_line', 2000), ('report_excerpt', 2500)):
             if isinstance(payload.get(field), str):
                 payload[field] = payload[field][:limit]
@@ -2830,8 +2836,7 @@ class Dispatcher:
             if run is not None and run['report']:
                 payload['text'] = run['report'][:8000]
                 payload['text_truncated'] = len(run['report']) > 8000
-        self.adapter().deliver(delivery.Event(o['kind'], o['event_id'], json.dumps(payload, ensure_ascii=False),
-                                              o['source_ts']))
+        self.adapter().deliver(delivery.Event(o['kind'], o['event_id'], delivery.bounded(payload), o['source_ts']))
 
 
 COOLDOWN_KINDS = (('provider', 'provider_cooldown:'), ('executor', 'executor_cooldown:'))

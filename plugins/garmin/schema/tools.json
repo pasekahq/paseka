@@ -7,7 +7,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{connected, key_name, last_try_at, last_ok_at, trouble, days, activities, weigh_ins, weight, weight_trouble, latest_day, history, today, host, items: [{text, detail?}]}"
+   "description": "{connected, key_name, last_try_at, last_ok_at, trouble, days, activities, weigh_ins, weight, weight_trouble, sleep_trouble, latest_day, history, today, host, items: [{text, detail?}]}"
   }
  },
  "garmin_sync": {

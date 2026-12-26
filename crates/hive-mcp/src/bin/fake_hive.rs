@@ -12,13 +12,24 @@
 //! - `inspect h_00000000`: exit 1 `no such card`; other ids a running card's snapshot with one live
 //!   head waiting on a pull request; `health`: a ticking dispatcher with 4 of 5 slots used;
 //!   `file`: a path `../x` exits 2 with the hive's refusal, others a short text;
-//! - a title `slow` sleeps 30 s; a title `flood` writes 8 MiB to stdout.
+//! - a title `slow` sleeps 30 s, a title `slow child` after starting `sleep 30` and writing its pid
+//!   to `<HIVE_CONFIG>.child`; a title `flood` writes 8 MiB to stdout.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::process::ExitCode;
 
 use serde_json::json;
+
+/// Sleeps 30 s, for `slow child` in a program it starts.
+fn slow(title: &str, config: &str) {
+    if title == "slow" {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    } else if let Ok(mut child) = std::process::Command::new("sleep").arg("30").spawn() {
+        let _ = std::fs::write(format!("{config}.child"), child.id().to_string());
+        let _ = child.wait();
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,7 +60,7 @@ fn main() -> ExitCode {
                 eprintln!("hive: card rejected: synthetic refusal");
                 return ExitCode::from(2);
             }
-            "slow" => std::thread::sleep(std::time::Duration::from_secs(30)),
+            title @ ("slow" | "slow child") => slow(title, &config),
             "flood" => {
                 let chunk = "x".repeat(1 << 20);
                 for _ in 0..8 {

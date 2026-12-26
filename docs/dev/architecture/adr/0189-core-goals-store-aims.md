@@ -7,7 +7,8 @@ Relates to: ADR-0143 (plugin goals and their reminder channel and budget), ADR-0
 layer, the pattern of this store), ADR-0160 (the `source_ref` form), ADR-0118 (the backup's scan of
 SQLite files), ADR-0187 (plugin days and the shared calendar's `goals` layer), ADR-0159 and
 ADR-0177 (connectors and the plugin host's client socket), ADR-0056 (the connectors' runner and
-`connectors.log`), ADR-0186 (the night's walk of the archive)
+`connectors.log`), ADR-0186 (the night's walk of the archive), ADR-0178 section 10 (who a name
+is and whom a kept entity id stands for)
 Amended by: ADR-0193 (section 12: the run proposes the recipes of explored custom connectors)
 Amended by: the amendments of 2026-12-19 below (the run reads forward until caught up from the
   install on, more often and `partial` when behind; the goals in the secretary's turn)
@@ -37,7 +38,7 @@ the dashboard build on.
 ### 1. The code name
 
 The core's goal is an `aim` in code: the module `plugins::aims`, the type `Aim`, the store
-`Aims`, the file `aims.sqlite`, its tables `aim`, `entry` and `revision`, and every later op, tool,
+`Aims`, the file `aims.sqlite`, its tables `aim`, `entry`, `revision` and `person`, and every later op, tool,
 event or setting of this entity starts with `aim` (`aims_list`, `aim_reminders`). No identifier,
 file or table of plugin goals starts with it. The user-facing word stays "Goals"; the dashboard and the agent say
 "goal".
@@ -48,8 +49,11 @@ file or table of plugin goals starts with it. The user-facing word stays "Goals"
   `paseka-plugins` beside `plugins::layer`. Its file is `<plugins.state>/aims.sqlite`, opened only
   by the process holding `host.lock`, which is its one writer. It has the registry's pragmas
   (`journal_mode=DELETE`, `synchronous=FULL`, `foreign_keys=ON`) and its schema version in
-  `PRAGMA user_version`, 1 now; a file of another version is refused with its path and never
-  upgraded, as the layer does (ADR-0175), until a release changes the schema with its migration.
+  `PRAGMA user_version`, 2 now. A file of version 1, which has no people (section 4), is upgraded
+  when the host opens it, in one transaction that keeps every goal, revision and journal entry; a
+  failed upgrade leaves the file as it was. A file of a later version is refused with its path and
+  left as it is, so a host of a release that knows only version 1 does not start on an upgraded
+  file until the newer release is back (no downgrades, ADR-0173).
 - A file of its own, apart from `host.sqlite` (the host's working state) and `data.sqlite` (typed
   records of plugins): goals are the user's own data, restored and exported on their own.
 - The plugin host because it already is what every consumer reaches (section 3): it serves the
@@ -67,9 +71,10 @@ socket (`plugins.socket`, the hand-written `plugin_client` ops of `paseka-contra
 | Consumer | Access path | Built by |
 |---|---|---|
 | The scheduled run: on the Hive schedule it collects the sources, asks the model through qb for JSON (as `crates/engine/src/night/` does) and has the code write goals | `paseka-aims`, a binary of the engine's package (section 11), sends each checked write as an `aim_*` op over the client socket; it calls `aims_cleanup` first; the host writes in one transaction per op | the run's card (issue #668, item 4 of its Done when) |
-| The client socket's ops, for the run and `paseka-api` | each op is one call of the store; a write names its cause (an actor, `owner` or `agent`, or a source, and a reason) and the host stamps its time; a refused request or write is a typed C12 `Refusal` and writes nothing. `aims_list` (optional `state`): the newest goals in id order, at most 200 and at most the client socket's 1 MiB less 64 bytes of whole goals, each with its fields, revision and journal (at most the store's journal limit), and `cut` when older goals are left out by either bound; `aim_history` (`aim`): its revisions; `aim_create` (`goal`, `state`, optional `entry`: the goal's first journal entry, written in the same transaction, its source checked as an append's), `aim_edit` (`aim`, `edit`), `aim_state` (`aim`, `state`): the written goal; `aim_append` (`aim`, `entry`): the entry and the removed entries; `aims_cleanup`: the removed entries | the ops' card (item 4) |
+| The client socket's ops, for the run and `paseka-api` | each op is one call of the store; a write names its cause (an actor, `owner` or `agent`, or a source, and a reason) and the host stamps its time; a refused request or write is a typed C12 `Refusal` and writes nothing. `aims_list` (optional `state`): the newest goals in id order, at most 200 and at most the client socket's 1 MiB less 64 bytes of whole goals, each with its fields, revision and journal (at most the store's journal limit), and `cut` when older goals are left out by either bound; `aims_heads` (optional `state`, optional `people`: at most 200 entity ids, any of which a goal is linked to, none for an empty list): the newest goals for a list, newest first, at most 200 and at most 256 KiB of whole goals, each with its id, state, gist, closing condition, next step with its owner, due day, creation time, `people` and `last`, the journal's newest entry, and the same `cut`; `aims_people_pending` (optional `aim`): the newest goals of every state whose people were never looked for, only those older than goal `aim` when given, answered and bounded as `aims_heads`, so while the answer is `cut` the next page is asked with the id of its last goal; `aim_get` (`aim`): one goal in any state and of any age, its fields as `aims_list` gives them, `links` as a list of `source` with its `link`, `people`, and its whole journal, oldest first, which for the largest goal the store keeps fits the socket's 1 MiB; in both ops an entry carries `link` beside its fields, the address of section 12, and a missing next step, due day, `last` or `link` is left out, as `people` is while they were never looked for; `aim_history` (`aim`): its revisions; `aim_create` (`goal`, `state`, optional `entry`: the goal's first journal entry, written in the same transaction, its source checked as an append's), `aim_edit` (`aim`, `edit`), `aim_state` (`aim`, `state`): the written goal; `aim_people` (`aim`, `people`: the whole set, empty for nobody), which names no cause since it makes no revision (section 8): the goal as `aim_get` answers it; `aim_append` (`aim`, `entry`): the entry and the removed entries; `aims_cleanup`: the removed entries | the ops' card (item 4) |
 | Reminders of user-owned steps and due dates, through the ADR-0143 channel and budget | in-process: `plugins/host/goals.rs` reads the store beside the plugins' `GoalState` for the shared gate and budget; the engine keeps reaching the gate through `goals_context` and `goals_nudged` | the reminders' card (item 5) |
 | The dashboard's home "Goals" block (next step, last journal entry, draft mark) | `paseka-api` over the client socket: the read op `aims_today` (section 12) | the dashboard's card (item 6) |
+| The dashboard's goals: the list, one goal opened and the owner's changes of it | `paseka-api` over the client socket: the read ops `aims_heads` and `aim_get`, the writes `aim_state` and `aim_edit` (routes: ADR-0130 section 4) | the dashboard's cards |
 | The shared calendar's `goals` layer | the host answers the core's entry `goals` of the `days` op (ADR-0187) from the store in-process, by the goals' due dates and the user's steps (section 12) | the dashboard's card (item 6) |
 | The source connectors (mail, calendar, chat, the user's own; ADR-0159, ADR-0160, C11) | never: their items reach the run, which cites them by source (section 6) | the sources' cards (items 2 and 3) |
 
@@ -86,7 +91,12 @@ socket (`plugins.socket`, the hand-written `plugin_client` ops of `paseka-contra
 | `state` | section 5 |
 | `revision` | integer, 1 at creation, one more for each revision (section 8) |
 | `created_at` | Unix seconds |
+| `people` | up to 20 distinct entity ids of the garden, each 1 to 200 bytes, not blank and without control characters, answered in byte order; an empty set says the people were looked for and nobody was found, no field that they were never looked for; the run sets them (section 11) |
 | journal | the goal's entries (section 7), oldest first |
+
+The store keeps an entity id exactly as it was given and never follows a merge of the garden:
+whoever reads asks the garden which ids are one person now, and asks `aims_heads` with all of
+them. So a merge carries the link over and its undo brings it back without a write here.
 
 ### 5. The states
 
@@ -137,6 +147,9 @@ state follow any other: the draft and closing rules are the run's, not the store
 - Revisions are never edited or removed; the history of a goal is its revisions in order, and the
   current row is the newest version.
 - Journal appends and `cleanup` write no revision: the journal is its own record of facts.
+- The people are no field of the revisions: setting them, for a goal in any state, writes no
+  revision and no journal entry and so causes no reminder and changes no other field; setting the
+  set the goal has writes nothing.
 
 ### 9. Export
 
@@ -198,19 +211,19 @@ second place goals are written.
   of `serve`'s code paths. No process of it exists between runs.
 - `paseka-aims` with no argument, or `run`, is one run; it reads `paseka.toml` as every paseka
   program does (`--config`, else `PASEKA_CONFIG`, else the default path): `engine.journal`,
-  `memory.socket`, `plugins.socket`, `qb.socket`, `engine.owner_session`, `engine.language`,
-  `night.route` (default `small`) and `connectors.enabled`, `connectors.log` and
-  `connectors.state`. It prints its outcome in one line, on stdout when it ended and on stderr with
-  exit status 1 when it failed.
+  `memory.socket`, `plugins.socket`, `qb.socket`, `garden.socket` (optional, for the goals'
+  people), `engine.owner_session`, `engine.language`, `night.route` (default `small`) and
+  `connectors.enabled`, `connectors.log` and `connectors.state`. It prints its outcome in one line,
+  on stdout when it ended and on stderr with exit status 1 when it failed.
 - The Hive series: the owner runs `paseka-aims register [--cron EXPR]` once the hive is set up. It
   calls the hive's CLI (`hive_mcp.hive_command`, with `HIVE_CONFIG` set to `hive_mcp.hive_config`)
-  `create --kind=series_run --cron=EXPR --script=<this binary> --script-timeout=900
+  `create --kind=series_run --cron=EXPR --script=<this binary> --script-timeout=1800
   --deliver=local --created-by=paseka-aims --source=paseka:aims --idem=paseka-aims:run:<n> --json`
   and keeps the card's id; run again, it answers the kept id and makes no second series. `<n>` is
   the count of series `unregister` stopped, kept in `aims_run.json`, so the key has no time in it
   and a `create` repeated after a lost card id gets the same card from the hive. Each call of the
   hive's CLI is killed after 60 s, and of its stdout and its stderr the first 64 KiB are read. The
-  default schedule is `0 7 * * *`, daily at 07:00 in the hive's `owner_tz`. The hive starts the
+  default schedule is `*/10 * * * *`, every ten minutes. The hive starts the
   script with no argument, which is one run, in the dispatcher's environment. `paseka-aims
   unregister` stops the series (`stop <card> --by=paseka-aims`; a card the hive does not know
   counts as stopped), forgets it and counts it. No install step registers it.
@@ -242,6 +255,7 @@ second place goals are written.
      an item left out moves to the archive `seq` of its last item the model read, which precedes
      all its items left out, and not at all when the model read none of it, so the left-out items
      come in the next run, and a source the model read any of always moves.
+  8. The goals' people (below), which never fails the run.
 - The answer is one JSON object with the lists `new`, `entries`, `changes` and `states` and no
   other key: a new goal is `gist`, `done_when`, `next_step` (`text` and `owner`: `owner`, `agent`
   or `third_party`) or null, `due` (`YYYY-MM-DD`) or null, `links`, `inferred_from` (one line) and
@@ -299,19 +313,68 @@ second place goals are written.
   refusal's code and message, and the run goes on. A write that succeeded before a later step failed
   stays; the next run reads the same items, and the gist rule and the entry rule drop what it
   proposes again.
+- The goals' people: one rule for every goal, whoever made it and in any state. The pass
+  (`aim_people`) runs after the cursors moved, so new messages get the run's requests, money and
+  time first and the pass what is left; a waiting run makes none.
+  - It asks `aims_people_pending` page by page and takes the goals newest first, 10 a request
+    (`aim_people::BATCH`), those the run has just made among them, until none is left or a limit
+    of the run is met. The rest come in the next run.
+  - The request goes to `night.route` with no tools and the run's one retry. The user message holds
+    of each goal its id, gist, closing condition, next step's text and the texts of its newest 5
+    journal entries, one JSON line a goal with every `<` escaped, in a block marked as data;
+    no source, item or entity id is in it. The answer is `{"goals": [{"goal": the id, "people":
+    [{"name", "words"}]}]}`, at most 20 people a goal: `words` is the name as the goal's own text
+    has it, `name` the same name in its base form, as one would address a card to that person.
+  - A person is kept only when `words` (runs of letters and digits, lower case) stand in a row, as
+    whole words, in one of the texts shown of that goal, and `name` can be their base form: each
+    word of `name` fits another word of `words`. Two words fit when they begin alike but for at most
+    the last two letters of the name's word, the rest of the text's word is at most two letters
+    longer than the rest of the name's, and they share at least half of the name's word or, of a
+    three-letter name that shares only its first letter, the last letter too (a short name whose
+    stem loses its vowel). U+0451 counts as U+0435. So a patronymic, an added surname, a name that
+    begins otherwise or a stem that changes earlier gives no link. The rule tells what cannot be a
+    form: two names alike but for their endings pass it.
+  - A goal not asked about is ignored. A goal without an entry in shape, because its entry or the
+    whole answer is out of shape or cut by `max_tokens`, is asked about once more, alone; without
+    one then too it is about nobody.
+  - The garden's C7 `people_named` says who they are, 50 names a call, each call within 5 s. It is
+    asked for `name` and `words` at once: the one it knows gives the person when the other is
+    `unknown` or the same person. `ambiguous` for either gives no link, and so do two different
+    people and `unknown` for both. The goal's people are these entities, each once, without the
+    owner's own. `aim_people` writes the set, empty for nobody, and that records the goal as looked
+    at.
+  - The garden is asked before the first model request of the pass, for the names kept from
+    earlier runs or a blank name. Without `garden.socket`, or when a call is refused or not
+    answered, the pass ends there: no goal of that call is recorded as looked at, and the names the
+    model already gave are kept.
+  - `aims_run.json` keeps as `people` each goal a later run still settles: `aim`, the `names` to ask
+    (each with its `words`), `since`, when the model gave them, and `people`, the ids written, null
+    before the first write. Every run but a waiting one asks the garden these names again without
+    the model and writes the set with the ids it learned: a name `unknown` in both forms, since the
+    garden learns people at night, and the names of a goal whose write the host refused or the
+    garden did not answer for. A goal leaves the list once it has no name left to ask, and after
+    seven days (`aim_people::WAIT`) whatever is left, also in a pass that stops early or has no
+    garden; one never recorded as looked at then goes to the model again. The pass reads the file
+    again right before each write and changes only `people`, so a series registered or stopped
+    meanwhile stays.
+  - A later change of a goal's text does not look for its people again.
 - The outcome is kept in `aims_run.json` in the directory of `engine.journal`, replaced whole,
   beside the series' card id: the start time, `ok` or `failed` with the reason, the entries the
   cleanup removed, each source's item count or error, the items left out, the model requests, the
   ids of the goals created, the entries appended, the changes made, the states changed, the drops by
-  reason and each refusal of the host. The printed line has the same and reaches the hive as the
-  series run's output.
+  reason, each refusal of the host, and `people`: the goals looked at, those that got a link, those
+  kept for later runs and why the pass ended early, all without a name. The printed line has the
+  same and reaches the hive as the series run's output.
 
 ### 12. The dashboard's feed
 
 The host feeds the dashboard's two places of the goals, both read from the store in-process
 (`plugins/host/aim_feed.rs`). The due day and the next reminder of the user's step are the
 reminders' (ADR-0143, "Core goals in the channel"): the days from today to `due`, and the time
-the step's cadence reminds next after the reminder last used.
+the step's cadence reminds next after the reminder last used. Of a live goal the feed reads the
+journal's newest entry only, and its history only when it needs the time its step was set. Of the
+closed goals the calendar layer reads the `done` ones due in the asked range, without journal or
+history, and the Today list none; the store's SQL filter leaves out the rest.
 
 - The calendar layer. After the plugins' entries and the garden's, the `days` answer holds the
   core's entry `goals` (`core: true`, titled in the asked language, read in the same
@@ -335,11 +398,13 @@ the step's cadence reminds next after the reminder last used.
   the same `thread::scope` as the waiting questions, the board and the proposals and answers
   `goals`, the list, or, when the host refused or did not answer, `goals_refusal` with `goals`
   null, never an empty list.
-- `plugin_client` gains only the op `aims_today`: the selection needs the reminders' due rules,
-  which live in the host and which `paseka-api` cannot link (a module reaches another only over
-  the wire), and `aims_list` would carry every goal with its whole journal, up to 1 MiB, for a
-  list of 20 lines. The answer's type lives with its producer (`plugins/host/aim_feed.rs`), and
-  `paseka-api` passes it through as JSON, as it does `waiting`. C12 is unchanged.
+- `aims_today` is an op of its own: the selection needs the reminders' due rules, which live in
+  the host and which `paseka-api` cannot link (a module reaches another only over the wire), and
+  `aims_list` would carry every goal with its whole journal, up to 1 MiB, for a list of 20 lines.
+  The answer types of `aims_today`, `aims_heads`, `aims_people_pending`, `aim_get` and
+  `aim_people` live with their producers
+  (`plugins/host/aim_feed.rs`, `plugins/host/aim_ops.rs`), and `paseka-api` reads them as JSON, as
+  it does `waiting`. C12 is unchanged.
 
 ### 13. Eval
 
@@ -474,3 +539,23 @@ engine's binary is at its size budget (ADR-0001) and the host already owns the s
 - Tests: `crates/core/tests/aim_agent.rs` (the host on its client socket and its MCP face), the
   unit tests of `aim_agent`, and `crates/engine/tests/goals.rs` (the block reaches the model in
   the same `goals_context` call).
+
+## Amendment of 2026-12-24: an answer cut by `max_tokens`
+
+Issue 1033: a batch whose answer reached `aim_run::MAX_TOKENS` was asked again with the same prompt
+and limit, and a second cut failed the whole run (`exit 1`, the reason on stderr only), on the same
+batch run after run.
+
+- `aim_run::ask` reads the reply's stop reason: an answer cut by `max_tokens` is never asked again
+  as it was. The goals' run reads such a batch again as its two halves, the older first, each half
+  split the same way when its answer is cut too, as the night's extraction does (`seed_batch`); once
+  the cut batch is read, batches are full again. An item of its own whose answer is still cut
+  stops the run `partial` with the reason in `stopped`; the batches before it stay written, and
+  the cursor stays before it for the next run. The outcome counts the cut answers as `cut`, in
+  `aims_run.json` and the printed line.
+- `paseka-aims` prints its outcome line on stdout in every case but a usage error, a failed run's
+  also on stderr, so the hive's card of a failed run says why.
+- Tests: `crates/engine/tests/aim_run.rs`
+  `a_batch_whose_answer_hits_max_tokens_is_not_asked_again_but_read_as_its_halves`,
+  `an_item_whose_answer_is_cut_is_left_for_the_next_run_and_the_run_is_partial_not_failed` and
+  `a_failed_run_exits_1_and_prints_why_on_stdout_as_well`.

@@ -3,13 +3,14 @@
 //! ([`crate::tools::plugins`]), each with its own answer limit.
 
 use std::fmt;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use paseka_contracts::plugin_client::ClientResponse;
 use serde_json::Value;
+
+use crate::line;
 
 /// Why a call to the host failed.
 #[derive(Debug)]
@@ -44,34 +45,15 @@ impl std::error::Error for Error {}
 /// [`Error`] when the host is down, late, refuses or answers out of contract.
 pub(crate) fn call(
     socket: &Path,
-    mut line: Vec<u8>,
+    line: Vec<u8>,
     budget: Duration,
     max_answer: usize,
 ) -> Result<Value, Error> {
-    let deadline = Instant::now() + budget;
-    let left = || {
-        deadline
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-            .ok_or(Error::Timeout)
-    };
-    let mut stream = UnixStream::connect(socket).map_err(Error::Io)?;
-    line.push(b'\n');
-    stream.set_write_timeout(Some(left()?)).map_err(Error::Io)?;
-    stream.write_all(&line).map_err(timeout_or_io)?;
-    let mut answer = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    while !answer.ends_with(b"\n") {
-        stream.set_read_timeout(Some(left()?)).map_err(Error::Io)?;
-        let read = stream.read(&mut chunk).map_err(timeout_or_io)?;
-        if read == 0 {
-            break;
-        }
-        answer.extend_from_slice(&chunk[..read]);
-        if answer.len() > max_answer {
-            return Err(Error::Malformed("answer too long".into()));
-        }
-    }
+    let answer = line::exchange(socket, line, budget, max_answer).map_err(|e| match e {
+        line::Error::Io(e) => Error::Io(e),
+        line::Error::Timeout => Error::Timeout,
+        line::Error::TooLong => Error::Malformed("answer too long".into()),
+    })?;
     let response: ClientResponse =
         serde_json::from_slice(&answer).map_err(|e| Error::Malformed(e.to_string()))?;
     if !response.ok {
@@ -83,11 +65,4 @@ pub(crate) fn call(
     response
         .result
         .ok_or_else(|| Error::Malformed("no result".into()))
-}
-
-fn timeout_or_io(e: io::Error) -> Error {
-    match e.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Error::Timeout,
-        _ => Error::Io(e),
-    }
 }

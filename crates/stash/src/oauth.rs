@@ -37,7 +37,7 @@ impl Client {
     /// # Errors
     /// [`NOT_A_WEB_CLIENT`] when `value` is not the JSON of a Web application client.
     pub fn parse(value: &str) -> Result<Self, &'static str> {
-        let json: Value = serde_json::from_str(value).map_err(|_| NOT_A_WEB_CLIENT)?;
+        let json: Value = serde_json::from_slice(value.as_bytes()).map_err(|_| NOT_A_WEB_CLIENT)?;
         let text = |key: &str| {
             json["web"][key]
                 .as_str()
@@ -81,7 +81,7 @@ impl Grant {
     /// `value` is not the JSON object of [`Grant::to_json`].
     pub fn parse(value: &str) -> Result<Self, &'static str> {
         const BAD: &str = "is not the grant paseka writes";
-        let json: Value = serde_json::from_str(value).map_err(|_| BAD)?;
+        let json: Value = serde_json::from_slice(value.as_bytes()).map_err(|_| BAD)?;
         match (json["refresh_token"].as_str(), json["scope"].as_str()) {
             (Some(refresh_token), Some(scope)) if !refresh_token.is_empty() => Ok(Self {
                 refresh_token: refresh_token.to_owned(),
@@ -281,5 +281,33 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(a.len(), 64);
         assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn debug_names_the_type_and_the_public_part_without_the_secret() {
+        let client = Client {
+            id: "id-0000".to_owned(),
+            secret: "client-secret-0000".to_owned(),
+        };
+        let shown = format!("{client:?}");
+        assert!(shown.starts_with("Client"), "{shown}");
+        assert!(shown.contains("id-0000"), "{shown}");
+        assert!(!shown.contains("client-secret-0000"), "{shown}");
+        let grant = Grant {
+            refresh_token: "refresh-0000".to_owned(),
+            scope: "scope-0000".to_owned(),
+        };
+        let shown = format!("{grant:?}");
+        assert!(shown.starts_with("Grant"), "{shown}");
+        assert!(shown.contains("scope-0000"), "{shown}");
+        assert!(!shown.contains("refresh-0000"), "{shown}");
+    }
+
+    #[test]
+    fn a_grant_with_an_empty_refresh_token_is_refused() {
+        assert_eq!(
+            Grant::parse(r#"{"refresh_token": "", "scope": "scope-0000"}"#),
+            Err("is not the grant paseka writes")
+        );
     }
 }

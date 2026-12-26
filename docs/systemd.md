@@ -99,11 +99,14 @@ release's model and turns the embedder on (ADR-0171). Once `paseka.toml` has
 embedder and moving from a hand-made unit:
 [docs/dev/runbooks/garden-service.md](dev/runbooks/garden-service.md).
 
-`paseka-night.service` runs `paseka-engine night` once: it clears the garden's forget queue, sorts the
-seedbed and the history of the archive sources `night.sources` into the garden through the model
-on `night.route`, within `night.max_usd` a run, and exits. It allows `AF_UNIX` only (the gateway,
-the garden and the archive) and has no `[Install]`; `paseka-night.timer` starts it each night. Once
-`paseka.toml` has `[night]`, after a dry run: `systemctl --user enable --now paseka-night.timer`.
+`paseka-night.service` runs `paseka-engine night` once: it clears the garden's forget queue, sorts
+the seedbed and the history of the archive into the garden through the model on `night.route`,
+within `night.weekly_share` of the weekly limit of the route's subscriptions a run or a fixed
+`night.max_usd`, and exits. `night.sources` names the sources it reads, or `*` for all of them; it
+reads their files, mail, calendar events and conversations, what matters most first. It allows
+`AF_UNIX` only (the gateway, qbd, the garden and the archive) and has no `[Install]`;
+`paseka-night.timer` starts it each night. Once `paseka.toml` has `[night]`, after a dry run:
+`systemctl --user enable --now paseka-night.timer`.
 [docs/dev/runbooks/night-gardener.md](dev/runbooks/night-gardener.md).
 
 `paseka-uncertain.service` runs `paseka-tg uncertain` once: it asks the owner inbox over C1 for its
@@ -125,7 +128,8 @@ part 7. With the hive of the release, `HIVE_CLI` is `<home>/.local/bin/paseka-hi
 `deploy/install.sh` made current (ADR-0158). It runs in `paseka.slice` with `Nice=5`, the idle IO
 class and `KillMode=process`: each head runs in a transient unit of its own in `hive-heads.slice` or
 `hive-urgent.slice`, so a restart stops no head. `paseka-hive-steward.service` (`paseka-hive steward
---apply`, its timer every morning at 07:30 host time) and `paseka-hive-rotation.service`
+--apply`, its timer every morning at 07:30 host time; it works from 07:00 to 12:00 of `owner_tz`, and a run
+outside these hours fails, naming the drop-in to write, when no start of its timer falls into them) and `paseka-hive-rotation.service`
 (`paseka-hive rotation --apply`, its timer every 4 hours from 07:10) are oneshots in
 `background.slice`. All three read `HIVE_CONFIG=$XDG_CONFIG_HOME/paseka/hive.toml`, start only
 while that file exists, and have no sandbox: the hive runs the cards' gates, scripts, git and model
@@ -152,8 +156,9 @@ paseka-backup.timer`. A failed run starts `paseka-alert@paseka-backup.service` t
 [docs/runbooks/backup-restore.md](runbooks/backup-restore.md).
 
 `paseka-backup-replicate.service` runs `paseka-backup replicate` (ADR-0118 section 16), which
-replaces itself with `litestream replicate` on the databases `backup.toml` replicates while
-`[replication] enabled = true`. It runs in `background.slice` at `Nice=19` and idle IO within
+runs `litestream replicate` on the databases `backup.toml` replicates while
+`[replication] enabled = true`. A stop ends it cleanly, though Litestream 0.3.14 exits 1 when its
+closing checkpoint is cancelled. It runs in `background.slice` at `Nice=19` and idle IO within
 `MemoryHigh=1G`, restarts 5 s after a failure and, after its fifth start within 10 minutes, stays
 failed and starts `paseka-alert@paseka-backup-replicate.service` once. Its sandbox is the backup's:
 the families for R2, writable `~/.local/share/paseka-backup` (the default file replicas),

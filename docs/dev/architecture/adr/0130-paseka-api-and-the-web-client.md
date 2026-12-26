@@ -2,20 +2,19 @@
 
 Status: accepted
 Date: 2026-11-30
-Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, contract:C12, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
-Amended by: ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).
+Affects: crates/api, crates/channels, bin:paseka-api, dep:paseka-contracts, dep:serde_json, dep:sha2, contract:C9, contract:C4, contract:C4G, contract:C6, contract:C7, contract:C12, Cargo.toml, Cargo.lock, docs/dev/architecture/module-map.md, AGENTS.md, deploy/systemd, deploy/install.sh, deploy/bootstrap.sh, ci/release.sh, ci/budgets.sh, ci/api_budget.py, ci/install_run.py, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md
+Amended by: ADR-0196 (section 5: the client's files live in `crates/dashboard`, deflated at build time); ADR-0177 (section 1: the plugin prompt ops are removed, so `/api/prompts` and the plugin prompt list and editor of Settings > Advanced are gone; the core prompts' routes `/api/core-prompts` of ADR-0138 stay).
 Relates to: ADR-0126 (product plugins; this is its phase 2 for the web, sections 5, 7 and 13.2), ADR-0125 (the `ops.dashboard-plugins` line and `.prompt-edit`), ADR-0129 (C12 and the host `paseka-plugins`, whose client socket this daemon speaks), ADR-0071 (the hand-written HTTP of `paseka-hive-mcp`), ADR-0042 and ADR-0103 (user units and their class slices), ADR-0053 and ADR-0091 (budgets and the `lite` profile)
 
 ## Context
 
 ADR-0126 section 5 gives the clients one HTTP backend, `paseka-api`, that holds no plugin logic:
 it checks the owner's session and passes the core's and the plugins' operations through. Section
-7 gives the clients a fixed set of view components that a theme styles; the owner's three design
-sketches (notebook, panel, calm list) become three themes of one client. The owner's dashboard
-decisions (2026-11-30) fix the pages: Home (done, waiting, next), Functions (a toggle per
+7 gives the clients a fixed set of view components. The owner's dashboard
+decisions (2026-11-30) fix the pages: Home (done, waiting, next), Plugins (a toggle per
 plugin, "the data stays"), Settings, Advanced (prompts with the verbatim warning
-`МЕНЯЙТЕ НА СВОЙ СТРАХ И РИСК КАЧЕСТВО МОЖЕТ ДЕГРАДИРОВАТЬ`, a diff with the factory text,
-"restore factory", "check after edit"), and nothing about tariffs, prices or payments.
+`CHANGE AT YOUR OWN RISK QUALITY MAY DEGRADE`, whose Russian is `WARNING` in `i18n.js`, a diff with
+the factory text, "restore factory", "check after edit"), and nothing about tariffs, prices or payments.
 
 The host `paseka-plugins` (ADR-0129) serves the plugins to clients on a Unix socket: one JSON
 request, one JSON answer, `op` one of `plugins`, `toggle`, `view`, `call`, `settings`,
@@ -88,6 +87,15 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `GET /api/board` | the hive's board in five columns (section 8) |
 | `GET /api/board/card/<id>` | one card of the board from the inside, read only: the hive's `inspect <id> --json --no-github` and `file <id> REPORT.md` (section 8) |
 | `GET /api/models`, `PUT /api/models/routes/<alias>` | qb's routes, ladders and logins, and the switch of one route (section 9) |
+| `GET /api/goals`, `GET /api/goals/<id>` | `aims_heads` with the query's `state` when given, `aim_get` (ADR-0189 section 3), each goal with `people_now` (below); an `<id>` that is not a positive whole number is `404` `not_found` without asking the host |
+| `POST /api/goals/<id>/state` | `aim_state`, the body `{"state": "done" \| "rejected", "reason"?}` |
+| `POST /api/goals/<id>/edit` | `aim_edit`, the body exactly one of `gist`, `due` and `next_step` (`{text, owner}`), and `reason`?; `due` and `next_step` may be `null` for none. The cause of both changes is the actor `owner`, with a fixed reason when the body gives none; any other body is `400` `invalid` without asking the host |
+| `GET /api/days/<day>/meetings` | the engine's C6 `day_meetings` for the date `<day>` (ADR-0194 section 3), checked against C6 and passed on unchanged |
+| `GET /api/people` | the garden's C7 `people` with the query's `q`, `limit` and `offset` when given |
+| `GET /api/people/<id>` | C7 `person`, the owner's own card included |
+| `GET /api/people/<id>/facts` | C7 `person_facts` with the query's `part` (`current`, `past` or `upcoming`), and `limit` and `offset` when given |
+| `GET /api/people/<id>/goals` | the goals linked to the person: `aims_heads` with every id that stands for them, and the query's `state` when given (below) |
+| `POST /api/people/<id>/important` | C7 `person_important`, the body exactly `{"important": true \| false}` |
 | `GET /api/plugins` | `plugins` |
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
@@ -97,11 +105,52 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only, `today`, and `server`: the host name of `/proc/sys/kernel/hostname` and `api.url` |
 | `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore`. Removed by ADR-0177 section 1; the core prompts' `/api/core-prompts` routes of ADR-0138 stay. |
 
-- A host answer `ok` becomes `200` with its `result` unchanged. A refusal becomes
-  `{"refusal": {code, message}}` with `404` (`unknown_plugin`, `unknown_tool`), `409` (`off`),
+- A host answer `ok` becomes `200` with its `result`, unchanged but for the fields added to the goals
+  (below). A refusal becomes
+  `{"refusal": {code, message}}` with `404` (`unknown_plugin`, `unknown_tool`, `not_found`, `not_configured`), `409` (`off`),
   `403` (`face`), `400` (`invalid`), `503` (`unavailable`), `502` (`internal`). The host not
   answering is `503` `unavailable`. The client shows each refusal as such: `off` is the
   "turned off, data kept" screen, not an error page.
+- The people are asked at the garden's C7 socket `garden.socket`, one request per connection as at
+  the engine's C6 socket, the garden's uid checked against the daemon's own. `<id>` is the entity's
+  id, percent-encoded. An answer is checked against C7 and passed on whole, with the wall times and
+  topics below added. A refusal keeps the
+  garden's code and message: `not_found` is `404`, `invalid_request` `400`, `busy` `503`, any other
+  code `502`. Without `garden.socket` every route is `404` `not_configured`; a garden that does not
+  answer or runs as another uid is `503` `unavailable`, an answer that is not C7 `502` `internal`.
+  Without asking the garden, a `limit` or `offset` that is no whole number, a `q` that does not
+  decode to UTF-8, a missing or unknown `part` and any other body are `400` `invalid`, an `<id>`
+  that is empty or does not decode `404` `not_found`.
+- A goal keeps raw entity ids in `people` (ADR-0189 section 4). Beside them the answer has `people_now`,
+  the people those ids stand for by the garden's C7 `people_now`: `entity` and `name`, each person once, in
+  the order of the ids. An id that is no person and the owner are left out. A goal whose people were never
+  looked for has neither field, one with nobody an empty `people_now`.
+- A person's goals: the garden's `people_now` tells the live id and every id merged into it, and
+  `aims_heads` is asked with these and the id asked for, 200 at a time. The answer is a goals list, each
+  goal once, newest first, `cut` when one of the host's answers is. Nothing is stored, so a merge and its
+  undo change the next answer. An id of no person is `404` `not_found`.
+- The people of a day summary have `entity`, the id of their person, only when the garden's C7
+  `people_named` answers `known` for the name; an ambiguous or unknown name and the owner have none.
+- The garden is asked for all ids or names of an answer together, at most 200 ids or 50 names a call, and
+  all its calls for one answer take at most 3 s. When it is off, refuses or does not answer in time,
+  goals and summaries are answered whole with `people_refusal` (`{code, message}`), a goal that keeps
+  an id without `people_now` and a summary's people without `entity`; a person's goals answer the refusal
+  itself when the garden cannot tell who the person is. The host's and the engine's refusals go on as
+  above.
+- Each of a card's `attributes` has a `topic`, one of `main`, `documents`, `health`, `money`, `tastes` and
+  `other`, for the owner's page. The fact's `domain` decides when the table knows it: `health` holds
+  `health`, `doctors`, `medicines` and `allergies`; `documents` holds `documents`; `money` holds `finance`;
+  `tastes` holds `food`, `restaurants`, `hobbies`, `theatre`, `travel`, `sports` and `shopping`; `main` holds
+  `housing`, `work`, `family`, `friends`, `pets` and `education`; `other` holds `transport`. Without a known
+  domain the whole words of the attribute's name decide, whatever their case, the first of `documents`,
+  `health`, `money`, `tastes` and `main` that has one; a word inside another word does not count. A word of
+  many meanings (`policy`, `id`, `license`, `certificate`, `condition`, `size`) counts only beside one that
+  settles it, so `insurance_policy` is `documents` and `return_policy` is not (amendment of 2026-12-25). With
+  neither it is `other`. Domains and words are the tables of `crates/api/src/topics.rs`.
+- The day's meetings without `engine.c6_socket` are `404` `not_configured`; an engine that does not
+  answer or has no `day_meetings` is `503` `unavailable`, an answer that is not C6 `502` `internal`, a
+  `<day>` that is not `YYYY-MM-DD` `400` `invalid` without asking the engine. At most two are read at
+  once, so a slow calendar leaves connections for the other requests; one more is `503` `busy`.
 - "Done today" and "next" come from the hive's board when `[hive_mcp]` names the hive (section
   8). Without a hive `GET /api/home` says so (`"done": null, "done_reason": "not_available"`)
   and the page leaves the block out instead of an empty list that would read as "nothing done";
@@ -112,50 +161,103 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
   are in `engine.timezone` (else the zone of `/etc/localtime`, else UTC, as the plugin host
   chooses) shifted by `engine.day_start`. The daemon reads that zone with a copy of the host's
   `TZif` reader (modules share no code, ADR-0001) and answers the logical day as `today`, which
-  the client uses for `$today` and the first `$day`, and a waiting question's `created_at` also
-  as `created_local` (`YYYY-MM-DD HH:MM`). The client shows a time only from such local text
+  the client uses for `$today` and the first `$day`. Beside a Unix time that a page shows, the answer has
+  the install's wall time as text, `YYYY-MM-DD HH:MM`, a fraction of a second rounded down, also
+  before 1970. Its name is `<x>_local` for a field `<x>_at` and `<name>_local` for any other: `at_local`,
+  `created_local`, `valid_from_local`. An absent time has none. These are a waiting question's `created_at`,
+  the `at` of a goal's journal entries (`last` of a list among them), a summary's `generated_at`, and of the
+  people `written_at`, `valid_from`, `valid_to`, `expires_at`, `stated_at`, `last_fact_at` and
+  `queued_at`. The client shows a time only from such local text
   (a meal's `local_at`) and converts no Unix time into a date or time; a browser in another
   zone shows the same `12:19` the program stored.
 
 ### 5. The web client
 
 - Vanilla JS and CSS, no build step, no npm dependency, no CDN, no web font: `index.html`,
-  `app.js` (pages and routing), `views.js` (the component renderers), `i18n.js`, `base.css`,
-  `icon.svg` and the three themes `theme-tetrad.css` (notebook),
-  `theme-schitok.css` (panel), `theme-spisok.css` (calm list), under `crates/api/src/web/`,
-  embedded with `include_bytes!` and served with their sha256 as a strong `ETag`,
+  `app.js` (pages and routing), `views.js` (the component renderers), `calendar.js` (ADR-0187),
+  `people.js` (People and a person's card), `i18n.js`, `base.css` and `icon.svg`, under `crates/dashboard/src/web/`,
+  embedded as deflate streams made at build time (ADR-0196) and served with their sha256 as a
+  strong `ETag`,
   `Cache-Control: no-cache` and a `Content-Security-Policy` of `default-src 'self'` (no inline
   script, no inline style attribute set by markup, no frame ancestors).
-- Hash routing: `#/` Home, `#/board` (section 8), `#/functions`, `#/tab/<plugin>`, `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`
+- The sections are on top: Today (`#/`) with the count of what waits, Goals, People, Me
+  (`#/people/owner`), Agents, Plugins and Settings. Me is the marked section at its own address only, People on the
+  list and at every other person's.
+  The calendar is linked from Today, the page of each plugin that is on, developer ones included,
+  from Plugins.
+- Plugins (`#/functions`) is a tile per plugin, developer ones in a block apart: its title, switch, summary,
+  version and a link to its settings; the whole tile of a plugin that is on opens its page. It asks
+  `GET /api/days` for today once, and again after a switch: the tile shows the plugin's first layer as
+  Today's tiles do (ADR-0187 section 4), and nothing for a plugin without days. The answer's refusal of a
+  plugin and the reason of a package that does not load (`refused`) stand on that plugin's tile, a failed
+  `days` in one line above the tiles, which stay.
+- Hash routing: `#/` Today, `#/goals`, `#/people` with the search as `?q=`, `#/people/<id>`, `#/calendar` and `#/day/<day>` (ADR-0187), `#/agents`, `#/board` (section 8), `#/functions` (Plugins), `#/tab/<plugin>` (a plugin's page), `#/settings`, `#/settings/plugins` and `#/settings/plugins/<plugin>` (section 10), `#/settings/models` (section 9), `#/settings/secretary`
   and `#/settings/secretary/<plugin>/<id>` (section 6; the former `#/advanced` paths redirect there), `#/login/<token>`.
-- A plugin tab is rendered only from its `views/web.json` spec through one renderer per C12
+- Goals (`#/goals`, ADR-0189) shows the live goals in columns by the owner of the next step (`owner`, `agent`,
+  `third_party`, none), those in `looks_done` in a group that asks to confirm, and `done` and `rejected` behind a
+  switch. It asks one list per state, so closed goals never push live ones over the list's bound, and the closed
+  states only once the switch is on. A goal links its `people_now` to their cards and says that its people are not
+  known now when it keeps ids without `people_now`; with nobody, or never looked for, it names none. A goal opens in
+  place from `GET /api/goals/<id>`; its journal shows the `at_local` of each entry.
+  After each `state` or `edit` request, whatever its outcome, the page
+  reads the goal again and shows that answer; until then the goal's controls are locked. A list with `cut` says that
+  older goals are not shown, and a failed read is shown as such with a retry, never as an empty list.
+- People (`#/people`) is a tile per person of `GET /api/people` in the garden's order, 50 a page, the next one on
+  demand, with the total. The search goes to the server 300 ms after the last key, and only the newest search's
+  answer is drawn. The star posts `important` and is locked until the garden has said the mark: the accepted
+  answer's, or after a refusal or a lost answer the one of a new `GET /api/people/<id>`, with words beside the star.
+  A tile keeps its place until the list is read again; after a cleared mark the next page starts as many people
+  earlier as marks were cleared, each person shown once, so that nobody is skipped.
+- A person's card (`#/people/<id>`, `<id>` percent-encoded, also one merged away) shows the summary with
+  `written_local`, the attributes that are not `unconfirmed` with `stated_local`, and the goals of
+  `GET /api/people/<id>/goals`, one list per live state as on Goals, each linked to `#/goals`. Under them are folds with
+  their counts: the facts by part, 50 a page, read when the fold opens; the `others` of the confirmed attributes, their
+  texts found in the pages of `current`; the contradictions with the judge's `note`, else the words of `reason`; and the
+  `unconfirmed` attributes, each with its `others` under it. An `unconfirmed` attribute's value and all its `others`
+  count as unconfirmed, as for the summaries (ADR-0199 section 7): the list of current facts leaves them out with their
+  number, and says that it may hold more of them when `attributes` or the `others` of such an attribute are cut.
+  Every `_cut` flag is said. The page changes no fact. A source that is no `https` address is said in words
+  (a record of the archive, a chat, a message, a note with its section), never by a hash (amendment of
+  2026-12-25).
+- Me is the card of the entity `owner` (`#/people/owner`), a section of its own, opened also by the owner's tile, which
+  keeps the garden's place and says that it is the owner. An `owner` card is the person's card but for two things: its
+  confirmed attributes stand under their `topic` in the order `main`, `documents`, `health`, `money`, `tastes`, `other`,
+  a topic without any left out and an unknown one under `other`, the rules of the assistant's work left out by
+  the garden (ADR-0199 section 4); and it has no goals, which are never linked to the
+  owner. `not_found` there says that the garden has no entry of the owner.
+- A day summary's person with `entity` links to their card; one without is plain text.
+- On both, a failed read says its reason, whole or for its part alone, and offers a retry unless the refusal is
+  one that stays (`not_configured`, `not_found`, `invalid`, `invalid_request`, `unknown_method`, `forbidden`).
+- A plugin's page is rendered only from its `views/web.json` spec through one renderer per C12
   component (`stat`, `ledger`, `matrix`, `series`, `list`, `waiting`, `form`, `catalogue`,
   `settings`); there is no page written for one plugin. `stat` shows a dash for `null`
   (the word "unknown" only as its title), never `0`, and no state line for state `unknown`
   (the owner, 2026-12-01: the word was shown twice on an empty day). An unknown component type renders a line naming it, so a newer C12 does not break
   the page.
-- The theme is a client preference (`localStorage`), chosen on the Settings page; one DOM, the
-  theme only sets the look. UI strings are Russian and English, the install language by default,
+- The look is one, dark and dense: `base.css` holds it, with its colours as custom properties of
+  `:root`. There is no theme setting and no light mode. Text has a contrast of at least 4.5:1 (large
+  text 3:1), keyboard focus is visible on every control, and no page scrolls sideways: a long word wraps
+  by the one rule of `.main`, and a wide table scrolls inside its own box. UI strings are Russian and English, the install language by default,
   switchable on the Settings page for this browser.
 - The layout works from 360 px. Nothing in it names a tariff, a price or a payment; the
   "server" part shows only live facts of this install (host name, address, version) and no
   general text.
 - One screen (the owner, 2026-11-30): a page fits one screen and long lists fold; only a page
-  that is itself a list scrolls. A plugin tab puts its `stat`s in one row and the other
+  that is itself a list scrolls. A plugin's page puts its `stat`s in one row and the other
   components in two columns on a screen 1000 px or wider (`waiting`, `ledger`, `list`, `form`
   in the first, the rest in the second, by component type, never by plugin); every block but a
   stat folds under its title, `form`, `series` and `catalogue` start folded, and
   the browser remembers each block's state; a `ledger` shows its last three records, each on
   one line until opened, and a "show more" button; a `series` draws its metrics as small charts
   side by side. A plugin's form is on its own page of Settings (section 10), and the agents'
-  board scrolls inside its columns, not the page. The measure is a
-  1440×900 screen in the default theme (tetrad and schitok); spisok is one column by design.
+  board scrolls inside its columns from 700 px, where they stand side by side. The measure is a
+  1440×900 screen.
   An `enum` setting with a single option is not shown: it is no choice (the owner, remark 7).
 
 ### 6. Prompts
 
 The owner (2026-12-01, remark 13): the Advanced page is not a top tab; it is the sub-tab
-Settings → "the assistant's settings" (`#/settings/secretary`, «Настройки секретаря»), beside
+Settings → "the assistant's settings" (`#/settings/secretary`), beside
 General, Plugins and Models, with the same warning verbatim at its top. An old `#/advanced` link
 is replaced by its `#/settings/secretary` path.
 
@@ -174,14 +276,14 @@ section 1 removes the plugin prompts from this page; it keeps the core prompts o
   profiles. The unit writes only `%S/paseka/api`.
 - Budgets (`ci/budgets.sh`, `ci/api_budget.py` on a fake host socket): static binary at most
   1.5 MiB with the client's files (about 100 KiB of them); VmHWM of `serve` after 200 requests,
-  among them tool answers of 256 KiB, at most 4 MiB, the row of every daemon (ADR-0053); median
-  spawn to the ready line at most 10 ms; 0 voluntary context switches in 10 s idle. A daemon of
-  this size fits the `lite` profile's 4 GiB beside the others (ADR-0091).
+  among them tool answers of 256 KiB, at most 2,304 kB; median spawn to the ready
+  line at most 10 ms; 0 voluntary context switches in 10 s idle. A daemon of this size fits the
+  `lite` profile's 4 GiB beside the others (ADR-0091).
 
 ### 8. The agents' board (amendment, 2026-11-30)
 
 The owner retires the old personal dashboard for this one, so its board of the hive's cards
-moves here as the tab "Agents board".
+moves here, as the section Agents (ADR-0187).
 
 - Source: the hive's own CLI `board --json` (`hive-py`, `api.board`), run as
   `hive_mcp.hive_command board --json` with `HIVE_CONFIG=hive_mcp.hive_config`, the two C9 keys
@@ -197,7 +299,7 @@ moves here as the tab "Agents board".
   Superseded in part by ADR-0145 (2026-12-01): the daemon reads through the hive's long-lived
   reader `hive_mcp.hive_command reader` and the CLI only while the hive has none; once there is
   a snapshot every request is answered from it at once however old it is, with its age. Without `[hive_mcp]` there is no board (`/api/board` is `404`
-  `not_configured`, `session.board` is `false`, the tab is not shown).
+  `not_configured`, `session.board` is `false`, and Agents says that there is no board).
 - Columns: the hive decides where a card stands; the daemon only splits the hive's
   `in_progress` by state (`check` and `review` are "checking", the rest "in progress") and its
   `waiting` by cause (`queue` is "queued", every other cause "waiting"), keeps the hive's order,
@@ -207,8 +309,16 @@ moves here as the tab "Agents board".
   time of a hold or retry, a hold more than a year ahead shown as open-ended), and for a done
   card when it finished and how long it took. Every time is the install's wall time
   (`*_local`), so the client converts no epoch (section 4).
+- The client draws them as three columns with the sums of the daemon's counts: in progress (`working`,
+  `check`), waiting (`waiting`, `queue` and any key it does not know) and done lately (`done`). Among the
+  waiting, the cards of cause `owner` come first and are marked, those of `queue` last. A card that asks the
+  owner while its head works (`owner_question`) stays in progress with its own mark and the question, and the
+  page's head counts the questions of both columns once (amendment of 2026-12-25). The done ones begin
+  with Home's `done`, since the hive's own cards may push the owner's out of the newest 40. Home's `next` is
+  under the columns, folded at first. The page shows the snapshot's age and asks again every 30 s while it
+  is in view; a refused board and a refused `/api/home` each say so and leave the other.
 - A card opens (amendment of 2026-12-01, the owner's remark 14: in the old dashboard a card
-  opened, here it did not). Its title on the board links to `#/board/<id>`, a page that shows
+  opened, here it did not). Its title on Agents links to `#/board/<id>`, a page that shows
   what the card is and where it stands, read only: its state, step, round, how long it has gone,
   what it waits for (the hive's cause and reason, the cards it waits on, its place in the queue,
   a hold or a retry), its epic, children and the cards it waits on or that wait on it, its goal
@@ -234,7 +344,8 @@ moves here as the tab "Agents board".
 - The unit's `MemoryMax` grows from 64 MiB to 128 MiB for the CLI's interpreter, which runs in
   the unit's cgroup; a hive whose SQLite store needs its directory writable for a reader names
   it in a drop-in `ReadWritePaths=`, as `paseka-hive-mcp.service` does. The budgets of
-  section 7 run without a hive and do not change.
+  section 7 run with a fake of the hive's CLI and do not change; they check that the idle daemon
+  has no child process (2026-12-24).
 
 ### 9. Models and subscriptions (amendment, 2026-11-30)
 
@@ -286,15 +397,16 @@ The owner (remark 9): a plugin's settings were drawn twice, on its tab (the view
 component) and on the Settings page, and every new plugin would repeat it. As in an editor's
 settings, they now have one place.
 
-- Settings has sub-tabs: General (`#/settings`: look, time, server, session), Plugins
-  (`#/settings/plugins`) and, with qb, Models and subscriptions (section 9).
-- Plugins lists every installed plugin, product first, developer ones apart, each with its
-  switch (`toggle`, the same as on Functions) and a link to its page. `#/settings/plugins/<plugin>`
+- Settings has sub-tabs: General (`#/settings`: time, goal nudges, this browser's language and calendar week,
+  server, session), Plugins (`#/settings/plugins`), Connectors (`#/settings/connectors`), with qb Models and
+  subscriptions (section 9), and with the core prompts' store Assistant settings (`#/settings/secretary`, section 6).
+- Plugins is the same tiles as the Plugins page, without the numbers of today: product plugins first,
+  developer ones apart, each with its switch (`toggle`) and, for a plugin with settings, a link to them. `#/settings/plugins/<plugin>`
   is the only page that draws the plugin's form (C12 `settings` and `settings_set`, from the
   manifest's `[[setting]]`), unfolded, with the plugin's switch; a plugin that is off keeps its
   settings and the page says they act once it is on.
-- A plugin tab draws no form: its head has a gear "Settings" linking to that page when the
-  plugin has settings. A view's `settings` component of the tab's own plugin is not drawn; one
+- A plugin's page draws no form: its head has a gear "Settings" linking to that page when the
+  plugin has settings. A view's `settings` component of the page's own plugin is not drawn; one
   naming another plugin is a link to that plugin's page. C12 is unchanged; a plugin's view may
   keep the component.
 - One search field on every Settings page searches all settings at once: the general ones (by
@@ -371,7 +483,7 @@ An owner-designed addition, not a port. The owner asked for the link in the chat
 
 ### 13. Sub-tabs and cards (amendment, 2026-12-12)
 
-An owner-designed addition, not a port. The owner (msg 19290) on a plugin tab that listed its
+An owner-designed addition, not a port. The owner (msg 19290) on a plugin's page that listed its
 platforms as long lines of text above its feed:
 
 > Это всё ещё нечитаемо. Нужны карточки площадок, причём подвкладкой, чтобы их было удобно
@@ -395,8 +507,8 @@ C12 1.1.0 adds them for every plugin, additively; no view written for one plugin
   whole width above the two columns, in the answer's order. The face holds the logo letter
   (`mark`, else the title's first letter, on a square whose hue comes from the title), the title,
   the status `chip`, the `progress` bar with `value/max`, the `due` date as a filled label with a
-  clock and the `badges`; each label has a `Tone` (`good`, `warn`, `bad`, `neutral`), styled by
-  the theme through `--tone-*`. `urgent` marks the card with the attention colour. The face is a
+  clock and the `badges`; each label has a `Tone` (`good`, `warn`, `bad`, `neutral`), each
+  with its colour. `urgent` marks the card with the attention colour. The face is a
   button: a tap opens the card across the whole grid with `steps` (numbered, each with a link out),
   the `checks` (tick, cross or question mark, with the state also as screen-reader text) and the
   `facts`, then the item's `url` and `copy`. Items with `archived: true` sit in a folded
@@ -404,16 +516,16 @@ C12 1.1.0 adds them for every plugin, additively; no view written for one plugin
 - The client still ranks, counts and judges nothing (section 5): the order, the tones, the
   progress numbers and the badges' words are the plugin's. Links are drawn only for `https://`.
 - The host speaks C12 1.1.0 and takes 1.0.x packages unchanged; a package using `tabs` or `cards`
-  declares 1.1.0, so an older host refuses it with its one line rather than drawing a tab whose
+  declares 1.1.0, so an older host refuses it with its one line rather than drawing a page whose
   blocks it cannot read.
 
 ## Consequences
 
 - The owner gets the dashboard on loopback; reaching it from a phone is an SSH tunnel or the
   owner's own reverse proxy with `api.url` set.
-- Every plugin gets the three themes and both languages without a line of client code, and a
+- Every plugin gets the look and both languages without a line of client code, and a
   plugin cannot ship script into the owner's session.
-- Until the host is up, every plugin page and the Functions page say the host is not reachable;
+- Until the host is up, every plugin page and the Plugins page say the host is not reachable;
   Settings and the session still work.
 
 ## Alternatives considered

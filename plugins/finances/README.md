@@ -1,4 +1,4 @@
-# finances — Финансы
+# finances: Finances
 
 The finances product plugin of paseka (ADR-0142, ADR-0144, ADR-0148). The program
 `paseka-plugin-finances` (crate `crates/plugin-finances`) keeps the owner's money journal: records
@@ -12,6 +12,9 @@ ISO 4217 currency.
   the salary plan `salary_day`, `salary_currency`, `salary_usual`, `salary_time` with its monthly
   schedule `salary` and the tool `finances_salary` (ADR-0150); the calendar's optional
   `daily_budget` (dated, in the main currency).
+- `locale.json`: the Russian of the texts the program builds that are not in the manifest;
+  a file that does not parse or is not an object of `{en, ru}` texts is named on stderr, and
+  the texts stay English.
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
   v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).
 - `skills/finances-logging/`: the agent's skill, copied into the engine's skills directory under

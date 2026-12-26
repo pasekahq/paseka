@@ -5,13 +5,13 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::rows::{HOLDS, VISIBLE, decode_vector, encode_vector};
+use super::rows::{HOLDS, JUDGED, VISIBLE, decode_vector, decode_vector_into, encode_vector};
 use super::unit::Unit;
 use super::visibility::Over;
 use super::{Store, StoreError, invalid};
 use crate::model::{EntityId, FactId, Times, UnixTime, Viewer};
 
-/// The query of [`Store::vectors_where`] with `?1` = `valid_at`, `?2` = `known_at`, `?3` =
+/// The query of [`Store::each_vector_where`] with `?1` = `valid_at`, `?2` = `known_at`, `?3` =
 /// `include_private`, `?4` = the model, `?5` = the entity and the view's `facts` predicate at
 /// `?6`. Over one entity it starts from that entity's facts (index `facts_entity`) and joins their
 /// vectors: the form `?5 IS NULL OR f.entity = ?5` leaves SQLite no index but the model's, so each
@@ -35,6 +35,10 @@ fn vectors_sql(one_entity: bool, facts: &str) -> String {
          ORDER BY f.seq"
     )
 }
+
+/// Takes a fact's id and its vector as a pass over the stored vectors reads them; its error ends
+/// the pass.
+type EachVector<'a> = dyn FnMut(&str, &[f32]) -> Result<(), StoreError> + 'a;
 
 /// Failed embeddings after which a passage is skipped: a helper that crashed on or refused the
 /// same text this often will do it again, and each crash costs a restart.
@@ -121,8 +125,9 @@ impl Store {
         Ok(())
     }
 
-    /// Vectors of `model` of the facts that hold at (`valid_at`, `known_at`), by insertion
-    /// order. Private facts only with `include_private`; secrets never.
+    /// Vectors of `model` of the facts that hold at (`valid_at`, `known_at`) and do not wait for
+    /// the night's judge, by insertion order. Private facts only with `include_private`; secrets
+    /// never.
     ///
     /// # Errors
     ///
@@ -151,14 +156,43 @@ impl Store {
         include_private: bool,
         viewer: &Viewer,
     ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
+        let mut all = Vec::new();
+        self.each_vector_for(
+            model,
+            (valid_at, known_at),
+            include_private,
+            viewer,
+            &mut |id, v| {
+                all.push((FactId(id.to_owned()), v.to_vec()));
+                Ok(())
+            },
+        )?;
+        Ok(all)
+    }
+
+    /// Hands `each` the vectors of [`Store::vectors_for`] at `times`, valid and known, one after the other, only
+    /// the one it reads in memory.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, an undecodable blob or the error of `each`.
+    pub fn each_vector_for(
+        &self,
+        model: &str,
+        times: (UnixTime, UnixTime),
+        include_private: bool,
+        viewer: &Viewer,
+        each: &mut EachVector<'_>,
+    ) -> Result<(), StoreError> {
         let over = Over::All {
             viewer,
             private: include_private,
         };
-        self.vectors_where(model, valid_at, known_at, &over)
+        self.each_vector_where(model, times, &over, each)
     }
 
-    /// [`Store::vectors`] of the facts about `e` only, private ones included.
+    /// [`Store::vectors`] of the facts about `e` only, private ones and those waiting for the
+    /// night's judge included.
     ///
     /// # Errors
     ///
@@ -170,37 +204,58 @@ impl Store {
         valid_at: UnixTime,
         known_at: UnixTime,
     ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
-        self.vectors_where(model, valid_at, known_at, &Over::Entity(e))
+        let mut all = Vec::new();
+        self.each_vector_of(e, model, (valid_at, known_at), &mut |id, v| {
+            all.push((FactId(id.to_owned()), v.to_vec()));
+            Ok(())
+        })?;
+        Ok(all)
     }
 
-    fn vectors_where(
+    /// Hands `each` the vectors of [`Store::vectors_of`] at `times`, valid and known, one after the other, only the
+    /// one it reads in memory.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors, an undecodable blob or the error of `each`.
+    pub fn each_vector_of(
+        &self,
+        e: &EntityId,
+        model: &str,
+        times: (UnixTime, UnixTime),
+        each: &mut EachVector<'_>,
+    ) -> Result<(), StoreError> {
+        self.each_vector_where(model, times, &Over::Entity(e), each)
+    }
+
+    fn each_vector_where(
         &self,
         model: &str,
-        valid_at: UnixTime,
-        known_at: UnixTime,
+        (valid_at, known_at): (UnixTime, UnixTime),
         over: &Over<'_>,
-    ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
+        each: &mut EachVector<'_>,
+    ) -> Result<(), StoreError> {
         let (include_private, entity, view) = over.split(6);
         let sql = vectors_sql(entity.is_some(), &view.facts);
         let mut st = self.conn.prepare(&sql)?;
-        let rows = st.query_map(
-            params![
-                valid_at,
-                known_at,
-                include_private,
-                model,
-                entity,
-                view.param
-            ],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
-        )?;
-        rows.map(|r| {
-            let (id, blob) = r?;
-            let v = decode_vector(&blob)
-                .ok_or_else(|| StoreError::Corrupt(format!("vector of fact {id}")))?;
-            Ok((FactId(id), v))
-        })
-        .collect()
+        let mut rows = st.query(params![
+            valid_at,
+            known_at,
+            include_private,
+            model,
+            entity,
+            view.param
+        ])?;
+        let mut v = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+            let blob = row.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
+            if !decode_vector_into(blob, &mut v) {
+                return Err(StoreError::Corrupt(format!("vector of fact {id}")));
+            }
+            each(id, &v)?;
+        }
+        Ok(())
     }
 
     /// The vector of the fact version `id` under `model`, `None` when it has none yet.
@@ -356,18 +411,19 @@ impl Store {
     }
 
     /// The `seq` of every version with a vector of `model` that is current or closed after
-    /// `now`, ascending: the rows of the resident matrix ([`crate::matrix`]).
+    /// `now` and does not wait for the night's judge, ascending: the rows of the resident matrix
+    /// ([`crate::matrix`]).
     ///
     /// # Errors
     ///
     /// SQLite errors.
     pub fn resident_keys(&self, model: &str, now: UnixTime) -> Result<Vec<i64>, StoreError> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT v.fact FROM fact_vectors v JOIN facts f ON f.seq = v.fact
              WHERE v.model = ?1 AND f.sensitivity != 'secret'
-               AND (f.superseded_at IS NULL OR f.superseded_at > ?2)
-             ORDER BY v.fact",
-        )?;
+               AND (f.superseded_at IS NULL OR f.superseded_at > ?2) AND {JUDGED}
+             ORDER BY v.fact"
+        ))?;
         let rows = st.query_map(params![model, now], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -384,15 +440,15 @@ impl Store {
         now: UnixTime,
         seq: Option<i64>,
     ) -> Result<Vec<ResidentVector>, StoreError> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare(&format!(
             "SELECT f.seq, f.id, f.valid_from, f.valid_to, f.recorded_at, f.superseded_at,
                     f.expires_at, f.sensitivity = 'private', v.v
              FROM fact_vectors v JOIN facts f ON f.seq = v.fact
              WHERE v.model = ?1 AND f.sensitivity != 'secret'
                AND (f.superseded_at IS NULL OR f.superseded_at > ?2)
-               AND (?3 IS NULL OR v.fact = ?3)
-             ORDER BY v.fact",
-        )?;
+               AND (?3 IS NULL OR v.fact = ?3) AND {JUDGED}
+             ORDER BY v.fact"
+        ))?;
         let rows = st.query_map(params![model, now, seq], |r| {
             Ok((
                 ResidentVector {
@@ -535,7 +591,6 @@ fn withdraw_reconciled(c: &Connection, since: UnixTime) -> Result<(), StoreError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::visibility::view;
 
     fn plan(store: &Store, sql: &str, entity: Option<&str>) -> Vec<String> {
         store
@@ -553,13 +608,20 @@ mod tests {
     #[test]
     fn vectors_of_one_entity_reads_by_the_entity_index() {
         let store = Store::open_in_memory().unwrap();
-        let owner = view(&Viewer::Owner, 6);
-        let one = plan(&store, &vectors_sql(true, &owner.facts), Some("e"));
+        let entity = EntityId("e".into());
+        let over = Over::Entity(&entity);
+        let (_, id, every) = over.split(6);
+        let one = plan(&store, &vectors_sql(true, &every.facts), id);
         assert!(
             one.iter().any(|d| d.contains("facts_entity")),
             "a scan of every vector of the model: {one:?}"
         );
-        let all = plan(&store, &vectors_sql(false, &owner.facts), None);
+        let over = Over::All {
+            viewer: &Viewer::Owner,
+            private: true,
+        };
+        let (_, id, owner) = over.split(6);
+        let all = plan(&store, &vectors_sql(false, &owner.facts), id);
         assert!(!all.iter().any(|d| d.contains("facts_entity")), "{all:?}");
     }
 }

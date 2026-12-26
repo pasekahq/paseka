@@ -3,6 +3,10 @@
     "en": "unknown",
     "ru": "неизвестно"
   },
+  "day.partial": {
+    "en": "not complete: some items have no value",
+    "ru": "сумма неполная: не у всех позиций есть значение"
+  },
   "days.food.label": {
     "en": "Food",
     "ru": "Еда"

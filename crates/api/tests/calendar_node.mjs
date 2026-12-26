@@ -3,16 +3,13 @@
 // is the last 7 days by default, from Monday or from Sunday by the setting, and the page asks the host for exactly
 // those days; the month grid starts on the setting's weekday; a cell is green, amber or grey only by the plugin's
 // state, today and later days stay plain; the totals are the plugin's; the places of the goals and the important days
-// are rows even before anything answers them; Today draws its tiles from the same answer and its goals from home's
-// `goals`, a refused list as a warning; a past
+// are rows even before anything answers them; Today draws its tiles with their goals and bars and the last seven days
+// from one answer and its goals from home's `goals`, each refusal as a line that leaves the other blocks; a past
 // day's page lists the layers with links into the plugins on that day and draws its summary (ADR-0188); Agents is the
 // board, off Today.
-// usage: node calendar_node.mjs <dir of i18n.js, views.js, calendar.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// usage: node calendar_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, loadClient, makeDocument, texts } from './dom.mjs';
 
 const dir = process.argv[2];
 const TODAY = '2026-12-17'; // a Thursday
@@ -71,6 +68,8 @@ function important(from, to) {
 function next(day) { const d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10); }
 
 const asked = [];
+// Answers `GET /api/days` in place of the synthetic plugins while it is set.
+let daysAnswer = null;
 // The core's goals of Today (ADR-0189): a draft due today with a linked last fact, one due tomorrow waiting on the
 // assistant, and one with the owner's step and no due day or fact.
 const GOALS = [
@@ -82,27 +81,30 @@ const GOALS = [
 ];
 const HOME = { today: TODAY, waiting: [{ plugin: 'nutrition', id: 1, question: 'One piece or two?', options: ['one', 'two'] }], prompt_proposals: [],
   goals: GOALS,
-  done: [{ at_local: TODAY + ' 09:10', text: 'Reconciled the statement' }], next: [{ text: 'Book a cardiologist' }] };
+  done: [{ id: 'h_2', title: 'Reconciled the statement', kind: 'card' }], next: [{ id: 'h_3', title: 'Book a cardiologist', kind: 'series', at_local: TODAY + ' 21:10' }] };
 let home = HOME;
-const store = { 'paseka.lang': 'en' };
+// `paseka.theme` is what a browser that chose a theme of an older client still holds.
+const store = { 'paseka.lang': 'en', 'paseka.theme': 'tetrad' };
 const routes = {
   'GET /api/bootstrap': function () { return { body: { session: { language: 'en', version: 'test', board: true, models: false, day_summaries: true }, settings: { today: TODAY }, plugins: [NUTRITION] } }; },
   'GET /api/settings': function () { return { body: { today: TODAY } }; },
   'GET /api/plugins': function () { return { body: [NUTRITION] }; },
   'GET /api/home': function () { return { body: home }; },
-  'GET /api/board': function () { return { body: { columns: [{ key: 'queued', count: 1, cards: [{ id: 'h_1', title: 'Reconcile the statement', state: 'queued' }] }], age_s: 3 } }; },
+  'GET /api/board': function () { return { body: { columns: [{ key: 'queue', count: 1, cards: [{ id: 'h_1', title: 'Reconcile the statement', state: 'queued' }] }], age_s: 3 } }; },
   'GET /api/core-settings': function () { return { body: [] }; },
   // The day summaries (ADR-0188): the 16th is written, the 15th is being written.
   'GET /api/days/2026-12-16/summary': function () {
     return { body: { day: '2026-12-16', state: 'ready', summary: {
       text: 'A quiet day at home.\n\nThe bank called about the papers.',
       events: [{ time: '10:15', text: 'The bank called about the papers', source: { kind: 'chat', label: 'Telegram' } }, { text: 'Lunch logged', source: { kind: 'plugin', label: 'Nutrition' } }],
-      people: [{ name: 'Anna', note: 'from the bank' }],
+      people: [{ name: 'Anna', note: 'from the bank', entity: 'anna/b' }, { name: 'Alex', note: 'one of two' }],
       sources: ['chat', 'plugin'], generated_at: 1797379200, generated_local: '2026-12-17 03:00', model: 'qb/night' } } };
   },
   'GET /api/days/2026-12-15/summary': function () { return { body: { day: '2026-12-15', state: 'pending' } }; },
+  ['GET /api/days/' + TODAY + '/meetings']: function () { return { body: { date: TODAY, state: 'connected', meetings: [], more: false } }; },
   'GET /api/days': function (query) {
     asked.push(query);
+    if (daysAnswer) return daysAnswer(query);
     const answer = days(query.from, query.to);
     if (garden) answer.plugins.push(important(query.from, query.to));
     return { body: answer };
@@ -122,14 +124,8 @@ function fetch(url, opts) {
 }
 
 const document = makeDocument();
-document.addEventListener = function () {};
-document.removeEventListener = function () {};
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'sheet');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -150,7 +146,6 @@ const sandbox = {
   localStorage: { getItem: function (k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; }, setItem: function (k, v) { store[k] = String(v); } },
 };
 sandbox.window = sandbox;
-vm.createContext(sandbox);
 
 async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
 async function go(hash) {
@@ -161,7 +156,7 @@ async function go(hash) {
 const main = document.getElementById('main');
 const C = function () { return sandbox.window.PasekaCalendar; };
 
-for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+loadClient(dir, sandbox);
 await settle();
 
 // ---------- the week setting, pure ----------
@@ -198,6 +193,10 @@ function tones(row) {
     return ['cal-met', 'cal-missed', 'cal-none', 'cal-open', 'cal-today', 'cal-future'].find(function (c) { return td.classList.contains(c); }) || '?';
   }).join(' ');
 }
+// The links of a row's cells in their order, `-` for a cell without one.
+function hrefs(row) {
+  return row.querySelectorAll('td.cal-c').map(function (td) { const a = td.querySelector('a'); return a ? a.getAttribute('href') : '-'; }).join(' ');
+}
 {
   const last = asked[asked.length - 1];
   check(last && last.from === '2026-12-11' && last.to === TODAY, 'the default week asks the host for the last 7 days, got ' + JSON.stringify(last));
@@ -216,9 +215,17 @@ function tones(row) {
     check(foodAgg[0] === '12,093' || foodAgg[0] === '12093', 'the sum is the plugin\'s, got ' + foodAgg[0]);
     check(foodAgg[1].indexOf('met 3/6') >= 0, 'the average cell says how many days met, got ' + foodAgg[1]);
     check(rowOf('important').classList.contains('is-place'), 'the important days hold their place before any source');
-    const pastLink = rowOf('food').querySelectorAll('td.cal-c')[0].querySelector('a');
-    check(pastLink && pastLink.getAttribute('href') === '#/day/2026-12-11', 'a past day\'s cell opens its day page');
-    check(rowOf('food').querySelectorAll('td.cal-c')[6].querySelector('a') === null, 'today has no day page yet');
+    const week = ['11', '12', '13', '14', '15', '16', '17'].map(function (d) { return '2026-12-' + d; });
+    const plugged = week.map(function (day) { return '#/tab/nutrition?day=' + day; }).join(' ');
+    check(hrefs(rowOf('food')) === plugged, 'each cell of a plugin\'s row, today\'s too, opens the plugin on its day, got ' + hrefs(rowOf('food')));
+    check(hrefs(rowOf('sleep')) === plugged, 'a past cell without data opens the plugin too, got ' + hrefs(rowOf('sleep')));
+    const cellLink = rowOf('food').querySelector('a');
+    check(cellLink && cellLink.getAttribute('title') === 'Open this day in “Nutrition”', 'a cell\'s link says where it leads, got ' + (cellLink && cellLink.getAttribute('title')));
+    const heads = t.querySelectorAll('th.cal-dh');
+    check(heads.slice(0, 6).every(function (th, i) { const a = th.querySelector('a'); return a && a.getAttribute('href') === '#/day/' + week[i] && a.getAttribute('title') === 'Day summary'; }), 'a past date of the head opens the day summary');
+    check(heads[6].querySelector('a') === null, 'today has no day summary yet');
+    const hint = main.querySelector('span.cal-hint');
+    check(hint && hint.textContent === 'Click a past date for the day\'s summary, a cell for that day in its plugin', 'the hint tells the two apart, got ' + (hint && hint.textContent));
   }
   const failed = main.querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; }).join(' | ');
   check(failed.indexOf('Sport and movement') >= 0 && failed.indexOf('the store is busy') >= 0, 'a plugin\'s refusal is a note, got ' + failed);
@@ -239,6 +246,7 @@ function tones(row) {
   check(last.from === '2026-12-14' && last.to === '2026-12-20', 'from Monday: Mon 14 to Sun 20, got ' + JSON.stringify(last));
   const future = rowOf('food') ? tones(rowOf('food')).split(' ') : [];
   check(future.slice(4).join(' ') === 'cal-future cal-future cal-future', 'later days stay plain, got ' + future.join(' '));
+  check(rowOf('goals') && hrefs(rowOf('goals')).split(' ').slice(4).join(' ') === '- - -', 'a later day is no link, even with a value');
   store['paseka.week'] = 'sunday';
   await go('#/calendar/week/2026-12-10');
   last = asked[asked.length - 1];
@@ -284,13 +292,25 @@ function tones(row) {
     const paras = summary.querySelectorAll('p.day-summary-text').map(function (p) { return p.textContent; });
     check(paras.length === 2 && paras[1] === 'The bank called about the papers.', 'the summary text in paragraphs, got ' + paras.join(' | '));
     const events = summary.querySelectorAll('li.day-event').map(function (li) { return li.textContent; });
-    check(events.length === 2 && events[0].indexOf('10:15') === 0 && events[0].indexOf('chat: Telegram') > 0 && events[1].indexOf('function: Nutrition') > 0,
+    check(events.length === 2 && events[0].indexOf('10:15') === 0 && events[0].indexOf('chat: Telegram') > 0 && events[1].indexOf('plugin: Nutrition') > 0,
       'the events with their time and source, got ' + events.join(' | '));
-    const people = summary.querySelectorAll('li.day-person').map(function (li) { return li.textContent; });
-    check(people.length === 1 && people[0] === 'Anna — from the bank', 'the people of the day, got ' + people.join(' | '));
+    const people = summary.querySelectorAll('li.day-person');
+    check(texts(people).join(' | ') === 'Anna — from the bank | Alex — one of two', 'the people of the day, got ' + texts(people).join(' | '));
+    const links = summary.querySelectorAll('a').map(function (a) { return a.textContent + ' ' + a.getAttribute('href'); });
+    check(links.join(' | ') === 'Anna #/people/anna%2Fb', 'only a person with an id is a link, got ' + links.join(' | '));
     const at = summary.querySelector('p.day-summary-at');
     check(at && at.textContent.indexOf('qb/night') >= 0 && at.textContent.indexOf('03:00') >= 0, 'when and by which route it was written, got ' + (at && at.textContent));
   }
+  const noticesOf = function () { return main.querySelector('section.blk-day-records').querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; }).join(' | '); };
+  check(noticesOf().indexOf('Sport and movement') >= 0 && noticesOf().indexOf('the store is busy') >= 0, 'a refused plugin of a past day is a line, got ' + noticesOf());
+  daysAnswer = function () { return { body: { plugins: [{ plugin: 'activity', title: 'Sport and movement', refusal: { code: 'internal', message: 'the store is busy' } }] } }; };
+  await go('#/day/2026-12-16');
+  const only = main.querySelector('section.blk-day-records');
+  check(noticesOf().indexOf('the store is busy') >= 0 && only.querySelector('p.empty') === null, 'a past day whose only plugin refused is not "no plugin keeps days", got ' + only.textContent);
+  daysAnswer = function () { return { body: { plugins: [] } }; };
+  await go('#/day/2026-12-16');
+  check(main.querySelector('section.blk-day-records').querySelector('p.empty') !== null, 'without any plugin the day says that none keeps days');
+  daysAnswer = null;
   await go('#/day/2026-12-15');
   const pending = main.querySelector('p.day-summary-pending');
   check(pending && pending.textContent.indexOf('being written') >= 0, 'a summary being written says so, got ' + (pending && pending.textContent));
@@ -320,21 +340,122 @@ function tones(row) {
   check(goals[2] === 'A cardiologist is booked' + 'Next step: Pick a clinic', 'a goal without a due day or a fact, got ' + goals[2]);
   const sub = main.querySelector('p.today-sub');
   check(sub && sub.textContent === '2 things due today or tomorrow · 1 question waits for you', 'the one-line summary counts the goals due, got ' + (sub && sub.textContent));
-  check(main.querySelector('section.blk-done') === null, 'the agents\' work is not on Today');
+  check(main.querySelector('section.bcol') === null, 'the agents\' work is not on Today');
   const nav = document.getElementById('nav');
   const labels = nav.querySelectorAll('a.tab').map(function (a) { return a.textContent; });
-  check(labels.slice(0, 3).join(',').indexOf('Today') === 0 && labels.indexOf('Calendar') >= 0 && labels.indexOf('Agents') >= 0, 'the sections Today, Calendar and Agents, got ' + labels.join(','));
+  check(labels.join(' ') === 'Today1 Goals People Me Agents Plugins Settings', 'the sections, Today with its waiting count, got ' + labels.join(' '));
+  const calendar = main.querySelector('a.today-calendar');
+  check(calendar && calendar.getAttribute('href') === '#/calendar', 'Today links to the calendar');
+}
+
+// ---------- Today's tiles against their goals ----------
+{
+  // Today drawn with one food layer whose cell of today is `cell`; its tile as the owner sees it.
+  const tileOf = async function (cell) {
+    daysAnswer = function (q) {
+      return { body: { plugins: [{ plugin: 'nutrition', title: 'Nutrition', days: { from: q.from, to: q.to, layers: [{ id: 'food', label: 'Food', unit: 'kcal', days: [Object.assign({ day: TODAY }, cell)] }] } }] } };
+    };
+    await go('#/');
+    daysAnswer = null;
+    const tile = main.querySelector('a.cal-tile');
+    const text = function (sel) { const e = tile.querySelector(sel); return e && e.textContent; };
+    const fill = tile.querySelector('span.stat-bar-fill');
+    return { tone: ['cal-met', 'cal-missed', 'cal-open', 'cal-none'].filter(function (c) { return tile.classList.contains(c); }).join(' '),
+      href: tile.getAttribute('href'), value: text('.cal-tile-value'), goal: text('.cal-tile-goal'), bar: fill && fill.style.width };
+  };
+  const bars = [
+    ['a lower bound', 2500, { min: 10000 }, '25.0%'],
+    ['an upper bound', 60, { max: 80 }, '75.0%'],
+    ['a range, by its lower bound', 900, { min: 1800, max: 2200 }, '50.0%'],
+    ['a range at its lower bound', 1800, { min: 1800, max: 2200 }, '100.0%'],
+    ['a range whose min is over its max', 1100, { min: 2200, max: 1800 }, '50.0%'],
+    ['a value over the bound', 25000, { min: 10000 }, '100.0%'],
+    ['a value under 0', -5, { min: 10 }, '0.0%'],
+    ['a lower bound of 0', 0, { min: 0 }, '100.0%'],
+    ['an upper bound of 0 passed', 5, { max: 0 }, '100.0%'],
+    ['a value under a bound of 0', -5, { min: 0 }, '0.0%'],
+  ];
+  for (const [what, value, bounds, want] of bars) {
+    const tile = await tileOf({ state: 'open', value: value, goal: Object.assign({ text: 'G' }, bounds) });
+    check(tile.bar === want, 'the bar under ' + what + ' is ' + want + ', got ' + tile.bar);
+  }
+  const under = await tileOf({ state: 'open', value: 1240, goal: { min: 1800, max: 2200, text: '1800–2200' } });
+  check(under.value === '1,240 kcal' && under.goal === 'goal 1800–2200' && under.href === '#/tab/nutrition', 'a tile has its value, unit, goal and plugin, got ' + JSON.stringify(under));
+  check(under.tone === 'cal-open', 'a running day under its goal is plain, got ' + under.tone);
+  const early = await tileOf({ state: 'missed', value: 2600, goal: { max: 2200, text: '≤2200' } });
+  check(early.tone === 'cal-open', 'a running day the plugin already calls missed is plain, got ' + early.tone);
+  const met = await tileOf({ state: 'met', value: 1999, goal: { min: 2000, text: '≥2000' } });
+  check(met.tone === 'cal-met', 'the colour is the state\'s, not the bar\'s, got ' + met.tone);
+  const free = await tileOf({ state: 'open', value: 1240 });
+  check(free.value === '1,240 kcal' && free.goal === null && free.bar === null, 'no goal: no goal text and no bar, got ' + JSON.stringify(free));
+  const unknown = await tileOf({ state: 'no_data', goal: { min: 1800, text: '≥1800' } });
+  check(unknown.value === '—' && unknown.goal === 'goal ≥1800' && unknown.bar === null, 'no value: a dash, the goal and no bar, got ' + JSON.stringify(unknown));
+}
+
+// ---------- Today's last seven days ----------
+{
+  store['paseka.week'] = 'monday';
+  store['paseka.layers_off'] = 'sleep';
+  await go('#/');
+  const last = asked[asked.length - 1];
+  check(last.from === '2026-12-11' && last.to === TODAY, 'Today asks for the last 7 days though the calendar starts on Monday, got ' + JSON.stringify(last));
+  const heads = matrix().querySelectorAll('span.cal-dn').map(function (s) { return s.textContent; }).join(' ');
+  check(heads === '11 12 13 14 15 16 17', 'the table is the rolling seven days, got ' + heads);
+  check(tones(rowOf('food')) === 'cal-missed cal-met cal-missed cal-met cal-missed cal-met cal-today', 'the table has the calendar\'s colours, got ' + tones(rowOf('food')));
+  check(rowOf('sleep') !== null, 'the calendar\'s layer filter does not hide a row of Today');
+  const past = rowOf('food').querySelectorAll('td.cal-c')[0].querySelector('a');
+  check(past && past.getAttribute('href') === '#/tab/nutrition?day=2026-12-11', 'a cell opens its plugin on that day');
+  const date = matrix().querySelector('th.cal-dh').querySelector('a');
+  check(date && date.getAttribute('href') === '#/day/2026-12-11', 'a date of the head opens the day summary');
+  const blocks = main.querySelectorAll('section.blk').map(function (b) { return ['blk-waiting', 'blk-week', 'blk-meetings', 'blk-today-goals'].find(function (c) { return b.classList.contains(c); }); }).join(' ');
+  check(blocks === 'blk-waiting blk-week blk-meetings blk-today-goals', 'the questions come before the table, got ' + blocks);
+  store['paseka.week'] = 'rolling';
+  store['paseka.layers_off'] = '';
+
+  // The mean of the cells is 150; the plugin's total says otherwise and is what the table shows.
+  daysAnswer = function (q) {
+    return { body: { plugins: [{ plugin: 'nutrition', title: 'Nutrition', days: { from: q.from, to: q.to, layers: [{ id: 'food', label: 'Food', unit: 'kcal',
+      days: [{ day: '2026-12-15', state: 'met', value: 100 }, { day: '2026-12-16', state: 'met', value: 200 }, { day: TODAY, state: 'open', value: 900 }],
+      total: { sum: 100, average: 100, met: 1, judged: 1 } }] } }] } };
+  };
+  await go('#/');
+  daysAnswer = null;
+  const average = rowOf('food').querySelectorAll('td.cal-agg')[1].textContent;
+  check(average === '100met 1/1', 'the average is the plugin\'s total, got ' + average);
+}
+
+// ---------- Today with refused days ----------
+{
+  await go('#/');
+  const notes = main.querySelectorAll('p.notice-warn').map(function (p) { return p.textContent; });
+  check(notes.length === 1 && notes[0].indexOf('Sport and movement') >= 0 && notes[0].indexOf('the store is busy') >= 0, 'a refused plugin is one line, got ' + notes.join(' | '));
+  check(main.querySelectorAll('a.cal-tile').length === 2 && rowOf('food') !== null, 'the other plugins keep their tiles and rows');
+  check(main.querySelectorAll('li.q').length === 1 && main.querySelectorAll('li.today-goal').length === 3, 'the questions and the goals stay');
+
+  daysAnswer = function () { return { body: { plugins: [{ plugin: 'activity', title: 'Sport and movement', refusal: { code: 'internal', message: 'the store is busy' } }] } }; };
+  await go('#/');
+  const tilesText = main.querySelector('div.today-tiles').textContent;
+  check(tilesText.indexOf('the store is busy') >= 0 && tilesText.indexOf('are on') < 0, 'without any tile a refusal is not "turn the plugins on", got ' + tilesText);
+
+  daysAnswer = function () { return { status: 502, body: { refusal: { code: 'internal', message: 'the host is down' } } }; };
+  await go('#/');
+  daysAnswer = null;
+  ['div.today-tiles', 'div.today-week-box'].forEach(function (sel) {
+    const line = main.querySelector(sel).querySelector('p.notice-warn');
+    check(line && line.textContent.indexOf('the host is down') >= 0, sel + ' says that the days did not load, got ' + (line && line.textContent));
+  });
+  check(main.querySelectorAll('li.q').length === 1 && main.querySelectorAll('li.today-goal').length === 3, 'the questions and the goals do not need the days');
 }
 
 // ---------- Agents ----------
 {
   await go('#/agents');
   check(main.getAttribute('data-page') === 'agents', 'Agents is a page of its own');
-  check(main.querySelectorAll('section.bcol').length === 1, 'Agents draws the board');
-  const done = main.querySelector('section.blk-done');
-  check(done && done.textContent.indexOf('09:10') >= 0 && done.textContent.indexOf('Reconciled the statement') >= 0, 'Agents shows what was done today, got ' + (done && done.textContent));
-  const nextBlk = main.querySelector('section.blk-next');
-  check(nextBlk && nextBlk.textContent.indexOf('Book a cardiologist') >= 0, 'Agents shows what is next, got ' + (nextBlk && nextBlk.textContent));
+  check(main.querySelectorAll('section.bcol').length === 3, 'Agents draws the board');
+  const done = main.querySelector('section.bcol-done');
+  check(done && done.textContent.indexOf('Reconciled the statement') >= 0, 'Agents shows what was done today, got ' + (done && done.textContent));
+  const nextBlk = main.querySelector('details.agents-next');
+  check(nextBlk && nextBlk.textContent.indexOf('21:10') >= 0 && nextBlk.textContent.indexOf('Book a cardiologist') >= 0, 'Agents shows what is next, got ' + (nextBlk && nextBlk.textContent));
 }
 
 // ---------- Today without the list of questions ----------
@@ -343,6 +464,9 @@ function tones(row) {
   await go('#/');
   const sub = main.querySelector('p.today-sub');
   check(sub && sub.textContent === '2 things due today or tomorrow', 'a refused list of questions is not "none waits", got ' + (sub && sub.textContent));
+  const line = main.querySelector('div.waiting-box').querySelector('p.notice-warn');
+  check(line && line.textContent.indexOf('the inbox is down') >= 0, 'the refused questions are a line in their block, got ' + (line && line.textContent));
+  check(main.querySelectorAll('a.cal-tile').length === 2 && matrix() !== null && main.querySelectorAll('li.today-goal').length === 3, 'the tiles, the table and the goals stay without the questions');
   home = HOME;
 }
 
@@ -356,6 +480,7 @@ function tones(row) {
   check(box && box.querySelector('p.empty') === null && main.querySelectorAll('li.today-goal').length === 0, 'a refused list of goals is not "no goals"');
   const sub = main.querySelector('p.today-sub');
   check(sub && sub.textContent === '1 question waits for you', 'a refused list of goals counts nothing due, got ' + (sub && sub.textContent));
+  check(main.querySelectorAll('a.cal-tile').length === 2 && matrix() !== null && main.querySelectorAll('li.q').length === 1, 'the tiles, the table and the questions stay without the goals');
   home = HOME;
 }
 
@@ -368,6 +493,8 @@ function tones(row) {
   const cells = imp ? imp.querySelectorAll('td.cal-c') : [];
   check(cells[3] && cells[3].textContent === 'Ada Example 🎂' && cells[3].classList.contains('cal-mark'), 'an important day is a mark, got ' + (cells[3] && cells[3].textContent));
   check(cells[5] && cells[5].textContent === 'Launch of the example app +1', 'a day of two shows the first and the count, got ' + (cells[5] && cells[5].textContent));
+  const summaries = ['11', '12', '13', '14', '15', '16'].map(function (d) { return '#/day/2026-12-' + d; }).join(' ') + ' -';
+  check(imp && hrefs(imp) === summaries, 'a row without a plugin opens the day summary, got ' + (imp && hrefs(imp)));
   const goal = rowOf('goals') ? rowOf('goals').querySelectorAll('td.cal-c')[4] : null;
   check(goal && goal.classList.contains('cal-met') && !goal.classList.contains('cal-mark'), 'a deadline met keeps its green, not the mark\'s colour');
   await go('#/calendar/month/2026-12');

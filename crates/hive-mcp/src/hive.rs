@@ -2,6 +2,7 @@
 //! is read of stdout and stderr.
 
 use std::io::Read;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -74,7 +75,8 @@ pub fn run(
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     for name in KEPT_ENV {
         if let Some(value) = std::env::var_os(name) {
             cmd.env(name, value);
@@ -103,25 +105,39 @@ pub fn run(
     })
 }
 
-/// The exit status of `child`, killing it at `timeout`.
+/// The exit status of `child`, the leader of its process group, killing the group at `timeout`.
 fn wait(child: &mut Child, timeout: Duration) -> Result<Option<i32>, Failure> {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status.code()),
             Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
+                kill_group(child);
                 let _ = child.wait();
                 return Err(Failure::TimedOut(timeout));
             }
             Ok(None) => thread::sleep(POLL),
             Err(e) => {
-                let _ = child.kill();
+                kill_group(child);
                 let _ = child.wait();
                 return Err(Failure::Spawn(e.to_string()));
             }
         }
     }
+}
+
+/// Kills the process group `child` leads: a program the CLI started, such as `paseka-tg notify`,
+/// must not go on with a call that is answered as failed. The shell's `kill` does it, since the
+/// standard library signals one process only; `child` itself is killed also when no shell runs.
+fn kill_group(child: &mut Child) {
+    let _ = Command::new("/bin/sh")
+        .args(["-c", "kill -s KILL -- \"-$1\"", "sh"])
+        .arg(child.id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = child.kill();
 }
 
 /// A thread reading `stream` to its end, keeping at most `cap` bytes; true when it had more.

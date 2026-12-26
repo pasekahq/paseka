@@ -10,15 +10,19 @@
 //! file (ADR-0121); the hive check compares the build identity of the hive release
 //! `deploy/install.sh` made current with these binaries' own (ADR-0158), and an `ok rollout` line
 //! warns of each of the hive's dispatcher and tools units whose process still runs another
-//! release than the installed one, naming the restart; each connector of the
+//! release than the installed one, naming the restart; an `ok reminders` line warns of a hive whose
+//! reminder sends may outlast the call of its tools server that runs them (ADR-0101); each connector of the
 //! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159), and one
 //! that is not connected also what it adds and how the owner connects it. The update check asks
 //! the release API with `curl` for the newest release of the channel `deploy/bootstrap.sh`
 //! recorded beside the config (ADR-0153, amended 2026-12-08) and says when it is newer than these
 //! binaries; it is always `ok`, so neither an update nor an offline host fails doctor. Each
 //! package of `plugins.dir` that fails to load gets an `ok plugins` line with its refusal: the
-//! plugin host keeps it off and runs the others. A config without `engine.web_helper` gets an
-//! `ok web` line naming the setting: the engine then offers no web tools.
+//! plugin host keeps it off and runs the others. Without the web helper, in `engine.web_helper` or
+//! the environment variable `PASEKA_ENGINE_WEB_HELPER` that wins over it in the engine, an `ok web`
+//! line names the setting: the engine then offers no web tools. With it, an `ok web` line names a
+//! helper that is not an executable file and an unset `engine.web_base_url` or `engine.web_store`,
+//! on which the engine fails.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -90,8 +94,8 @@ impl Line {
 }
 
 /// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
-/// systemd, units, sockets, qb, hive, one per hive unit still running another release, bot and
-/// update, one per refused plugin package, web when it warns, then one per connector of the
+/// systemd, units, sockets, qb, hive, one per hive unit still running another release, reminders
+/// when it warns, bot and update, one per refused plugin package, web when it warns, then one per connector of the
 /// registry, in that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
@@ -134,6 +138,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
         hive_check(config.as_ref().ok()),
     ];
     lines.extend(rollout_check());
+    lines.extend(config.as_ref().ok().and_then(reminders));
     lines.push(bot(tg_config));
     lines.push(update_check(tg_config));
     if let Ok(config) = &config {
@@ -141,7 +146,7 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             Ok(dir) => lines.extend(plugins(&dir)),
             Err(reason) => lines.push(Line::fail("plugins", &reason, "fix paseka.toml")),
         }
-        lines.extend(web(config));
+        lines.extend(web(config, &|name| std::env::var_os(name)));
     }
     lines.extend(
         CONNECTORS
@@ -162,18 +167,80 @@ pub fn plugins(dir: &Path) -> Vec<Line> {
         .collect()
 }
 
-/// An `ok web` warning when `config` has no `engine.web_helper`, without which the engine offers
-/// no `web_search` and `web_extract`; none when it is set.
+/// The engine's web helper: the key of `paseka.toml` and the environment variable that wins
+/// over it in the engine (`WEB_HELPER` of `paseka-engine`'s config).
+const WEB_HELPER: (&str, &str) = ("engine.web_helper", "PASEKA_ENGINE_WEB_HELPER");
+/// The settings the engine requires together with the web helper, as [`WEB_HELPER`].
+const WEB_REQUIRED: [(&str, &str); 2] = [
+    ("engine.web_base_url", "PASEKA_ENGINE_WEB_BASE_URL"),
+    ("engine.web_store", "PASEKA_ENGINE_WEB_STORE"),
+];
+
+/// An `ok web` warning when neither `config` nor `env` sets the web helper, without which the
+/// engine offers no `web_search` and `web_extract`. When it is set, a warning naming each fault the
+/// engine fails on at start or at its first web call: a helper that is not an executable file, and
+/// an unset or empty `engine.web_base_url` or `engine.web_store`; none without a fault. The
+/// environment variable of a setting wins over its key, as in the engine.
 #[must_use]
-pub fn web(config: &Config) -> Option<Line> {
-    config.get("engine.web_helper").is_none().then(|| {
-        Line::ok(
+pub fn web(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Option<Line> {
+    let Some(helper) = setting(config, WEB_HELPER, env) else {
+        return Some(Line::ok(
             "web",
             "engine.web_helper is unset, so the agent has no web_search and web_extract; run \
              deploy/bootstrap.sh again, which sets it, or set engine.web_helper to the installed \
              paseka-web",
+        ));
+    };
+    let mut faults = Vec::new();
+    if helper.is_empty() {
+        faults.push(format!("{} is empty", WEB_HELPER.0));
+    } else if let Err(reason) = executable(Path::new(&helper)) {
+        faults.push(format!(
+            "the web helper {} {reason}",
+            Path::new(&helper).display()
+        ));
+    }
+    for required in WEB_REQUIRED {
+        match setting(config, required, env) {
+            None => faults.push(format!("{} is unset", required.0)),
+            Some(value) if value.is_empty() => faults.push(format!("{} is empty", required.0)),
+            Some(_) => {}
+        }
+    }
+    (!faults.is_empty()).then(|| {
+        Line::ok(
+            "web",
+            &format!(
+                "{}, so the engine fails at start or at the first web call; run \
+                 deploy/bootstrap.sh again, which sets them, or fix them in paseka.toml",
+                faults.join(", ")
+            ),
         )
     })
+}
+
+/// The value of `(key, var)`: the environment variable when set, else the key's string, else none.
+fn setting(
+    config: &Config,
+    (key, var): (&str, &str),
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<OsString> {
+    env(var).or_else(|| match config.get(key).map(|e| &e.value) {
+        Some(paseka_contracts::config::Value::String(text)) => Some(OsString::from(text)),
+        _ => None,
+    })
+}
+
+/// Whether `path` is a file with an execute bit; the reason when it is not.
+fn executable(path: &Path) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("cannot be read: {}", io_text(&e)))?;
+    if !meta.is_file() {
+        return Err("is not a file".to_owned());
+    }
+    if meta.mode() & 0o111 == 0 {
+        return Err("is not executable".to_owned());
+    }
+    Ok(())
 }
 
 /// Where `deploy/install.sh` keeps the hive's releases under the data directory (ADR-0158).
@@ -287,6 +354,55 @@ pub fn engine_executor(text: &str) -> bool {
             .filter(|c| !c.is_whitespace())
             .eq("[executors.engine]".chars())
     })
+}
+
+/// The default of `hive_mcp.timeout` (`DEFAULT_TIMEOUT_SECS` of `paseka-hive-mcp`).
+const HIVE_MCP_TIMEOUT: i64 = 120;
+
+/// An `ok reminders` warning when `[reminders] notify_timeout_s` of the hive's config is not below
+/// `hive_mcp.timeout` of `config` (ADR-0101): the tools server then ends a slow reminder send that
+/// nobody has recorded yet, and the hive sends the text once more. None in the right order,
+/// without the hive's tools, and for a hive config that cannot be read or leaves the key to its
+/// default, which is below the server's.
+#[must_use]
+pub fn reminders(config: &Config) -> Option<Line> {
+    use paseka_contracts::config::Value as Setting;
+    let hive = string(config, "hive_mcp.hive_config").ok()?;
+    let server = match config.get("hive_mcp.timeout").map(|entry| &entry.value) {
+        Some(Setting::Integer(seconds)) => *seconds,
+        _ => HIVE_MCP_TIMEOUT,
+    };
+    let send = notify_timeout(&fs::read_to_string(&hive).ok()?)?;
+    #[allow(clippy::cast_precision_loss)] // the server refuses a timeout above 3600
+    let ordered = send < server as f64;
+    (!ordered).then(|| {
+        Line::ok(
+            "reminders",
+            &format!(
+                "[reminders] notify_timeout_s = {send} in {hive} is not below hive_mcp.timeout = \
+                 {server} in {}, so a slow reminder send is cut off unrecorded and the owner may \
+                 get it twice; set notify_timeout_s = 90",
+                config.path.display()
+            ),
+        )
+    })
+}
+
+/// The number `notify_timeout_s` of the table `[reminders]` in the hive's config `text`.
+fn notify_timeout(text: &str) -> Option<f64> {
+    let mut table = String::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            table = line.chars().filter(|c| !c.is_whitespace()).collect();
+        } else if table == "[reminders]"
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "notify_timeout_s"
+        {
+            return value.trim().replace('_', "").parse().ok();
+        }
+    }
+    None
 }
 
 /// The base directory of the XDG variable `var`, else `$HOME/<fallback>`; `None` without either.
@@ -1696,7 +1812,7 @@ pub fn newest_release(api: &str, channel: Channel) -> Result<Newest, String> {
         let url = format!("{base}/latest");
         match release_api(&url)? {
             (200, body) => {
-                return serde_json::from_str(&body)
+                return serde_json::from_slice(body.as_bytes())
                     .ok()
                     .as_ref()
                     .and_then(tag_name)
@@ -1712,7 +1828,7 @@ pub fn newest_release(api: &str, channel: Channel) -> Result<Newest, String> {
     }
     let url = format!("{base}?per_page={RELEASE_PAGE}");
     match release_api(&url)? {
-        (200, body) => match serde_json::from_str::<serde_json::Value>(&body) {
+        (200, body) => match serde_json::from_slice::<serde_json::Value>(body.as_bytes()) {
             Ok(serde_json::Value::Array(list)) if list.is_empty() => {
                 Err(format!("{RELEASE_REPO} has no release yet"))
             }

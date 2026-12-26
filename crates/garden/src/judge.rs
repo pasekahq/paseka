@@ -9,7 +9,7 @@ use std::fmt;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank};
+use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank, stated_at};
 use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::search::Basis;
 use crate::store::{LinkReason, Store, StoreError, add_sources, link, unlink};
@@ -113,9 +113,53 @@ pub fn hint_lexically(
     Ok(LEXICAL_PER_TAKE)
 }
 
+/// Hints again, dense under the ready helper's model `ready` when the fact has a vector of it,
+/// the hinted facts the judge has nothing left to compare with, at most [`LEXICAL_PER_TAKE`]:
+/// those none of whose hints is current any more, which get new ones or leave the queue, and
+/// those no longer current, which leave it. No reader sees a fact while it waits, so one the
+/// judge is never offered would stay hidden.
+///
+/// # Errors
+///
+/// Failures of the store or the edge tables; the facts hinted before stay hinted.
+pub fn hint_again(
+    store: &mut Store,
+    config: EdgeConfig,
+    ready: Option<&str>,
+    now: UnixTime,
+) -> Result<(), EdgeError> {
+    let stale: Vec<FactId> = store
+        .conn()
+        .prepare(
+            "SELECT q.fact FROM reconcile_queue q JOIN facts f ON f.id = q.fact
+             WHERE q.state = 'hinted' AND (f.superseded_at IS NOT NULL OR NOT EXISTS (
+                SELECT 1 FROM reconcile_hint h JOIN facts e ON e.id = h.hint
+                WHERE h.fact = q.fact AND e.superseded_at IS NULL))
+             ORDER BY q.rowid LIMIT ?1",
+        )?
+        .query_map([i64::try_from(LEXICAL_PER_TAKE).unwrap_or(i64::MAX)], |r| {
+            r.get(0).map(FactId)
+        })?
+        .collect::<Result<_, _>>()?;
+    for fact in &stale {
+        store.atomically(|store| {
+            let c = store.conn();
+            c.execute("DELETE FROM reconcile_hint WHERE fact = ?1", [&fact.0])?;
+            c.execute(
+                "UPDATE reconcile_queue SET state = 'waiting' WHERE fact = ?1",
+                [&fact.0],
+            )?;
+            Ok::<_, EdgeError>(())
+        })?;
+        Edge::new(store, config).hint(fact, ready, now)?;
+    }
+    Ok(())
+}
+
 /// Up to `limit` facts waiting for the judge with their hints after queue place `after`, in
-/// queue order. A fact no longer current, or with no hint current any more, is skipped: it is
-/// settled by `reconcile_done` as stale. Reads only.
+/// queue order. A fact no longer current, or with no hint current any more, is skipped: the next
+/// take hints it again ([`hint_again`]), and a `reconcile_done` before that settles it as stale.
+/// Reads only.
 ///
 /// # Errors
 ///
@@ -513,7 +557,7 @@ impl Applied {
                 edge.retract(id, &hint_id, false, now)?;
                 add_sources(edge.store().conn(), &hint_id, id)?;
                 self.merged = true;
-                let row = proof(edge, &hint_id, &fact.provenance.source_ref, now)?;
+                let row = proof(edge, &hint_id, fact, now)?;
                 Did::of(c7::ReconcileApplied::Merged, Some(row))
             }
         })
@@ -697,19 +741,15 @@ fn dispute(
     Ok(row)
 }
 
-/// A proof of `earlier` from evidence `source_ref`: a decided `duplicate` proposal row naming it,
-/// which [`crate::edge::proof_count`] counts; its row.
-fn proof(
-    edge: &Edge<'_>,
-    earlier: &FactId,
-    source_ref: &str,
-    now: UnixTime,
-) -> Result<i64, EdgeError> {
+/// A proof of `earlier` from the evidence of its repeat `new`: a decided `duplicate` proposal row
+/// naming it, said when `new` last was, which [`crate::edge::proof_count`] counts; its row.
+fn proof(edge: &Edge<'_>, earlier: &FactId, new: &Fact, now: UnixTime) -> Result<i64, EdgeError> {
+    let said_at = stated_at(edge.store(), &new.id)?;
     let conn = edge.store().conn();
     conn.execute(
-        "INSERT INTO edge_proposal (status, fact_id, source_ref, created_at, resolved_at)
-         VALUES ('duplicate', ?1, ?2, ?3, ?3)",
-        params![earlier.0, source_ref, now],
+        "INSERT INTO edge_proposal (status, fact_id, source_ref, created_at, resolved_at, said_at)
+         VALUES ('duplicate', ?1, ?2, ?3, ?3, ?4)",
+        params![earlier.0, new.provenance.source_ref, now, said_at],
     )?;
     Ok(conn.last_insert_rowid())
 }

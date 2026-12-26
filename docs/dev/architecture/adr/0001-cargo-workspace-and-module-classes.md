@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-16
 Affects: crates/contracts, crates/core, crates/hive, crates/memory, crates/runtime-adapters, crates/channels, crates/glue, dep:ulei-contracts, dep:serde, dep:serde_json, dep:jsonschema, dep:toml
-Amended by: ADR-0053 (`ulei-engine` is held to 4 MiB static instead of the daemon row's 2.5 MiB).
+Amended by: ADR-0053 (`ulei-engine` is held to 5 MiB static instead of the daemon row's 2.5 MiB).
 Amended by: ADR-0068 (decision 5: the Python task hive lives in `hive-py/` next to the stdlib tools of `ci/` until step P6).
 Amended by: ADR-0072 (section 3: library crates, class `"lib"`, depend on no workspace crate; a module may also depend on a library that lists it in `users`).
 Amended by: ADR-0104 (section 3: binary packages, class `"bin"`, hold binaries of the one module they name and may depend on it; section 8 and the budget table: the package `ulei-garden-embed` at opt-level 3 and its row).
@@ -48,7 +48,7 @@ talks to the new code only over the wire, never through PyO3.
    `cargo xtask gen-contracts`; CI regenerates and fails on a diff.
 5. **Python only over the wire**: UDS/HTTP with JSON as specified by the contracts. PyO3,
    `pyo3-ffi` and `cpython` are banned in `deny.toml`. Python in this repository is limited to
-   stdlib CI tools under `ci/`; `AGENTS.md` lists the current drivers and what each one does.
+   stdlib CI tools under `ci/`; `docs/dev/testing.md` lists the current drivers and what each one does.
 6. **Generated architecture map**: `docs/dev/architecture/module-map.md` is produced by
    `cargo xtask module-map` from `cargo metadata`, `contracts/index.json` and `ecosystem.lock`.
 7. **ADR gate**: `cargo xtask adr --base <rev>` requires a new ADR with a matching
@@ -59,7 +59,7 @@ talks to the new code only over the wire, never through PyO3.
    - release profile `opt-level = "s"` (`"z"` for the package `ulei-engine`, ADR-0027; `3` for
      the library `ulei-infer`, ADR-0087, and the package `ulei-garden-embed`, whose helper runs it,
      ADR-0104), fat LTO, one codegen unit, `panic = "abort"`,
-     strip; static musl binaries;
+     strip; static musl binaries, their relative relocations packed (ADR-0027 section 6);
    - C code that `cc` compiles for the musl target (bundled SQLite, `ring`) has no unwind
      tables: `CFLAGS_x86_64_unknown_linux_musl` in `.cargo/config.toml` passes
      `-fno-asynchronous-unwind-tables -fno-unwind-tables`. With `panic = "abort"` nothing
@@ -74,9 +74,9 @@ Enforced by `ci/budgets.sh` in the `budgets` job; never raised to make CI green.
 
 | Binary | Static size | Peak RSS | Cold start | IO |
 |---|---|---|---|---|
-| `ulei` CLI (S0, `--version`) | ≤ 512 KiB | ≤ 1 MiB | median ≤ 3 ms incl. spawn | ≤ 40 syscalls, 0 file opens |
+| `ulei` CLI (S0, `--version`) | ≤ 512 KiB | ≤ 512 KiB | median ≤ 3 ms incl. spawn | ≤ 40 syscalls, 0 file opens |
 | every daemon (from S1) | ≤ 2.5 MiB | ≤ 4 MiB after 10⁴ requests | ≤ 10 ms to ready | 0 wake-ups/s idle; write bytes per event declared in its ADR |
-| `ulei-garden-embed`, the garden's embedder helper (ADR-0104) | ≤ 2 MiB | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 |
+| `ulei-garden-embed`, the garden's embedder helper (ADR-0104) | ≤ 1.125 MiB | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 | per model, ADR-0087 section 6 |
 
 Measured on the skeleton (local, 2026-11-16): 373 KiB, 256 kB, 0.5 ms, 22 syscalls.
 
@@ -108,7 +108,8 @@ The sections named below are those of the retired record, so an old reference st
   of the file, and `file` must not call it dynamically linked. `ci/budgets.sh` does it on every CI
   run and reports it with the RSS and the wake-ups in the engine's budgets annotation.
 - Section 4: `ulei-engine` takes the "every daemon" row except for its static size, which is at
-  most 4,194,304 B (4 MiB, the owner's decision, ADR-0027). Idle RSS is at most 4,096 kB, and idle
+  most 5,242,880 B (5 MiB, the owner's decision of 2026-12-21 for rusqlite 0.44 with the bundled
+  SQLite 3.55, PR #1041; ADR-0027). Idle RSS is at most 4,096 kB, and idle
   means 0 voluntary context switches over 10 s.
 - Idle is each waiting state, and each is held to both limits: `run` blocked on the gateway socket
   before any answer, and `serve` listening with no turn and one held `inbox_turns` (ADR-0036

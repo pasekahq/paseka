@@ -39,7 +39,7 @@ use paseka_garden::store::{ForgetQueued, OWNER, SeedMark, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Schedule, SystemClock, Wake};
 use serde_json::{Value, json};
-use support::{Scratch, parse, read_all, request, served};
+use support::{Scratch, parse, read_all, request, served, settle, settle_over};
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
 
@@ -367,6 +367,81 @@ fn queue_weak_address(socket: &Path) -> String {
     queued.proposal_id
 }
 
+/// The first person C7 `people` lists over `socket`.
+fn first_person(socket: &Path) -> c7::Person {
+    let page: c7::PeopleResponse =
+        serde_json::from_slice(&ok(socket, "people", &json!({"limit": 1}))).unwrap();
+    assert_eq!((page.total, page.more), (2, true));
+    page.people.into_iter().next().unwrap()
+}
+
+/// Asks who Ada Example, whose id is `id`, is by name and by id over `socket`, and is refused for
+/// no names and no ids.
+fn look_up_ada(socket: &Path, id: &str) {
+    let asked = json!({"names": ["ada example", "Nobody"]});
+    let named: c7::PeopleNamedResponse =
+        serde_json::from_slice(&ok(socket, "people_named", &asked)).unwrap();
+    let people: Vec<Option<String>> = named
+        .answers
+        .into_iter()
+        .map(|a| a.person.map(|p| p.entity))
+        .collect();
+    assert_eq!(people, [Some(id.to_owned()), None]);
+    let ids = json!({"entities": ["p-nobody", id]});
+    let now: c7::PeopleNowResponse =
+        serde_json::from_slice(&ok(socket, "people_now", &ids)).unwrap();
+    let statuses: Vec<c7::EntityStatus> = now.answers.iter().map(|a| a.status).collect();
+    assert_eq!(
+        statuses,
+        [c7::EntityStatus::Unknown, c7::EntityStatus::Person]
+    );
+    assert_eq!(now.people[0].entity, id);
+    for (method, body) in [
+        ("people_named", json!({"names": []})),
+        ("people_now", json!({"entities": []})),
+    ] {
+        let answer = refused(post(socket, method, &body));
+        assert_eq!(answer, (400, c7::ErrorCode::InvalidRequest), "{method}");
+    }
+}
+
+/// Marks Ada Example, one of the two people of the garden behind `socket`, looks them up, reads
+/// the card and the facts, and is refused for an entity the garden does not hold.
+fn mark_ada(socket: &Path) {
+    let ada = json!({"q": "ada example"});
+    let found: c7::PeopleResponse = serde_json::from_slice(&ok(socket, "people", &ada)).unwrap();
+    let id = found.people[0].entity.clone();
+    look_up_ada(socket, &id);
+    let marked: c7::PersonImportantResponse = serde_json::from_slice(&ok(
+        socket,
+        "person_important",
+        &json!({"entity": id, "important": true}),
+    ))
+    .unwrap();
+    assert_eq!((&marked.entity, marked.important), (&id, true));
+    let card: c7::PersonResponse =
+        serde_json::from_slice(&ok(socket, "person", &json!({"entity": id}))).unwrap();
+    assert_eq!((&card.entity, card.important), (&id, true));
+    let current = json!({"entity": id, "part": "current"});
+    let facts: c7::PersonFactsResponse =
+        serde_json::from_slice(&ok(socket, "person_facts", &current)).unwrap();
+    assert_eq!((facts.total, facts.more), (card.current, false));
+    for (method, body) in [
+        ("person", json!({"entity": "p-nobody"})),
+        (
+            "person_facts",
+            json!({"entity": "p-nobody", "part": "past"}),
+        ),
+        (
+            "person_important",
+            json!({"entity": "p-nobody", "important": true}),
+        ),
+    ] {
+        let answer = refused(post(socket, method, &body));
+        assert_eq!(answer, (404, c7::ErrorCode::NotFound), "{method}");
+    }
+}
+
 #[test]
 fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
     let scratch = Scratch::new();
@@ -392,6 +467,7 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
     let outcome = &processed.items[0].outcomes[0];
     assert_eq!(outcome.status, c7::ProposalStatus::Accepted);
     let fact_id = outcome.fact_id.clone().unwrap();
+    judged(&socket);
 
     let found: c7::SearchResponse =
         serde_json::from_slice(&ok(&socket, "search", &json!({"q": "dentist"}))).unwrap();
@@ -459,9 +535,16 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
         (400, c7::ErrorCode::InvalidRequest)
     );
 
+    mark_ada(&socket);
+
     // The killed daemon leaves a stale socket, which the next start replaces.
     drop(daemon);
     let _daemon = start_with(&scratch, open_gate);
+    let first = first_person(&socket);
+    assert_eq!(
+        (first.name.as_str(), first.important),
+        ("Ada Example", true)
+    );
     let digest: c7::DigestResponse =
         serde_json::from_slice(&ok(&socket, "digest", &json!({"limit": 5}))).unwrap();
     assert_eq!(digest.items.len(), 0);
@@ -879,18 +962,98 @@ fn search_meets_other_case_forms_and_latin_spellings_of_cyrillic_names() {
     }
 }
 
+#[test]
+fn a_split_and_its_undo_round_trip_over_the_socket_and_a_refusal_carries_its_code() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    let dentist = "Bram Sample sees the dentist on Fridays.";
+    let accepted = decided(&socket, &owner_fact("Bram Sample", dentist));
+    let bram = search(&socket, &json!({"q": "dentist"})).facts.remove(0);
+    let order = json!({
+        "entity": bram.entity,
+        "facts": [accepted.fact_id],
+        "into": {"name": "Bram Tester"},
+        "asked_by": "owner",
+    });
+    let split: c7::SplitResponse = serde_json::from_slice(&ok(&socket, "split", &order)).unwrap();
+    let found = search(&socket, &json!({"q": "dentist"})).facts.remove(0);
+    assert_eq!(
+        (&found.entity, found.fact_id.as_ref()),
+        (&split.into, split.facts.first())
+    );
+    assert_ne!(found.entity, bram.entity);
+
+    let undo = json!({"split_id": split.split_id});
+    let undone: c7::SplitUndoResponse =
+        serde_json::from_slice(&ok(&socket, "split_undo", &undo)).unwrap();
+    assert!(undone.gone);
+    let back = search(&socket, &json!({"q": "dentist"})).facts.remove(0);
+    assert_eq!(
+        (&back.entity, back.fact_id.as_ref()),
+        (&bram.entity, undone.facts.first())
+    );
+
+    let unknown = json!({"split_id": 9});
+    for (method, body, answer) in [
+        ("split", &order, (400, c7::ErrorCode::InvalidRequest)),
+        ("split_undo", &undo, (400, c7::ErrorCode::InvalidRequest)),
+        ("split_undo", &unknown, (404, c7::ErrorCode::NotFound)),
+    ] {
+        assert_eq!(refused(post(&socket, method, body)), answer, "{method}");
+    }
+}
+
+#[test]
+fn a_person_taken_with_their_facts_gets_a_summary_the_next_read_of_them_shows() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    decided(&socket, &owner_fact("Bob", "Bob sails on weekends."));
+
+    let wanted = json!({"min_facts": 1});
+    let take = || -> c7::SummaryTakeResponse {
+        serde_json::from_slice(&ok(&socket, "summary_take", &wanted)).unwrap()
+    };
+    let bob = take().people.remove(0);
+    let cited = bob.facts[0].fact_id.clone().unwrap();
+    let written = json!({"model": "sample-model", "prompt_version": "v1", "items": [
+        {"entity": bob.entity, "basis": bob.basis,
+         "statements": [{"text": "Bob sails.", "facts": [cited]}]},
+    ]});
+    let done: c7::SummaryDoneResponse =
+        serde_json::from_slice(&ok(&socket, "summary_done", &written)).unwrap();
+    assert_eq!(done.items[0].outcome, c7::SummaryOutcome::Stored);
+    assert_eq!(take().people, []);
+    let card: c7::PersonResponse =
+        serde_json::from_slice(&ok(&socket, "person", &json!({"entity": bob.entity}))).unwrap();
+    assert_eq!(card.summary.unwrap().statements[0].text, "Bob sails.");
+
+    let blank = json!({"model": " ", "prompt_version": "v1", "items": written["items"]});
+    assert_eq!(
+        refused(post(&socket, "summary_done", &blank)),
+        (400, c7::ErrorCode::InvalidRequest)
+    );
+}
+
 fn propose(socket: &Path, candidate: &Value) -> c7::ProposeResponse {
     serde_json::from_slice(&ok(socket, "propose", candidate)).unwrap()
 }
 
-/// The answer to `candidate` on the night path: written by `propose`, then processed at once by
-/// `seedbed_done`; a candidate refused at the write answers its refusal.
+/// Lets every fact waiting for the night's judge in ([`settle_over`]).
+fn judged(socket: &Path) {
+    settle_over(|method, body| ok(socket, method, body));
+}
+
+/// The answer to `candidate` on the night path: written by `propose`, processed at once by
+/// `seedbed_done` and let in by the judge; a candidate refused at the write answers its refusal.
 fn decided(socket: &Path, candidate: &Value) -> c7::ProposeResponse {
     let written = propose(socket, candidate);
     if written.status != c7::ProposalStatus::Seeded {
         return written;
     }
     let mut answer = done(socket, &json!({"items": [{"ref": written.proposal_id}]}));
+    judged(socket);
     answer.items.remove(0).outcomes.remove(0)
 }
 
@@ -1094,6 +1257,7 @@ fn search_flags_law_facts_with_recheck_before_acting_when_the_config_overrides_t
         let status = answer.items[0].outcomes[0].status;
         assert_eq!(status, c7::ProposalStatus::Accepted, "{fact}");
     }
+    settle(&mut garden.store_mut(), at);
     let mut found = |q: &str| {
         let req = c7::SearchRequest {
             q: q.into(),
@@ -1656,14 +1820,7 @@ fn a_miss_over_the_outbox_cap_drops_the_oldest_with_one_stderr_line() {
 /// An executable shell script `name` in the scratch directory running `body`.
 fn script(scratch: &Scratch, name: &str, body: &str) -> PathBuf {
     let path = scratch.0.join(name);
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(&path)
-        .unwrap()
-        .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
-        .unwrap();
+    scripted::executable(&path, &format!("#!/bin/sh\n{body}\n"));
     path
 }
 
@@ -1986,6 +2143,7 @@ fn seedbed_done_writes_the_record_through_the_edge_from_its_written_at_once() {
     };
     assert_eq!(outcome.status, c7::ProposalStatus::Accepted);
     let fact_id = outcome.fact_id.clone().unwrap();
+    judged(&socket);
 
     let found = search(&socket, &json!({"q": "dentist"}));
     assert_eq!(found.facts.len(), 1);
@@ -2122,6 +2280,8 @@ fn seedbed_done_renders_the_core_profile_and_wakes_the_worker() {
     let garden = open(&settings(&scratch.store()), None).unwrap();
     let mut pinned = owner_fact("Ada Example", "Ada sings in a choir.");
     pinned["pin"] = json!(true);
+    // A fact with an attribute is current at once, without the judge.
+    pinned["attribute"] = json!("hobby");
     let record = write_seed(&scratch, &pinned, None, now());
     let wake = Arc::new(Wake::default());
     let uid = rustix::process::geteuid().as_raw();
@@ -2153,6 +2313,8 @@ fn a_seedbed_done_that_fails_after_a_written_fact_still_renders_the_core_profile
     let mut garden = open(&settings(&scratch.store()), None).unwrap();
     let mut pinned = owner_fact("Ada Example", "Ada sings in a choir.");
     pinned["pin"] = json!(true);
+    // A fact with an attribute is current at once, without the judge.
+    pinned["attribute"] = json!("hobby");
     let sings = write_seed(&scratch, &pinned, None, now());
     let bees = owner_fact("Bram Sample", "Bram keeps bees.");
     let bees = write_seed(&scratch, &bees, None, now());
@@ -2226,7 +2388,7 @@ fn pointed(socket: &Path, request: &Value) -> Vec<c7::Pointer> {
 }
 
 #[test]
-fn a_proposed_fact_is_found_unprocessed_with_its_expiry_until_seedbed_done_hands_over_its_fact() {
+fn a_proposed_fact_is_found_unprocessed_with_its_expiry_until_the_judge_lets_its_fact_in() {
     let scratch = Scratch::new();
     // A store of one record keeps bm25 near zero, below the default pointer gate.
     let _daemon = start_with(&scratch, "[garden.api]\npointer_min_lexical = 0\n");
@@ -2267,6 +2429,13 @@ fn a_proposed_fact_is_found_unprocessed_with_its_expiry_until_seedbed_done_hands
 
     let answer = done(&socket, &json!({"items": [{"ref": written.proposal_id}]}));
     let fact_id = answer.items[0].outcomes[0].fact_id.clone().unwrap();
+    let [waiting] = search(&socket, &q).facts.try_into().unwrap();
+    assert_eq!(
+        (waiting.fact_id, waiting.unprocessed),
+        (Some(written.proposal_id), Some(true)),
+        "the fact waits for the judge"
+    );
+    judged(&socket);
     let night = search(&socket, &q);
     let [fact] = night.facts.as_slice() else {
         panic!("{night:?}");
@@ -3383,10 +3552,11 @@ fn a_blob_corrupted_on_disk_is_found_by_the_check_after_start_and_dense_is_down_
         )),
         "{reason}"
     );
-    decided(
-        &socket,
-        &owner_fact("Cafe Lumen", "Cafe Lumen bakes plum cake."),
-    );
+    // A fact with an attribute is current at once: with the helper down any other one waits an
+    // hour for its hints.
+    let mut cake = owner_fact("Cafe Lumen", "Cafe Lumen bakes plum cake.");
+    cake["attribute"] = json!("speciality");
+    decided(&socket, &cake);
     let found = search(&socket, &json!({"q": "plum cake"}));
     assert_eq!(found.facts.len(), 1);
     assert_eq!(found.lexical_only, Some(true));
@@ -3576,18 +3746,14 @@ fn the_judge_takes_hinted_facts_and_its_merge_is_reviewed_and_undone_over_the_so
     let scratch = Scratch::new();
     let _daemon = start(&scratch);
     let socket = scratch.socket();
-    let earlier = decided(
+    let (_, earlier) = seeded_fact(
         &socket,
         &owner_fact("Ada Example", "Ada has a dog called Biscuit."),
-    )
-    .fact_id
-    .unwrap();
-    let new = decided(
+    );
+    let (_, new) = seeded_fact(
         &socket,
         &owner_fact("Ada Example", "Ada keeps a dog named Biscuit."),
-    )
-    .fact_id
-    .unwrap();
+    );
     let mut items = Vec::new();
     for _ in 0..200 {
         let take: c7::ReconcileTakeResponse =

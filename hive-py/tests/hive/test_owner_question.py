@@ -5,11 +5,13 @@ import json
 import time
 
 import pytest
-from test_hive import env, hive_cli, mk, run_of, events_of  # noqa: F401
-from test_judge import waiting
+from fake_gateway import answer
+from test_gate_latency import unpublished
+from test_hive import env, hive_cli, mk, run_of, events_of, ticks_before  # noqa: F401
+from test_judge import in_check, settle, waiting
 from test_turn_card import (turns, register, reply, engine_state, worker_runs, client_calls,  # noqa: F401
                             calls)
-from hive import api
+from hive import api, inspect
 
 QUESTION = 'Which of the two synthetic ledgers should the totals use?'
 ANSWER = 'Use the ledger named alpha.'
@@ -48,7 +50,6 @@ def test_a_running_head_asks_and_its_card_waits_for_the_owner_with_one_inbox_eve
     assert "waiting for the owner's answer" in capsys.readouterr().out
     card = api.card_row(conn, cid)
     assert (card['state'], card['wait_reason'], card['block_reason'], card['round']) == ('blocked', 'owner', WAITS, 1)
-    assert waiting(conn, cid, time.time()) == {'badge': 'external', 'cause': 'owner', 'reason': WAITS, 'until': None}
     [asked] = [e['data'] for e in events_of(conn, cid, 'owner_question')]
     assert asked == {'round': 1, 'run': rid, 'by': 'worker', 'question': QUESTION}
     [(event_id, (kind, payload))] = inbox_events(d, cid).items()
@@ -62,6 +63,61 @@ def test_a_running_head_asks_and_its_card_waits_for_the_owner_with_one_inbox_eve
     conn.execute('UPDATE outbox SET published_at=NULL WHERE event_id=?', (event_id,))
     assert d.publish() == 1
     assert list(inbox_events(d, cid)) == [event_id]
+
+
+def board_places(conn, cid, alive):
+    """Every (column, entry) of the card on the board while its runs' probe answers `alive`."""
+    b = api.board(conn, time.time(), alive=lambda run, cgroup_root: alive)
+    return [(name, e) for name, entries in b['columns'].items() for e in entries if e['id'] == cid]
+
+
+def facts(row):
+    return row['working'], (row['owner_question'] or {}).get('question')
+
+
+def listed(conn, cid, alive):
+    """The facts of `list`, the same by its filters (`inspect.find`)."""
+    [row] = [r for r in api.listing(conn, alive=lambda run, cgroup_root: alive) if r['id'] == cid]
+    [found] = [r for r in inspect.find(conn, alive=lambda run, cgroup_root: alive) if r['id'] == cid]
+    assert facts(found) == facts(row)
+    return facts(row)
+
+
+def shown(conn, cid, alive):
+    return facts(api.get(conn, cid, alive=lambda run, cgroup_root: alive))
+
+
+def test_a_working_head_with_a_question_is_in_progress_and_asks_at_once(env):
+    cfg, conn, d = env
+    cid, _ = running_head(cfg, conn, d)
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, *facts(entry)) == ('in_progress', True, None)
+    before = time.time()
+    d.ask(cid, QUESTION + '\nThe second line.', 'worker')
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, *facts(entry)) == ('in_progress', True, QUESTION + '\nThe second line.')
+    assert before - 1 <= entry['owner_question']['asked_at'] <= time.time() and 'cause' not in entry
+    assert listed(conn, cid, True) == shown(conn, cid, True) == (True, QUESTION + '\nThe second line.')
+    # The answer takes the question away, the head works on.
+    d.answer(cid, ANSWER)
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, *facts(entry)) == ('in_progress', True, None)
+    assert listed(conn, cid, True) == shown(conn, cid, True) == (True, None)
+
+
+def test_a_head_that_stopped_without_its_answer_leaves_the_card_waiting_for_the_owner(env):
+    cfg, conn, d = env
+    cid, rid = running_head(cfg, conn, d)
+    d.ask(cid, QUESTION, 'worker')
+    [(column, entry)] = board_places(conn, cid, alive=False)  # its process is gone, the reaper has not come yet
+    assert (column, entry['cause'], *facts(entry)) == ('waiting', 'owner', False, QUESTION)
+    end_run(conn, rid, 'RESULT: partial')
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, entry['cause'], entry['reason'], *facts(entry)) == ('waiting', 'owner', WAITS, False, QUESTION)
+    assert listed(conn, cid, True) == shown(conn, cid, True) == (False, QUESTION)
+    d.answer(cid, ANSWER)
+    [(column, entry)] = board_places(conn, cid, alive=True)
+    assert (column, entry['cause'], *facts(entry)) == ('waiting', 'queue', False, None)
 
 
 def test_a_needs_owner_report_asks_with_its_question_and_the_answer_is_the_next_rounds_instructions(env, monkeypatch):
@@ -154,3 +210,104 @@ def test_an_answer_to_a_card_not_waiting_for_the_owner_and_a_question_without_a_
         api.release(conn, cid)
     assert (api.card_row(conn, cid)['state'], api.card_row(conn, cid)['wait_reason']) == ('blocked', 'owner')
     assert events_of(conn, cid, 'owner_answered') == [] and events_of(conn, cid, 'steer') == []
+
+
+def refusal(call, *args):
+    """The message of the CardError that `call` raises."""
+    with pytest.raises(api.CardError) as refused:
+        call(*args)
+    return str(refused.value)
+
+
+def test_a_blank_question_and_a_blank_answer_are_refused(env):
+    cfg, conn, d = env
+    cid, _ = running_head(cfg, conn, d)
+    assert refusal(d.ask, cid, '', 'worker') == 'the question is required'
+    d.ask(cid, QUESTION, 'worker')
+    assert refusal(d.answer, cid, '') == "the owner's answer is required"
+    assert api.card_row(conn, cid)['wait_reason'] == 'owner'
+
+
+def test_a_head_whose_question_waits_cannot_ask_another(env):
+    cfg, conn, d = env
+    cid, _ = running_head(cfg, conn, d)
+    d.ask(cid, QUESTION, 'worker')
+    assert refusal(d.ask, cid, 'And which currency?', 'worker') == (
+        f'card {cid} has no running head (state blocked); a head asks while it runs or ends its round with '
+        '`RESULT: needs-owner`')
+    assert [e['data']['question'] for e in events_of(conn, cid, 'owner_question')] == [QUESTION]
+
+
+def test_a_card_blocked_for_another_reason_takes_neither_an_answer_nor_a_decision(env, gateway):
+    cfg, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\nartifact not needed')]
+    disputed = in_check(conn)
+    settle(d)
+    asking, _ = running_head(cfg, conn, d)
+    d.ask(asking, QUESTION, 'worker')
+    assert refusal(d.answer, disputed, ANSWER) == (
+        f"card {disputed} is not waiting for the owner's answer (state blocked, wait disputed)")
+    assert refusal(d.resolve, asking, 'accept') == f'card {asking} is not disputed (state blocked, wait owner)'
+
+
+def test_a_question_is_published_alone(env):
+    cfg, conn, d = env
+    cid, _ = running_head(cfg, conn, d)
+    other = mk(conn, 'other')
+    d.finish(api.card_row(conn, other), 'done', 'gate passed')
+    d.ask(cid, QUESTION, 'worker')
+    assert unpublished(conn) == [other]
+
+
+def assert_answered(conn, cid, delivery):
+    """The card's one question and the secretary's answer, given by `delivery`, are journaled whole."""
+    [asked] = events_of(conn, cid, 'owner_question')
+    [event] = events_of(conn, cid, 'owner_answered')
+    assert (asked['actor'], event['actor']) == ('worker', 'secretary')
+    assert event['data'] == {'round': 1, 'question': asked['id'], 'text': ANSWER, 'by': 'secretary',
+                             'delivery': delivery}
+
+
+def test_the_secretary_answers_a_running_head_of_another_authors_card(env):
+    cfg, conn, d = env
+    cid, _ = running_head(cfg, conn, d)
+    conn.execute("UPDATE cards SET created_by='planner' WHERE id=?", (cid,))
+    d.ask(cid, QUESTION, 'worker')
+    assert d.answer(cid, ANSWER) == 'running'
+    assert_answered(conn, cid, 'steer')
+
+
+def test_a_long_question_is_cut_to_200_characters_in_the_block_reason_and_in_the_next_rounds_instructions(env):
+    cfg, conn, d = env
+    cid, rid = running_head(cfg, conn, d)
+    end_run(conn, rid, 'RESULT: needs-owner ' + 'x' * 250)
+    d.tick()
+    assert api.card_row(conn, cid)['block_reason'] == "waiting for the owner's answer: " + 'x' * 200
+    assert d.answer(cid, ANSWER) == 'queued'
+    assert_answered(conn, cid, 'round')
+    assert api.card_row(conn, cid)['feedback'] == (
+        f"The owner answered your question of round 1 ({'x' * 200}). Follow the answer:\n{ANSWER}")
+
+
+def test_an_answer_to_an_ended_turn_goes_to_its_engine_and_not_into_the_feedback(turns, monkeypatch, capsys):
+    cfg, conn, d, clock = turns
+    cid = register(monkeypatch, capsys, cfg, 'turn-7')['id']
+    d.ask(cid, QUESTION, 'engine')
+    reply(cfg, 'turn-7', 'Asked the owner which ledger to use.')
+    clock.offset = 61
+    d.tick()
+    assert d.answer(cid, ANSWER) == 'queued'
+    assert api.card_row(conn, cid)['feedback'] is None
+
+
+def test_no_tick_runs_while_a_question_an_answer_or_a_decision_moves_its_card(env, gateway, monkeypatch):
+    cfg, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\nartifact not needed')]
+    disputed = in_check(conn)
+    settle(d)
+    asking, _ = running_head(cfg, conn, d)
+    ticks = ticks_before(monkeypatch, d, 'cas_card')
+    d.ask(asking, QUESTION, 'worker')
+    d.answer(asking, ANSWER)
+    d.resolve(disputed, 'accept')
+    assert ticks == [{'skipped': 'another dispatcher holds the lock'}] * 3

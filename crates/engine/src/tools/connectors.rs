@@ -6,9 +6,9 @@
 //! holds no secret, token or credential and builds no request to Google. An owner-designed
 //! addition, not a port.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use paseka_contracts::generated::c4g;
@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 
 use super::{Context, DuplicateTool, Output, Registry, untrusted};
 use crate::journal::Turn;
+use crate::line;
 use crate::policy::Origin;
 
 /// The file name of the assistant's socket in `connectors.run_dir`.
@@ -24,7 +25,7 @@ pub const ASSISTANT_SOCKET: &str = "assistant.sock";
 /// How long one call may take, the runner's calls to Google included.
 const DEADLINE: Duration = Duration::from_secs(90);
 /// Most bytes of the runner's answer line.
-const MAX_ANSWER: u64 = 1024 * 1024;
+const MAX_ANSWER: usize = 1024 * 1024;
 
 /// The mail tools, then the calendar tools, as the model sees them: name, description and the
 /// properties of the input; the gated ones also take `confirm`.
@@ -66,6 +67,55 @@ pub struct Settings {
     pub calendar: bool,
 }
 
+/// Why the runner gave no `AssistantReply`.
+#[derive(Debug)]
+pub(crate) enum Unanswered {
+    /// Nothing listens on its socket.
+    NotRunning(io::Error),
+    /// Its socket failed.
+    Broken(io::Error),
+    /// It did not answer in time.
+    Late,
+    /// Its answer is no `AssistantReply` line; the text can quote it.
+    OutOfContract(String),
+}
+
+impl fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRunning(e) => write!(
+                f,
+                "the connectors runner (paseka-connectors serve) is not running, so the owner's \
+                 mail and calendar cannot be reached now: {e}"
+            ),
+            Self::Broken(e) => write!(f, "the connectors runner's socket: {e}"),
+            Self::Late => f.write_str("the connectors runner did not answer in time"),
+            Self::OutOfContract(what) => write!(f, "the connectors runner's answer: {what}"),
+        }
+    }
+}
+
+/// The runner's answer to `call` on its assistant socket `socket`, within `budget`.
+pub(crate) fn exchange(
+    socket: &Path,
+    call: &AssistantCall,
+    budget: Duration,
+) -> Result<AssistantReply, Unanswered> {
+    let line = serde_json::to_vec(call).map_err(|e| Unanswered::Broken(e.into()))?;
+    let answer = line::exchange(socket, line, budget, MAX_ANSWER).map_err(|e| match e {
+        line::Error::Io(e) => match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Unanswered::NotRunning(e),
+            _ => Unanswered::Broken(e),
+        },
+        line::Error::Timeout => Unanswered::Late,
+        line::Error::TooLong => Unanswered::OutOfContract("it is over 1 MiB".to_owned()),
+    })?;
+    let answer = answer
+        .strip_suffix(b"\n")
+        .ok_or_else(|| Unanswered::OutOfContract("it is not a whole line".to_owned()))?;
+    serde_json::from_slice(answer).map_err(|e| Unanswered::OutOfContract(e.to_string()))
+}
+
 /// The assistant's socket for the calls of one turn.
 #[derive(Debug, Clone)]
 pub struct Broker {
@@ -84,32 +134,6 @@ impl Broker {
             origin,
         }
     }
-
-    /// The runner's answer to `call`.
-    fn ask(&self, call: &AssistantCall) -> Result<AssistantReply, String> {
-        let broken = |e: io::Error| format!("the connectors runner's socket: {e}");
-        let stream = UnixStream::connect(&self.socket).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => format!(
-                "the connectors runner (paseka-connectors serve) is not running, so the owner's \
-                 mail and calendar cannot be reached now: {e}"
-            ),
-            _ => broken(e),
-        })?;
-        stream.set_read_timeout(Some(DEADLINE)).map_err(broken)?;
-        stream.set_write_timeout(Some(DEADLINE)).map_err(broken)?;
-        let mut line = serde_json::to_vec(call).map_err(|e| e.to_string())?;
-        line.push(b'\n');
-        (&stream).write_all(&line).map_err(broken)?;
-        let mut answer = Vec::new();
-        BufReader::new(&stream)
-            .take(MAX_ANSWER)
-            .read_until(b'\n', &mut answer)
-            .map_err(broken)?;
-        let answer = answer
-            .strip_suffix(b"\n")
-            .ok_or("the connectors runner gave no whole answer")?;
-        serde_json::from_slice(answer).map_err(|e| format!("the connectors runner's answer: {e}"))
-    }
 }
 
 /// Registers the mail tools with `settings.gmail` and the calendar tools with
@@ -122,7 +146,8 @@ pub fn register(
     settings: &Settings,
     broker: &Broker,
 ) -> Result<(), DuplicateTool> {
-    let definitions: Vec<Value> = serde_json::from_str(DEFINITIONS).unwrap_or_default();
+    let definitions: Vec<Value> =
+        serde_json::from_slice(DEFINITIONS.as_bytes()).unwrap_or_default();
     for definition in definitions {
         let gmail = definition["gmail"] == Value::Bool(true);
         if (gmail && settings.gmail) || (!gmail && settings.calendar) {
@@ -182,7 +207,8 @@ impl ConnectorTool {
             turn: self.broker.turn.clone(),
             confirm,
         };
-        let reply = self.broker.ask(&call)?;
+        let reply =
+            exchange(&self.broker.socket, &call, DEADLINE).map_err(|why| why.to_string())?;
         match (reply.result, reply.error) {
             (_, Some(error)) => Err(error),
             (Some(result), None) => {
@@ -204,12 +230,12 @@ impl super::Tool for ConnectorTool {
     fn definition(&self) -> c4g::Tool {
         let mut properties = match &self.definition["properties"] {
             Value::Object(p) => p.clone(),
-            _ => serde_json::from_str(LETTER).unwrap_or_default(),
+            _ => serde_json::from_slice(LETTER.as_bytes()).unwrap_or_default(),
         };
         if self.definition["gated"] == Value::Bool(true) {
             properties.insert(
                 "confirm".to_owned(),
-                serde_json::from_str(CONFIRM).unwrap_or_default(),
+                serde_json::from_slice(CONFIRM.as_bytes()).unwrap_or_default(),
             );
         }
         let mut schema = Map::new();

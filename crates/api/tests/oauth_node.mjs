@@ -3,12 +3,9 @@
 // follow `granted`; a press opens its guide once with one authorize call and changes no box; the guide shows the
 // redirect URI with a copy button, "Continue to Google" for a `url`, the todo for a `todo`, an error inside it, and the
 // unverified-app illustration with its caption; the callback's outcome in the hash is one line above the list.
-// usage: node oauth_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// usage: node oauth_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, loadClient, makeDocument } from './dom.mjs';
 
 const REDIRECT = 'http://127.0.0.1:8760/api/connectors/google/callback';
 const CONSENT = 'https://accounts.example.com/consent?state=fixture-state-0000';
@@ -63,10 +60,6 @@ const AUTHORIZE = 'POST /api/connectors/google/authorize';
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -89,7 +82,6 @@ const sandbox = {
   localStorage: { getItem: function (k) { return k === 'paseka.lang' ? 'en' : null; }, setItem: function () {} },
 };
 sandbox.window = sandbox;
-vm.createContext(sandbox);
 
 async function settle() { for (let i = 0; i < 20; i++) await new Promise(function (r) { setImmediate(r); }); }
 async function go(hash) { sandbox.location.hash = hash; (listeners.hashchange || []).forEach(function (fn) { fn(); }); await settle(); }
@@ -102,7 +94,7 @@ function press(box) { box.checked = !box.checked; box.dispatch('click', { preven
 function outcome() { return main.querySelector('p.conn-outcome'); }
 
 const dir = process.argv[2];
-for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+loadClient(dir, sandbox);
 await settle();
 
 // The checkboxes follow `granted`, in order, with no generic /secret line; an entry without services is unchanged.
@@ -202,8 +194,8 @@ const REASONS = {
   state: 'The consent took more than 10 minutes or came from another tab, so nothing was connected. Press a checkbox again.',
   client: 'There is no usable OAuth client in the stash. Send its JSON to the bot with /secret, as the guide says, then press a checkbox again.',
   exchange: 'Google did not exchange the consent for access: check that the client is of type Web application with the Authorized redirect URI the guide shows, then press a checkbox again.',
-  session: 'Your dashboard session ended during the consent. Sign in again with a new link (paseka login), then press a checkbox again.',
-  unavailable: 'The functions service did not answer, so nothing was connected. Try again later: press a checkbox again.',
+  session: 'Your dashboard session ended during the consent. Sign in again with a new link (paseka-api login), then press a checkbox again.',
+  unavailable: 'The plugin service did not answer, so nothing was connected. Try again later: press a checkbox again.',
   'never-heard-of': 'The connection did not complete. Press a checkbox again.',
 };
 for (const reason of Object.keys(REASONS)) {

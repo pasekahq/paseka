@@ -13,7 +13,7 @@ use crate::tools::{
     Ctx, Done, Entry, Fail, Goal, Judged, Kind, all_kinds, capital, entries_between, entry_json,
     goal_on, invalid, judged_on, notify, state_of, unit_label, value_of,
 };
-use crate::{amount, entry, time};
+use crate::{amount, entry, russian, time};
 
 /// The arguments of a tool of one day: `day` (today by default).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -113,9 +113,9 @@ pub fn goal_item(j: &Judged, ctx: &Ctx) -> Value {
 fn title(j: &Judged, ctx: &Ctx) -> String {
     let name = capital(&j.kind.name);
     match (j.period, ctx.ru) {
-        ("week", true) => format!("{name} за неделю"),
+        ("week", true) => russian::fill(russian::text("goal.week"), &[("name", &name)]),
         ("week", false) => format!("{name}, this week"),
-        (_, true) => format!("{name} за день"),
+        (_, true) => russian::fill(russian::text("goal.day"), &[("name", &name)]),
         (_, false) => format!("{name}, day"),
     }
 }
@@ -123,7 +123,7 @@ fn title(j: &Judged, ctx: &Ctx) -> String {
 /// What the day says when no goal is in force.
 fn no_goals(ctx: &Ctx) -> &'static str {
     ctx.say(
-        "Целей пока нет: задайте их в Настройки → Плагины → «Спорт и движение» или скажите в чате, например «цель 50 отжиманий в день».",
+        "no_goals",
         "No goals yet: set them in Settings → Plugins → «Sport and movement», or say one in the chat, such as \"goal 50 push-ups a day\".",
     )
 }
@@ -216,15 +216,22 @@ pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fai
     })
 }
 
+/// The shown bounds of a goal as the owner reads them: `40–90`, `≥40`, `≤90`; none without one.
+pub fn bounds_text(min: Option<&str>, max: Option<&str>) -> Option<String> {
+    match (min, max) {
+        (Some(min), Some(max)) => Some(format!("{min}–{max}")),
+        (Some(min), None) => Some(format!("≥{min}")),
+        (None, Some(max)) => Some(format!("≤{max}")),
+        (None, None) => None,
+    }
+}
+
 /// A judged goal as the evening reads it: `Push-ups, day: 35 times (40–90)`.
 fn goal_line(j: &Judged, ctx: &Ctx) -> String {
     let shown = |milli| amount::shown(milli, ctx.ru);
-    let bounds = match (j.goal.min, j.goal.max) {
-        (Some(min), Some(max)) => format!(" ({}–{})", shown(min), shown(max)),
-        (Some(min), None) => format!(" (≥{})", shown(min)),
-        (None, Some(max)) => format!(" (≤{})", shown(max)),
-        (None, None) => String::new(),
-    };
+    let (min, max) = (j.goal.min.map(shown), j.goal.max.map(shown));
+    let bounds = bounds_text(min.as_deref(), max.as_deref())
+        .map_or_else(String::new, |text| format!(" ({text})"));
     format!(
         "{}: {} {}{bounds}",
         title(j, ctx),

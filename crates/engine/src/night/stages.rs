@@ -1,16 +1,20 @@
 //! One night run (ADR-0078 sections 2 to 6): stage b clears the forget queue, stage a sorts the
 //! seedbed, stage c has the archive pull the engine's dialogue and sorts the history of the
 //! configured archive sources into the garden and its session summaries into the forest
-//! (ADR-0079), all within the spend limit, stage d waits for the hints of the facts this run
-//! proposed and judges the new facts the garden hinted within a spend limit of its own
-//! (ADR-0096), and stage e judges the pairs of entities that may be one within another
-//! (ADR-0178); or, with `--dry-run`, the same walk read only with estimates. A merge pass runs stage e alone with a report of its own.
+//! (ADR-0079), both within the run's budget (`night/budget.rs`), stage d waits for the hints of
+//! the facts this run proposed and judges the new facts the garden hinted within a spend limit of
+//! its own (ADR-0096), stage e judges the pairs of entities that may be one within another
+//! (ADR-0178), and stage g writes the due summaries of people from its share of the run's budget;
+//! or, with `--dry-run`, the same stages read only with estimates. A merge pass runs stage e alone
+//! with a report of its own.
 
 mod merge;
 mod queue;
+mod summary;
 mod tally;
 
 pub use merge::{Pass, PassTotals, merge_pass};
+pub use summary::Summaries;
 pub use tally::{Reach, Skip, SourceCounts};
 
 use std::borrow::Cow;
@@ -19,39 +23,34 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use paseka_lasting::working_rule;
 use serde_json::{Value, json};
 
 use crate::config::{self, Setting};
+use crate::night::budget::RunBudget;
 use crate::night::client::{self, Archive, Garden};
 use crate::night::extract::{
-    self, About, CallError, Candidate, Dropped, HISTORY_SYSTEM, History, MAX_FACT_CHARS, Model,
-    Reply, SEED_SYSTEM, Seed,
+    self, About, CallError, Candidate, Dropped, MAX_FACT_CHARS, Model, Reply, SEED_SYSTEM, Seed,
 };
 use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
-use crate::night::render::{self, Part, Session};
+use crate::night::people;
 use crate::night::spend::{Budget, estimate_output, estimate_tokens};
-use crate::night::state::{self, Cursor, Report, Source};
-use crate::night::{MAX_JUDGE_BATCH, MAX_SEED_BATCH, STATE, Settings};
+use crate::night::state::{self, Report};
+use crate::night::{
+    MAX_JUDGE_BATCH, MAX_SEED_BATCH, PACK_ANSWER_TOKENS, STATE, SUMMARY_SHARE, Settings,
+};
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
     DenseState, EntityKind, ForgetDoneRequest, ForgetTakeRequest, Health, JudgeStats,
     ProposalStatus, ProposeRequest, ProposeResponse, ReconcileApplied, ReconcileDoneRequest,
-    ReconcileItem, ReconcileJudged, ReconcileTakeRequest, SeedRecord, SeedbedDoneItem,
-    SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
+    ReconcileItem, ReconcileJudged, ReconcileStats, ReconcileTakeRequest, SeedRecord,
+    SeedbedDoneItem, SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
 };
-use crate::wire::c10::{ForestLink, ForestPutRequest, ListRequest, Listed, Producer};
-use crate::zone;
 
-/// Most entries of one window of a history walk.
-pub const WINDOW: usize = 1_000;
-/// Entries per `list` page.
-const LIST_PAGE: u64 = 500;
 /// The `why` of an answer that hit `max_tokens`.
 const MAX_TOKENS: &str = "the answer hit max_tokens";
 /// Rows per forget page.
 const FORGET_PAGE: u64 = 100;
-/// Runs a session may fail in before the cursor passes it.
-pub const GIVE_UP_AFTER: u32 = 3;
 /// Most tries of one call to the garden, the archive or the gateway: the waits between them
 /// total at most 31 times [`Settings::retry_base`].
 pub const TRIES: u32 = 6;
@@ -74,6 +73,8 @@ pub enum Stage {
     /// `f`: the request to `serve` for the previous day's summary (ADR-0188 section 6), sent by
     /// `paseka-engine night` before the other stages; [`run`] skips it.
     DaySummary,
+    /// `g`: the summaries of people (ADR-0078 section 2).
+    PersonSummaries,
 }
 
 impl Stage {
@@ -87,6 +88,7 @@ impl Stage {
             "d" => Some(Self::Judge),
             "e" => Some(Self::Merge),
             "f" => Some(Self::DaySummary),
+            "g" => Some(Self::PersonSummaries),
             _ => None,
         }
     }
@@ -101,6 +103,7 @@ impl Stage {
             Self::Judge => "d",
             Self::Merge => "e",
             Self::DaySummary => "f",
+            Self::PersonSummaries => "g",
         }
     }
 }
@@ -110,9 +113,9 @@ impl Stage {
 pub struct Options {
     /// Call no model and write nothing; print the estimates.
     pub dry_run: bool,
-    /// The stages to run; they run in the order f, b, a, c, d, e whatever the order given.
+    /// The stages to run; they run in the order f, b, a, c, d, e, g whatever the order given.
     pub stages: Vec<Stage>,
-    /// Most sessions or parts stage c sends.
+    /// Most calls stage c makes for its units.
     pub limit_sessions: Option<u64>,
 }
 
@@ -121,13 +124,13 @@ pub struct Options {
 pub enum Stop {
     /// Every selected stage ran to its end.
     Done,
-    /// Every selected stage ran, but sessions or parts of the history failed and wait for a later
+    /// Every selected stage ran, but units of the history failed and wait for a later
     /// run (`waiting` in the totals), or an answer of the garden or the archive over the
     /// client's body limit ended a stage early (`over_limit` in the totals).
     DoneWithFailures,
     /// The spend reached the limit, or the next call would pass it.
     SpendLimit,
-    /// Stage c sent `--limit-sessions` sessions.
+    /// Stage c made `--limit-sessions` calls.
     SessionLimit,
     /// A daemon, the gateway or the state directory failed.
     Failed(String),
@@ -170,18 +173,20 @@ pub struct Totals {
     pub screened_assistant: u64,
     /// Candidates about a person outside the owner's life, dropped before the garden.
     pub screened_outsider: u64,
-    /// Candidates that state a passing state, dropped before the garden (stage c over the whole
-    /// archive).
+    /// Candidates that state a passing state, dropped before the garden (stage c).
     pub screened_moment: u64,
-    /// Candidates describing code, scripts or configs, dropped before the garden (stage c over
-    /// the whole archive).
+    /// Candidates describing code, scripts or configs, dropped before the garden (stage c).
     pub screened_code: u64,
     /// Candidates the model marked as not concerning the owner or a close person (`mine` false),
     /// dropped before the garden.
     pub screened_foreign: u64,
-    /// Candidates the model marked as mattering too little in a month (`matters` under the
+    /// Candidates the model marked as mattering too little in a year (`matters` under the
     /// threshold, a stricter one for a retold fact), dropped before the garden.
     pub screened_minor: u64,
+    /// Candidates of stage c dropped because neither they nor their message have a date.
+    pub screened_undated: u64,
+    /// Candidates of stage c their message told as over, ended at its time.
+    pub ended: u64,
     /// Proposals marked as retold, with the agent as their source kind.
     pub retold: u64,
     /// Facts about a person without a card yet, held in the night's ledger of people instead of
@@ -194,6 +199,8 @@ pub struct Totals {
     pub people_released: u64,
     /// Facts about a person whose old preference or state the night dated into the past.
     pub people_aged: u64,
+    /// Facts about the owner whose old changing state the night dated into the past.
+    pub owner_aged: u64,
     /// Groups labelled from a short card of one sample.
     pub labelled_short: u64,
     /// Groups that took the label of the nearest labelled group by key.
@@ -202,9 +209,10 @@ pub struct Totals {
     pub judge_screened: u64,
     /// New facts judged before extraction, left from an earlier run.
     pub judge_backlog: u64,
-    /// USD the extraction moved to the judge's budget, a reserve per accepted fact.
+    /// USD moved from the extraction's budget to the judge's: what the backlog's calls borrowed
+    /// and the reserve of the accepted facts.
     pub judge_reserved: f64,
-    /// Entries the stock of the whole archive took (stage c over the whole archive).
+    /// Entries the stock of stage c took.
     pub stock_entries: u64,
     /// Groups of the stock.
     pub stock_groups: u64,
@@ -212,17 +220,16 @@ pub struct Totals {
     pub labelled_groups: u64,
     /// Seedbed records left unprocessed for the next night.
     pub left: u64,
-    /// Seedbed batches split in two after their answer hit `max_tokens`.
+    /// Seedbed batches split in two, and stage c packs split into their units, after their
+    /// answer hit `max_tokens`.
     pub split: u64,
     /// Forget queue rows taken.
     pub forget_rows: u64,
     /// Facts the forget queue closed.
     pub cleared: u64,
-    /// Sessions or parts sent.
+    /// Units of the history sent.
     pub sessions: u64,
-    /// Sessions or parts given up.
-    pub given_up: u64,
-    /// Sessions or parts of the history that failed and wait for a later run, as the run ends.
+    /// Units of the history that failed and wait for a later run, as the run ends.
     pub waiting: u64,
     /// History messages sent.
     pub messages: u64,
@@ -234,6 +241,8 @@ pub struct Totals {
     pub tokens_out: u64,
     /// USD spent.
     pub usd: f64,
+    /// The budget of stages a, c and g; `None` when none of them ran for real.
+    pub budget: Option<RunBudget>,
     /// New facts the judge's verdicts were applied to.
     pub judged: u64,
     /// Of them, merged into an earlier fact.
@@ -267,6 +276,8 @@ pub struct Totals {
     pub merge_usd: f64,
     /// Merge judge calls that timed out.
     pub merge_timeouts: u64,
+    /// Stage g's counts; `None` when it did not run for real.
+    pub summaries: Option<Summaries>,
     /// Calls to the garden, the archive or the gateway sent again after a `busy` answer or a
     /// lost connection.
     pub repeated: u64,
@@ -275,8 +286,8 @@ pub struct Totals {
     /// Why that pull failed, with the archive's `sync_error`; stage c then read the archive as it
     /// was.
     pub pull_error: Option<String>,
-    /// Stage c's counts of every configured source, in configuration order; empty when stage c
-    /// is not selected.
+    /// Stage c's counts of every source it reads, a list in configuration order; empty when
+    /// stage c is not selected.
     pub sources: Vec<SourceCounts>,
     /// Seconds stage d waited for the hints of the facts this run proposed.
     pub hint_wait: f64,
@@ -285,6 +296,11 @@ pub struct Totals {
     pub hint_timeout: Option<u64>,
     /// Per stage an answer over the client's body limit ended, `<letter>: <failure>`.
     pub over_limit: Vec<String>,
+    /// The facts the garden still keeps out of every reader's sight as the run ends, waiting for
+    /// hints or for the judge; `None` when stage d is not selected or the count failed.
+    pub deferred: Option<u64>,
+    /// Why that count failed.
+    pub deferred_error: Option<String>,
 }
 
 impl Totals {
@@ -326,7 +342,39 @@ impl Totals {
                 self.screened_minor += 1;
                 None
             }
+            Err(Screened::Undated) => {
+                self.screened_undated += 1;
+                None
+            }
         }
+    }
+
+    /// Ends `request`, the proposal of `candidate` stated at `stated`, when it is told as over
+    /// ([`people::end_past`]) and ages it when it is a changing state of the owner
+    /// ([`people::age_owner`]); counts one given an end by each.
+    fn age_owner(
+        &mut self,
+        candidate: &Candidate,
+        request: &mut ProposeRequest,
+        stated: Option<f64>,
+        now: f64,
+    ) {
+        self.ended += u64::from(candidate.ended && people::end_past(request, stated));
+        self.owner_aged += u64::from(people::age_owner(candidate, request, stated, now));
+    }
+
+    /// The request of `candidate` from `record` past the screen, aged at `now` by the date of the
+    /// record's statement: the proposal's `observed_at`, else the record's `written_at`.
+    fn seeded(
+        &mut self,
+        record: &SeedRecord,
+        candidate: &Candidate,
+        now: f64,
+    ) -> Option<ProposeRequest> {
+        let mut request = self.screen(seed_proposal(record, candidate))?;
+        let stated = request.observed_at.or(Some(record.written_at));
+        self.age_owner(candidate, &mut request, stated, now);
+        Some(request)
     }
 
     /// The one-line summary on stderr.
@@ -337,8 +385,12 @@ impl Totals {
         } else {
             String::new()
         };
+        let budget = self
+            .budget
+            .as_ref()
+            .map_or_else(String::new, |budget| format!(" budget {budget}"));
         let mut line = format!(
-            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} dropped {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4}{repeated} in {seconds:.0} s",
+            "paseka-engine night: {} taken {} proposed {} accepted {} digest {} refused {} malformed {} dropped {} cleared {} sessions {} waiting {} judged {} tokens {}/{} usd {:.4}{budget}{repeated} in {seconds:.0} s",
             stop.word(),
             self.taken,
             self.proposed,
@@ -358,6 +410,20 @@ impl Totals {
         if let Stop::Failed(why) = stop {
             line.push_str(": ");
             line.push_str(why);
+        }
+        if let Some(facts) = self.deferred
+            && facts > 0
+        {
+            let _ = write!(line, "; {facts} facts deferred to the next night");
+        }
+        if let Some(why) = &self.deferred_error {
+            let _ = write!(
+                line,
+                "; the count of deferred facts could not be read: {why}"
+            );
+        }
+        if let Some(summaries) = &self.summaries {
+            line.push_str(&summaries.segment());
         }
         if let Some(why) = &self.pull_error {
             line.push_str("; archive pull failed: ");
@@ -398,7 +464,6 @@ impl Totals {
             "forget_rows": self.forget_rows,
             "cleared": self.cleared,
             "sessions": self.sessions,
-            "given_up": self.given_up,
             "waiting": self.waiting,
             "messages": self.messages,
             "calls": self.calls,
@@ -426,6 +491,8 @@ impl Totals {
         // One more key in the macro passes its default recursion limit.
         total["dropped"] = self.dropped.into();
         total["repeated"] = self.repeated.into();
+        total["budget"] = self.budget.as_ref().map(RunBudget::json).into();
+        total["summaries"] = self.summaries.as_ref().map(Summaries::json).into();
         total["pulled"] = self.pulled.into();
         total["pull_error"] = self.pull_error.clone().into();
         total["sources"] = Value::Array(self.sources.iter().map(SourceCounts::json).collect());
@@ -442,14 +509,19 @@ impl Totals {
         total["screened_code"] = self.screened_code.into();
         total["screened_foreign"] = self.screened_foreign.into();
         total["screened_minor"] = self.screened_minor.into();
+        total["screened_undated"] = self.screened_undated.into();
+        total["ended"] = self.ended.into();
         total["people_held"] = self.people_held.into();
         total["people_cards"] = self.people_cards.into();
         total["people_released"] = self.people_released.into();
         total["people_aged"] = self.people_aged.into();
+        total["owner_aged"] = self.owner_aged.into();
         total["judge_screened"] = self.judge_screened.into();
         total["judge_backlog"] = self.judge_backlog.into();
         total["judge_reserved"] = self.judge_reserved.into();
         total["over_limit"] = self.over_limit.clone().into();
+        total["deferred"] = self.deferred.into();
+        total["deferred_error"] = self.deferred_error.clone().into();
         total
     }
 }
@@ -457,12 +529,10 @@ impl Totals {
 /// The estimates of one stage of a dry run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Estimate {
-    /// Seedbed records, forget rows or history entries walked.
+    /// Seedbed records, forget rows or history entries read.
     pub items: u64,
-    /// Sessions or parts.
+    /// Units of the history.
     pub sessions: u64,
-    /// Of `sessions`, those that failed in an earlier run and are tried again (stage c).
-    pub waiting: u64,
     /// History messages.
     pub messages: u64,
     /// Model calls.
@@ -518,7 +588,7 @@ type Usage = (u64, u64, f64);
 /// The outcome of one extraction with its retry.
 enum Extracted<T> {
     Answer(T),
-    /// Malformed twice, or too long for the model.
+    /// Malformed at every attempt, or too long for the model.
     Failed(&'static str),
     /// The budget does not allow the call.
     OverBudget,
@@ -549,10 +619,23 @@ fn tried(why: String, tries: u32) -> Fail {
 enum Spender {
     /// Stages a and c: `budget`.
     Extraction,
+    /// The judge before the extraction: `judge_budget`, then what `budget` has left, counted
+    /// into `judge_stats`.
+    Backlog,
     /// Stage d: `judge_budget`, counted into `judge_stats`.
     Judge,
     /// Stage e: `merge_budget`.
     Merge,
+    /// Stage g: `summary_budget`.
+    Summary,
+}
+
+impl Spender {
+    /// Most times one prompt is asked: stage g sends no person twice in a run, the others ask once
+    /// more after a malformed answer.
+    fn attempts(self) -> u32 {
+        if self == Self::Summary { 1 } else { 2 }
+    }
 }
 
 /// One run's state.
@@ -560,22 +643,25 @@ struct Night<'a> {
     settings: &'a Settings,
     options: &'a Options,
     model: Option<&'a mut dyn Model>,
+    /// What stages a and c spend from, 0 until [`RunBudget`] sets it at the start.
     budget: Budget,
     /// The judge's own spend limit (ADR-0096 section 3).
     judge_budget: Budget,
     /// The merge judge's own spend limit (ADR-0178 section 6).
     merge_budget: Budget,
+    /// Stage g's part of the run's budget, 0 until the start decides it.
+    summary_budget: Budget,
     /// The budget the running stage's calls spend from.
     spender: Spender,
     /// The judge's counts not yet handed to the garden.
     judge_stats: JudgeCounts,
-    /// The vendor model that last answered a judge, from the gateway's route event.
+    /// The vendor model that last answered a judge or stage g, from the gateway's route event.
     judge_model: Option<String>,
     totals: Totals,
     report: Option<Report>,
     state: Option<PathBuf>,
     started: i64,
-    /// Sessions and parts stage c has tried in this run, for `--limit-sessions`.
+    /// Calls stage c has made for its units in this run, for `--limit-sessions`.
     tried: u64,
     out: &'a mut dyn Write,
     /// The report of a merge pass, with a line per pair; `None` in a night.
@@ -587,8 +673,8 @@ struct Night<'a> {
     /// The garden's facts waiting for hints before this run proposed any; `None` when stage d
     /// does not wait for hints.
     hint_baseline: Option<u64>,
-    /// The ledger of people of stage c over the whole archive (ADR-0186 section 8).
-    people: crate::night::people::Ledger,
+    /// The ledger of people of stage c (ADR-0186 section 8).
+    people: people::Ledger,
     /// The facts this run accepted, counted against the judge's reserve.
     reserved_facts: u64,
     /// The method whose answer was over the client's body limit, with the failure of that call:
@@ -613,6 +699,7 @@ pub fn run<'a>(
     let clock = Instant::now();
     let mut night = Night::new(settings, options, model, out);
     let stop = night.stages();
+    night.count_deferred();
     let seconds = clock.elapsed().as_secs_f64();
     if let Some(report) = night.report.as_mut() {
         let _ = report.line(&night.totals.json(&stop, seconds));
@@ -632,9 +719,10 @@ impl<'a> Night<'a> {
             settings,
             options,
             model,
-            budget: Budget::new(settings.max_usd),
+            budget: Budget::new(0.0),
             judge_budget: Budget::new(settings.judge_max_usd),
             merge_budget: Budget::new(settings.judge_max_usd),
+            summary_budget: Budget::new(0.0),
             spender: Spender::Extraction,
             judge_stats: JudgeCounts::default(),
             judge_model: None,
@@ -660,7 +748,7 @@ impl<'a> Night<'a> {
             apply: true,
             pass_totals: PassTotals::default(),
             hint_baseline: None,
-            people: crate::night::people::Ledger::default(),
+            people: people::Ledger::default(),
             reserved_facts: 0,
             over_limit: None,
         }
@@ -680,6 +768,7 @@ impl Night<'_> {
                 Ok(report) => self.report = Some(report),
                 Err(e) => return Stop::Failed(format!("{}: {e}", dir.display())),
             }
+            self.decide_budget();
         }
         if self.proposes_before_judge()
             && let Err(e) = self.read_hint_baseline()
@@ -687,28 +776,32 @@ impl Night<'_> {
             return Stop::Failed(e);
         }
         let mut failures = false;
+        // A limit of the backlog, stage a or stage c ends the extraction, not the judges and stage
+        // g, which spend from money of their own: a history import cannot starve them (ADR-0096
+        // section 3). So does a failure of stage a or c (a gateway out of quota, say): the facts
+        // it proposed before still get judged, and the run then reports the failure.
+        let mut limited = None;
+        let mut failed = None;
         if self.settings.judge_backlog_first && self.proposes_before_judge() {
-            let backlog = self.judge_backlog().map(|()| Stop::Done);
+            let backlog = self.judge_backlog();
             match self.over_limit_ends(Stage::Judge, backlog) {
-                Ok(stop) => failures = stop == Stop::DoneWithFailures,
+                Ok(Stop::Done) => {}
+                Ok(Stop::DoneWithFailures) => failures = true,
+                Ok(stop) => limited = Some(stop),
                 Err(e) => return Stop::Failed(e),
             }
         }
-        // A limit of stage a or c ends the extraction, not the judges, which spend from budgets
-        // of their own: a history import cannot starve them (ADR-0096 section 3). So does a
-        // failure of stage a or c (a gateway out of quota, say): the facts it proposed before
-        // still get judged, and the run then reports the failure.
-        let mut limited = None;
-        let mut failed = None;
         for stage in [
             Stage::Forget,
             Stage::Seedbed,
             Stage::History,
             Stage::Judge,
             Stage::Merge,
+            Stage::PersonSummaries,
         ] {
-            let judge = matches!(stage, Stage::Judge | Stage::Merge);
-            if !self.options.stages.contains(&stage) || (limited.is_some() && !judge) {
+            let last = matches!(stage, Stage::Judge | Stage::Merge | Stage::PersonSummaries);
+            let extracts = matches!(stage, Stage::Seedbed | Stage::History);
+            if !self.options.stages.contains(&stage) || (limited.is_some() && extracts) {
                 continue;
             }
             let result = match (stage, self.options.dry_run) {
@@ -722,6 +815,8 @@ impl Night<'_> {
                 (Stage::Judge, true) => self.dry_judge(),
                 (Stage::Merge, false) => self.merge(),
                 (Stage::Merge, true) => self.dry_merge(),
+                (Stage::PersonSummaries, false) => self.summaries(),
+                (Stage::PersonSummaries, true) => self.dry_summaries(),
                 (Stage::DaySummary, _) => continue,
             };
             match self.over_limit_ends(stage, result) {
@@ -732,7 +827,7 @@ impl Night<'_> {
                         limited = Some(stop);
                     }
                 }
-                Err(e) if !judge && failed.is_none() => {
+                Err(e) if !last && failed.is_none() => {
                     limited.get_or_insert(Stop::Failed(e.clone()));
                     failed = Some(e);
                 }
@@ -779,12 +874,37 @@ impl Night<'_> {
         why
     }
 
+    /// Whether stage a or c is selected.
+    fn extracts(&self) -> bool {
+        let stages = &self.options.stages;
+        stages.contains(&Stage::Seedbed) || stages.contains(&Stage::History)
+    }
+
+    /// Whether stage g is selected.
+    fn summarizes(&self) -> bool {
+        self.options.stages.contains(&Stage::PersonSummaries)
+    }
+
+    /// Decides the run's budget when stage a, c or g is selected and splits it: beside stage a or c,
+    /// stage g gets [`SUMMARY_SHARE`] of it and they the rest; without them stage g gets it whole.
+    fn decide_budget(&mut self) {
+        if !self.summarizes() && !self.extracts() {
+            return;
+        }
+        let budget = RunBudget::decide(self.settings, self.started.cast_unsigned());
+        let share = match (self.summarizes(), self.extracts()) {
+            (false, _) => 0.0,
+            (true, false) => budget.usd,
+            (true, true) => budget.usd * SUMMARY_SHARE,
+        };
+        self.budget = Budget::new(budget.usd - share);
+        self.summary_budget = Budget::new(share);
+        self.totals.budget = Some(budget);
+    }
+
     /// Whether this run may propose facts that stage d judges later in it.
     fn proposes_before_judge(&self) -> bool {
-        let stages = &self.options.stages;
-        !self.options.dry_run
-            && stages.contains(&Stage::Judge)
-            && (stages.contains(&Stage::Seedbed) || stages.contains(&Stage::History))
+        !self.options.dry_run && self.options.stages.contains(&Stage::Judge) && self.extracts()
     }
 
     /// Reads the garden's count of facts waiting for hints before this run proposes any.
@@ -793,6 +913,25 @@ impl Night<'_> {
         let health = self.send(Repeat::Always, || garden.health())?;
         self.hint_baseline = hint_waiting(&health)?;
         Ok(())
+    }
+
+    /// Counts the facts the run leaves out of the garden for the next night, when it ran stage d
+    /// for real. A failed count is kept in the totals and does not change the run's stop.
+    fn count_deferred(&mut self) {
+        if self.report.is_none() || !self.options.stages.contains(&Stage::Judge) {
+            return;
+        }
+        match self.read_deferred() {
+            Ok(facts) => self.totals.deferred = Some(facts),
+            Err(e) => self.totals.deferred_error = Some(e),
+        }
+    }
+
+    /// The facts in the garden's reconcile queue, whatever its dense side.
+    fn read_deferred(&mut self) -> Result<u64, Fail> {
+        let garden = self.garden()?;
+        let health = self.send(Repeat::Always, || garden.health())?;
+        reconcile_counts(&health).map(|queue| queue.waiting + queue.hinted)
     }
 
     /// The answer of `call` to the garden or the archive, sent again after a failure `repeat`
@@ -831,7 +970,7 @@ impl Night<'_> {
     }
 
     fn print(&mut self, stage: Stage, estimate: &Estimate) -> Result<(), Fail> {
-        let mut line = json!({
+        let line = json!({
             "stage": stage.letter(),
             "items": estimate.items,
             "sessions": estimate.sessions,
@@ -841,9 +980,6 @@ impl Night<'_> {
             "tokens_out": estimate.tokens_out,
             "usd": estimate.usd,
         });
-        if stage == Stage::History {
-            line["waiting"] = estimate.waiting.into();
-        }
         writeln!(self.out, "{line}").map_err(|e| format!("stdout: {e}"))
     }
 
@@ -1032,6 +1168,8 @@ impl Night<'_> {
             Extracted::Answer(seed) => seed,
         };
         self.totals.taken += batch.len() as u64;
+        #[allow(clippy::cast_precision_loss)]
+        let now = self.started as f64;
         let items: Vec<SeedbedDoneItem> = batch
             .iter()
             .zip(records)
@@ -1040,7 +1178,7 @@ impl Night<'_> {
                 candidates: Some(
                     candidates
                         .iter()
-                        .filter_map(|c| self.totals.screen(seed_proposal(record, c)))
+                        .filter_map(|c| self.totals.seeded(record, c, now))
                         .collect(),
                 ),
             })
@@ -1112,10 +1250,11 @@ impl Night<'_> {
         Ok(Stop::Done)
     }
 
-    /// One extraction of `prompt` under `system`, asked once more when the answer is malformed;
-    /// with the attempts and the tokens in, out and USD of all of them. With `split`, an answer
-    /// that hits `max_tokens` fails at once instead of being asked again. In stages a and c, an
-    /// answer that breaks the schema is asked again with a line naming the parse error.
+    /// One extraction of `prompt` under `system`, asked at most [`Spender::attempts`] times while
+    /// the answer is malformed; with the attempts and the tokens in, out and USD of all of them.
+    /// With `split`, an answer that hits `max_tokens` fails at once instead of being asked again.
+    /// In stages a and c, an answer that breaks the schema is asked again with a line naming the
+    /// parse error.
     fn extract<T>(
         &mut self,
         system: &str,
@@ -1126,10 +1265,10 @@ impl Night<'_> {
         let mut prompt = Cow::Borrowed(prompt);
         let mut usage = (0, 0, 0.0);
         let mut why = "";
-        for attempt in 1..=2 {
+        let attempts = self.spender.attempts();
+        for attempt in 1..=attempts {
             let estimate = estimate_tokens(system) + estimate_tokens(&prompt);
-            let cost = self.settings.prices.input_cost(estimate);
-            if !self.spending().allows(cost) {
+            if !self.affords(self.call_cost(estimate, 1)) {
                 if attempt == 1 {
                     return Ok((Extracted::OverBudget, 0, usage));
                 }
@@ -1143,8 +1282,8 @@ impl Night<'_> {
                 }
                 Err(CallError::Timeout(e)) => {
                     match self.spender {
-                        Spender::Extraction => {}
-                        Spender::Judge => {
+                        Spender::Extraction | Spender::Summary => {}
+                        Spender::Backlog | Spender::Judge => {
                             self.totals.judge_timeouts += 1;
                             self.judge_stats.timeouts += 1;
                         }
@@ -1179,7 +1318,7 @@ impl Night<'_> {
                 prompt = Cow::Owned(extract::retry_prompt(&prompt, why));
             }
         }
-        Ok((Extracted::Failed(why), 2, usage))
+        Ok((Extracted::Failed(why), attempts, usage))
     }
 
     /// One call of `system` and `prompt` on the night's model, sent again after a lost
@@ -1204,25 +1343,69 @@ impl Night<'_> {
         }
     }
 
-    /// The budget of the running stage.
-    fn spending(&mut self) -> &mut Budget {
+    /// USD a call of the running stage has to be covered for before it starts: its `input`
+    /// estimated tokens and, in stage g and beside it in stages a and c, `answers` answers of
+    /// [`PACK_ANSWER_TOKENS`], at most `max_tokens` together.
+    fn call_cost(&self, input: u64, answers: usize) -> f64 {
+        let answered = match self.spender {
+            Spender::Summary => true,
+            Spender::Extraction => self.summarizes(),
+            Spender::Backlog | Spender::Judge | Spender::Merge => false,
+        };
+        let output = if answered {
+            PACK_ANSWER_TOKENS
+                .saturating_mul(answers as u64)
+                .min(self.settings.max_tokens)
+        } else {
+            0
+        };
+        self.settings.prices.cost(&crate::wire::c4g::Usage {
+            input,
+            output,
+            cache_read: 0,
+            cache_write: 0,
+        })
+    }
+
+    /// Whether the running stage has the money for a call of `usd`, as [`Night::call_cost`] counts
+    /// it.
+    fn affords(&self, usd: f64) -> bool {
         match self.spender {
-            Spender::Extraction => &mut self.budget,
-            Spender::Judge => &mut self.judge_budget,
-            Spender::Merge => &mut self.merge_budget,
+            Spender::Extraction => self.budget.allows(usd),
+            Spender::Backlog => usd < self.judge_budget.left() + self.budget.left(),
+            Spender::Judge => self.judge_budget.allows(usd),
+            Spender::Merge => self.merge_budget.allows(usd),
+            Spender::Summary => self.summary_budget.allows(usd),
         }
     }
 
-    /// The label a judge's verdicts carry: the model that answered it, else the route, and the
-    /// prompt's `version`.
+    /// Moves `usd` from the extraction's budget to the judge's, as far as the extraction has any
+    /// left: the two limits always add up to the same sum. Beside stage g what the calls in flight
+    /// reserved stays, since they would take it out of stage g's share.
+    fn lend_judge(&mut self, usd: f64) {
+        let kept = if self.summarizes() {
+            self.budget.reserved
+        } else {
+            0.0
+        };
+        let moved = usd.min(self.budget.left() - kept).max(0.0);
+        self.budget.limit -= moved;
+        self.judge_budget.limit += moved;
+        self.totals.judge_reserved += moved;
+    }
+
+    /// The model that answered the running stage, else the route.
+    fn answered_by(&self) -> &str {
+        self.judge_model.as_deref().unwrap_or(&self.settings.route)
+    }
+
+    /// The label a judge's verdicts carry: who answered it and the prompt's `version`.
     fn judge_label(&self, version: &str) -> String {
-        format!(
-            "{} {version}",
-            self.judge_model.as_deref().unwrap_or(&self.settings.route)
-        )
+        format!("{} {version}", self.answered_by())
     }
 
     /// Counts the tokens and cost of `reply`, priced from its usage, else from the estimates.
+    /// What a backlog call spent over the judge's budget moves there from the extraction's.
     fn charge(&mut self, reply: &Reply, estimate: u64) -> (u64, u64, f64) {
         let prices = self.settings.prices;
         let (tokens_in, tokens_out, usd) = if let Some(u) = &reply.usage {
@@ -1241,17 +1424,29 @@ impl Night<'_> {
             };
             (estimate, output, prices.cost(&usage))
         };
-        self.spending().charge(usd);
         match self.spender {
-            Spender::Extraction => {}
-            Spender::Judge => {
+            Spender::Extraction => self.budget.charge(usd),
+            Spender::Backlog | Spender::Judge => {
+                self.judge_budget.charge(usd);
+                if self.spender == Spender::Backlog {
+                    self.lend_judge(self.judge_budget.spent - self.judge_budget.limit);
+                }
                 self.totals.judge_usd += usd;
                 let s = &mut self.judge_stats;
                 s.calls += 1;
                 s.tokens_in += tokens_in;
                 s.tokens_out += tokens_out;
             }
-            Spender::Merge => self.totals.merge_usd += usd,
+            Spender::Merge => {
+                self.merge_budget.charge(usd);
+                self.totals.merge_usd += usd;
+            }
+            Spender::Summary => {
+                self.summary_budget.charge(usd);
+                let counts = self.totals.summaries.get_or_insert_default();
+                counts.calls += 1;
+                counts.usd += usd;
+            }
         }
         self.totals.calls += 1;
         self.totals.tokens_in += tokens_in;
@@ -1261,11 +1456,10 @@ impl Night<'_> {
     }
 
     /// Counts `accepted` new facts against the judge's reserve, [`Settings::judge_reserve_tokens`]
-    /// each: once the reserve of every fact this run accepted passes the judge's budget, the
-    /// excess moves from the extraction's budget to the judge's, as far as the extraction has
-    /// budget left, so the extraction stops sooner rather than leave its facts unjudged and a
-    /// light night keeps its whole budget (ADR-0186 section 8). Nothing when stage d does not
-    /// run.
+    /// each: once the reserve of every fact this run accepted passes what the judge's budget has
+    /// left, the excess moves there from the extraction's budget, so the extraction stops sooner
+    /// rather than leave its facts unjudged and a light night keeps its whole budget (ADR-0186
+    /// section 8). Nothing when stage d does not run.
     fn reserve_judge(&mut self, accepted: u64) {
         let tokens = self.settings.judge_reserve_tokens;
         if accepted == 0 || tokens == 0 || !self.options.stages.contains(&Stage::Judge) {
@@ -1279,26 +1473,24 @@ impl Night<'_> {
             cache_write: 0,
         });
         #[allow(clippy::cast_precision_loss, reason = "a count of facts")]
-        let want = (each * self.reserved_facts as f64 - self.judge_budget.limit).max(0.0);
-        let moved = want.min((self.budget.limit - self.budget.spent).max(0.0));
-        self.budget.limit -= moved;
-        self.judge_budget.limit += moved;
-        self.totals.judge_reserved += moved;
+        let reserve = each * self.reserved_facts as f64;
+        self.lend_judge(reserve - self.judge_budget.left());
     }
 
     // Stage d.
 
-    /// Stage d over the facts an earlier run left hinted, before any extraction of this run:
-    /// the tail the judge's budget did not reach is judged first (ADR-0186 section 8).
-    fn judge_backlog(&mut self) -> Result<(), Fail> {
+    /// Stage d over the facts an earlier run left hinted, before any extraction of this run,
+    /// from the judge's budget and then the extraction's (ADR-0186 section 8).
+    /// [`Stop::SpendLimit`] when both ended first.
+    fn judge_backlog(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let before = self.totals.judged + self.totals.judge_screened;
-        self.spender = Spender::Judge;
+        self.spender = Spender::Backlog;
         self.judge_model = None;
         let stop = self.judge_walk(&garden);
         self.spender = Spender::Extraction;
         let flushed = self.judge_done(&garden, &[]).map(drop);
-        stop?;
+        let stop = stop?;
         flushed?;
         self.totals.judge_backlog = self.totals.judged + self.totals.judge_screened - before;
         if self.totals.judge_backlog > 0 {
@@ -1306,7 +1498,7 @@ impl Night<'_> {
                 "usd": self.judge_budget.spent});
             self.line(&line)?;
         }
-        Ok(())
+        Ok(stop)
     }
 
     /// The judge: takes the facts the garden hinted page by page, sends them in calls of whole
@@ -1361,7 +1553,7 @@ impl Night<'_> {
         let mut after = None;
         let mut spent = false;
         loop {
-            spent |= self.judge_budget.exhausted();
+            spent |= !self.affords(0.0);
             if spent && self.settings.judge_min_cosine <= 0.0 {
                 return Ok(Stop::SpendLimit);
             }
@@ -1532,8 +1724,9 @@ impl Night<'_> {
                 .items;
             let Some(last) = page.last() else { break };
             after = Some(last.seq);
-            estimate.items += page.len() as u64;
-            for batch in judge::batches(&page, self.settings.judge_batch, budget) {
+            let (asked, _) = judge::screen(&page, self.settings.judge_min_cosine);
+            estimate.items += asked.len() as u64;
+            for batch in judge::batches(&asked, self.settings.judge_batch, budget) {
                 self.estimate_call(&mut estimate, JUDGE_SYSTEM, &judge::render(&batch));
             }
         }
@@ -1543,96 +1736,16 @@ impl Night<'_> {
 
     // Stage c.
 
-    fn transcript_budget(&self) -> u64 {
-        self.settings
-            .max_prompt_tokens
-            .saturating_sub(estimate_tokens(HISTORY_SYSTEM))
-    }
-
-    /// The entries of `source` after `after`: up to `end` when given, else a new window of at
-    /// most [`WINDOW`] entries.
-    fn window(
-        &mut self,
-        archive: &Archive,
-        source: &str,
-        after: u64,
-        end: Option<u64>,
-    ) -> Result<Vec<Listed>, Fail> {
-        let mut entries: Vec<Listed> = Vec::new();
-        let mut cursor = after;
-        loop {
-            let text_chars = Some(self.settings.message_chars as u64);
-            let page = self.send(Repeat::Always, || {
-                archive.list(&ListRequest {
-                    source: source.to_owned(),
-                    after: Some(cursor),
-                    limit: Some(LIST_PAGE),
-                    text_chars,
-                    lengths: None,
-                })
-            })?;
-            let more = page.more;
-            for entry in page.entries {
-                if end.is_some_and(|end| entry.seq > end) {
-                    return Ok(entries);
-                }
-                cursor = entry.seq;
-                entries.push(entry);
-                if end.is_none() && entries.len() >= WINDOW {
-                    return Ok(entries);
-                }
-            }
-            if !more || end.is_some_and(|end| cursor >= end) {
-                return Ok(entries);
-            }
-        }
-    }
-
-    fn sessions(&self, entries: &[Listed]) -> Vec<Session> {
-        let s = self.settings;
-        render::group(entries, &s.separator, &s.roles, s.message_chars)
-    }
-
-    fn parts(&self, source: &str, sessions: &[Session]) -> Vec<Part> {
-        sessions
-            .iter()
-            .flat_map(|session| render::parts(source, session, self.transcript_budget()))
-            .collect()
-    }
-
     fn history(&mut self) -> Result<Stop, Fail> {
         if self.settings.sources.is_empty() {
             return Ok(Stop::Done);
         }
-        if self.settings.every_source() {
-            return self.queue();
-        }
-        let garden = self.garden()?;
-        let archive = self.archive()?;
-        let dir = need(self.state.as_ref(), STATE)?;
-        let mut cursor = Cursor::load(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let save = |cursor: &Cursor| {
-            cursor
-                .save(&dir)
-                .map_err(|e| format!("{}: {e}", dir.join(state::CURSOR).display()))
-        };
-        self.pull(&archive);
-        let stop = self.walk(&garden, &archive, &mut cursor, &save);
-        let sources = &self.settings.sources;
-        self.totals.waiting = sources
-            .iter()
-            .filter_map(|s| cursor.get(s))
-            .map(Source::waiting)
-            .sum();
-        match stop? {
-            Stop::Done if self.totals.waiting > 0 => Ok(Stop::DoneWithFailures),
-            stop => Ok(stop),
-        }
+        self.queue()
     }
 
-    /// Has the archive pull the engine's dialogue, so the walk reads it up to the run's start. A
+    /// Has the archive pull the engine's dialogue, so stage c reads it up to the run's start. A
     /// pull is idempotent, so it is sent again after either failure. A failed pull is kept with
-    /// the archive's `sync_error` in `pull_error`, and the walk reads the archive as it is.
+    /// the archive's `sync_error` in `pull_error`, and stage c reads the archive as it is.
     fn pull(&mut self, archive: &Archive) {
         let mut errors = Vec::new();
         match self.send(Repeat::Always, || archive.sync()) {
@@ -1654,361 +1767,12 @@ impl Night<'_> {
         self.totals.pull_error = Some(errors.join("; "));
     }
 
-    /// Walks every source: first the failed sessions and parts of closed windows, then the
-    /// windows after the cursor. A failed one does not stop the walk; its window closes with
-    /// it kept for the next run.
-    fn walk(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        cursor: &mut Cursor,
-        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
-    ) -> Result<Stop, Fail> {
-        for at in 0..self.settings.sources.len() {
-            // Stopped until the walk reads the source to its end.
-            self.totals.sources[at].reach = Reach::Stopped;
-            if let Some(stop) = self.retries(garden, archive, cursor, save, at)? {
-                return Ok(stop);
-            }
-            if let Some(stop) = self.windows(garden, archive, cursor, save, at)? {
-                return Ok(stop);
-            }
-            self.totals.sources[at].reach = Reach::Walked;
-        }
-        Ok(Stop::Done)
-    }
-
-    /// Tries again the failed sessions and parts of the closed windows of source `at`; the stop
-    /// when the session limit or the budget ends the run first.
-    fn retries(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        cursor: &mut Cursor,
-        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
-        at: usize,
-    ) -> Result<Option<Stop>, Fail> {
-        let settings = self.settings;
-        let source = &settings.sources[at];
-        // A snapshot: the cursor drops each key once it is done or given up.
-        for retry in cursor.source(source).retry.clone() {
-            let entries = self.window(archive, source, retry.after, Some(retry.end))?;
-            let parts = self.parts(source, &self.sessions(&entries));
-            // A key no longer in its window (its entries were deleted) has no part and is dropped.
-            let tried: Vec<_> = retry
-                .failed
-                .iter()
-                .map(|(key, failures)| (key, *failures, parts.iter().find(|p| &p.key == key)))
-                .collect();
-            for part in tried.iter().filter_map(|t| t.2) {
-                self.totals.sources[at].pending(part);
-            }
-            for (key, failures, part) in tried {
-                let done = match part {
-                    Some(part) => match self.attempt(garden, archive, source, part, failures)? {
-                        Ok(done) => done,
-                        Err(stop) => return Ok(Some(stop)),
-                    },
-                    None => true,
-                };
-                let given_up = !done && failures + 1 >= GIVE_UP_AFTER;
-                self.totals.given_up += u64::from(given_up);
-                if let Some(part) = part {
-                    self.totals.sources[at].settle(part, outcome(done, given_up));
-                }
-                cursor
-                    .source(source)
-                    .retried(retry.end, key, done || given_up);
-                save(cursor)?;
-            }
-        }
-        Ok(None)
-    }
-
-    /// Walks the windows of source `at` after its cursor; the stop when the session limit or the
-    /// budget ends the run first.
-    fn windows(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        cursor: &mut Cursor,
-        save: &dyn Fn(&Cursor) -> Result<(), Fail>,
-        at: usize,
-    ) -> Result<Option<Stop>, Fail> {
-        let settings = self.settings;
-        let source = &settings.sources[at];
-        loop {
-            let st = cursor.source(source).clone();
-            let entries = self.window(archive, source, st.after, st.window_end)?;
-            let Some(last) = entries.last().map(|e| e.seq) else {
-                if st.window_end.is_some() {
-                    cursor.source(source).close();
-                    save(cursor)?;
-                }
-                return Ok(None);
-            };
-            if st.window_end.is_none() {
-                cursor.source(source).open(last);
-                save(cursor)?;
-            }
-            let sessions = self.sessions(&entries);
-            let parts = self.parts(source, &sessions);
-            self.totals.sources[at].window(entries.len(), &sessions, &parts, &st.done);
-            for part in &parts {
-                if cursor.source(source).is_done(&part.key) {
-                    continue;
-                }
-                let failures = cursor.source(source).failures(&part.key);
-                let done = match self.attempt(garden, archive, source, part, failures)? {
-                    Ok(done) => done,
-                    Err(stop) => return Ok(Some(stop)),
-                };
-                let st = cursor.source(source);
-                let given_up = !done && st.fail(&part.key) >= GIVE_UP_AFTER;
-                if done || given_up {
-                    st.done.push(part.key.clone());
-                }
-                self.totals.given_up += u64::from(given_up);
-                self.totals.sources[at].settle(part, outcome(done, given_up));
-                save(cursor)?;
-            }
-            // Every part of the window was tried in this run: the failed ones move to the
-            // retries of the next run.
-            cursor.source(source).close();
-            save(cursor)?;
-        }
-    }
-
-    /// Sends `part`: whether it is done, or the stop when the session limit or the budget ends
-    /// the run first.
-    fn attempt(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        source: &str,
-        part: &Part,
-        failures: u32,
-    ) -> Result<Result<bool, Stop>, Fail> {
-        if self.options.limit_sessions.is_some_and(|n| self.tried >= n) {
-            return Ok(Err(Stop::SessionLimit));
-        }
-        if self.budget.exhausted() {
-            return Ok(Err(Stop::SpendLimit));
-        }
-        self.tried += 1;
-        Ok(
-            match self.session(garden, archive, source, part, failures)? {
-                Sent::Done => Ok(true),
-                Sent::Failed => Ok(false),
-                Sent::OverBudget => Err(Stop::SpendLimit),
-            },
-        )
-    }
-
-    /// Sends one session or part, hands its candidates to the garden and stores its summary in
-    /// the forest.
-    fn session(
-        &mut self,
-        garden: &Garden,
-        archive: &Archive,
-        source: &str,
-        part: &Part,
-        failures: u32,
-    ) -> Result<Sent, Fail> {
-        let count = part.messages.len();
-        let (answer, attempts, usage) =
-            self.extract(HISTORY_SYSTEM, &part.transcript, false, |text| {
-                extract::parse_history(text, count)
-            })?;
-        let span = part.span();
-        let time = zone::rfc3339_f64;
-        let mut line = json!({
-            "type": "session",
-            "source": source,
-            "session": part.session,
-            "part": part.index,
-            "parts": part.count,
-            "messages": count,
-            "from": span.map(|(from, _)| time(from)),
-            "to": span.map(|(_, to)| time(to)),
-            "attempts": attempts,
-            "tokens_in": usage.0,
-            "tokens_out": usage.1,
-            "usd": usage.2,
-        });
-        let History {
-            summary,
-            candidates,
-            dropped,
-        } = match answer {
-            Extracted::OverBudget => return Ok(Sent::OverBudget),
-            Extracted::Failed(why) => {
-                self.totals.malformed += 1;
-                let given_up = failures + 1 >= GIVE_UP_AFTER;
-                line["outcome"] = if given_up { "given_up" } else { "left" }.into();
-                line["why"] = why.into();
-                self.line(&line)?;
-                return Ok(Sent::Failed);
-            }
-            Extracted::Answer(history) => history,
-        };
-        self.totals.sessions += 1;
-        self.totals.messages += count as u64;
-        let mut seeded: Vec<String> = Vec::new();
-        let mut refused = 0u64; // answered `rejected` by `propose`
-        for candidate in &candidates {
-            let Some(message) = candidate.message.and_then(|n| part.messages.get(n - 1)) else {
-                continue;
-            };
-            let proposal = history_proposal(candidate, &message.id, message.at);
-            let Some(request) = self.totals.screen(proposal) else {
-                continue;
-            };
-            let answer = self.send(Repeat::Busy, || garden.propose(&request))?;
-            if answer.status == ProposalStatus::Seeded {
-                if !seeded.contains(&answer.proposal_id) {
-                    seeded.push(answer.proposal_id);
-                }
-            } else {
-                self.totals.proposed += 1;
-                self.totals.count(&answer);
-                refused += 1;
-            }
-        }
-        let items: Vec<SeedbedDoneItem> = seeded
-            .iter()
-            .map(|r| SeedbedDoneItem {
-                r#ref: r.clone(),
-                candidates: None,
-            })
-            .collect();
-        let stats = if items.is_empty() {
-            json!({})
-        } else {
-            self.done(garden, &items)?
-        };
-        let record = self.forest_record(source, part, summary, span);
-        let forest = self.send(Repeat::Always, || archive.forest_put(&record))?;
-        line["outcome"] = "done".into();
-        line["forest"] = forest.id.into();
-        line["forest_status"] = forest.status.as_str().into();
-        if let Some(replaced) = forest.replaced {
-            line["forest_replaced"] = replaced.into();
-        }
-        line["candidates"] = candidates.len().into();
-        line["refused_at_propose"] = refused.into();
-        line["outcomes"] = stats;
-        self.drops(&mut line, &dropped);
-        self.line(&line)?;
-        Ok(Sent::Done)
-    }
-
-    /// The forest record of `part` of `source`: its summary, span and messages, made by this run
-    /// on the night's route.
-    fn forest_record(
-        &self,
-        source: &str,
-        part: &Part,
-        summary: String,
-        span: Option<(f64, f64)>,
-    ) -> ForestPutRequest {
-        let run = self
-            .report
-            .as_ref()
-            .and_then(|r| r.path().file_stem())
-            .and_then(|stem| stem.to_str())
-            .map_or_else(
-                || format!("{}-{}", self.started, std::process::id()),
-                str::to_owned,
-            );
-        ForestPutRequest {
-            source: source.to_owned(),
-            session: part.session.clone(),
-            text: summary,
-            from: span.map(|(from, _)| from),
-            to: span.map(|(_, to)| to),
-            links: part
-                .messages
-                .iter()
-                .map(|m| ForestLink {
-                    seq: m.seq,
-                    id: m.id.clone(),
-                })
-                .collect(),
-            producer: Producer {
-                run,
-                route: self.settings.route.clone(),
-            },
-        }
-    }
-
     fn dry_history(&mut self) -> Result<Stop, Fail> {
-        let mut estimate = Estimate::default();
-        if self.settings.sources.is_empty() || self.settings.every_source() {
-            self.print(Stage::History, &estimate)?;
+        if self.settings.sources.is_empty() {
+            self.print(Stage::History, &Estimate::default())?;
             return Ok(Stop::Done);
         }
-        let archive = self.archive()?;
-        let cursor = match self.state.as_ref() {
-            Some(dir) => Cursor::load(dir).map_err(|e| format!("{}: {e}", dir.display()))?,
-            None => Cursor::default(),
-        };
-        let limit = self.options.limit_sessions.unwrap_or(u64::MAX);
-        let settings = self.settings;
-        'sources: for (at, source) in settings.sources.iter().enumerate() {
-            // Stopped until the walk reads the source to its end.
-            self.totals.sources[at].reach = Reach::Stopped;
-            let mut st = cursor.get(source).cloned().unwrap_or_default();
-            for retry in &st.retry {
-                let entries = self.window(&archive, source, retry.after, Some(retry.end))?;
-                let parts: Vec<Part> = self
-                    .parts(source, &self.sessions(&entries))
-                    .into_iter()
-                    .filter(|p| retry.failed.iter().any(|(k, _)| *k == p.key))
-                    .collect();
-                for part in &parts {
-                    self.totals.sources[at].pending(part);
-                }
-                for part in &parts {
-                    if estimate.sessions >= limit {
-                        break 'sources;
-                    }
-                    estimate.sessions += 1;
-                    estimate.waiting += 1;
-                    estimate.messages += part.messages.len() as u64;
-                    self.estimate_call(&mut estimate, HISTORY_SYSTEM, &part.transcript);
-                    self.totals.sources[at].settle(part, None);
-                }
-            }
-            loop {
-                let entries = self.window(&archive, source, st.after, st.window_end)?;
-                let Some(last) = entries.last().map(|e| e.seq) else {
-                    break;
-                };
-                estimate.items += entries.len() as u64;
-                let sessions = self.sessions(&entries);
-                let parts = self.parts(source, &sessions);
-                self.totals.sources[at].window(entries.len(), &sessions, &parts, &st.done);
-                for part in &parts {
-                    if st.is_done(&part.key) {
-                        continue;
-                    }
-                    if estimate.sessions >= limit {
-                        break 'sources;
-                    }
-                    estimate.sessions += 1;
-                    estimate.waiting += u64::from(st.failures(&part.key) > 0);
-                    estimate.messages += part.messages.len() as u64;
-                    self.estimate_call(&mut estimate, HISTORY_SYSTEM, &part.transcript);
-                    self.totals.sources[at].settle(part, None);
-                }
-                st.window_end = Some(last);
-                st.close();
-            }
-            self.totals.sources[at].reach = Reach::Walked;
-        }
-        self.print(Stage::History, &estimate)?;
-        Ok(Stop::Done)
+        self.dry_queue()
     }
 }
 
@@ -2018,29 +1782,14 @@ fn hint_waiting(health: &Health) -> Result<Option<u64>, Fail> {
     if health.dense == DenseState::Off {
         return Ok(None);
     }
+    reconcile_counts(health).map(|queue| Some(queue.waiting))
+}
+
+fn reconcile_counts(health: &Health) -> Result<&ReconcileStats, Fail> {
     health
         .reconcile
         .as_ref()
-        .map(|r| Some(r.waiting))
         .ok_or_else(|| "garden: health has no reconcile counts".to_owned())
-}
-
-/// The skip reason of a tried part's messages: `None` when the part is done.
-fn outcome(done: bool, given_up: bool) -> Option<Skip> {
-    if done {
-        None
-    } else if given_up {
-        Some(Skip::GivenUp)
-    } else {
-        Some(Skip::Waiting)
-    }
-}
-
-/// How sending one session or part ended.
-enum Sent {
-    Done,
-    Failed,
-    OverBudget,
 }
 
 fn fact_text(fact: &str) -> String {
@@ -2063,23 +1812,32 @@ pub enum Screened {
     Code,
     /// The fact concerns neither the owner nor a person close to the owner.
     Foreign,
-    /// The fact will matter too little in a month.
+    /// The fact will matter too little in a year.
     Minor,
+    /// Neither the fact nor the message that states it has a date.
+    Undated,
 }
 
 /// The C7 id of the owner's entity.
 const OWNER_ENTITY: &str = "owner";
 
+/// The name of the entity that takes a rule of the assistant's work the model put on the owner.
+const ASSISTANT_ENTITY: &str = "Assistant";
+
 /// The proposal of `candidate` with `source_ref` as its evidence and the model's typing; the
 /// screen of both stages: a fact about the assistant or an outsider never reaches the garden.
 /// A fact about the owner names the entity [`OWNER_ENTITY`] as a person, whatever name and kind
-/// the model gave it.
+/// the model gave it, but a rule of the assistant's work ([`working_rule`]) is no fact of the owner:
+/// it goes without its attribute to [`ASSISTANT_ENTITY`], where `search` finds it.
 fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest, Screened> {
+    let rule =
+        candidate.about == About::Owner && candidate.attribute.as_deref().is_some_and(working_rule);
     let (entity, kind) = match candidate.about {
         About::Assistant => return Err(Screened::Assistant),
         About::Outsider => return Err(Screened::Outsider),
         About::Moment => return Err(Screened::Moment),
         About::Code => return Err(Screened::Code),
+        About::Owner if rule => (ASSISTANT_ENTITY.to_owned(), EntityKind::Item),
         About::Owner => (OWNER_ENTITY.to_owned(), EntityKind::Person),
         About::Person | About::World => (candidate.entity.clone(), candidate.kind),
     };
@@ -2090,7 +1848,7 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
         valid_from: candidate.valid_from,
         kind: Some(kind),
         domain: None,
-        attribute: candidate.attribute.clone(),
+        attribute: candidate.attribute.clone().filter(|_| !rule),
         valid_to: candidate.valid_to,
         source_kind: None,
         observed_at: None,
@@ -2126,11 +1884,14 @@ pub fn seed_proposal(
     Ok(request)
 }
 
-/// The proposal of `candidate` from the archive item `id` written at `at`: raw material with
-/// the item as its evidence (ADR-0055 section 6).
+/// The proposal of `candidate` from the archive item `id`, whose message was written at `at`: raw
+/// material with the item as its evidence (ADR-0055 section 6). The garden dates a proposal without
+/// times by its clock, so a fact of a message without a time counts as observed when it starts, and
+/// one without a start of its own is dropped rather than given a date no source names.
 ///
 /// # Errors
 /// [`Screened`] when the screen drops the candidate.
+#[allow(clippy::cast_precision_loss, reason = "the clock's seconds")]
 pub fn history_proposal(
     candidate: &Candidate,
     id: &str,
@@ -2138,6 +1899,8 @@ pub fn history_proposal(
 ) -> Result<ProposeRequest, Screened> {
     let mut request = proposal(candidate, format!("archive:{id}"))?;
     request.source_kind = Some(SourceKind::Raw);
-    request.observed_at = at;
+    let now = crate::journal::unix_now() as f64;
+    let starts = request.valid_from.map(|from| from.min(now));
+    request.observed_at = Some(at.or(starts).ok_or(Screened::Undated)?);
     Ok(request)
 }

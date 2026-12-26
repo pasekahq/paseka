@@ -11,7 +11,7 @@ use crate::catalogue::{Product, product_by_id, resolve_product, valid_source};
 use crate::report::day_view;
 use crate::tools::{Ctx, Done, Fail, internal, invalid, json_text, not_found};
 use crate::values::{self, Total, Values};
-use crate::waiting::ask_defaulted;
+use crate::waiting::{ask_defaulted, close_questions};
 use crate::{layer, time};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -362,6 +362,15 @@ pub(crate) fn day_totals(
     Ok((totals, items.len()))
 }
 
+/// The stored `nutrients` of an item with all nine named, an unknown one `null`.
+fn named_values(nutrients: &str) -> Values {
+    let mut named: Values = serde_json::from_str(nutrients).unwrap_or_default();
+    for key in values::SEVEN.into_iter().chain(values::OPTIONAL) {
+        named.entry(key.to_owned()).or_insert(None);
+    }
+    named
+}
+
 /// A meal with its items.
 pub(crate) fn meal_json(conn: &Connection, meal: i64) -> Result<Value, Fail> {
     let head = conn
@@ -403,7 +412,7 @@ pub(crate) fn meal_json(conn: &Connection, meal: i64) -> Result<Value, Fail> {
             "unit": r.get::<_, Option<String>>(5)?,
             "grams": r.get::<_, Option<f64>>(6)?,
             "share": r.get::<_, Option<f64>>(7)?,
-            "values": serde_json::from_str::<Value>(&nutrients).unwrap_or(Value::Null),
+            "values": named_values(&nutrients),
             "estimates": serde_json::from_str::<Value>(&estimates).unwrap_or(Value::Null),
             "source": r.get::<_, String>(10)?,
         }))
@@ -477,9 +486,13 @@ pub(crate) fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Do
             });
         }
     }
+    // The id of a deleted meal, which its revisions keep, is never given to another one: the
+    // published records and the questions name meals by id.
     tx.execute(
-        "INSERT INTO meal (at, local_at, logged_at, day, words, origin, archive_ids, fingerprint)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO meal (id, at, local_at, logged_at, day, words, origin, archive_ids, fingerprint)
+         VALUES (1 + max((SELECT ifnull(max(id), 0) FROM meal),
+                         (SELECT ifnull(max(meal_id), 0) FROM meal_revision)),
+                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             when.at,
             when.local,
@@ -545,6 +558,7 @@ pub(crate) fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> R
         published = Some(layer::one(gone)?);
         delete_items(&tx, args.meal_id)?;
         tx.execute("DELETE FROM meal WHERE id = ?1", params![args.meal_id])?;
+        close_questions(&tx, ctx, args.meal_id)?;
     } else {
         if let Some(at) = args.at.as_deref() {
             let when = time::when(Some(at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;

@@ -7,8 +7,6 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, Barrier};
-use std::thread;
 use std::time::Duration;
 
 use paseka_garden::api::Garden;
@@ -20,7 +18,7 @@ use paseka_garden::store::{MergeOrigin, OWNER, Store};
 use paseka_garden::wire::c7;
 use support::{
     OWNER_ALIASES, OWNER_NAME, Scratch, address, bulk_import, cand, cand_of, entity, fact,
-    lexical_garden, observed, owner_garden, people_store, seed_record,
+    lexical_garden, observed, owner_garden, people_store, seed_record, taken,
 };
 
 fn accepted(o: &Outcome) -> FactId {
@@ -142,23 +140,53 @@ fn texts_at(store: &Store, valid_at: i64, known_at: i64) -> Vec<String> {
 }
 
 #[test]
-fn an_equal_source_with_an_older_overlapping_version_is_a_contradiction() {
+fn an_older_version_the_owner_ended_after_the_start_of_a_later_one_is_a_contradiction() {
     let mut store = Store::open_in_memory().unwrap();
     let mut edge = Edge::new(&mut store, EdgeConfig::default());
     let old = accepted(
         &edge
             .propose(
-                &address("Ada lives at 3 Old Road.", c7::SourceKind::Raw, 300.0),
+                &address("Ada lives at 3 Old Road.", c7::SourceKind::Owner, 300.0),
                 300,
             )
             .unwrap(),
     );
     let c = c7::ProposeRequest {
         valid_to: Some(400.0),
-        ..address("Ada lives at 7 Sample Lane.", c7::SourceKind::Raw, 200.0)
+        ..address("Ada lives at 7 Sample Lane.", c7::SourceKind::Owner, 200.0)
     };
     let (_, reason, with) = queued(&edge.propose(&c, 400).unwrap());
     assert_eq!((reason, with), (c7::DigestReason::Contradiction, Some(old)));
+}
+
+#[test]
+fn an_older_version_of_a_lower_rank_than_the_owner_ends_where_the_next_one_begins() {
+    use c7::SourceKind::{Agent, Internet, Owner, Raw};
+    for (older, later) in [(Raw, Raw), (Raw, Agent), (Internet, Owner), (Agent, Raw)] {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        for (text, from) in [
+            ("Ada lives at 3 Old Road.", 300),
+            ("Ada lives at 5 Hill Street.", 500),
+        ] {
+            let moved = address(text, later, from as f64);
+            accepted(&edge.propose(&moved, from).unwrap());
+        }
+        let c = c7::ProposeRequest {
+            valid_to: Some(600.0),
+            ..address("Ada lives at 7 Sample Lane.", older, 200.0)
+        };
+        let id = accepted(&edge.propose(&c, 700).unwrap());
+        assert_eq!(edge.digest(10).unwrap().len(), 0);
+        assert_eq!(
+            store.fact(&id).unwrap().unwrap().valid_to,
+            Some(300),
+            "{older:?} before {later:?}"
+        );
+        assert_eq!(texts_at(&store, 250, 800), ["Ada lives at 7 Sample Lane."]);
+        assert_eq!(texts_at(&store, 400, 800), ["Ada lives at 3 Old Road."]);
+        assert_eq!(current(&store, 800), ["Ada lives at 5 Hill Street."]);
+    }
 }
 
 #[test]
@@ -1648,26 +1676,16 @@ fn impatient(path: &Path) -> Store {
     other
 }
 
-/// Runs the lexical hint of `id` on the store at `path` on its own thread and, once the hint
-/// has been under way for a moment, `meanwhile` on this one; what `meanwhile` answered, whether
-/// the hint was still running after it, and what the hint answered.
-fn during_hint<T>(path: &Path, id: &FactId, meanwhile: impl FnOnce() -> T) -> (T, bool, Hinted) {
+/// Runs the lexical hint of `id` on the store at `path` and, once its retrieval has read and
+/// before its unit of work, `meanwhile`; what `meanwhile` answered and what the hint answered.
+fn during_hint<T>(path: &Path, id: &FactId, meanwhile: impl FnOnce() -> T) -> (T, Hinted) {
     let mut store = Store::open(path).unwrap();
-    let id = id.clone();
-    let start = Arc::new(Barrier::new(2));
-    let hinting = thread::spawn({
-        let start = Arc::clone(&start);
-        move || {
-            let mut edge = Edge::new(&mut store, EdgeConfig::default());
-            start.wait();
-            edge.hint(&id, None, 40).unwrap()
-        }
-    });
-    start.wait();
-    thread::sleep(Duration::from_millis(5));
-    let answered = meanwhile();
-    let running = !hinting.is_finished();
-    (answered, running, hinting.join().unwrap())
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let mut answered = None;
+    let hinted = edge
+        .hint_between(id, None, 40, || answered = Some(meanwhile()))
+        .unwrap();
+    (answered.expect("the hint ran its retrieval"), hinted)
 }
 
 /// While a hint's retrieval reads the facts of many entities sharing a name, a write through a
@@ -1682,11 +1700,10 @@ fn a_hint_retrieval_leaves_the_store_open_to_another_writer() {
         .conn()
         .execute_batch("CREATE TABLE probe (n INTEGER)")
         .unwrap();
-    let (wrote, running, hinted) = during_hint(&scratch.store(), &new, || {
+    let (wrote, hinted) = during_hint(&scratch.store(), &new, || {
         other.conn().execute("INSERT INTO probe (n) VALUES (1)", [])
     });
     assert_eq!(wrote.unwrap(), 1, "the write did not wait for the hint");
-    assert!(running, "the write landed while the hint was retrieving");
     let Hinted::Hints(hints, Basis::Lexical) = hinted else {
         panic!("lexical hints expected, got {hinted:?}");
     };
@@ -1702,17 +1719,13 @@ fn a_row_resolved_during_the_retrieval_gets_no_hints() {
     let scratch = Scratch::new();
     let new = namesakes(&scratch.store());
     let other = impatient(&scratch.store());
-    let (resolved, running, hinted) = during_hint(&scratch.store(), &new, || {
+    let (resolved, hinted) = during_hint(&scratch.store(), &new, || {
         other.conn().execute(
             "DELETE FROM reconcile_queue WHERE fact = ?1 AND state = 'waiting'",
             [&new.0],
         )
     });
     assert_eq!(resolved.unwrap(), 1, "the row was resolved while it waited");
-    assert!(
-        running,
-        "the row was resolved while the hint was retrieving"
-    );
     assert_eq!(hinted, Hinted::Gone);
     assert_eq!(hints_of(&other, &new), []);
     assert_eq!(state_of(&other, &new), None);
@@ -1907,12 +1920,7 @@ fn every_accepted_fact_of_a_bulk_import_waits_for_the_judge_with_hints_of_the_ow
     let mut after = None;
     let mut owner_items = 0;
     loop {
-        let take = c7::ReconcileTakeRequest {
-            limit: None,
-            after,
-            hint: None,
-        };
-        let items = g.garden_reconcile_take(&take, IMPORTED + 2).unwrap().items;
+        let items = taken(&mut g, after, IMPORTED + 2);
         let Some(last) = items.last() else { break };
         after = Some(last.seq);
         for item in items.iter().filter(|i| i.entity == OWNER) {

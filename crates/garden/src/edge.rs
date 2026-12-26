@@ -2,9 +2,9 @@
 //! screen and is written into the seedbed ([`Edge::seed`], ADR-0055); a candidate the edge
 //! decides is rejected, found to be a duplicate, accepted on its own, or queued for the owner as
 //! a contradiction, a doubt or an ambiguous entity name (ADR-0046); an accepted fact without an
-//! attribute waits in `reconcile_queue` until the worker weighs it against the facts most like
-//! it. The queues live in tables of the store's schema; a seedbed write, a propose, a resolve
-//! or the processing of a seedbed record is one unit of work of the store.
+//! attribute that restates no judged one waits in `reconcile_queue` for the night's judge
+//! (ADR-0096 section 1). The queues live in tables of the store's schema; a seedbed write, a
+//! propose, a resolve or the processing of a seedbed record is one unit of work of the store.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -37,6 +37,24 @@ WITH RECURSIVE lineage(id, entity) AS (
 )
 SELECT 1 + count(*) FROM edge_proposal
 WHERE status = 'duplicate' AND fact_id IN (SELECT id FROM lineage)";
+
+/// [`stated_at`] of the fact `?1`. `said` holds it and every version it carries on: the one it is
+/// a copy of, by its id (`Store::supersede_by` and the merges name a copy `<id>~<time>`), and
+/// each one that said the same text and gave way to it.
+const STATED: &str = "
+WITH RECURSIVE said(id) AS (
+    SELECT ?1
+    UNION
+    SELECT f.id FROM said s JOIN facts l ON l.id = s.id
+    JOIN facts f ON f.superseded_by = l.id AND f.text = l.text
+    UNION
+    SELECT rtrim(rtrim(id, '0123456789.-'), '~') FROM said WHERE instr(id, '~')
+)
+SELECT max(at) FROM (
+    SELECT o.observed_at AS at FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
+    UNION ALL
+    SELECT p.said_at FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id
+    WHERE p.status = 'duplicate')";
 
 /// Hints a waiting fact gets: the earlier facts of its entity and of the entities sharing its
 /// name nearest to it, which the night's judge compares it with (ADR-0096 section 1). A budget
@@ -364,6 +382,83 @@ pub(crate) enum Named {
     Ambiguous(Vec<Entity>),
 }
 
+/// The names and aliases of the live entities of one kind, or of every identity kind
+/// ([`EntityKind::is_identity`]), matched on the levels of [`Edge::name`]. Their
+/// transliterations are read once, for the first name without an equal one.
+pub(crate) struct Names<'a> {
+    store: &'a Store,
+    kind: Option<EntityKind>,
+    keys: Option<Vec<(EntityId, Vec<char>)>>,
+}
+
+impl<'a> Names<'a> {
+    /// The names of the entities of `kind`, of every identity kind without one.
+    pub(crate) fn new(store: &'a Store, kind: Option<EntityKind>) -> Self {
+        Self {
+            store,
+            kind,
+            keys: None,
+        }
+    }
+
+    /// The entities with a name or alias equal to `name`, else those with an equal
+    /// transliteration ([`translit::key`]); by id.
+    pub(crate) fn equal(&mut self, name: &str) -> Result<Vec<Entity>, StoreError> {
+        let mut found = self.store.find_entities(name)?;
+        found.retain(|e| self.fits(e.kind));
+        if found.is_empty() {
+            found = self.spelled(name, |want, key| want == key)?;
+        }
+        Ok(found)
+    }
+
+    /// The entities with a name or alias whose transliteration is at most one edit apart from
+    /// that of `name` ([`one_edit_alike`]); by id.
+    fn near(&mut self, name: &str) -> Result<Vec<Entity>, StoreError> {
+        self.spelled(name, one_edit_alike)
+    }
+
+    fn fits(&self, kind: EntityKind) -> bool {
+        self.kind.map_or(kind.is_identity(), |want| kind == want)
+    }
+
+    /// The entities with a transliterated name that is `alike` that of `name`; by id.
+    fn spelled(
+        &mut self,
+        name: &str,
+        alike: fn(&[char], &[char]) -> bool,
+    ) -> Result<Vec<Entity>, StoreError> {
+        let want: Vec<char> = translit::key(name).chars().collect();
+        if want.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.keys.is_none() {
+            let mut names = self.store.entity_names()?;
+            names.retain(|(_, kind, _)| self.fits(*kind));
+            let keys: Vec<(EntityId, Vec<char>)> = names
+                .into_iter()
+                .map(|(id, _, n)| (id, translit::key(&n).chars().collect()))
+                .collect();
+            self.keys = Some(keys);
+        }
+        let mut ids: Vec<&EntityId> = self
+            .keys
+            .iter()
+            .flatten()
+            .filter(|(_, key)| alike(&want, key))
+            .map(|(id, _)| id)
+            .collect();
+        ids.dedup();
+        ids.into_iter()
+            .map(|id| {
+                self.store
+                    .entity(id)?
+                    .ok_or_else(|| StoreError::Corrupt(format!("entity {}: gone", id.0)))
+            })
+            .collect()
+    }
+}
+
 /// What reconciliation found for a candidate that passed the checks.
 enum Verdict {
     Duplicate(FactId),
@@ -592,7 +687,7 @@ impl<'a> Edge<'a> {
                 }
                 // The source is kept so that confirmations of a fact can be counted later.
                 let id = self.record("duplicate", None, None, None, now)?;
-                self.close(row_id(&id), "duplicate", None, Some(&fact), now)?;
+                self.repeat(row_id(&id), &fact, Some(self.said(candidate, now)), now)?;
                 self.store.conn().execute(
                     "UPDATE edge_proposal SET source_ref = ?2 WHERE id = ?1",
                     params![row_id(&id), candidate.source_ref],
@@ -611,12 +706,15 @@ impl<'a> Edge<'a> {
                 self.queue(candidate, c7::DigestReason::LowConfidence, None, &[], now)
             }
             Verdict::Accept(restated) => {
+                // The judge weighs a text: a new end or pin of a judged one is no new text.
+                let unjudged = restated.is_empty() || self.any_waits(&restated)?;
                 let id = self.record("pending", None, None, None, now)?;
                 let outcome =
                     self.decide(row_id(&id), &id, entity, candidate, span, &restated, now)?;
                 if let Outcome::Accepted { fact, .. } = &outcome
                     && candidate.attribute.is_none()
                     && candidate.secret_ref.is_none()
+                    && unjudged
                 {
                     let json = serde_json::to_string(candidate)
                         .map_err(|_| EdgeError::Corrupt(id.clone()))?;
@@ -628,6 +726,20 @@ impl<'a> Edge<'a> {
                 Ok(outcome)
             }
         }
+    }
+
+    /// Whether one of `facts` waits for the night's judge.
+    fn any_waits(&self, facts: &[Fact]) -> Result<bool, EdgeError> {
+        let mut waits = self
+            .store
+            .conn()
+            .prepare("SELECT 1 FROM reconcile_queue WHERE fact = ?1")?;
+        for f in facts {
+            if waits.exists([&f.id.0])? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Writes `c`, a duplicate of the current fact `of` without an attribute, as a fact of its
@@ -744,7 +856,26 @@ impl<'a> Edge<'a> {
         model: Option<&str>,
         now: UnixTime,
     ) -> Result<Hinted, EdgeError> {
+        self.hint_between(id, model, now, || {})
+    }
+
+    /// [`Edge::hint`] with `between` run once its retrieval has read and before its one unit
+    /// of work: the window in which another writer may change the store. Its tests run their
+    /// competing write there instead of guessing the window with a sleep.
+    ///
+    /// # Errors
+    ///
+    /// As [`Edge::hint`].
+    #[doc(hidden)]
+    pub fn hint_between(
+        &mut self,
+        id: &FactId,
+        model: Option<&str>,
+        now: UnixTime,
+        between: impl FnOnce(),
+    ) -> Result<Hinted, EdgeError> {
         let found = self.nearest_of(id, model, now)?;
+        between();
         self.write_hints(id, found, model, now)
     }
 
@@ -885,73 +1016,15 @@ impl<'a> Edge<'a> {
     ///
     /// Failures of the edge table or the store.
     pub fn digest(&self, limit: usize) -> Result<Vec<c7::DigestItem>, EdgeError> {
-        let mut stmt = self.store.conn().prepare(
-            "SELECT id, reason, candidate, conflicts_with, created_at, entity_candidates
-             FROM edge_proposal WHERE status = 'queued' ORDER BY id LIMIT ?1",
-        )?;
-        let rows = stmt
-            .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<String>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, i64>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut items = Vec::with_capacity(rows.len());
-        for (id, reason, candidate, conflicts_with, created_at, named) in rows {
-            let pid = proposal_name(id);
-            let reason = match reason.as_deref() {
-                Some("contradiction") => c7::DigestReason::Contradiction,
-                Some("low_confidence") => c7::DigestReason::LowConfidence,
-                Some("ambiguous_entity") => c7::DigestReason::AmbiguousEntity,
-                _ => return Err(EdgeError::Corrupt(pid)),
-            };
-            let entity_candidates = match named {
-                Some(ids) => Some(
-                    self.named(&ids, &pid)?
-                        .into_iter()
-                        .map(|e| c7::EntityCandidate {
-                            entity: e.id.0,
-                            name: e.name,
-                            kind: wire_kind(e.kind),
-                        })
-                        .collect(),
-                ),
-                None => None,
-            };
-            let candidate = candidate
-                .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
-                .ok_or_else(|| EdgeError::Corrupt(pid.clone()))?;
-            let conflicting_fact = match &conflicts_with {
-                Some(f) => self.store.fact(&FactId(f.clone()))?.map(|f| f.text),
-                None => None,
-            };
-            let note: Option<String> = self
-                .store
-                .conn()
-                .query_row(
-                    "SELECT note FROM reconcile_judgement WHERE proposal = ?1 AND note IS NOT NULL
-                     ORDER BY id LIMIT 1",
-                    [id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            items.push(c7::DigestItem {
-                proposal_id: pid,
-                reason,
-                candidate,
-                conflicts_with,
-                conflicting_fact,
-                entity_candidates,
-                queued_at: as_f64(created_at),
-                note,
-            });
-        }
-        Ok(items)
+        let ids: Vec<i64> = self
+            .store
+            .conn()
+            .prepare("SELECT id FROM edge_proposal WHERE status = 'queued' ORDER BY id LIMIT ?1")?
+            .query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        ids.into_iter()
+            .filter_map(|id| digest_item(self.store, id).transpose())
+            .collect()
     }
 
     /// Applies the owner's decision on an open digest item: `accept` writes the candidate
@@ -1015,7 +1088,7 @@ impl<'a> Edge<'a> {
             .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
             .ok_or_else(corrupt)?;
         let named = match named {
-            Some(ids) => self.named(&ids, proposal_id)?,
+            Some(ids) => named_entities(self.store, &ids, proposal_id)?,
             None => Vec::new(),
         };
         let picked = match (action, entity) {
@@ -1067,7 +1140,8 @@ impl<'a> Edge<'a> {
         }
         let outcome = match verdict {
             Verdict::Duplicate(fact) => {
-                self.close(id, "duplicate", None, Some(&fact), now)?;
+                let said = (action == c7::ResolveAction::Replace).then(|| self.said(&chosen, now));
+                self.repeat(id, &fact, said, now)?;
                 Outcome::Duplicate {
                     proposal: proposal_id.to_owned(),
                     fact,
@@ -1183,11 +1257,10 @@ impl<'a> Edge<'a> {
         if kind.is_some_and(|k| !k.is_identity()) {
             return Ok(Named::New);
         }
-        let fits = |k: EntityKind| kind.map_or(k.is_identity(), |want| k == want);
-        let mut found = self.store.find_entities(name)?;
-        found.retain(|e| fits(e.kind));
+        let mut names = Names::new(self.store, kind);
+        let mut found = names.equal(name)?;
         if found.is_empty() {
-            found = self.near(name, fits)?;
+            found = names.near(name)?;
         }
         Ok(match found.len() {
             0 => Named::New,
@@ -1196,67 +1269,21 @@ impl<'a> Edge<'a> {
         })
     }
 
-    /// Entities of a kind that `fits` with a name or alias transliterated as `name` is, else,
-    /// when both have [`MIN_FUZZY_CHARS`] characters or more, one edit apart from it; by id.
-    fn near(
-        &self,
-        name: &str,
-        fits: impl Fn(EntityKind) -> bool,
-    ) -> Result<Vec<Entity>, EdgeError> {
-        let want: Vec<char> = translit::key(name).chars().collect();
-        if want.is_empty() {
-            return Ok(Vec::new());
-        }
-        let keys: Vec<(EntityId, Vec<char>)> = self
-            .store
-            .entity_names()?
-            .into_iter()
-            .filter(|(_, kind, _)| fits(*kind))
-            .map(|(id, _, n)| (id, translit::key(&n).chars().collect()))
-            .collect();
-        let mut ids: Vec<&EntityId> = keys
-            .iter()
-            .filter(|(_, k)| *k == want)
-            .map(|(id, _)| id)
-            .collect();
-        if ids.is_empty() {
-            ids = keys
-                .iter()
-                .filter(|(_, k)| one_edit_alike(&want, k))
-                .map(|(id, _)| id)
-                .collect();
-        }
-        ids.dedup();
-        ids.into_iter()
-            .map(|id| {
-                self.store
-                    .entity(id)?
-                    .ok_or_else(|| EdgeError::Corrupt(id.0.clone()))
-            })
-            .collect()
-    }
-
-    /// The live entities of an `ambiguous_entity` item from its stored ids, `ids_json`: a merged
-    /// one as its survivor, each once.
-    fn named(&self, ids_json: &str, proposal_id: &str) -> Result<Vec<Entity>, EdgeError> {
-        let corrupt = || EdgeError::Corrupt(proposal_id.to_owned());
-        let ids: Vec<String> =
-            serde_json::from_slice(ids_json.as_bytes()).map_err(|_| corrupt())?;
-        let mut out: Vec<Entity> = Vec::with_capacity(ids.len());
-        for id in ids {
-            let e = self.store.survivor(&EntityId(id))?.ok_or_else(corrupt)?;
-            if !out.iter().any(|o| o.id == e.id) {
-                out.push(e);
-            }
-        }
-        Ok(out)
+    /// When `c` was said: its `observed_at`, else the time its seedbed record was written, else
+    /// `now`.
+    fn said(&self, c: &c7::ProposeRequest, now: UnixTime) -> UnixTime {
+        c.observed_at
+            .map(secs)
+            .or(self.seed.map(|s| s.written_at))
+            .unwrap_or(now)
     }
 
     /// Places `c` on the valid-time axis and weighs it against every version the garden holds
     /// now that it would overlap: versions of the same single-valued attribute (the ones the
-    /// store closes) and earlier statements of the same text. The candidate loses to a version
-    /// of a higher-ranked source, and to one of an equal source that starts later; without
-    /// `owner_decided` the first loss is the conflict.
+    /// store closes) and earlier statements of the same text. It ends no later than the next
+    /// version of its attribute begins, unless it is the owner's with an end of its own. The
+    /// candidate loses to a version of a higher-ranked source, and to one of an equal source that
+    /// starts later; without `owner_decided` the first loss is the conflict.
     /// Without `valid_from` it starts at `observed_at`, else the record's `written_at`, else `now`.
     fn reconcile(
         &self,
@@ -1265,11 +1292,7 @@ impl<'a> Edge<'a> {
         now: UnixTime,
         owner_decided: bool,
     ) -> Result<(Verdict, Span), EdgeError> {
-        let said = c
-            .observed_at
-            .map(secs)
-            .or(self.seed.map(|s| s.written_at))
-            .unwrap_or(now);
+        let said = self.said(c, now);
         let given = Span {
             from: c.valid_from.map_or(said, secs),
             to: c.valid_to.map(secs),
@@ -1302,15 +1325,20 @@ impl<'a> Edge<'a> {
             .map(secs)
             .or_else(|| known.iter().filter(repeats).map(|f| f.valid_from).max())
             .unwrap_or(said);
-        // An open-ended version that starts before a later one of the attribute ends where
-        // that one begins: old material fills in history, it does not replace the present.
-        let to = given.to.or_else(|| {
-            known
-                .iter()
-                .filter(|f| same_attribute(f) && f.valid_from > from)
-                .map(|f| f.valid_from)
-                .min()
-        });
+        let rank = source_rank(source_kind(c));
+        let later = known
+            .iter()
+            .filter(|f| same_attribute(f) && f.valid_from > from)
+            .map(|f| f.valid_from)
+            .min();
+        // Old material fills in history, it does not replace the present. Only the owner's own
+        // end stands against a later version, as a contradiction.
+        let to = match given.to {
+            Some(end) if rank < source_rank(SourceKind::Owner) => {
+                Some(later.map_or(end, |start| start.min(end)))
+            }
+            end => end.or(later),
+        };
         let span = Span { from, to };
         if let Some(f) = known
             .iter()
@@ -1325,7 +1353,6 @@ impl<'a> Edge<'a> {
             .iter()
             .filter(|f| span.overlaps(f) && (same_text(f) || same_attribute(f)))
             .collect();
-        let rank = source_rank(source_kind(c));
         let loss = rivals.iter().find(|old| {
             let old_rank = source_rank(old.provenance.kind);
             !(rank > old_rank || (rank == old_rank && span.from >= old.valid_from))
@@ -1429,14 +1456,15 @@ impl<'a> Edge<'a> {
             conflicts_with.as_ref().map(|f| f.0.as_str()),
             now,
         )?;
-        if !named.is_empty() {
-            let ids: Vec<&str> = named.iter().map(|e| e.id.0.as_str()).collect();
-            let ids = serde_json::to_string(&ids).map_err(|_| EdgeError::Corrupt(id.clone()))?;
-            self.store.conn().execute(
-                "UPDATE edge_proposal SET entity_candidates = ?2 WHERE id = ?1",
-                params![row_id(&id), ids],
-            )?;
-        }
+        let ids: Vec<&str> = named.iter().map(|e| e.id.0.as_str()).collect();
+        let ids = (!ids.is_empty())
+            .then(|| serde_json::to_string(&ids))
+            .transpose()
+            .map_err(|_| EdgeError::Corrupt(id.clone()))?;
+        self.store.conn().execute(
+            "UPDATE edge_proposal SET entity_candidates = ?2, said_at = ?3 WHERE id = ?1",
+            params![row_id(&id), ids, self.said(c, now)],
+        )?;
         Ok(Outcome::Queued {
             proposal: id,
             reason,
@@ -1487,6 +1515,22 @@ impl<'a> Edge<'a> {
         )?;
         Ok(())
     }
+
+    /// Marks row `id` a duplicate of `fact` said at `said`, else at the time the row holds.
+    fn repeat(
+        &mut self,
+        id: i64,
+        fact: &FactId,
+        said: Option<UnixTime>,
+        now: UnixTime,
+    ) -> Result<(), EdgeError> {
+        self.close(id, "duplicate", None, Some(fact), now)?;
+        self.store.conn().execute(
+            "UPDATE edge_proposal SET said_at = coalesce(?2, said_at) WHERE id = ?1",
+            params![id, said],
+        )?;
+        Ok(())
+    }
 }
 
 /// Adds `by` to the anonymous counter `name` of `reconcile_stats` (ADR-0096 section 5).
@@ -1519,6 +1563,109 @@ pub(crate) fn bump(
 pub fn proof_count(store: &Store, id: &FactId) -> Result<u64, EdgeError> {
     let n: i64 = store.conn().query_row(PROOFS, [&id.0], |r| r.get(0))?;
     u64::try_from(n).map_err(|_| EdgeError::Corrupt(id.0.clone()))
+}
+
+/// The live entities of an `ambiguous_entity` item from its stored ids, `ids_json`: a merged
+/// one as its survivor, each once.
+fn named_entities(
+    store: &Store,
+    ids_json: &str,
+    proposal_id: &str,
+) -> Result<Vec<Entity>, EdgeError> {
+    let corrupt = || EdgeError::Corrupt(proposal_id.to_owned());
+    let ids: Vec<String> = serde_json::from_slice(ids_json.as_bytes()).map_err(|_| corrupt())?;
+    let mut out: Vec<Entity> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let e = store.survivor(&EntityId(id))?.ok_or_else(corrupt)?;
+        if !out.iter().any(|o| o.id == e.id) {
+            out.push(e);
+        }
+    }
+    Ok(out)
+}
+
+/// The digest item of the proposal row `id`; none when it is not open.
+///
+/// # Errors
+///
+/// Failures of the edge table or the store.
+pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestItem>, EdgeError> {
+    let row = store
+        .conn()
+        .query_row(
+            "SELECT reason, candidate, conflicts_with, created_at, entity_candidates
+             FROM edge_proposal WHERE id = ?1 AND status = 'queued'",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((reason, candidate, conflicts_with, created_at, named)) = row else {
+        return Ok(None);
+    };
+    let pid = proposal_name(id);
+    let reason = match reason.as_deref() {
+        Some("contradiction") => c7::DigestReason::Contradiction,
+        Some("low_confidence") => c7::DigestReason::LowConfidence,
+        Some("ambiguous_entity") => c7::DigestReason::AmbiguousEntity,
+        _ => return Err(EdgeError::Corrupt(pid)),
+    };
+    let entity_candidates = match named {
+        Some(ids) => Some(
+            named_entities(store, &ids, &pid)?
+                .into_iter()
+                .map(|e| c7::EntityCandidate {
+                    entity: e.id.0,
+                    name: e.name,
+                    kind: wire_kind(e.kind),
+                })
+                .collect(),
+        ),
+        None => None,
+    };
+    let candidate = candidate
+        .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
+        .ok_or_else(|| EdgeError::Corrupt(pid.clone()))?;
+    let conflicting_fact = match &conflicts_with {
+        Some(f) => store.fact(&FactId(f.clone()))?.map(|f| f.text),
+        None => None,
+    };
+    let note: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT note FROM reconcile_judgement WHERE proposal = ?1 AND note IS NOT NULL
+             ORDER BY id LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(Some(c7::DigestItem {
+        proposal_id: pid,
+        reason,
+        candidate,
+        conflicts_with,
+        conflicting_fact,
+        entity_candidates,
+        queued_at: as_f64(created_at),
+        note,
+    }))
+}
+
+/// When a source last said what the fact `id` says: the newest `observed_at` of its sources and
+/// `said_at` of its duplicates, those of the versions it carries on included.
+///
+/// # Errors
+///
+/// SQLite errors, one for an unknown fact among them.
+pub fn stated_at(store: &Store, id: &FactId) -> Result<UnixTime, EdgeError> {
+    Ok(store.conn().query_row(STATED, [&id.0], |r| r.get(0))?)
 }
 
 /// Writes `c` over `span` as a new current fact for proposal `pid`; the `restated` versions

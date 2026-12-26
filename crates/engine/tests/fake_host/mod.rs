@@ -76,10 +76,12 @@ pub(crate) struct Revisions {
 /// The revisions a fake store keeps.
 pub(crate) type History = Arc<Mutex<Revisions>>;
 
-/// The gist of a new goal the fake store refuses.
+/// The gist of a goal the fake store refuses to create and whose people it refuses to set.
 pub(crate) const REFUSED: &str = "A goal the host refuses";
 /// A due day whose edit the fake store answers by closing the socket.
 pub(crate) const LOST: &str = "2099-12-31";
+/// The most goals of one `aims_people_pending` page of the fake store.
+const PAGE: usize = 20;
 
 /// A host at `dir/plugins.sock` that keeps goals through [`answer`], stamping each revision at
 /// `now` until a test moves it: the host, its goals and their revisions.
@@ -98,28 +100,70 @@ pub(crate) fn store(dir: &Path, now: i64) -> (FakeHost, Goals, History) {
     (host, goals, history)
 }
 
+/// `goal` as the ops of whole goals but `aim_get` and `aim_people` answer it: without its people.
+fn plain(goal: &Value) -> Value {
+    let mut goal = goal.clone();
+    goal.as_object_mut().unwrap().remove("people");
+    goal
+}
+
+/// `goal` as `aim_get` and `aim_people` answer it: each link an object with its source.
+fn whole(goal: &Value) -> Value {
+    let mut goal = goal.clone();
+    for link in goal["links"].as_array_mut().unwrap() {
+        *link = json!({"source": link.take()});
+    }
+    goal
+}
+
+/// The newest [`PAGE`] of `goals` without people, older than goal `before` when it is an id, as
+/// `aims_people_pending` answers them.
+fn pending(goals: &[Value], before: &Value) -> Value {
+    let older = |id: &Value| before.is_null() || id.as_i64() < before.as_i64();
+    let mut heads: Vec<Value> = goals
+        .iter()
+        .filter(|g| g.get("people").is_none() && older(&g["id"]))
+        .map(|g| {
+            json!({"id": g["id"], "state": g["state"], "gist": g["gist"],
+                   "done_when": g["done_when"], "created_at": g["created_at"]})
+        })
+        .collect();
+    heads.sort_by_key(|g| std::cmp::Reverse(g["id"].as_i64()));
+    let cut = heads.len() > PAGE;
+    heads.truncate(PAGE);
+    json!({"aims": heads, "cut": cut})
+}
+
 /// The fake store's answer to `asked` over `goals` and their `history`: the `aim_*` ops a run
-/// uses, as the store does. It refuses to create [`REFUSED`] and closes the socket on an edit of
-/// the due day [`LOST`].
+/// uses, as the store does. It refuses to create [`REFUSED`] or set its people and closes the
+/// socket on an edit of the due day [`LOST`].
 pub(crate) fn answer(goals: &Goals, history: &History, asked: &Value) -> Option<Value> {
     if asked["edit"]["due"] == LOST {
         return None;
     }
-    if asked["goal"]["gist"] == REFUSED {
-        return Some(json!({"ok": false, "refusal": {"code": "invalid",
-            "message": "a synthetic refusal"}}));
-    }
     let mut goals = goals.lock().unwrap();
     let ok = |result: Value| json!({"ok": true, "result": result});
     let at = goals.iter().position(|g| g["id"] == asked["aim"]);
+    let linked = at.filter(|_| asked["op"] == "aim_people");
+    if asked["goal"]["gist"] == REFUSED || linked.is_some_and(|at| goals[at]["gist"] == REFUSED) {
+        return Some(json!({"ok": false, "refusal": {"code": "invalid",
+            "message": "a synthetic refusal"}}));
+    }
     Some(match (asked["op"].as_str().unwrap(), at) {
         ("aims_cleanup", _) => ok(json!([])),
         ("aims_list", _) => {
-            let aims: Vec<&Value> = goals
+            let aims: Vec<Value> = goals
                 .iter()
                 .filter(|g| g["state"] == asked["state"])
+                .map(plain)
                 .collect();
             ok(json!({"aims": aims, "cut": false}))
+        }
+        ("aims_people_pending", _) => ok(pending(&goals, &asked["aim"])),
+        ("aim_get", Some(at)) => ok(whole(&goals[at])),
+        ("aim_people", Some(at)) => {
+            goals[at]["people"] = asked["people"].clone();
+            ok(whole(&goals[at]))
         }
         ("aim_create", _) => {
             let id = 100 + i64::try_from(goals.len()).unwrap();
@@ -151,7 +195,7 @@ pub(crate) fn answer(goals: &Goals, history: &History, asked: &Value) -> Option<
             for (key, value) in asked["edit"].as_object().unwrap() {
                 goals[at][key.as_str()] = value.clone();
             }
-            ok(goals[at].clone())
+            ok(plain(&goals[at]))
         }
         ("aim_state", Some(at)) => {
             let previous = goals[at]["state"].clone();
@@ -164,7 +208,7 @@ pub(crate) fn answer(goals: &Goals, history: &History, asked: &Value) -> Option<
                 "previous": previous, "reason": asked["cause"]["reason"],
                 "source": asked["cause"]["source"]});
             history.kept.push((id, entry));
-            ok(goals[at].clone())
+            ok(plain(&goals[at]))
         }
         ("aim_history", Some(at)) => {
             let id = goals[at]["id"].as_i64().unwrap();

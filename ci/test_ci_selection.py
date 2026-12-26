@@ -28,7 +28,7 @@ class Selection(unittest.TestCase):
 
     def test_root_and_crate_docs_and_license(self):
         plan = pr("M", "README.md", "M", "AGENTS.md", "M", "crates/core/AGENTS.md",
-                  "M", "crates/garden/README.md", "M", "LICENSE")
+                  "M", "crates/garden/README.md", "M", "deploy/ansible/README.md", "M", "LICENSE")
         self.assertTrue(plan["docs_only"], plan)
 
     def test_docs_with_ci_script(self):
@@ -41,6 +41,7 @@ class Selection(unittest.TestCase):
     def test_paths_outside_the_allowlist(self):
         for path in ("crates/channels/tests/fixtures/render/x.md", "contracts/CHANGELOG.md",
                      "Cargo.lock", "Cargo.toml", "docs/example.toml", ".github/x.md",
+                     "deploy/SOUL.md.in", "deploy/ansible/hardening.yml",
                      "crates/core/src/x.md", "hive-py/AGENTS.md", "ecosystem.lock",
                      "contracts/c4g-qb-gateway.openapi.json"):
             with self.subTest(path=path):
@@ -79,10 +80,26 @@ class Selection(unittest.TestCase):
 
     def test_evals_run_for_the_garden_the_memory_and_the_evals_pins(self):
         for path in ("crates/garden/src/edge.rs", "crates/memory/Cargo.toml",
-                     "crates/garden/README.md", "ci/paseka-evals.pin",
+                     "crates/memory/x.md", "ci/paseka-evals.pin",
                      "ci/paseka-evals-snapshots.pin"):
             with self.subTest(path=path):
                 self.assertTrue(pr("M", "docs/dev/roadmap.md", "M", path)["evals"])
+
+    def test_docs_only_in_the_garden_and_the_memory_skips_evals(self):
+        for paths in (("crates/garden/README.md",), ("crates/memory/AGENTS.md",),
+                      ("crates/garden/README.md", "crates/memory/README.md", "docs/dev/x.md")):
+            with self.subTest(paths=paths):
+                plan = pr(*(e for p in paths for e in ("M", p)))
+                self.assertTrue(plan["docs_only"], plan)
+                self.assertFalse(plan["evals"], plan)
+                self.assertFalse(select("push", BASE, lambda *a, p=paths: diff(
+                    *(e for x in p for e in ("M", x))))["evals"])
+        # A path beside the docs still runs them, and so does a `.md` off the docs allowlist.
+        for path in ("crates/garden/src/edge.rs", "crates/memory/x.md", "crates/memory/src/x.md"):
+            with self.subTest(path=path):
+                plan = pr("M", "crates/garden/README.md", "M", path)
+                self.assertFalse(plan["docs_only"], plan)
+                self.assertTrue(plan["evals"], plan)
 
     def test_evals_skip_other_paths(self):
         for path in ("crates/garden-embed/src/main.rs", "crates/engine/src/lib.rs",

@@ -155,8 +155,9 @@ pub struct Link {
 
 impl Link {
     /// Starts the engine thread over `client` with [`Hold::DEFAULT`]; replies and notices go
-    /// out through `outbox`, with the dates of `/status` in `zone` and the failure replies in
-    /// `language`, and voice transcripts are echoed when `echo_transcripts` holds.
+    /// out through `outbox`, with the dates of `/status` and the reset time of an exhausted quota
+    /// in `zone` and the command and failure replies in `language`, and voice transcripts are echoed when
+    /// `echo_transcripts` holds.
     ///
     /// # Errors
     /// The thread could not be spawned.
@@ -193,13 +194,14 @@ impl Link {
         let jobs = Arc::new(jobs);
         let back = Back(Arc::downgrade(&jobs));
         let worker = Worker {
-            followers: Followers::new(client.clone(), outbox.clone(), language, back),
+            followers: Followers::new(client.clone(), outbox.clone(), language, zone.clone(), back),
             sessions: Sessions {
                 client,
                 chats: HashMap::new(),
             },
             outbox: outbox.clone(),
             zone,
+            language,
             engine_failed: FailureReply::EngineUnreachable.text(language),
             restarting: FailureReply::EngineRestarting.text(language),
             echo_transcripts,
@@ -345,6 +347,7 @@ struct Worker {
     sessions: Sessions,
     outbox: Outbox,
     zone: Zone,
+    language: Language,
     engine_failed: &'static str,
     restarting: &'static str,
     echo_transcripts: bool,
@@ -600,7 +603,7 @@ impl Worker {
         command: &Command,
     ) -> Result<(), c6::Error> {
         let session = self.sessions.of(chat_id);
-        let reply = run_command(session, command, &self.zone);
+        let reply = run_command(session, command, &self.zone, self.language);
         let failure = unless_away(session.take_failure())?;
         let text = match (reply, &failure) {
             (Ok(text), None | Some(c6::Error::Remote { .. })) => text,

@@ -4,7 +4,8 @@
 //! the model for JSON in the shape [`SYSTEM`] gives, with no tools, batch by batch forward in time
 //! until it has read everything new or met its limits, checks each proposed write against what it
 //! collected and the goals, writes it through the plugin host's `aim_*` ops and moves the cursors
-//! after each batch's writes. A run while the conversation is active waits for it to fall quiet or
+//! after each batch's writes; then [`crate::aim_people`] looks for the goals' people within what
+//! the limits leave. A run while the conversation is active waits for it to fall quiet or
 //! for the hour, unless the last run ended `partial` (the amendment of 2026-12-19 to ADR-0189).
 //! [`register`] makes its series.
 
@@ -25,18 +26,21 @@ use paseka_contracts::plugin_client::{
 use serde_json::{Map, Value, json};
 
 use crate::aim_explore::{self, Custom, Explored, Proposal};
+use crate::aim_people::{self, Kept, People};
 use crate::aim_sources::{self, Chat, Connector, Item, Ledger, Source};
 use crate::config::{self, Config, Setting};
+use crate::garden;
 use crate::goals::one_line;
 use crate::night::client::Archive;
 use crate::night::extract::{CallError, Malformed, Model, Reply, object, only, retry_prompt};
 use crate::night::judge::cut;
 use crate::night::people;
 use crate::night::spend::{self, Prices};
-use crate::wire::c4g::Usage;
+use crate::wire::c4g::{StopReason, Usage};
 use crate::{journal, night, plugin_host, zone};
 
-/// The run's state file in the directory of `engine.journal`: its series and its last outcome.
+/// The run's state file in the directory of `engine.journal`: its series, its last outcome and
+/// the goals whose people a later run still settles.
 pub const FILE: &str = "aims_run.json";
 /// The version of [`FILE`]'s shape.
 const VERSION: u64 = 1;
@@ -83,8 +87,8 @@ pub const INPUT_BYTES: usize = 150_000;
 const MAX_TEXT: usize = 1_000;
 /// Most links of a goal, the store's limit.
 const MAX_LINKS: usize = 20;
-/// The newest journal entries of a live goal the model reads.
-const JOURNAL_SHOWN: usize = 5;
+/// The newest journal entries of a goal the model reads.
+pub(crate) const JOURNAL_SHOWN: usize = 5;
 /// The states of a live goal.
 const LIVE: [AimState; 3] = [AimState::Open, AimState::Draft, AimState::LooksDone];
 /// Variables of the environment the hive's CLI keeps; everything else is cleared.
@@ -200,6 +204,8 @@ pub struct Settings {
     pub plugins: PathBuf,
     /// The gateway's socket (`qb.socket`).
     pub gateway: PathBuf,
+    /// The garden's C7 socket (`garden.socket`); without it no goal's people are looked for.
+    pub garden: Option<PathBuf>,
     /// The owner's session key (`engine.owner_session`).
     pub owner: String,
     /// The route alias of the model's request (`night.route`).
@@ -225,19 +231,20 @@ impl Settings {
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, config::Error> {
-        let path = |setting: Setting| config.path(setting, env(setting.env));
+        let path = |setting: Setting| config.path(setting, env);
         let owner = config
-            .text(config::OWNER_SESSION, env(config::OWNER_SESSION.env))?
+            .text(config::OWNER_SESSION, env)?
             .ok_or(config::Error::Missing(config::OWNER_SESSION))?;
         let route = config
-            .text(night::ROUTE, env(night::ROUTE.env))?
+            .text(night::ROUTE, env)?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
-        let mut names = config.names(CONNECTORS_ENABLED, env(CONNECTORS_ENABLED.env));
-        let dir = match config.path(CONNECTORS_DIR, env(CONNECTORS_DIR.env)) {
-            Ok(dir) => Some(dir),
-            Err(config::Error::Missing(_)) => None,
-            Err(e) => return Err(e),
+        let mut names = config.names(CONNECTORS_ENABLED, env);
+        let optional_path = |setting: Setting| match config.path(setting, env) {
+            Ok(path) => Ok(Some(path)),
+            Err(config::Error::Missing(_)) => Ok(None),
+            Err(e) => Err(e),
         };
+        let dir = optional_path(CONNECTORS_DIR)?;
         if let Some(dir) = &dir {
             let custom = aim_sources::registered(dir)
                 .map_err(|e| config::Error::Unreadable(CONNECTORS_DIR, dir.clone(), e))?;
@@ -258,7 +265,7 @@ impl Settings {
             })
         };
         let usd = |setting: Setting, default: f64| {
-            let value = config.number(setting, env(setting.env), default)?;
+            let value = config.number(setting, env, default)?;
             if value < 0.0 {
                 return Err(config::Error::Item {
                     key: setting.key.to_owned(),
@@ -279,11 +286,12 @@ impl Settings {
             archive: path(config::MEMORY_SOCKET)?,
             plugins: path(config::PLUGINS_SOCKET)?,
             gateway: path(config::QB_SOCKET)?,
+            garden: optional_path(config::GARDEN_SOCKET)?,
             owner,
             route,
             language: config.language()?,
             connectors,
-            max_calls: config.positive(MAX_CALLS, env(MAX_CALLS.env), DEFAULT_MAX_CALLS)?,
+            max_calls: config.positive(MAX_CALLS, env, DEFAULT_MAX_CALLS)?,
             max_usd: usd(MAX_USD, DEFAULT_MAX_USD)?,
             prices,
         })
@@ -313,7 +321,7 @@ impl HiveCli {
     /// Either setting is unset or invalid, or the command does not start with an absolute path.
     pub fn read(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let command = config
-            .text(HIVE_COMMAND, env(HIVE_COMMAND.env))
+            .text(HIVE_COMMAND, env)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| {
                 format!(
@@ -328,9 +336,7 @@ impl HiveCli {
                 HIVE_COMMAND.key
             ));
         }
-        let config = config
-            .path(HIVE_CONFIG, env(HIVE_CONFIG.env))
-            .map_err(|e| e.to_string())?;
+        let config = config.path(HIVE_CONFIG, env).map_err(|e| e.to_string())?;
         Ok(Self { argv, config })
     }
 }
@@ -385,6 +391,9 @@ pub struct Outcome {
     pub behind_from: Option<f64>,
     /// The batches the model read: one request each, two when its first answer broke the schema.
     pub batches: u32,
+    /// The model's answers cut by `max_tokens`: each batch so cut is read again as its two
+    /// halves, and a cut item of its own is left for the next run.
+    pub cut: u32,
     /// Why the run stopped before it read every new item: the limit it met.
     pub stopped: Option<String>,
     /// Why the run waited without reading: the conversation is active and the hour is not up. A
@@ -411,6 +420,8 @@ pub struct Outcome {
     pub refusals: Vec<String>,
     /// The recipe proposals of the custom connectors, in name order.
     pub recipes: Vec<Explored>,
+    /// The pass over the goals' people.
+    pub people: People,
 }
 
 impl Outcome {
@@ -456,6 +467,7 @@ impl Outcome {
             "behind_from": time(self.behind_from),
             "stopped": self.stopped,
             "batches": self.batches,
+            "cut": self.cut,
             "usd": (self.spent * 10_000.0).round() / 10_000.0,
             "calls": self.calls,
             "created": self.created,
@@ -467,6 +479,8 @@ impl Outcome {
                         "refused": self.refusals.len(), "recipe": recipes_dropped},
             "refusals": self.refusals,
             "recipes": recipes,
+            "people": {"looked": self.people.looked, "linked": self.people.linked,
+                       "waiting": self.people.waiting, "stopped": self.people.stopped},
         })
     }
 
@@ -517,11 +531,12 @@ impl Outcome {
         let d = self.dropped;
         let _ = write!(
             line,
-            "; {} left out, {} batches, {} calls, {} created, {} appended, {} edited, {} moved, dropped {} \
-             uncited, {} repeated, {} unknown, {} unchanged, {} ruled out",
+            "; {} left out, {} batches, {} calls, {} cut by max_tokens, {} created, {} appended, \
+             {} edited, {} moved, dropped {} uncited, {} repeated, {} unknown, {} unchanged, {} ruled out",
             self.left_out,
             self.batches,
             self.calls,
+            self.cut,
             self.created.len(),
             self.appended,
             self.edited,
@@ -543,6 +558,15 @@ impl Outcome {
                 Proposal::Failed(why) => write!(line, "; recipe of {name} failed: {why}"),
             };
         }
+        let people = &self.people;
+        let _ = write!(
+            line,
+            "; people: {} goals looked at, {} linked, {} waiting",
+            people.looked, people.linked, people.waiting
+        );
+        if let Some(why) = &people.stopped {
+            let _ = write!(line, " ({why})");
+        }
         line
     }
 }
@@ -556,6 +580,8 @@ pub struct Run {
     pub plugins: PathBuf,
     /// The language of the goals' texts.
     pub language: Language,
+    /// The garden that names the goals' people, none when it is not configured.
+    pub garden: Option<garden::Client>,
     /// The engine's dialogue with the user.
     pub chat: Chat,
     /// The enabled and the registered custom connectors.
@@ -604,6 +630,7 @@ impl Run {
         Self {
             dir: settings.dir(),
             plugins: settings.plugins.clone(),
+            garden: settings.garden.clone().map(garden::Client::new),
             language: settings.language,
             chat,
             connectors,
@@ -642,7 +669,8 @@ impl Run {
     /// The run's steps in their order: the dialogue's pull, the start time, the collections (a
     /// source met for the first time starts at the archive's end), the wait while the
     /// conversation is active, cleanup, the recipe proposals, then batch by batch the model, the
-    /// writes and the cursors, until every new item is read or a limit is met.
+    /// writes and the cursors, until every new item is read or a limit is met; last the goals'
+    /// people.
     fn steps(&mut self, model: &mut Metered<'_>, outcome: &mut Outcome) -> Result<(), String> {
         self.chat.sync();
         let start = crate::trace::now();
@@ -691,8 +719,10 @@ impl Run {
         outcome.asked = all > 0;
         let mut taken = vec![0_usize; reads.len()];
         let deadline = Instant::now() + Duration::from_secs_f64(RUN_TIME);
+        let mut halves = Halves::default();
         loop {
-            let shown = Shown::next(&reads, &taken, self.input_bytes);
+            let most = halves.most(outcome.shown);
+            let shown = Shown::next(&reads, &taken, self.input_bytes, most);
             if shown.items.is_empty() {
                 break;
             }
@@ -701,12 +731,22 @@ impl Run {
                 break;
             }
             let more = outcome.shown + shown.items.len() < all;
-            if !self.decide(&shown.items, outcome.batches + 1, more, model, outcome)? {
-                outcome.stopped = Some(format!(
-                    "the next batch would pass night.aims_max_usd, {} USD",
-                    self.max_usd
-                ));
-                break;
+            match self.decide(&shown.items, outcome.batches + 1, more, model, outcome)? {
+                Decided::Written => {}
+                Decided::OverBudget(why) => {
+                    outcome.stopped = Some(why);
+                    break;
+                }
+                Decided::Cut => {
+                    outcome.cut += 1;
+                    if halves.split(shown.items.len(), outcome.shown) {
+                        continue;
+                    }
+                    outcome.stopped = Some(format!(
+                        "{CUT}, {MAX_TOKENS} tokens, on one item; it is left for the next run"
+                    ));
+                    break;
+                }
             }
             outcome.batches += 1;
             outcome.shown += shown.items.len();
@@ -715,6 +755,7 @@ impl Run {
             outcome.shown_to = at(shown.items.last()).or(outcome.shown_to);
             taken = shown.taken;
             ledger.commit(start, &moved(&reads, &taken))?;
+            halves.read(outcome.shown);
         }
         outcome.left_out = all - outcome.shown;
         outcome.behind_from = reads
@@ -725,12 +766,19 @@ impl Run {
         if outcome.left_out > 0 && outcome.stopped.is_none() {
             outcome.stopped = Some("the run stopped before it read every item".to_owned());
         }
-        ledger.commit(start, &moved(&reads, &taken))
+        ledger.commit(start, &moved(&reads, &taken))?;
+        aim_people::pass(self, model, deadline, outcome);
+        Ok(())
     }
 
     /// The limit that stops the next batch: [`Run::max_calls`] requests, [`Run::max_usd`] spent,
     /// or [`RUN_TIME`] passed; none while each leaves room.
-    fn limit(&self, model: &Metered<'_>, outcome: &Outcome, deadline: Instant) -> Option<String> {
+    pub(crate) fn limit(
+        &self,
+        model: &Metered<'_>,
+        outcome: &Outcome,
+        deadline: Instant,
+    ) -> Option<String> {
         let calls = usize::try_from(outcome.calls).unwrap_or(usize::MAX);
         if calls >= self.max_calls {
             return Some(format!(
@@ -747,9 +795,33 @@ impl Run {
         None
     }
 
+    /// Why a request of `system` and `prompt` waits for the next run: its estimated cost would
+    /// pass [`Run::max_usd`]; none when it fits.
+    pub(crate) fn unaffordable(
+        &self,
+        model: &Metered<'_>,
+        system: &str,
+        prompt: &str,
+    ) -> Option<String> {
+        let input = spend::estimate_tokens(system) + spend::estimate_tokens(prompt);
+        let estimate = self.prices.cost(&Usage {
+            input,
+            output: spend::estimate_output(input, MAX_TOKENS),
+            cache_read: 0,
+            cache_write: 0,
+        });
+        (model.spent + estimate >= self.max_usd).then(|| {
+            format!(
+                "the next batch would pass night.aims_max_usd, {} USD",
+                self.max_usd
+            )
+        })
+    }
+
     /// Asks the model about the batch `shown`, the `batch`th of the run, `more` when items
-    /// follow it, and makes the writes of its answer that pass the checks; `false`, asking
-    /// nothing, when its estimated cost would pass [`Run::max_usd`].
+    /// follow it, and makes the writes of its answer that pass the checks; asks nothing when
+    /// its estimated cost would pass [`Run::max_usd`], and writes nothing when the answer hit
+    /// `max_tokens`.
     fn decide(
         &self,
         shown: &[&Item],
@@ -757,7 +829,7 @@ impl Run {
         more: bool,
         model: &mut Metered<'_>,
         outcome: &mut Outcome,
-    ) -> Result<bool, String> {
+    ) -> Result<Decided, String> {
         let mut goals = Vec::new();
         for state in LIVE {
             goals.extend(self.list(state)?.aims);
@@ -766,17 +838,16 @@ impl Run {
         let rejected = self.list(AimState::Rejected)?.aims;
         let prompt = prompt(shown, &goals, &done, &rejected, batch, more);
         let system = system(self.language);
-        let input = spend::estimate_tokens(&system) + spend::estimate_tokens(&prompt);
-        let estimate = self.prices.cost(&Usage {
-            input,
-            output: spend::estimate_output(input, MAX_TOKENS),
-            cache_read: 0,
-            cache_write: 0,
-        });
-        if batch > 1 && model.spent + estimate >= self.max_usd {
-            return Ok(false);
+        if batch > 1
+            && let Some(why) = self.unaffordable(model, &system, &prompt)
+        {
+            return Ok(Decided::OverBudget(why));
         }
-        let answer = ask(&mut *model, &system, &prompt, &mut outcome.calls, parse)?;
+        let answer = match ask_or_cut(&mut *model, &system, &prompt, &mut outcome.calls, parse)? {
+            Asked::Answer(answer) => answer,
+            Asked::Cut => return Ok(Decided::Cut),
+            Asked::Broken(why) => return Err(broken(why)),
+        };
         let taken = goals
             .iter()
             .chain(&rejected)
@@ -797,7 +868,7 @@ impl Run {
             outcome,
         };
         writes.apply(answer)?;
-        Ok(true)
+        Ok(Decided::Written)
     }
 
     /// The plugin host's answer to `request`.
@@ -806,9 +877,27 @@ impl Run {
         plugin_host::call(&self.plugins, line, HOST_DEADLINE, HOST_ANSWER)
     }
 
-    /// The plugin host's answer to `request`, the op `op`; any failure fails the run.
-    fn host(&self, request: &Value, op: &str) -> Result<Value, String> {
+    /// The plugin host's answer to `request`, the op `op`; a refusal is an error too.
+    pub(crate) fn host(&self, request: &Value, op: &str) -> Result<Value, String> {
         self.call(request).map_err(|e| format!("{op}: {e}"))
+    }
+
+    /// The host's answer to `request`, the op `op`; none when the host refused it, which goes
+    /// into `refusals`. Any other failure is the error.
+    pub(crate) fn attempt(
+        &self,
+        request: &Value,
+        op: &str,
+        refusals: &mut Vec<String>,
+    ) -> Result<Option<Value>, String> {
+        match self.call(request) {
+            Ok(answer) => Ok(Some(answer)),
+            Err(plugin_host::Error::Refused(why)) => {
+                refusals.push(format!("{op}: {why}"));
+                Ok(None)
+            }
+            Err(e) => Err(format!("{op}: {e}")),
+        }
     }
 
     /// The goals in `state`, the host's `aims_list`.
@@ -816,6 +905,48 @@ impl Run {
         let answer = self.host(&json!({"op": "aims_list", "state": state}), "aims_list")?;
         serde_json::from_value(answer).map_err(|e| format!("aims_list: malformed answer: {e}"))
     }
+}
+
+/// The halves of the batches whose answers were cut, innermost last: the most items of one half
+/// and the count of the run's items shown once its cut batch is read.
+#[derive(Default)]
+struct Halves(Vec<(usize, usize)>);
+
+impl Halves {
+    /// The most items of the next batch once `shown` items are read.
+    fn most(&self, shown: usize) -> usize {
+        self.0
+            .last()
+            .map_or(usize::MAX, |&(most, end)| most.min(end - shown))
+    }
+
+    /// Reads the cut batch of `n` items after `shown` as its halves; `false` for one item.
+    fn split(&mut self, n: usize, shown: usize) -> bool {
+        if n < 2 {
+            return false;
+        }
+        self.0.push((n.div_ceil(2), shown + n));
+        true
+    }
+
+    /// Forgets the cut batches read once `shown` items are.
+    fn read(&mut self, shown: usize) {
+        while self.0.last().is_some_and(|&(_, end)| end <= shown) {
+            self.0.pop();
+        }
+    }
+}
+
+/// What [`Run::decide`] did with one batch.
+enum Decided {
+    /// The model answered; the writes that pass the checks are made.
+    Written,
+    /// Nothing was asked, for this reason: the batch's estimated cost would pass
+    /// [`Run::max_usd`].
+    OverBudget(String),
+    /// The answer hit `max_tokens` and nothing was written: the batch is read again as its
+    /// halves.
+    Cut,
 }
 
 /// Whether the last run's outcome `last` left items unread: the next run then reads at once,
@@ -860,7 +991,7 @@ fn waits(reads: &[Gathered], dialogue: &str, start: f64, asked: Option<f64>) -> 
 }
 
 /// The model of a run with the USD its requests spent at `prices`.
-struct Metered<'a> {
+pub(crate) struct Metered<'a> {
     model: &'a mut dyn Model,
     prices: Prices,
     spent: f64,
@@ -895,14 +1026,17 @@ struct Shown<'a> {
 }
 
 impl<'a> Shown<'a> {
-    /// The next batch of `reads` after `taken` within `bytes`: the oldest head first, each
-    /// source's items in their archive order, at least one item, so a source commits up to its
-    /// last item read.
-    fn next(reads: &'a [Gathered], taken: &[usize], bytes: usize) -> Self {
+    /// The next batch of `reads` after `taken` within `bytes` and `most` items: the oldest head
+    /// first, each source's items in their archive order, at least one item, so a source
+    /// commits up to its last item read.
+    fn next(reads: &'a [Gathered], taken: &[usize], bytes: usize, most: usize) -> Self {
         let mut taken = taken.to_vec();
         let mut items = Vec::new();
         let mut used = 0;
         loop {
+            if items.len() >= most.max(1) {
+                break;
+            }
             let head = reads
                 .iter()
                 .zip(&taken)
@@ -1027,7 +1161,8 @@ fn prompt(
 }
 
 /// The model's answer to `prompt` as `parse` reads it, asked once more naming the broken rule
-/// when it breaks the schema; `calls` counts the requests.
+/// when it breaks the schema; `calls` counts the requests. An answer cut by `max_tokens` is
+/// not asked again with the same prompt and limit: it fails with [`CUT`].
 pub(crate) fn ask<T>(
     model: &mut dyn Model,
     system: &str,
@@ -1035,24 +1170,61 @@ pub(crate) fn ask<T>(
     calls: &mut u32,
     parse: impl Fn(&str) -> Result<T, Malformed>,
 ) -> Result<T, String> {
+    match ask_or_cut(model, system, prompt, calls, parse)? {
+        Asked::Answer(answer) => Ok(answer),
+        Asked::Cut => Err(CUT.to_owned()),
+        Asked::Broken(why) => Err(broken(why)),
+    }
+}
+
+/// Why a request got no answer it could use: its answer hit `max_tokens`.
+pub(crate) const CUT: &str = "the model's answer hit max_tokens";
+
+/// What [`ask_or_cut`] got from the model.
+pub(crate) enum Asked<T> {
+    /// The answer in the schema.
+    Answer(T),
+    /// The answer hit `max_tokens`; the same prompt would be cut again, so it was not asked
+    /// again.
+    Cut,
+    /// The answer broke the schema, asked again too, by this rule.
+    Broken(Malformed),
+}
+
+/// Why a request got no answer in the schema: it broke `rule` twice.
+fn broken(rule: Malformed) -> String {
+    format!("the model's answer broke the schema twice: {rule}")
+}
+
+/// [`ask`], with an answer cut by `max_tokens` as [`Asked::Cut`] and one that broke the schema
+/// twice as [`Asked::Broken`], so the caller can ask about less (the night's extraction splits its
+/// batch the same way).
+pub(crate) fn ask_or_cut<T>(
+    model: &mut dyn Model,
+    system: &str,
+    prompt: &str,
+    calls: &mut u32,
+    parse: impl Fn(&str) -> Result<T, Malformed>,
+) -> Result<Asked<T>, String> {
     let mut asked = prompt.to_owned();
-    let mut broken = "";
+    let mut rule = "";
     for _ in 0..2 {
         *calls += 1;
         let reply = model
             .call(system, &asked)
             .map_err(|e| format!("model: {e}"))?;
+        if reply.stop == StopReason::MaxTokens {
+            return Ok(Asked::Cut);
+        }
         match parse(&reply.text) {
-            Ok(answer) => return Ok(answer),
+            Ok(answer) => return Ok(Asked::Answer(answer)),
             Err(why) => {
                 asked = retry_prompt(prompt, why);
-                broken = why;
+                rule = why;
             }
         }
     }
-    Err(format!(
-        "the model's answer broke the schema twice: {broken}"
-    ))
+    Ok(Asked::Broken(rule))
 }
 
 /// A text and the source it cites.
@@ -1579,14 +1751,7 @@ impl Writes<'_> {
     /// The host's answer to the write `request`, the op `op`; none when the host refused it,
     /// which is kept in the outcome. Any other failure fails the run.
     fn write(&mut self, request: &Value, op: &str) -> Result<Option<Value>, String> {
-        match self.run.call(request) {
-            Ok(answer) => Ok(Some(answer)),
-            Err(plugin_host::Error::Refused(why)) => {
-                self.outcome.refusals.push(format!("{op}: {why}"));
-                Ok(None)
-            }
-            Err(e) => Err(format!("{op}: {e}")),
-        }
+        self.run.attempt(request, op, &mut self.outcome.refusals)
     }
 }
 
@@ -1610,7 +1775,7 @@ fn agent(reason: &str) -> AimCause {
 
 /// The kept state of the run, `FILE`.
 #[derive(Debug, Default)]
-struct State {
+pub(crate) struct State {
     /// The card id of the run's series.
     series: Option<String>,
     /// How many series `unregister` stopped; it names the next series' idempotency key.
@@ -1621,11 +1786,13 @@ struct State {
     cron: Option<String>,
     /// The start of the last run that had new items to read, Unix seconds.
     asked_at: Option<f64>,
+    /// The goals whose people a later run still settles, written by [`State::keep`].
+    pub(crate) people: Vec<Kept>,
 }
 
 impl State {
     /// The state in `dir`; empty when `FILE` is absent.
-    fn load(dir: &Path) -> Result<Self, String> {
+    pub(crate) fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join(FILE);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
@@ -1646,19 +1813,37 @@ impl State {
             .get("stopped")
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("{}: stopped is not a count", path.display()))?;
+        let people: Vec<Kept> = match value.get("people") {
+            None => Vec::new(),
+            Some(kept) => kept
+                .as_array()
+                .and_then(|goals| goals.iter().map(Kept::read).collect())
+                .ok_or_else(|| format!("{}: people are not kept goals", path.display()))?,
+        };
         Ok(Self {
             series,
             stopped,
             last: value.get("last").filter(|v| !v.is_null()).cloned(),
             cron: value.get("cron").and_then(Value::as_str).map(str::to_owned),
             asked_at: value.get("asked_at").and_then(Value::as_f64),
+            people,
         })
+    }
+
+    /// Replaces the kept goals in `FILE` of `dir` by `people` and leaves the rest as the file has
+    /// it now, since `register` and `unregister` may write it while a run goes on.
+    pub(crate) fn keep(dir: &Path, people: &[Kept]) -> Result<(), String> {
+        let mut state = Self::load(dir)?;
+        state.people = people.to_vec();
+        state.store(dir)
     }
 
     /// Writes the state into `FILE` of `dir`, whole.
     fn store(&self, dir: &Path) -> Result<(), String> {
+        let people: Vec<Value> = self.people.iter().map(Kept::value).collect();
         let state = json!({"version": VERSION, "series": self.series, "stopped": self.stopped,
-                           "last": self.last, "cron": self.cron, "asked_at": self.asked_at});
+                           "last": self.last, "cron": self.cron, "asked_at": self.asked_at,
+                           "people": people});
         let mut bytes = state.to_string().into_bytes();
         bytes.push(b'\n');
         journal::replace_file(dir, FILE, &bytes)
@@ -1718,7 +1903,7 @@ pub fn register(cli: &HiveCli, dir: &Path, script: &Path, cron: &str) -> Result<
         "--json".to_owned(),
     ];
     let out = hive(cli, &args)?;
-    let card = serde_json::from_str::<Value>(out.trim())
+    let card = serde_json::from_slice::<Value>(out.trim().as_bytes())
         .ok()
         .and_then(|answer| answer.get("id")?.as_str().map(str::to_owned))
         .filter(|id| !id.is_empty())

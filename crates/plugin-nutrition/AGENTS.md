@@ -12,7 +12,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Every number the owner sees about food is computed here, once: the agent and the clients only
   show it. The seven values are required on every item, each a number (a best guess marked an
   estimate when not known; `null` is refused, owner 2026-12-01); a total over no item is 0, a
-  `null` stored before that is never summed as zero; an estimate stays marked.
+  `null` stored before that is never summed as zero; an estimate stays marked. Caffeine and salt are
+  optional: unknown on every item is `null`, on some a total marked not complete (`Total::is_partial`).
 - Meals are published to the core data layer as `data.meal` records (`layer.rs`, ADR-0167
   section 4.3): every write that changes a meal's items or time sends it in the same response, a
   deletion sends its last version with `deleted`, and `nutrition_replay` sends them all. Nothing
@@ -25,7 +26,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `nutrition_days` is the C12 `Days` of the dashboard's calendar (`[days]`, ADR-0187,
   `src/days.rs`): the layer `food`, each day's energy judged with `report::stats` against the
   targets in force that day, so the calendar and `nutrition_period`'s states never disagree.
-  Its Russian words come from `plugins/nutrition/locale.json`, never from a `.rs`.
+  Its Russian words come from `plugins/nutrition/locale.json`, the other Russian texts from
+  `src/locale.ru.txt` (`src/russian.rs`), never from a `.rs`.
 - The store changes only by a new migration in `plugins/nutrition/schema/NNNN-<slug>.sql`, applied
   forward on `migrate`; never edit an applied one. The store of a version above 0 and below
   `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded; `tests/schema.rs` pins a fresh

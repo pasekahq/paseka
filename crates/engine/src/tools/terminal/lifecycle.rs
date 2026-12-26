@@ -269,7 +269,7 @@ impl Patterns {
         };
         Self {
             lifecycle: re(&format!(
-                r"(?i)(?:{systemctl}[^\n]*\b{stem})|(?:p?kill\b[^\n]*\b(?:{stem}|{exe}))|(?:\b{stem}[^\n]*\|[^\n]*{systemctl})|(?:\b(?:{stem}|{exe})[^\n]*\|[^\n]*p?kill\b)"
+                r"(?i)(?:{systemctl}[^\n]*\b{stem})|(?:\bp?kill\b[^\n]*\b(?:{stem}|{exe}))|(?:\b{stem}[^\n]*\|[^\n]*{systemctl})|(?:\b(?:{stem}|{exe})[^\n]*\|[^\n]*\bp?kill\b)"
             )),
             unit_ref: reference(&stem),
             process_ref: reference(&format!("{stem}|{exe}")),

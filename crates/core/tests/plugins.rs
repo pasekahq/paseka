@@ -12,15 +12,17 @@
 //! are written to the outbox in one commit. Activity logs, corrects and reads weight through the data
 //! layer (ADR-0167 section 10); the owner's sleep by hand joins a watch's night there and shows the
 //! owner's interval. The last test runs `paseka-plugins serve` and speaks MCP and the client socket
-//! to it. Fictional data only.
+//! to it, `skill_manage` writing an own skill and refused the core's (ADR-0195 section 2).
+//! Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
 mod common;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -240,11 +242,7 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
     assert!(skill.is_file());
     let store = host.store_dir("nutrition");
     assert!(count(&store, "SELECT COUNT(*) FROM product") > 20);
-    let tools: Vec<String> = host
-        .agent_tools()
-        .into_iter()
-        .map(|(_, t)| t.name)
-        .collect();
+    let tools: Vec<String> = host.agent_tools(|_, t| t.name.clone());
     assert!(tools.contains(&"nutrition_log".to_owned()), "{tools:?}");
     assert!(!tools.contains(&"nutrition_replay".to_owned()));
 
@@ -271,7 +269,7 @@ fn enable_migrates_seeds_and_copies_skills_and_off_keeps_the_data() {
     let entry = host.disable("nutrition", "en").unwrap();
     assert!(!entry.enabled);
     assert!(!scratch.0.join("skills/plugin-nutrition").exists());
-    assert_eq!(host.agent_tools().len(), 0);
+    assert_eq!(host.agent_tools(|_, _| ()).len(), 0);
     let off = host
         .call("nutrition", "nutrition_day", Map::new(), Face::Agent, "en")
         .unwrap_err();
@@ -589,6 +587,79 @@ fn nutritions_reply_and_photo_texts_are_long_text_settings_with_their_defaults()
     let value = |key: &str| kept.iter().find(|s| s.key == key).unwrap().value.clone();
     assert_eq!(value("reply_prompt"), edited);
     assert_eq!(value("photo_prompt"), photo.default);
+}
+
+#[test]
+fn a_future_valid_from_is_ignored_for_an_undated_setting() {
+    let (scratch, settings) = install("undated-future");
+    let host = Host::open(settings).unwrap();
+    host.enable("nutrition", "en").unwrap();
+    let today = host.day_of(now());
+    let future = date_of_days(date_days(&today) + 400);
+    let set = host
+        .set_setting("nutrition", "ask_time", "20:00", None, "en")
+        .unwrap();
+    assert_eq!(set.value, "20:00");
+    assert_eq!(set.valid_from, None);
+
+    // One call: a dated target from the future, and an undated ask time for today.
+    let answer = host
+        .agent_settings(
+            &args(json!({
+                "plugin": "nutrition",
+                "set": {"protein_g_min": 150, "ask_time": "21:00"},
+                "valid_from": future
+            })),
+            "en",
+        )
+        .unwrap();
+    let entry = |key: &str| {
+        answer["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == json!(key))
+            .unwrap()
+            .clone()
+    };
+    let ask = entry("ask_time");
+    assert_eq!(ask["value"], json!("21:00"), "{ask}");
+    assert_eq!(ask["dated"], json!(false));
+    assert_eq!(ask["valid_from"], Value::Null, "{ask}");
+    let protein = entry("protein_g_min");
+    assert_eq!(protein["value"], json!(""), "{protein}");
+    assert_eq!(protein["valid_from"], Value::Null, "{protein}");
+
+    // The undated row is dated today (one row), the dated one holds the future day.
+    let conn = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
+    let rows = |key: &str| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT valid_from, value FROM setting
+                 WHERE plugin = 'nutrition' AND key = ?1 ORDER BY valid_from",
+            )
+            .unwrap();
+        let rows = stmt
+            .query_map([key], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .unwrap();
+        rows.collect::<Result<Vec<_>, _>>().unwrap()
+    };
+    assert_eq!(rows("ask_time"), vec![(today.clone(), "21:00".to_owned())]);
+    assert_eq!(rows("protein_g_min"), vec![(future, "150".to_owned())]);
+    // What is in force today: the undated setting is already 21:00, the dated one still its default.
+    let now_entries = host.settings_of("nutrition", "en").unwrap();
+    let value = |key: &str| {
+        now_entries
+            .iter()
+            .find(|s| s.key == key)
+            .unwrap()
+            .value
+            .clone()
+    };
+    assert_eq!(value("ask_time"), "21:00");
+    assert_eq!(value("protein_g_min"), "");
 }
 
 #[test]
@@ -924,12 +995,39 @@ impl Drop for Daemon {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// Starts `paseka-plugins serve` on `config`, whose `plugins.listen` asks for port 0, and returns
+/// it with the MCP port it bound, read from its ready line: no port is chosen before the daemon
+/// binds it, so no other listener can take it in between.
+fn serve_daemon(config: &Path) -> (Daemon, u16) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
+        .arg("serve")
+        .arg("--config")
+        .arg(config)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let daemon = Daemon(child);
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            eprintln!("{line}");
+            let port = line
+                .strip_prefix("paseka-plugins: ready: mcp ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .and_then(|addr| addr.parse::<std::net::SocketAddr>().ok())
+                .map(|addr| addr.port());
+            if let Some(port) = port {
+                let _ = tx.send(port);
+            }
+        }
+    });
+    let port = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the daemon's ready line");
+    assert_ne!(port, 0, "the ready line names the bound port");
+    (daemon, port)
 }
 
 struct Http {
@@ -1009,12 +1107,11 @@ fn cli(config: &Path, args: &[&str]) -> String {
 #[test]
 fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     let (scratch, settings) = install("daemon");
-    let port = free_port();
     let config = scratch.0.join("paseka.toml");
     fs::write(
         &config,
         format!(
-            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:{port}\"\nenv_file = \"{}\"\n",
+            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:0\"\nenv_file = \"{}\"\n",
             scratch.0.join("skills").display(),
             settings.dir.display(),
             settings.state.display(),
@@ -1023,19 +1120,25 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         ),
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
-        .arg("serve")
-        .arg("--config")
-        .arg(&config)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _daemon = Daemon(child);
+    let (_daemon, port) = serve_daemon(&config);
     let until = Instant::now() + Duration::from_secs(20);
     while std::os::unix::net::UnixStream::connect(&settings.socket).is_err() {
         assert!(Instant::now() < until, "the daemon did not start");
         thread::sleep(Duration::from_millis(50));
     }
+    // The core's skills are written read-only before the host serves (ADR-0195 section 1).
+    let core = scratch.0.join("skills/core/outbound-writing/SKILL.md");
+    while !core.exists() {
+        assert!(
+            Instant::now() < until,
+            "the core layer is written at the start"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(
+        fs::metadata(&core).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
     let token = fs::read_to_string(&settings.env_file)
         .unwrap()
         .trim()
@@ -1044,7 +1147,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.3.4 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.5 on"), "{on}");
 
     let init = post(
         port,
@@ -1090,6 +1193,50 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     let answer = client::send(&settings.socket, &nudged).unwrap();
     assert_eq!(answer.refusal.unwrap().code, RefusalCode::NotFound);
 
+    // The agent's own skill writer (ADR-0195 section 2), listed with `engine.skills_dir`: it
+    // writes the agent's own layer and refuses the core's.
+    assert!(names.contains(&"skill_manage".to_owned()), "{names:?}");
+    let skill_text = "---\nname: tidy-notes\ndescription: When the owner asks to tidy notes.\n\
+                   ---\n# Tidy notes\n\n## When to use\n- Tidy the notes.\n";
+    let created = rpc(
+        port,
+        &token,
+        &session,
+        4,
+        "tools/call",
+        &json!({"name": "skill_manage", "arguments":
+                {"action": "create", "name": "tidy-notes", "content": skill_text}}),
+    );
+    assert_eq!(created["isError"], json!(false), "{created}");
+    assert_eq!(created["structuredContent"]["path"], json!("tidy-notes"));
+    let written = scratch.0.join("skills/tidy-notes/SKILL.md");
+    assert_eq!(fs::read_to_string(&written).unwrap(), skill_text);
+    assert_eq!(
+        fs::metadata(&written).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    let refused = rpc(
+        port,
+        &token,
+        &session,
+        5,
+        "tools/call",
+        &json!({"name": "skill_manage", "arguments":
+                {"action": "edit", "name": "outbound-writing", "content": skill_text}}),
+    );
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    assert_eq!(
+        refused["structuredContent"]["error"],
+        json!(
+            "Skill 'outbound-writing' belongs to the core layer, which is read-only; create \
+             your own skill instead."
+        )
+    );
+    assert_eq!(
+        fs::metadata(&core).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+
     let called = rpc(
         port,
         &token,
@@ -1132,7 +1279,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.3.4 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.5 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1143,7 +1290,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.3.4 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.5 on")),
         "{listed}"
     );
     assert!(
@@ -1188,7 +1335,6 @@ fn hive_calls(log: &Path) -> usize {
 #[test]
 fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     let (scratch, settings) = install("series");
-    let port = free_port();
     let hive = scratch.0.join("hive.sh");
     fs::write(&hive, FAKE_HIVE).unwrap();
     let hive_config = scratch.0.join("hive.toml");
@@ -1197,7 +1343,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
     fs::write(
         &config,
         format!(
-            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:{port}\"\nenv_file = \"{}\"\n\n[hive_mcp]\nhive_command = \"/bin/sh {}\"\nhive_config = \"{}\"\n",
+            "[engine]\nday_start = \"02:00\"\nskills_dir = \"{}\"\n\n[plugins]\ndir = \"{}\"\nstate = \"{}\"\nsocket = \"{}\"\nlisten = \"127.0.0.1:0\"\nenv_file = \"{}\"\n\n[hive_mcp]\nhive_command = \"/bin/sh {}\"\nhive_config = \"{}\"\n",
             scratch.0.join("skills").display(),
             settings.dir.display(),
             settings.state.display(),
@@ -1208,14 +1354,7 @@ fn the_schedules_become_hive_series_and_the_agent_sets_the_targets() {
         ),
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_paseka-plugins"))
-        .arg("serve")
-        .arg("--config")
-        .arg(&config)
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _daemon = Daemon(child);
+    let (_daemon, port) = serve_daemon(&config);
     let until = Instant::now() + Duration::from_secs(20);
     while std::os::unix::net::UnixStream::connect(&settings.socket).is_err() {
         assert!(Instant::now() < until, "the daemon did not start");
@@ -1462,11 +1601,17 @@ fn nutrition_goals_follow_the_writes_with_the_numbers_of_nutrition_day() {
     let eaten = day["stats"]["protein_g"]["value"].as_f64().unwrap();
     assert!(p.value > 0.0 && p.value < 120.0, "{p:?}");
     assert_eq!(p.remaining, Some((120.0 - eaten).round()));
-    // Off: the row is dropped, and the agent's tool goes with the last plugin with goals.
+    // Off: the row is dropped, and the agent's tool goes with the last plugin with goals while
+    // the core goals' reminders are off too.
+    host.set_core_setting("aim_reminders", "false", "en")
+        .unwrap();
     assert!(host.has_goals());
     host.disable("nutrition", "en").unwrap();
     assert_eq!(host.goal_states(&today), []);
     assert!(!host.has_goals());
+    host.set_core_setting("aim_reminders", "true", "en")
+        .unwrap();
+    assert!(host.has_goals());
 }
 
 #[test]

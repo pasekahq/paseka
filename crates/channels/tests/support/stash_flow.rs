@@ -52,7 +52,12 @@ pub(crate) fn spawn(config: &Path) -> Child {
 
 /// [`spawn`] with the variables `env` added.
 pub(crate) fn spawn_with(config: &Path, env: &[(&str, &str)]) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_paseka-tg"))
+    spawn_bin(Path::new(env!("CARGO_BIN_EXE_paseka-tg")), config, env)
+}
+
+/// [`spawn_with`] of the `paseka-tg` at `bin`, whose directory holds the programs it runs.
+pub(crate) fn spawn_bin(bin: &Path, config: &Path, env: &[(&str, &str)]) -> Child {
+    Command::new(bin)
         .arg("--config")
         .arg(config)
         .envs(env.iter().copied())

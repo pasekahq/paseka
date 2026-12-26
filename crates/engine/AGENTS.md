@@ -14,7 +14,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - A test of the garden's C7 or the archive's C10 uses the same fake as its socket, answering
   `POST /v1/<method>` through `FakeGateway::respond`; the archive's `sources` and `list` over one
   store of entries are `tests/fake_archive/` (`mod fake_gateway; mod fake_archive;`). A test of the
-  plugin host's client socket uses `tests/fake_host/` (`mod fake_host;`) with its own answers.
+  plugin host's client socket uses `tests/fake_host/` (`mod fake_host;`) with its own answers. A test
+  of the weekly limit uses `tests/fake_limits/` (`mod fake_gateway; mod fake_limits;`): synthetic
+  subscriptions behind a fake gateway with a usage ledger and a fake qbd that answers C4's
+  `GET /v1/state` to its bearer.
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
   stored only when it changed; the recall of an owner turn, the text of the facts C7 `search` finds
@@ -41,7 +44,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Synchronous: no async runtime, no background threads or timers when idle, except a lane's idle
   compaction in `serve` (ADR-0025 section 4), whose thread waits only after a turn left its
   session at the compaction threshold and ends with that compaction or the next turn's start,
-  and the one `day-summary` thread of a day summary being written (ADR-0188), which ends with it.
+  the one `day-summary` thread of a day summary being written (ADR-0188), which ends with it, and
+  a `day-meetings` thread per C6 `day_meetings` request (ADR-0194), which ends with its answer.
 - `paseka-engine` is held to the daemon budgets of ADR-0010; a new dependency needs its own ADR.
 - The mail and calendar tools (`src/tools/connectors.rs`, ADR-0194) are an owner-designed
   addition, not a port, registered for a turn when `connectors.run_dir` is set and
@@ -54,6 +58,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Origin::TopLevelOwner` and refuses it on any other turn before it connects. Tests:
   `tests/connectors.rs` and the replayed eval
   `tests/mail_eval.rs` on the fake socket `tests/fake_assistant/` (`mod fake_assistant;`).
+- The day's meetings (`src/day_meetings.rs`, ADR-0194 section 3) are an owner-designed addition, not
+  a port: C6 `day_meetings` takes a `date` and answers `not_connected`, `connected` with the meetings
+  of that date in `engine.timezone`, or `failed` with a reason in fixed words. Any caller of the C6
+  socket may ask; only the engine connects to `assistant.sock`, with one `calendar_events` call
+  whose window, limit and turn `0:0` it sets itself: never pass an argument of the caller on. It is
+  no turn: no journal entry, no model call. Of an event only the title, the place, the times and the
+  sides it crosses leave the engine, and neither the reason nor the log line quotes one. Tests:
+  `tests/day_meetings.rs` on `tests/fake_assistant/`.
 - The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and
   `Registry::detach` resolve `{{secret:NAME}}` in `terminal` (into `${PASEKA_SECRET_<i>}` and the
@@ -75,31 +87,47 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the file is required and checked whole against C9, and each `PASEKA_*` setting variable wins
   over its key. A test, fake or CI driver that starts `paseka-engine` writes a valid C9 document or
   points at an empty one.
+- `skill_view` (`src/tools/skills.rs`) appends `<unix seconds>\t<name>` to
+  `<engine.skills_dir>/.usage.log` (`tools::USAGE_LOG`, 0600) after it served a skill's
+  `SKILL.md`, and ignores any failure of that write; it is the engine's only part of the plugin
+  host's skills curator (ADR-0195 section 3), which reads and compacts the file. Keep it that
+  small: the release binary is close to its budget.
 - `night` (`src/night.rs`, `src/night/`) is the night gardener of ADR-0078, an owner-designed
   addition, not a port: `paseka-engine night` runs once and exits, under
-  `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, the garden (C7) and
-  the archive (C10) only over their sockets through `gateway.rs`, writes the garden only through
-  `propose`, `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done`, writes the forest
-  only through `forest_put` (ADR-0079; no tool writes it), and keeps its cursor and run reports in
-  `night.state`. A record or session is never marked done without an answer of the model or the
-  edge; a malformed answer is asked once more, then left for the next night; a left history session
-  does not stop the walk and is retried from the cursor's `retry` on later runs, and the run then
-  stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
+  `deploy/systemd/paseka-night.service` and its timer. It reaches the gateway, qbd
+  (C4, `GET /v1/state` only), the garden (C7) and the archive (C10) only over their sockets through
+  `gateway.rs`, writes the garden only through `propose`, `seedbed_done`, `forget_done`,
+  `reconcile_done`, `merge_done` and `summary_done`, writes the forest only through `forest_put`
+  (ADR-0079; no tool writes it), and keeps its queue and run reports in `night.state`. Stage c runs one queue
+  (ADR-0186, `night/stages/queue.rs`) over the sources
+  `night.sources` lists or, for `*`, over every source of the archive; it reads the `cursor.json` of
+  an earlier release as a floor and never writes it. A record or unit is never marked done without
+  an answer of the model or the edge; a malformed answer is asked once more (not in stage g), then
+  left for the next night; a left unit of the history does not stop the run and stays in the queue,
+  and the run then stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
   (`night/client.rs`, 1 MiB) ends only the stage that asked for it, with an `over_limit` report
   line naming the method; the run goes on to its next stage and stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
-  instead, down to one record. A seed line carries the record's `source_ref` and, from a
+  instead, down to one record, and a stage c pack whose answer hits it is split into its units,
+  each sent alone in the same run. A seed line carries the record's `source_ref` and, from a
   `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
   clause (ADR-0161). Every candidate carries `about`; one about the assistant's own operation or an
   outsider is dropped before `propose` and counted, and one about the owner is proposed on entity
-  `owner` as a person (ADR-0078 section 3). A model call starts only under `night.max_usd`. Stage d, the judge (ADR-0096,
-  `night/judge.rs`, its prompt `night/judge.txt`, `judge::PROMPT_VERSION`), takes the facts the
-  garden hinted with `reconcile_take`, sends whole entities per call up to `night.judge_batch` new
-  facts, reads the answer per new fact (a fact left out or named by a defective item waits, none of
-  its verdicts applied, counted in `judge_dropped`; an answer deciding no fact is malformed) and
-  hands the verdicts with its own counts to `reconcile_done`; it spends from `night.judge_max_usd`,
-  a budget of its own, and runs after stage a or c met their limit; facts it leaves wait in the
-  garden. Its report lines hold counts and refs, never fact text. The judge's accuracy is measured
+  `owner` as a person (ADR-0078 section 3).
+  A call of stages a, c and g starts only under the run's budget (`night/budget.rs`, ADR-0078 section
+  6): `night.max_usd` when set, else `night.weekly_share` of the weekly limit of the route's
+  subscriptions (`src/weekly_limit.rs`, its last estimates in `weekly-limits.json` of
+  `night.state`), else 1 USD. The limit is asked once a run; a failure is a reason in the report and
+  never ends the run. Stage d, the judge (ADR-0096, `night/judge.rs`, its prompt `night/judge.txt`,
+  `judge::PROMPT_VERSION`), takes the facts the garden hinted with `reconcile_take`, sends whole
+  entities per call up to `night.judge_batch` new facts, reads the answer per new fact (a fact left
+  out or named by a defective item waits, none of its verdicts applied, counted in `judge_dropped`;
+  an answer deciding no fact is malformed) and hands the verdicts with its own counts to
+  `reconcile_done`; it spends from `night.judge_max_usd`, a budget of its own, and for each accepted
+  fact a reserve from the budget of stages a and c, and runs after stage a or c met their limit;
+  facts it leaves wait in the garden, are counted in `deferred`, and are judged by the next night
+  before it extracts, also on the extraction's money (ADR-0186 section 8). Its report lines hold
+  counts and refs, never fact text. The judge's accuracy is measured
   outside CI by `ci/judge_eval.py`. Stage e, the "same entity?" judge (ADR-0178,
   `night/stages/merge.rs`, its judge `night/merge_judge.rs`, its prompt `night/merge_judge.txt`,
   `merge_judge::MERGE_PROMPT_VERSION`), runs after stage d: it takes the pairs of entities that may
@@ -108,12 +136,22 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   undecided) and hands every verdict to `merge_done`, which merges a `same` and records the others.
   It spends from a second budget of `night.judge_max_usd`, apart from stage d's, and also runs after
   stage a or c met their limit; a pair it leaves is offered again on the next night, never twice in
-  one run. Its report lines hold counts only. `--dry-run` calls no model and writes nothing.
+  one run. Its report lines hold counts only. Stage g, the summaries of people (ADR-0078 sections 2
+  and 6, `night/stages/summary.rs`, its cards and parser `night/person_summary.rs`, its prompt
+  `night/person_summary.txt`, `person_summary::SUMMARY_PROMPT_VERSION`: raise it with every change of
+  the prompt), runs last, also after stage a or c met their limit or failed: it walks `summary_take`,
+  asks once per person and run, and hands the statements to `summary_done`, whose refusals are the
+  only check of the citations. It spends `night::SUMMARY_SHARE` of the run's budget, set aside before
+  stages a and c, or the whole budget without them; beside it `Night::call_cost` makes those two
+  reserve the expected answer of each call too, so that they leave the share whole. It proposes nothing, no
+  stage reads a summary, and its report lines hold counts and refusal reasons only. `--dry-run` calls
+  no model and writes nothing.
   `paseka-engine merge-pass --out PATH [--apply]` runs stage e's walk alone over the garden its
   config names, by hand on a copy (runbook `night-gardener.md` 6c): it judges every pair, hands the
   verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to
-  the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/night.rs` on the fake
-  gateway as gateway, garden and archive, and `ci/night_run.py` on the released binaries.
+  the new file `--out`. Its tests are the unit tests in `src/night/`, `tests/weekly_limit.rs`,
+  `tests/night.rs` on the fake gateway as gateway, garden and archive, and `ci/night_run.py` on the
+  released binaries.
 - The day summary (`src/day_summary.rs`, ADR-0188) is an owner-designed addition, not a port:
   C6 `day_summary` answers the stored summary of a past logical day (`engine.timezone`,
   `engine.day_start`), one `DaySummary` JSON file per day in `day-summaries/` beside the journal,
@@ -131,24 +169,37 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `engine.c6_socket` and never changes the night's exit status. Tests: `tests/day_summary.rs`
   (`serve` with the fake gateway as model and archive, and `night --stage f`) and the unit tests
   of `day_summary`.
-- The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, `src/aim_explore.rs`, the binary
-  `src/bin/paseka-aims.rs`, ADR-0189 sections 10 and 11 and its amendments of 2026-12-19, ADR-0193
-  section 12) is an owner-designed addition, not a port. `paseka-engine` never links it, so it
-  stays out of `serve`'s size and RSS. One run pulls the dialogue and collects every source from
-  its cursor (a source met for the first time starts at the archive's end and reads no history),
-  waits while the conversation is active unless the hour since the last reading run is up, cleans
-  the goals' journals, proposes the recipes of at most 3 explored custom connectors (one request
-  each with no tools, the listing as data, the proposal checked against it and written only
-  through `connector_custom_recipe`), then reads the new items batch by batch forward in time,
-  one request with no tools per batch whose answer only the schema of `aim_run::SYSTEM` admits,
+- The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, `src/aim_explore.rs`,
+  `src/aim_people.rs`, the binary `src/bin/paseka-aims.rs`, ADR-0189 sections 10 and 11 and its
+  amendments of 2026-12-19, ADR-0193 section 12) is an owner-designed addition, not a port.
+  `paseka-engine` never links it, so it stays out of `serve`'s size and RSS. One run pulls the
+  dialogue and collects every source from its cursor (a source met for the first time starts at
+  the archive's end and reads no history),
+  waits while the conversation is active unless the hour since the last reading run is up or the
+  last run ended `partial`, cleans the goals' journals, proposes the recipes of at most 3 explored
+  custom connectors (one request each with no tools, the listing as data, the proposal checked
+  against it and written only through `connector_custom_recipe`), then reads the new items batch by
+  batch forward in time, one request with no tools per batch whose answer only the schema of
+  `aim_run::SYSTEM` admits,
   writes what passes the checks through the host's `aim_*` ops and commits the cursors after each
   batch, until it has read everything (`ok`) or meets `night.aims_max_calls`,
-  `night.aims_max_usd` or its time (`partial`); `register` and `unregister` make and stop its
-  Hive series through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
+  `night.aims_max_usd` or its time (`partial`). Last, within what those limits leave, it looks for
+  the people of the goals never looked at (`aim_people::pass`): the model gets only those goals'
+  own texts and newest journal entries as data and gives each person's name in its base form with
+  the words of the text it stands for; a name counts only when that goal's text has the words and
+  `Named::fits` admits it as their base form. The garden's `people_named` is asked for both, and
+  only a `known` person who is not the owner and whom neither form puts in doubt becomes an id
+  through `aim_people`. Names the garden does not know wait in `aims_run.json` for
+  `aim_people::WAIT` and cost no second model request; a failure of the pass is a line of the
+  outcome and never fails the run, and no outcome holds a name. A later change of a goal's text
+  does not look for its people again. `register` and `unregister` make and stop its Hive series
+  through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
   `tests/aim_explore.rs`, `tests/aims_eval.rs` and the unit tests of `aim_run`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
-  the guidance texts, `background_work`, the owner's flow for long work of ADR-0140 section 8,
+  the guidance texts, `owner_channel`, the rules of every turn with the owner of ADR-0138
+  section 7, in the install language (the Russian one in `src/prompt/owner_channel.ru.md`),
+  `background_work`, the owner's flow for long work of ADR-0140 section 8,
   with its seed in the install language of `engine.language`, the Russian one in the locale file
   `src/prompt/background_work.ru.md`, enabled only with an MCP server `hive`; a seed names an
   optional tool only when `prompt::core::Offered` has it, ADR-0020 section 6), and `memory_guidance`, also in the install language (the
@@ -187,11 +238,20 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   keep it. A plugin's tools come through the MCP server, listed when each turn starts. Tests:
   `tests/plugins.rs` (`serve` with a fake host and its MCP server) and the unit tests of
   `prompt::plugins`.
+- The agent's own skills (ADR-0195 section 2): `skill_manage` is the plugin host's tool, reached
+  over its MCP server `plugins`; the engine only offers its texts, when `prompt::core::Offered`
+  has `skills` (that server in `engine.mcp_servers` and `engine.skills_dir` set): the memory
+  guidance ends with the reference's skill sentence and skills guidance, the skills index names
+  `skill_manage`, and a top-level owner turn whose loaded history ends with a turn of at least
+  `skills::NUDGE_STEPS` (10) steps with tool calls, none calling `skill_manage`, gets one line of
+  `skills::nudge` in its ephemeral context, never journaled. Tests: `tests/plugins.rs`,
+  `tests/prompt.rs` and the unit tests of `skills`.
 - The debug trace (`src/trace.rs`, ADR-0092) is an owner-designed addition, not a port: with
   `engine.trace_file` set, one JSON line per turn, turn context, model request, tool call,
   compaction and `prefix_break` (a request whose messages before the turn context's tail do not
   start with the session's previous request's, with its `cause` and `expected`, ADR-0022), never
-  a message or tool text; unset, nothing is written and no prefix is hashed. A trace failure is one
+  a message or tool text but the masked command of a `terminal` call with its class (amendment of
+  2026-12-15); unset, nothing is written and no prefix is hashed. A trace failure is one
   stderr line per process and never fails a turn; the model never sees the file.
 - The event journal (`src/events.rs`, ADR-0116) is an owner-designed addition, not a port: with
   `engine.events_file` set, each trace line projected through the one allowlist in

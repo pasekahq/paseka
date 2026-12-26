@@ -19,7 +19,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 - Packages: `requirements.lock` (runtime, the only lock the live host installs) and
   `requirements-test.lock` (tests only), each pin with its sha256 hash and its license id. A new
   package needs an ADR naming `hive-py` and `dep:py:<name>`, and its license must be in the
-  allow list of `deny.toml`.
+  allow list of `deny.toml`; in `requirements-test.lock` it may also be PSF-2.0 (ADR-0197).
 - No personal data (ADR-0068 section 4): no home paths, host names, user, chat or card ids, unit
   names or dates in code, comments or tests; tests use synthetic values under their temporary
   directory. `cargo xtask arch` scans `**/*.py` and `**/*.toml` here for personal paths, the old
@@ -38,17 +38,19 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 | Path | What |
 |---|---|
-| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
+| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
+| `mutants-equivalent.toml` | The missed mutants of the mutation run (ADR-0197) that change no observable behaviour, each with its reason; the format is in the header of `ci/mutants_summary.py`. |
 | `config.example.toml` | Every config key with a synthetic value. |
 | `texts/` | Neutral samples (`<name>.sample`, each with a SAMPLE note on its first line) of the texts the config names under `[texts]`; a running hive reads its own files, not these. |
 
 ## Config
 
 Every hive process reads one TOML config: the path its `--config` names, else `HIVE_CONFIG`; there
-is no other default. A deployment value (paths, the owner's time zone and actor name, the
+is no other default. The released command `bin/paseka-hive` sets an unset `HIVE_CONFIG` to
+`${XDG_CONFIG_HOME:-$HOME/.config}/paseka/hive.toml` when that file exists. A deployment value (paths, the owner's time zone and actor name, the
 environments of heads, gates and scripts, the delivery adapter and its keys, the texts) has no
 default, and a config without it is refused with the key's name. `delivery` names the adapter of
 `hive/delivery.py`, and any other value is refused at load. `drop` publishes through the inbox
@@ -58,7 +60,7 @@ Only the selected adapter's keys are required. `[reminders]` is required: `tg_bi
 its timings do, and a key it does not name is refused (Reminders, below). `[watchdog]` is optional and checked at
 load: every key has a default but its three
 outside sources, without which their condition is off (Watchdog, below). `[head_wait_nudge]` (`interval_s`, `text`) has defaults (1200 s, an English text) and is checked at load:
-a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}` and `{command}` (`hive/LIVE_STEER.md`, Wait nudge).
+a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}`, `{command}` and `{silence}` (`hive/LIVE_STEER.md`, Wait nudge).
 `[head_liveness] quiet_s` (default 1200) is optional and checked at load: a non-negative number, 0 for off; a head
 of the systemd launcher quiet that long gets one `head_quiet` event, and one still quiet that long after it is stopped
 as crashed (`hive/RESULTS_AND_GATES.md`). `[timeouts]` stops no head: it is the expected length of a head run of each
@@ -110,7 +112,9 @@ run in `paseka-hive-mcp`, outside every head. The owner's side is `docs/install.
 inspect CARD`, `health`, `list` with a filter and `file CARD PATH`, and the MCP tools `hive_inspect`, `hive_health`,
 `hive_list` and `hive_file`. They write nothing, signal nothing and stream nothing: one store read per call, the
 unit cgroups of the user manager and `/proc` through `inspect.Probe` (tests hand a fake root), at most three `gh ...
---json` reads of the pull requests and workflow runs the heads' command lines name (`--no-github` skips them), and
+--json` reads of the pull requests and workflow runs the heads' command lines name, `git` and one `gh pr list` in at
+most `inspect.MAX_REPOS` repositories of the workspace (`--no-github` skips every `gh` read), the engine client's
+`status JOB --json` for a turn card, and
 the owner inbox through the delivery adapter's `status(event_id)`. Every text is capped (`inspect.REPORT_CHARS`,
 `OUTPUT_CHARS`, `STEER_CHARS`, `FILE_CHARS`); `health` shows the config's limits, never an environment, a path, a
 command or a text. `read_file` stays in the card's workspace or in the results files the card's own text names: no
@@ -142,9 +146,9 @@ Every other card is placed by the first matching row:
 
 | State | Also | Place | Badge | `cause` | Reason fields |
 |---|---|---|---|---|---|
-| `running`, `review` | a `turn` card with a `starting` or `running` run of its `executor` (the engine runs the turn, not probed) | `in_progress` | | | |
+| `running`, `review`, or `blocked` with `wait_reason` `owner` | a `turn` card with a `starting` or `running` run of its `executor` (the engine runs the turn, not probed) | `in_progress` | | | |
 | `running`, `review` | a `starting` or `running` run with `vendor` the card's `executor` (an external executor job, not probed) | `waiting` | `external` | `executor` | `reason`: the executor |
-| `running`, `review` | a `starting` or `running` run whose process the probe finds alive | `in_progress` | | | |
+| `running`, `review`, or `blocked` with `wait_reason` `owner` (its head asked and goes on) | a `starting` or `running` run whose process the probe finds alive | `in_progress` | | | |
 | `running`, `review` | otherwise, `retry_at` after `now` (backoff) | `waiting` | `external` | `retry` | `until`: `retry_at` |
 | `running`, `review` | otherwise (waiting for a worker, panel member or reviewer slot) | `waiting` | `slot` | `queue` | |
 | `check` | a `gate_jobs` row (its gate or judge runs) | `in_progress` | | | |
@@ -164,13 +168,16 @@ Every other card is placed by the first matching row:
 | `blocked` | `wait_reason` `judge` (a judge turn failed with a non-retryable class or answered no verdict) | `waiting` | `external` | `judge` | `reason`: `block_reason`, naming the class and, for a tagged card's failed turn, the tag |
 | `blocked` | `wait_reason` `tag` (the launcher refused a tagged head, or no tag-capable vendor may run it) | `waiting` | `external` | `tag` | `reason`: `block_reason`, naming the tag and the refusal class or the vendors |
 | `blocked` | `wait_reason` `disputed` (the worker or the judge disputes the task itself; its author decides with `resolve`) | `waiting` | `external` | `disputed` | `reason`: `block_reason`, `disputed:` and who disputes what |
-| `blocked` | `wait_reason` `owner` (a head asked the owner a question; the active head brings the answer with `answer`) | `waiting` | `external` | `owner` | `reason`: `block_reason`, `waiting for the owner's answer: ` and the question's first line |
+| `blocked` | otherwise, `wait_reason` `owner` (the head that asked the owner stopped; the active head brings the answer with `answer`) | `waiting` | `external` | `owner` | `reason`: `block_reason`, `waiting for the owner's answer: ` and the question's first line |
 | `blocked` | `wait_reason` `dependency` | `waiting` | `card` | `dependency` | `cards`: blockers not done or cancelled; `reason`: `block_reason` |
 | `blocked` | `wait_reason` `children` (an epic) | `waiting` | `card` | `children` | `cards`: required children not done or cancelled; `reason`: `block_reason` |
 | `blocked` | `wait_reason` `reminder` (a due reminder) | `waiting` | `external` | `reminder` | `reason`: the reminder's state, `due` or `claimed` |
 
 Any other combination, such as `blocked` with `wait_reason` `schedule` on a card that is not `recurring`,
-raises `ValueError` naming the card. Every entry carries the card's user `tag` (null without one). A probe that finds no unit cgroup counts the run as gone; a missing user
+raises `ValueError` naming the card. Every entry carries the card's user `tag` (null without one) and two facts that do
+not exclude each other: `working`, whether a head of the card runs now (`api.head_works`), and `owner_question`, the
+`question` the card asks the owner and its `asked_at`, null once answered (`api.owner_question`). `list`, `show` and
+`inspect` give both too; in `list` and `show` `working` is null on a host without a readable user manager. A probe that finds no unit cgroup counts the run as gone; a missing user
 manager cgroup raises, as in the reaper. A finish time is `finished_at`, or `updated_at` for a row finished
 without it.
 
@@ -185,7 +192,7 @@ do not count.
 | State | Events |
 |---|---|
 | `created` | `created`, `dependency_cleared` |
-| `queued` | `queued`, `retry`, `deferred`, `assignee_provider_wait`, `provider_outage_wait`, `provider_failover`, `external_unsent`, `steer_handoff`, `steer_round`, `process_ended`, `dispute_resolved`, `owner_answered` |
+| `queued` | `queued`, `retry`, `deferred`, `assignee_provider_wait`, `provider_outage_wait`, `provider_failover`, `external_unsent`, `steer_handoff`, `steer_round`, `process_ended`, `dispute_resolved`, `owner_answered`, `overload_requeue` |
 | `running` | `claimed`, `run_reaped`, `run_finished`, `panel_report`, `retry` |
 | `review` | `review_requested`, `claimed`, `run_reaped`, `run_finished` |
 | `check` | `run_finished`, `panel_synthesized`, `children_done`, `gate`, `judge`, and `process_wait` (a card parked on its head's processes after an exit 0 goes on to `check` without an event) |
@@ -215,10 +222,13 @@ card's move to `blocked` with `wait_reason` `reminder`, the event `reminder_due`
   TEXT` makes a claimed one `withdrawn` and cancels its card, sending nothing. The actor (`--by`) is `secretary` or
   `owner_actor`. Each verb holds the dispatcher's lock file; a refusal (not a reminder, not due, wrong state, card no
   longer waiting) is one stderr line and exit 2, a failed send exit 1.
-- The fallback: every tick, a `due` reminder `[reminders] unclaimed_s` (180) after it fell due, or a `claimed` one
+- The fallback: once a tick, after the finished results went to the inbox, a `due` reminder `[reminders] unclaimed_s` (180) after it fell due, or a `claimed` one
   `claim_silence_s` (300) after its claim, is sent with its original text, `[tg_binary, "notify", "--config",
   tg_config]` with the text on stdin; once delivered the secretary gets a `reminder_fallback` event naming the text,
-  why, and the receipt.
+  why, and the receipt. The tick holds the dispatcher's lock meanwhile, so a pass starts no further send once its sends
+  took `reminder.PASS_S` (20 s, or `notify_timeout_s` if less); the next tick goes on, the least tried reminders first.
+- `notify_timeout_s` (90) stays below `hive_mcp.timeout` of `paseka.toml` (120), so that a verb called through the tools
+  server records its send before the server ends it; `paseka doctor` warns when it does not.
 - Delivered means a receipt with a message id: the row keeps who sent what and the receipt, the card is `done` with the
   text as its result, and no `task_result` is written. A failed send (any non-zero exit, a timeout after
   `notify_timeout_s`, exit 0 without a receipt) keeps the state, counts an attempt and is retried by the fallback after
@@ -250,8 +260,8 @@ feedback, and the next head is a new session: the hive passes no resume flag. Th
 card's previous worker run was a poisoned session too: then it waits for `[retry_backoff]`. It opens no cooldown,
 fails over to no vendor and waits on no outage. Every other class opens the vendor's cooldown
 (Cooldowns, below), then requeues an assignee card that waits on its executor (`assignee_provider_wait`), else fails
-over once to the other vendor in the same round (`provider_failover`), else waits while every vendor of the step
-cools down (`provider_outage_wait`), else fails the round with the break context, without backoff. The processes
+over once to the other vendor in the same round (`provider_failover`), else, when the step has more
+than one enabled vendor, waits while every one of them cools down (`provider_outage_wait`), else fails the round with the break context, without backoff. The processes
 such a head left running: `hive/RESULTS_AND_GATES.md`.
 
 ## Cooldowns
@@ -278,6 +288,8 @@ A watch tick (`hive/watch.py`) runs its job's collector, a script at the configu
 (ADR-0068 section 3). The tick runs it with this tree's root first on `PYTHONPATH` (`watch.collector_environment`),
 so such a collector imports `hive.watch_collect`, the store and the API of the very release that runs the tick, with
 no `sys.path` entry of its own. A `.py` collector without the executable bit runs on the release's own interpreter.
+A tick card reports its result to nobody: it is routed to `owner-inbox` from its first moment and back once its signals
+are taken, so a collector that fails, hangs or dies is an ordinary failed script card and an alert, never silence.
 
 ## Watchdog
 
@@ -326,24 +338,31 @@ condition could not check (`skipped`) is one stderr line `hive: watchdog: skippe
 (`finished_at`, else `updated_at`, then id) through the index `cards_finished` (`store.ROTATION_INDEXES`), on a
 read-only connection (`store.connect_readonly`), each after its own cursor in the state file (`--state`,
 default `<rotation_log without suffix>.state.json` beside the log, `{"cards": [finish, id], "series_runs": [finish,
-id]}`). Only an applied run moves a cursor, and a card is looked at once (`--reset-cursor` starts over). After
-`--max-seconds` (600) it takes no new card and the cursors stop before the first card it did not finish.
+id]}`). Only an applied run moves a cursor, and a card is looked at once (`--reset-cursor` starts over). It takes final
+cards for the first half of `--max-seconds` (600), the rest is for their checkouts and the series runs, and the cursors
+stop before the first card it did not finish, one whose checkouts it had no time for included (`deadline_hit`).
+
+A done card whose rechecks are not over keeps its workspace in both batches: once the cursor passes it, its id is in
+`held` of the state file (`{"cards": [id], "series_runs": [id]}`, absent when empty) and a later run takes it when no
+recheck is to come. Before any removal the directory is searched for a `.git` entry at every depth
+(`hidden_checkout`); one the run did not check itself keeps the directory, and the log names its path.
 
 - `cards`: final cards (`done`, `cancelled`, `blocked` without `wait_reason`) finished `--min-age-hours` (6) ago. Their
   workspace `<workspaces>/<id>` is walked `--max-depth` (4) levels down, never through a symlink, `.git`, `target`,
   `node_modules`, `venv` or `.venv`. Build output (`target`, `venv`, `.venv`, `node_modules`) is removed, inside a
   checkout only when `git ls-files` lists nothing in it (even when the checkout stays). A checkout below the root is
   removed when clean, pushed, without a stash, hosting no other worktree and lending its objects to no clone under the
-  workspaces root; a linked worktree through `git worktree remove`.
+  workspaces root, and when no other checkout lies in it (one in an ignored directory, which `git status` does not
+  show); a linked worktree through `git worktree remove`.
 - `series_runs`: cards of class `series_run`, not `owner_visible`, `done` or `cancelled` `--series-age-hours` (24) ago,
   with no `[NEWS]` or `[SERIES-STOPPED]` in `result` or any run's `report`, no `series_stopped` and no `loop_stopped`
-  event. The whole workspace is removed when it holds no git checkout. Their reports stay in `runs.report`; `inspect`
+  event. The whole workspace is removed when it holds no git checkout at any depth. Their reports stay in `runs.report`; `inspect`
   shows the workspace as not existing and `hive.py file` refuses with "no longer exists".
 
 A workspace must be a real directory directly inside the workspaces root; a symlink or anything resolving outside is
 skipped and logged. Each removal or skip is one JSON line in `rotation_log` (`what`: `checkout`, `build`,
 `workspace`); stdout is one summary `{apply, skipped_window, cards, series_runs, removed, skipped, build_removed,
-build_skipped, workspaces_removed, workspaces_skipped, more, deadline_hit, freed_bytes, elapsed_s, cursor,
+build_skipped, workspaces_removed, workspaces_skipped, held, more, deadline_hit, freed_bytes, elapsed_s, cursor,
 skip_reasons}` (`removed`/`skipped` count checkouts; `more` means the next run has cards waiting).
 
 ## Disputes
@@ -376,7 +395,8 @@ report whose RESULT line has the status `needs-owner` (`dispatcher.NEEDS_OWNER_R
 question (`Dispatcher.owner_question`; the whole line when nothing follows the status). A report that asks goes to no
 gate; a steer that arrived meanwhile gets its round first, as before a dispute. `Dispatcher.ask_owner` writes the event
 `owner_question` (round, run, by, question) and blocks the card with `wait_reason` `owner` and `block_reason` `waiting
-for the owner's answer: <question>`, the hive's owner wait with no state of its own; a head still running goes on, and
+for the owner's answer: <question>`, the hive's owner wait with no state of its own; a head still running goes on, its
+card in progress on the board with the question on it (Board), and
 a run that ends meanwhile is ignored (`run_ignored`). The secretary gets one `task_blocked` event
 `hive:<card>:owner_question:<event id>` with `owner_question` (round, by, question, author) and a note
 (`dispatcher.OWNER_QUESTION_NOTE`), always through the inbox; `ask` publishes it at once. `ask` refuses a card without a
@@ -425,3 +445,23 @@ python3.12 -m venv "$venv"
 
 The tests write their own config under their temporary directory; they need no `HIVE_CONFIG`.
 `python3 -m ci.broad_check` does not run this suite.
+
+## Mutation testing
+
+Workflow `hive-mutants.yml` changes one expression of `hive/` at a time and runs the tests that reach
+it (ADR-0197). It runs weekly over every module. By hand, over the named modules and functions, or without
+`-f` over all of them:
+
+```sh
+gh workflow run hive-mutants.yml -f modules="judge.py dispatcher.py:claim dispatcher.py:acceptance"
+```
+
+`FILE:NAME` is every function and method called NAME at the top level of the module or of its classes; job `plan`
+stops the run when mutmut can mutate none there (a nested function, or one with a decorator other than
+`staticmethod` and `classmethod`). An entry of `mutants-equivalent.toml` for a function outside the run is not
+stale.
+
+The step summary of its job `summary` and the artifact `hive-mutation-summary` list each missed mutant with its file and line;
+`no covering test` marks one that no test reaches in its own process. The summary also counts, by test, the failures under a
+mutant that passed when repeated: these tests are unstable. `tests.json` in a shard's artifact `hive-mutants-NN` names the
+mutant of each such failure and the test that killed each caught mutant.

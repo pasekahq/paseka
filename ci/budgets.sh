@@ -3,7 +3,7 @@
 # Skeleton (S0) measures the `paseka` CLI; every new binary or daemon adds its own section
 # with the limits from its ADR. Do not raise a limit to make CI green.
 #   PASEKA_MAX_BINARY_BYTES  static release binary size        (default 512 KiB)
-#   PASEKA_MAX_RSS_KB        peak RSS of `paseka --version`      (default 1024 kB)
+#   PASEKA_MAX_RSS_KB        peak RSS of `paseka --version`      (default 512 kB)
 #   PASEKA_MAX_START_US      median cold start of `--version`  (default 3000 us)
 #   PASEKA_MAX_SYSCALLS      syscalls of `paseka --version`      (default 40), 0 file opens
 # The `paseka-inbox` section follows ADR-0007 section 4 and ADR-0036 section 9; ci/inbox_load.py
@@ -14,7 +14,7 @@
 #   PASEKA_INBOX_MAX_RSS_KB         highest VmHWM of the rounds after 10^4
 #                                 publish-claim-start-ack each
 #                                 and of `serve` with `inbox.deliver`
-#                                 after 10 s idle                          (default 4096 kB)
+#                                 after 10 s idle                          (default 3328 kB)
 #   PASEKA_INBOX_MAX_READY_US       median spawn to the first 200 of `health`
 #                                 over restarts on an initialised root     (default 10000 us)
 #   PASEKA_INBOX_MAX_IDLE_WAKEUPS   voluntary context switches of all threads
@@ -30,7 +30,7 @@
 # (paseka.toml) and its peak RSS is held to PASEKA_INBOX_MAX_RSS_KB.
 # The `paseka-engine` section follows ADR-0010 section 4; ci/engine_idle.py holds `run` blocked
 # on a silent fake gateway, then `serve` holding one `inbox_turns`, on the same runner disk:
-#   PASEKA_ENGINE_MAX_BINARY_BYTES  static release binary size               (default 4096 KiB)
+#   PASEKA_ENGINE_MAX_BINARY_BYTES  static release binary size               (default 5120 KiB)
 #   PASEKA_ENGINE_MAX_RSS_KB        lowest VmHWM of 3 rounds, each a fresh process
 #                                 and work directory, of `run` blocked on
 #                                 the gateway and of `serve` idle          (default 4096 kB)
@@ -38,6 +38,11 @@
 #                                 of `run` and of all `serve` threads,
 #                                 the last round                           (default 0)
 #   paseka-engine must not contain TLS code (ADR-0015 section 2).
+# ci/engine_turn.py fills a session of `serve` with a conversation of 1 MiB and submits a turn with
+# a photo of 2 MiB, whose first step the fake gateway answers `context_too_long`; the memory while
+# the first and the retried step wait is printed without a limit of its own:
+#   PASEKA_ENGINE_MAX_TURN_RSS_KB   VmHWM after that turn                    (default 11776 kB)
+#   PASEKA_ENGINE_MAX_TURN_IDLE_KB  private written memory idle after it     (default 4096 kB)
 # ci/session_search_run.py then fills a fresh journal through C6 `submit_turn` of `serve` with
 # 100 sessions of 100 messages and has the fake gateway ask for 200 `session_search` calls in
 # turn discovery, scroll and read; a call's latency runs from the gateway's answer carrying the
@@ -49,20 +54,22 @@
 #   PASEKA_WEB_MAX_BINARY_BYTES     static release binary size               (default 2752512 B,
 #                                 aws-lc-rs, ADR-0185)
 #   PASEKA_WEB_MAX_RSS_KB           peak RSS of a web_extract whose Exa reply
-#                                 is near the 16 MiB cap                   (default 81920 kB)
+#                                 is near the 16 MiB cap                   (default 47104 kB)
 # The `paseka-tg` section follows ADR-0017 section 4; ci/tg_idle.py holds the channel blocked in
 # `getUpdates` on a loopback fake Bot API that never answers, on the same runner disk:
 #   PASEKA_TG_MAX_BINARY_BYTES      static release binary size               (default 3670016 B,
 #                                 aws-lc-rs, ADR-0185)
-#   PASEKA_TG_MAX_RSS_KB            VmHWM blocked in getUpdates              (default 4096 kB)
+#   PASEKA_TG_MAX_RSS_KB            VmHWM blocked in getUpdates              (default 3200 kB)
 #   PASEKA_TG_MAX_IDLE_WAKEUPS      voluntary context switches of all threads
 #                                 in 10 s idle                             (default 0)
 # The `paseka-garden` section follows ADR-0047 section 7; ci/garden_run.py fills a fresh store on
 # the same runner disk with 2,000 fictional facts through C7 `propose` into the seedbed and the
-# night path `seedbed_take` and `seedbed_done`, the embedder off, misses
+# night path `seedbed_take` and `seedbed_done`, lets them in through a judge that finds every
+# fact compatible (ADR-0096 section 1), the embedder off, misses
 # published to a fake C1 socket, and drives `serve` on the filled store:
 #   PASEKA_GARDEN_MAX_BINARY_BYTES    static release binary size,
-#                                   with night entity merges (ADR-0178)    (default 2816 KiB)
+#                                   with the merges and splits of entities
+#                                   (ADR-0178)                             (default 5120 KiB)
 #   PASEKA_GARDEN_MAX_RSS_KB          VmHWM after 10^4 pointers, search
 #                                   and propose                            (default 4352 kB)
 #   PASEKA_GARDEN_MAX_READY_US        median spawn to the first 200 of
@@ -91,13 +98,15 @@
 # with `onnx`, which is not released, checked to be dynamically linked against glibc's own
 # libraries only (ADR-0047 section 7); both held to
 #   PASEKA_GARDEN_EMBED_MAX_BINARY_BYTES release binary size; for the glibc build `ldd` lists only
-#                                   libc, libm, ld-linux, libgcc_s and the vDSO (default 2048 KiB)
+#                                   libc, libm, ld-linux, libgcc_s and the vDSO (default 1152 KiB)
 # The `paseka-memory` section follows ADR-0051 section 7; ci/memory_run.py serves a fake engine's
 # C6 `raw_sessions` that every start and search pulls from, fills a fresh archive on the same
 # runner disk with 10,000 fictional notes through C10 `put` and drives `serve` on the filled
 # archive:
-#   PASEKA_MEMORY_MAX_BINARY_BYTES    static release binary size             (default 2560 KiB)
-#   PASEKA_MEMORY_MAX_RSS_KB          VmHWM after 10^4 put, search and read  (default 4096 kB)
+#   PASEKA_MEMORY_MAX_BINARY_BYTES    static release binary size             (default 2048 KiB)
+#   PASEKA_MEMORY_MAX_RSS_KB          VmHWM after 10^4 put, search and read
+#                                   and an original of 4 MiB put in parts
+#                                   and read back                          (default 3456 kB)
 #   PASEKA_MEMORY_MAX_READY_US        median spawn to the first 200 of
 #                                   `health` over restarts on the filled
 #                                   archive                                (default 10000 us)
@@ -110,7 +119,7 @@
 # The `paseka-connectors` section follows ADR-0056 section 8; `ci/connectors_budget.py idle` starts
 # `serve` on the same runner disk with four enabled connectors none of which is due for an hour
 # and a fake C10 that answers the `sync` of each start:
-#   PASEKA_CONNECTORS_MAX_BINARY_BYTES  static release binary size           (default 2560 KiB)
+#   PASEKA_CONNECTORS_MAX_BINARY_BYTES  static release binary size           (default 1536 KiB)
 #   PASEKA_CONNECTORS_MAX_READY_US      median spawn to the ready line
 #                                     `paseka-connectors: ready: ` over
 #                                     restarts                             (default 10000 us)
@@ -125,7 +134,7 @@
 #                                     systemd-run children per run         (default 16 KiB)
 # The `paseka-hive-mcp` section follows ADR-0071 section 8; ci/hive_mcp_budget.py starts `serve` on
 # a synthetic paseka.toml whose hive CLI is a stdlib fake, and drives 40 MCP sessions of the five
-# tools, a `hive_show` answer carrying a 256 KiB report:
+# tools, a `hive_show` answer carrying a 256 KiB report and a `hive_file` one a 256 KiB text:
 #   PASEKA_HIVE_MCP_MAX_BINARY_BYTES    static release binary size           (default 1024 KiB)
 #   PASEKA_HIVE_MCP_MAX_RSS_KB          VmHWM of serve after the sessions    (default 2048 kB)
 #   PASEKA_HIVE_MCP_MAX_READY_US        median spawn to the ready line over
@@ -134,11 +143,12 @@
 #                                     threads in 10 s idle                 (default 0)
 # The `paseka-priv` section follows ADR-0073; ci/priv_run.py starts `serve` as the runner's user on
 # a policy allowing it `/bin/echo`, sends 200 calls alternating `run` and `list` on the same runner
-# disk, then streams a 64 MiB output of a `stdout = "caller"` command into the client's pipe
-# (ADR-0118 section 12.1), checks one audit line per call and holds it idle (measured 581 KiB,
-# 640 kB and 0 on the first build):
+# disk, captures 256 KiB of a 1 MiB output 4 times, then streams a 64 MiB output of a
+# `stdout = "caller"` command into the client's pipe (ADR-0118 section 12.1), checks one audit line
+# per call, does all of it in 5 rounds, each a fresh process, and holds the last one idle:
 #   PASEKA_PRIV_MAX_BINARY_BYTES   static release binary size                (default 768 KiB)
-#   PASEKA_PRIV_MAX_RSS_KB         VmHWM of serve after the calls            (default 1024 kB)
+#   PASEKA_PRIV_MAX_RSS_KB         lowest VmHWM of serve of the 5 rounds
+#                                after the calls                           (default 1024 kB)
 #   PASEKA_PRIV_MAX_IDLE_WAKEUPS   voluntary context switches of all threads
 #                                in 10 s idle                              (default 0)
 # The `paseka-backup` section follows ADR-0118 section 13:
@@ -151,7 +161,7 @@
 #                                    the only one with TLS (default 2490368 B, aws-lc-rs, ADR-0185;
 #                                    first measured 1,696,688 B with ring, ADR-0137)
 # The `paseka-intake` section follows ADR-0137 (the project's intake, not on owners' hosts):
-#   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 2048 KiB)
+#   PASEKA_INTAKE_MAX_BINARY_BYTES   static release binary size              (default 1792 KiB)
 # The `paseka-aims` section follows ADR-0189 section 11 (the goals' run, a binary of the engine's
 # package that a hive series starts; no process between runs):
 #   PASEKA_AIMS_MAX_BINARY_BYTES     static release binary size              (default 2048 KiB)
@@ -159,22 +169,22 @@
 # its unit's MemoryMax), with its sibling `paseka-connector-calendar` and the holder of their grant
 # `paseka-connectors-https`, a sibling of `paseka-connectors` and the only TLS of the runner
 # (`paseka-connectors` must contain no rustls):
-#   PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES  static release binary size     (default 3145728 B)
-#   PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES static release binary size   (default 3145728 B)
-#   PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES static release binary size     (default 3145728 B,
+#   PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES  static release binary size     (default 768 KiB)
+#   PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES static release binary size   (default 768 KiB)
+#   PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES static release binary size     (default 2752512 B,
 #                                          aws-lc-rs)
 # The `paseka-connector-custom` section follows ADR-0193 section 7 (size only; the wrapper runs as
 # a connector, bounded by its unit's MemoryMax):
-#   PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES static release binary size     (default 1048576 B)
+#   PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES static release binary size     (default 768 KiB)
 # The plugins' sections follow ADR-0133 and ADR-0133 (sizes only in phase 1; no plugin process
 # exists between calls):
-#   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 10 MiB)
+#   PASEKA_PLUGINS_MAX_BINARY_BYTES           static release binary size     (default 3840 KiB)
 #   PASEKA_PLUGIN_NUTRITION_MAX_BINARY_BYTES  static release binary size     (default 2048 KiB)
 # The `paseka-api` section follows ADR-0130 section 7; ci/api_budget.py starts `serve` on a
 # synthetic paseka.toml with a stdlib fake of the plugin host and sends 200 requests of a signed-in
 # session, tool answers of 256 KiB among them:
 #   PASEKA_API_MAX_BINARY_BYTES    static release binary size with the web client (default 1536 KiB)
-#   PASEKA_API_MAX_RSS_KB          VmHWM of serve after the requests          (default 4096 kB)
+#   PASEKA_API_MAX_RSS_KB          VmHWM of serve after the requests          (default 2304 kB)
 #   PASEKA_API_MAX_READY_US        median spawn to the ready line over
 #                                restarts                                  (default 10000 us)
 #   PASEKA_API_MAX_IDLE_WAKEUPS    voluntary context switches of all threads
@@ -261,7 +271,7 @@ esac
 
 if selected paseka; then
   max_bytes="${PASEKA_MAX_BINARY_BYTES:-524288}"
-  max_rss_kb="${PASEKA_MAX_RSS_KB:-1024}"
+  max_rss_kb="${PASEKA_MAX_RSS_KB:-512}"
   max_start_us="${PASEKA_MAX_START_US:-3000}"
   max_syscalls="${PASEKA_MAX_SYSCALLS:-40}"
 
@@ -306,7 +316,7 @@ fi
 if selected paseka-inbox; then
   inbox="${2:-$(dirname "$bin")/paseka-inbox}"
   inbox_max_bytes="${PASEKA_INBOX_MAX_BINARY_BYTES:-2621440}"
-  inbox_max_rss_kb="${PASEKA_INBOX_MAX_RSS_KB:-4096}"
+  inbox_max_rss_kb="${PASEKA_INBOX_MAX_RSS_KB:-3328}"
   inbox_max_ready_us="${PASEKA_INBOX_MAX_READY_US:-10000}"
   inbox_max_idle_wakeups="${PASEKA_INBOX_MAX_IDLE_WAKEUPS:-0}"
   inbox_max_p99_us="${PASEKA_INBOX_MAX_PUBLISH_P99_US:-50000}"
@@ -371,7 +381,7 @@ fi
 
 if selected paseka-engine; then
   engine="${3:-$(dirname "$bin")/paseka-engine}"
-  engine_max_bytes="${PASEKA_ENGINE_MAX_BINARY_BYTES:-4194304}"
+  engine_max_bytes="${PASEKA_ENGINE_MAX_BINARY_BYTES:-5242880}"
   engine_max_rss_kb="${PASEKA_ENGINE_MAX_RSS_KB:-4096}"
   engine_max_idle_wakeups="${PASEKA_ENGINE_MAX_IDLE_WAKEUPS:-0}"
   engine_max_search_us="${PASEKA_ENGINE_MAX_SESSION_SEARCH_P50_US:-20000}"
@@ -416,6 +426,20 @@ if selected paseka-engine; then
   if grep -aq rustls "$engine"; then echo "::error::paseka-engine contains rustls code"; fail=1; else echo "paseka-engine contains no rustls code"; fi
   engine_line="binary $size B (budget $engine_max_bytes B); idle VmHWM $hwm kB, the lowest of $rounds rounds ($hwm_rounds kB) (budget $engine_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $engine_max_idle_wakeups); serve idle VmHWM $serve_hwm kB, the lowest of $rounds rounds ($serve_hwm_rounds kB) (budget $engine_max_rss_kb kB); serve idle wakeups $serve_wakeups in $idle_seconds s (budget $engine_max_idle_wakeups)"
 
+  engine_max_turn_rss_kb="${PASEKA_ENGINE_MAX_TURN_RSS_KB:-11776}"
+  engine_max_turn_idle_kb="${PASEKA_ENGINE_MAX_TURN_IDLE_KB:-4096}"
+  if ! run=$(python3 "$(dirname "$0")/engine_turn.py" "$engine" "$work"); then
+    echo "::error::paseka-engine photo turn run failed"
+    exit 1
+  fi
+  turn_hwm=$(measured after_vmhwm_kb)
+  turn_idle=$(measured after_private_kb)
+  turn_waits="RSS waiting for the first step $(measured turn_rss_kb) kB (private $(measured turn_private_kb) kB), for the retried step $(measured retry_rss_kb) kB (private $(measured retry_private_kb) kB)"
+  turn_line="photo turn on a conversation of $(measured conversation_bytes) B: peak VmHWM $turn_hwm kB (budget $engine_max_turn_rss_kb kB), $(measured turn_vmhwm_kb) kB before its compaction; $turn_waits; idle after it private $turn_idle kB (budget $engine_max_turn_idle_kb kB), RSS $(measured after_rss_kb) kB; before it VmHWM $(measured filled_vmhwm_kb) kB, private $(measured filled_private_kb) kB"
+  echo "paseka-engine $turn_line"
+  if [ "$turn_hwm" -gt "$engine_max_turn_rss_kb" ]; then echo "::error::paseka-engine peak RSS of the photo turn ${turn_hwm} kB > ${engine_max_turn_rss_kb} kB"; fail=1; fi
+  if [ "$turn_idle" -gt "$engine_max_turn_idle_kb" ]; then echo "::error::paseka-engine private memory after the photo turn ${turn_idle} kB > ${engine_max_turn_idle_kb} kB"; fail=1; fi
+
   if ! run=$(python3 "$(dirname "$0")/session_search_run.py" "$engine" "$work"); then
     echo "::error::paseka-engine session_search run failed"
     exit 1
@@ -427,14 +451,14 @@ if selected paseka-engine; then
   search=$(measured search_p50_us)
   echo "paseka-engine session_search p50 over ${search_calls} calls, gateway answer to the next request: ${search} us (budget ${engine_max_search_us} us); $shapes (no budget)"
   if [ "$search" -gt "$engine_max_search_us" ]; then echo "::error::paseka-engine session_search p50 ${search} us > ${engine_max_search_us} us"; fail=1; fi
-  notice paseka-engine "$engine_line; session_search p50 $search us over $search_calls calls (budget $engine_max_search_us us); $shapes; journal $fill"
+  notice paseka-engine "$engine_line; $turn_line; session_search p50 $search us over $search_calls calls (budget $engine_max_search_us us); $shapes; journal $fill"
 fi
 
 if selected paseka-web; then
   web="${4:-$(dirname "$bin")/paseka-web}"
   web_loopback="${5:-target/web-loopback/x86_64-unknown-linux-musl/release/paseka-web}"
   web_max_bytes="${PASEKA_WEB_MAX_BINARY_BYTES:-2752512}"
-  web_max_rss_kb="${PASEKA_WEB_MAX_RSS_KB:-81920}"
+  web_max_rss_kb="${PASEKA_WEB_MAX_RSS_KB:-47104}"
 
   size=$(stat -c %s "$web")
   echo "binary: $web $size bytes (budget $web_max_bytes)"
@@ -454,7 +478,7 @@ fi
 if selected paseka-tg; then
   tg="${6:-$(dirname "$bin")/paseka-tg}"
   tg_max_bytes="${PASEKA_TG_MAX_BINARY_BYTES:-3670016}"
-  tg_max_rss_kb="${PASEKA_TG_MAX_RSS_KB:-4096}"
+  tg_max_rss_kb="${PASEKA_TG_MAX_RSS_KB:-3200}"
   tg_max_idle_wakeups="${PASEKA_TG_MAX_IDLE_WAKEUPS:-0}"
 
   size=$(stat -c %s "$tg")
@@ -480,7 +504,7 @@ fi
 
 if selected paseka-garden; then
   garden="${7:-$(dirname "$bin")/paseka-garden}"
-  garden_max_bytes="${PASEKA_GARDEN_MAX_BINARY_BYTES:-2883584}"
+  garden_max_bytes="${PASEKA_GARDEN_MAX_BINARY_BYTES:-5242880}"
   garden_max_rss_kb="${PASEKA_GARDEN_MAX_RSS_KB:-4352}"
   garden_max_ready_us="${PASEKA_GARDEN_MAX_READY_US:-10000}"
   garden_max_idle_wakeups="${PASEKA_GARDEN_MAX_IDLE_WAKEUPS:-0}"
@@ -549,7 +573,7 @@ if selected paseka-garden; then
 fi
 
 # Both builds of the helper share the size budget.
-embed_max_bytes="${PASEKA_GARDEN_EMBED_MAX_BINARY_BYTES:-2097152}"
+embed_max_bytes="${PASEKA_GARDEN_EMBED_MAX_BINARY_BYTES:-1179648}"
 if selected paseka-garden-embed; then
   embed="${8:-target/x86_64-unknown-linux-gnu/release/paseka-garden-embed}"
 
@@ -573,8 +597,8 @@ fi
 
 if selected paseka-memory; then
   memory="${9:-$(dirname "$bin")/paseka-memory}"
-  memory_max_bytes="${PASEKA_MEMORY_MAX_BINARY_BYTES:-2621440}"
-  memory_max_rss_kb="${PASEKA_MEMORY_MAX_RSS_KB:-4096}"
+  memory_max_bytes="${PASEKA_MEMORY_MAX_BINARY_BYTES:-2097152}"
+  memory_max_rss_kb="${PASEKA_MEMORY_MAX_RSS_KB:-3456}"
   memory_max_ready_us="${PASEKA_MEMORY_MAX_READY_US:-10000}"
   memory_max_idle_wakeups="${PASEKA_MEMORY_MAX_IDLE_WAKEUPS:-0}"
   memory_max_put_us="${PASEKA_MEMORY_MAX_PUT_P50_US:-10000}"
@@ -617,18 +641,20 @@ if selected paseka-memory; then
   echo "paseka-memory pull from the fake engine: ${dialogue} at the first start, ${pulls} raw_sessions requests over the run, $(measured dialogue_reread) rows of the last page read again by each pull (no budget)"
 
   hwm=$(measured vmhwm_kb)
-  echo "paseka-memory peak RSS (VmHWM) after ${requests} requests: ${hwm} kB (budget ${memory_max_rss_kb} kB)"
+  echo "paseka-memory peak RSS (VmHWM) after ${requests} requests and an original of $(measured long_bytes) B in parts: ${hwm} kB (budget ${memory_max_rss_kb} kB)"
+  long_peaks="$(measured short_vmhwm_kb) kB before the long original, $(measured body_vmhwm_kb) kB after one of $(measured body_bytes) B in one body (no budget)"
+  echo "paseka-memory peak RSS (VmHWM) ${long_peaks}"
   if [ "$hwm" -gt "$memory_max_rss_kb" ]; then echo "::error::paseka-memory peak RSS ${hwm} kB > ${memory_max_rss_kb} kB"; fail=1; fi
 
   wakeups=$(measured idle_wakeups)
   echo "paseka-memory voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${memory_max_idle_wakeups})"
   if [ "$wakeups" -gt "$memory_max_idle_wakeups" ]; then echo "::error::paseka-memory woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-  notice paseka-memory "binary $size B (budget $memory_max_bytes B); VmHWM after $requests requests $hwm kB (budget $memory_max_rss_kb kB); ready median $ready us (budget $memory_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $memory_max_idle_wakeups); put p50 $put us (budget $memory_max_put_us us); search p50 $search us (budget $memory_max_search_us us); write $written B per stored put (budget $memory_max_write_bytes B); read p50 $read_p50 us (no budget); pull $dialogue, $pulls requests (no budget)"
+  notice paseka-memory "binary $size B (budget $memory_max_bytes B); VmHWM after $requests requests and a long original in parts $hwm kB (budget $memory_max_rss_kb kB), $long_peaks; ready median $ready us (budget $memory_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $memory_max_idle_wakeups); put p50 $put us (budget $memory_max_put_us us); search p50 $search us (budget $memory_max_search_us us); write $written B per stored put (budget $memory_max_write_bytes B); read p50 $read_p50 us (no budget); pull $dialogue, $pulls requests (no budget)"
 fi
 
 if selected paseka-connectors; then
   connectors="${10:-$(dirname "$bin")/paseka-connectors}"
-  connectors_max_bytes="${PASEKA_CONNECTORS_MAX_BINARY_BYTES:-2621440}"
+  connectors_max_bytes="${PASEKA_CONNECTORS_MAX_BINARY_BYTES:-1572864}"
   connectors_max_ready_us="${PASEKA_CONNECTORS_MAX_READY_US:-10000}"
   connectors_max_idle_wakeups="${PASEKA_CONNECTORS_MAX_IDLE_WAKEUPS:-0}"
 
@@ -702,17 +728,20 @@ if selected paseka-priv; then
     exit 1
   fi
   calls=$(measured calls)
+  captures="$(measured captures) outputs of $(measured capture_bytes) B cut at the default cap"
   caller_bytes=$(measured caller_bytes)
+  rounds=$(measured rounds)
+  hwm_rounds=$(measured vmhwm_rounds_kb)
   idle_seconds=$(measured idle_seconds)
 
   hwm=$(measured vmhwm_kb)
-  echo "paseka-priv peak RSS (VmHWM) after ${calls} calls and a ${caller_bytes} B caller output: ${hwm} kB (budget ${priv_max_rss_kb} kB)"
+  echo "paseka-priv peak RSS (VmHWM) after ${calls} calls, ${captures} and a ${caller_bytes} B caller output, the lowest round of ${rounds}: ${hwm} kB (${hwm_rounds} kB) (budget ${priv_max_rss_kb} kB)"
   if [ "$hwm" -gt "$priv_max_rss_kb" ]; then echo "::error::paseka-priv peak RSS ${hwm} kB > ${priv_max_rss_kb} kB"; fail=1; fi
 
   wakeups=$(measured idle_wakeups)
   echo "paseka-priv voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle: ${wakeups} (budget ${priv_max_idle_wakeups})"
   if [ "$wakeups" -gt "$priv_max_idle_wakeups" ]; then echo "::error::paseka-priv woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-  notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls and a $caller_bytes B caller output $hwm kB (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
+  notice paseka-priv "binary $size B (budget $priv_max_bytes B); VmHWM after $calls calls, $captures and a $caller_bytes B caller output $hwm kB, the lowest of $rounds rounds ($hwm_rounds kB) (budget $priv_max_rss_kb kB); idle wakeups $wakeups in $idle_seconds s (budget $priv_max_idle_wakeups)"
 fi
 
 if selected paseka-garden-embed-native; then
@@ -757,7 +786,7 @@ fi
 
 if selected paseka-plugins; then
   plugins="${16:-$(dirname "$bin")/paseka-plugins}"
-  plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-10485760}"
+  plugins_max_bytes="${PASEKA_PLUGINS_MAX_BINARY_BYTES:-3932160}"
   size=$(stat -c %s "$plugins")
   echo "binary: $plugins $size bytes (budget $plugins_max_bytes)"
   if [ "$size" -gt "$plugins_max_bytes" ]; then echo "::error::paseka-plugins binary size $size > $plugins_max_bytes"; fail=1; fi
@@ -804,7 +833,7 @@ fi
 if selected paseka-api; then
   api="${18:-$(dirname "$bin")/paseka-api}"
   api_max_bytes="${PASEKA_API_MAX_BINARY_BYTES:-1572864}"
-  api_max_rss_kb="${PASEKA_API_MAX_RSS_KB:-4096}"
+  api_max_rss_kb="${PASEKA_API_MAX_RSS_KB:-2304}"
   api_max_ready_us="${PASEKA_API_MAX_READY_US:-10000}"
   api_max_idle_wakeups="${PASEKA_API_MAX_IDLE_WAKEUPS:-0}"
 
@@ -836,7 +865,7 @@ fi
 
 if selected paseka-intake; then
   intake="${19:-$(dirname "$bin")/paseka-intake}"
-  intake_max_bytes="${PASEKA_INTAKE_MAX_BINARY_BYTES:-2097152}"
+  intake_max_bytes="${PASEKA_INTAKE_MAX_BINARY_BYTES:-1835008}"
   size=$(stat -c %s "$intake")
   echo "binary: $intake $size bytes (budget $intake_max_bytes)"
   if [ "$size" -gt "$intake_max_bytes" ]; then echo "::error::paseka-intake binary size $size > $intake_max_bytes"; fail=1; fi
@@ -855,19 +884,19 @@ if selected paseka-aims; then
 fi
 if selected paseka-connector-gmail; then
   gmail="${21:-$(dirname "$bin")/paseka-connector-gmail}"
-  gmail_max_bytes="${PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES:-3145728}"
+  gmail_max_bytes="${PASEKA_CONNECTOR_GMAIL_MAX_BINARY_BYTES:-786432}"
   size=$(stat -c %s "$gmail")
   echo "binary: $gmail $size bytes (budget $gmail_max_bytes)"
   if [ "$size" -gt "$gmail_max_bytes" ]; then echo "::error::paseka-connector-gmail binary size $size > $gmail_max_bytes"; fail=1; fi
   static_or_fail "$gmail" "paseka-connector-gmail"
   calendar="$(dirname "$gmail")/paseka-connector-calendar"
-  calendar_max_bytes="${PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES:-3145728}"
+  calendar_max_bytes="${PASEKA_CONNECTOR_CALENDAR_MAX_BINARY_BYTES:-786432}"
   calendar_size=$(stat -c %s "$calendar")
   echo "binary: $calendar $calendar_size bytes (budget $calendar_max_bytes)"
   if [ "$calendar_size" -gt "$calendar_max_bytes" ]; then echo "::error::paseka-connector-calendar binary size $calendar_size > $calendar_max_bytes"; fail=1; fi
   static_or_fail "$calendar" "paseka-connector-calendar"
   holder="$(dirname "$gmail")/paseka-connectors-https"
-  holder_max_bytes="${PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES:-3145728}"
+  holder_max_bytes="${PASEKA_CONNECTORS_HTTPS_MAX_BINARY_BYTES:-2752512}"
   holder_size=$(stat -c %s "$holder")
   echo "binary: $holder $holder_size bytes (budget $holder_max_bytes)"
   if [ "$holder_size" -gt "$holder_max_bytes" ]; then echo "::error::paseka-connectors-https binary size $holder_size > $holder_max_bytes"; fail=1; fi
@@ -878,7 +907,7 @@ if selected paseka-connector-gmail; then
 fi
 if selected paseka-connector-custom; then
   custom="${22:-$(dirname "$bin")/paseka-connector-custom}"
-  custom_max_bytes="${PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES:-1048576}"
+  custom_max_bytes="${PASEKA_CONNECTOR_CUSTOM_MAX_BINARY_BYTES:-786432}"
   size=$(stat -c %s "$custom")
   echo "binary: $custom $size bytes (budget $custom_max_bytes)"
   if [ "$size" -gt "$custom_max_bytes" ]; then echo "::error::paseka-connector-custom binary size $size > $custom_max_bytes"; fail=1; fi

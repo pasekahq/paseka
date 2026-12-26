@@ -4,19 +4,14 @@
 // small, red only when out of its target), the day's meals, the Monday-to-Sunday week, no catalogue, no 30-day chart
 // and no weight; a week table shows the day, energy and protein until "In detail"; a date names its month; a table
 // of months heads its first column "Month".
-// usage: node tab_order_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// usage: node tab_order_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, block, loadClient, makeDocument, stat, webView } from './dom.mjs';
 
 const dir = process.argv[2];
-const views = function (name) { return JSON.parse(fs.readFileSync(path.join(dir, '../../../../plugins/' + name + '/views/web.json'), 'utf8')); };
 const NUTRITION = { name: 'nutrition', version: '0.5.0', class: 'product', enabled: true, title: 'Nutrition', summary: 'Meals.', has_program: true, tabs: ['web'], settings_count: 0, reads: [], writes: [] };
 const FINANCES = { name: 'finances', version: '0.3.0', class: 'product', enabled: true, title: 'Finances', summary: 'Money.', has_program: true, tabs: ['web'], settings_count: 0, reads: [], writes: [] };
 
-const stat = function (value, unit, state, target) { return { value: value, unit: unit, state: state, target: target || null }; };
 const DAY = {
   day: '2030-01-15',
   stats: {
@@ -31,7 +26,7 @@ const DAY = {
   },
   meals: [],
 };
-const KEYS = ['energy_kcal', 'protein_g', 'fat_g', 'carbs_g', 'fibre_g', 'free_sugar_share', 'sat_fat_share', 'caffeine_mg'];
+const KEYS = ['energy_kcal', 'protein_g', 'fat_g', 'carbs_g', 'sat_fat_g', 'sat_fat_share', 'free_sugar_g', 'free_sugar_share', 'fibre_g', 'caffeine_mg', 'salt_g'];
 const totals = function (k) { const o = {}; KEYS.forEach(function (key, i) { o[key] = k * (i + 1); }); return o; };
 const PERIOD = { from: '2030-01-14', to: '2030-01-15', days: [{ day: '2030-01-14', totals: totals(10), states: {} }, { day: '2030-01-15', totals: totals(20), states: {} }], sums: {} };
 const MONTHS = {
@@ -60,8 +55,8 @@ const routes = {
   'GET /api/settings': function () { return { body: { today: '2030-01-15' } }; },
   'GET /api/plugins': function () { return { body: [NUTRITION, FINANCES] }; },
   'GET /api/connectors': function () { return { body: [] }; },
-  'GET /api/plugins/nutrition/view/web': function () { return { body: views('nutrition') }; },
-  'GET /api/plugins/finances/view/web': function () { return { body: views('finances') }; },
+  'GET /api/plugins/nutrition/view/web': function () { return { body: webView(dir, 'nutrition') }; },
+  'GET /api/plugins/finances/view/web': function () { return { body: webView(dir, 'finances') }; },
 };
 ['nutrition', 'finances'].forEach(function (p) {
   routes['POST /api/plugins/' + p + '/calls'] = function (body) { return { body: { results: body.calls.map(function (c) { return { status: 200, body: ANSWERS[c.tool] || {} }; }) } }; };
@@ -82,10 +77,6 @@ function fetch(url, opts) {
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -106,16 +97,14 @@ const sandbox = {
   localStorage: { getItem: function (k) { return k === 'paseka.lang' ? 'en' : null; }, setItem: function () {} },
 };
 sandbox.window = sandbox;
-vm.createContext(sandbox);
 
 async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
 async function go(hash) { sandbox.location.hash = hash; (listeners.hashchange || []).forEach(function (fn) { fn({}); }); await settle(); }
 const main = document.getElementById('main');
-function block(id) { return main.all().find(function (e) { return e.getAttribute('id') === 'c-' + id; }) || null; }
 function headCells(b) { const t = b.querySelector('table.matrix'); const head = t ? t.querySelector('thead') : null; return head ? head.querySelectorAll('th') : []; }
 function outParts(b) { return b.querySelectorAll('span.sum-part').filter(function (p) { return p.classList.contains('is-out'); }).map(function (p) { return p.textContent; }); }
 
-for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+loadClient(dir, sandbox);
 await settle();
 
 // The nutrition tab: the summary, the meals, the week and the questions, in this order; no catalogue, chart or weight.
@@ -123,14 +112,14 @@ await settle();
   const ids = main.all().map(function (e) { return e.getAttribute('id'); }).filter(function (id) { return id && /^c-[a-z_-]+$/.test(id); });
   const order = ['c-day', 'c-meals', 'c-week', 'c-waiting'].map(function (id) { return ids.indexOf(id); });
   check(order.every(function (i, k) { return i >= 0 && (k === 0 || i > order[k - 1]); }), 'the day, its meals, the week, then the questions, got ' + ids.join(' '));
-  check(block('catalogue') === null && block('month') === null && block('weight') === null, 'no catalogue, no 30-day chart and no weight');
+  check(block(main, 'catalogue') === null && block(main, 'month') === null && block(main, 'weight') === null, 'no catalogue, no 30-day chart and no weight');
   check(main.querySelector('section.blk-sources') === null, 'no block "Sources" on the tab');
 }
 
 // The summary: energy and protein on one large line, the rest small; red only what is out of its target, and an
 // under of today, still running, is not red.
 {
-  const b = block('day');
+  const b = block(main, 'day');
   check(b !== null && b.classList.contains('comp-summary'), 'a summary block');
   if (b) {
     const big = b.querySelector('p.sum-main');
@@ -147,7 +136,7 @@ await settle();
   const asked = requests.filter(function (r) { return /nutrition\/calls?/.test(r.key); }).flatMap(function (r) { return r.body && r.body.calls ? r.body.calls : [{ tool: r.key.split('/').pop(), args: r.body }]; })
     .filter(function (c) { return c.tool === 'nutrition_period'; });
   check(asked.length === 1 && asked[0].args.week === true && asked[0].args.to === '2030-01-15' && asked[0].args.days === undefined, 'the week is asked as the week of the shown day, got ' + JSON.stringify(asked));
-  const b = block('week');
+  const b = block(main, 'week');
   check(b !== null, 'a week table');
   if (b) {
     const head = headCells(b);
@@ -167,17 +156,17 @@ await settle();
 
 // A past day: its under is finished and red.
 {
-  const pick = block('week').querySelectorAll('button.matrix-pick')[0];
+  const pick = block(main, 'week').querySelectorAll('button.matrix-pick')[0];
   pick.click();
   await settle();
-  const out = outParts(block('day'));
+  const out = outParts(block(main, 'day'));
   check(out.some(function (p) { return p.indexOf('protein') === 0; }) && out.some(function (p) { return p.indexOf('Fibre') === 0; }), 'a past day\'s under is red, got ' + JSON.stringify(out));
 }
 
 // Finances: the months table heads its first column "Month" and shows the categories with money and the total.
 await go('#/tab/finances');
 {
-  const b = block('months');
+  const b = block(main, 'months');
   check(b !== null && b.classList.contains('is-folded'), 'the months table, folded');
   if (b) {
     const head = headCells(b).map(function (th) { return th.textContent; });

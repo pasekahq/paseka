@@ -11,7 +11,7 @@ mod support {
 }
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -164,16 +164,13 @@ fn classifiers_follow_the_reference() {
     let conflict = client.send_chat_action(CHAT, "typing").expect_err("409");
     assert!(conflict.is_polling_conflict() && !conflict.is_network_error());
     fake.script("sendChatAction", fail(403, "Forbidden", None));
-    assert!(
-        client
-            .send_chat_action(CHAT, "typing")
-            .expect_err("403")
-            .is_auth_error()
-    );
+    let forbidden = client.send_chat_action(CHAT, "typing").expect_err("403");
+    assert_eq!(forbidden.kind, ErrorKind::Forbidden);
+    assert!(!forbidden.is_network_error());
     fake.script("sendChatAction", Reply::Drop);
     let dropped = client.send_chat_action(CHAT, "typing").expect_err("drop");
     assert_eq!(dropped.kind, ErrorKind::Network);
-    assert!(dropped.is_network_error() && dropped.is_retryable());
+    assert!(dropped.is_network_error());
 }
 
 #[test]
@@ -626,7 +623,7 @@ fn a_batch_with_an_update_without_update_id_is_left_unconfirmed_and_polled_again
 }
 
 #[test]
-fn download_streams_a_file_to_a_private_path() {
+fn download_streams_a_file_from_the_file_base() {
     let fake = FakeBotApi::start();
     let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     fake.script(
@@ -636,19 +633,61 @@ fn download_streams_a_file_to_a_private_path() {
     fake.script("file_1.oga", Reply::Bytes(bytes.clone()));
     let client = client(&fake);
     let file = client.get_file("F1").expect("getFile");
-    let dest = temp_path("voice.oga");
-    let n = client.download_to_path(&file, &dest).expect("download");
+    let mut sink = Vec::new();
+    let n = client.download(&file, &mut sink).expect("download");
     assert_eq!(n, bytes.len() as u64);
-    assert_eq!(fs::read(&dest).expect("read"), bytes);
-    assert_eq!(
-        fs::metadata(&dest).expect("meta").permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(sink, bytes);
     assert_eq!(
         fake.calls("file_1.oga")[0].path,
         "/file/bot123456:TEST/voice/file_1.oga"
     );
-    fs::remove_file(dest).expect("cleanup");
+}
+
+#[test]
+fn an_answer_of_several_megabytes_is_read_whole() {
+    let fake = FakeBotApi::start();
+    let text = "A ribbon \u{2014} \u{1f380} ".repeat(250_000);
+    fake.script("getMe", ok(json!({ "id": 7, "username": text })));
+    let me = client(&fake).get_me().expect("getMe");
+    assert!(text.len() > 4_000_000, "{}", text.len());
+    assert!(me.username.is_some_and(|name| name == text));
+}
+
+#[test]
+fn answer_headers_up_to_the_connection_buffer_are_read_and_longer_ones_are_refused_as_such() {
+    let answer_with = |padding: usize| {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let base = format!("http://{}/bot", server.local_addr().expect("addr"));
+        let answering = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().expect("accept");
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // `getMe` posts the two bytes `{}`.
+            while !seen.ends_with(b"\r\n\r\n{}") {
+                let n = stream.read(&mut chunk).expect("read");
+                assert_ne!(n, 0, "the request ends early");
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            let body = r#"{"ok":true,"result":{"id":7}}"#;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Padding: {}\r\n\r\n{body}",
+                body.len(),
+                "p".repeat(padding)
+            );
+            // The client may hang up on headers it refuses.
+            let _ = stream.write_all(answer.as_bytes());
+        });
+        let me = Client::new(Config::new(TOKEN, Some(&base))).get_me();
+        answering.join().expect("server");
+        me
+    };
+    assert_eq!(answer_with(16_000).expect("16,000 bytes").id, 7);
+    let err = answer_with(20_000).expect_err("20,000 bytes");
+    assert_eq!(err.kind, ErrorKind::InvalidResponse);
+    assert!(
+        err.to_string().contains("response headers too large"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -677,12 +716,11 @@ fn download_refuses_files_over_the_limit() {
         file_size: None,
         ..declared
     };
-    let dest = temp_path("big.bin");
     let err = client
-        .download_to_path(&undeclared, &dest)
+        .download(&undeclared, &mut sink)
         .expect_err("streamed");
     assert_eq!(err.kind, ErrorKind::TooLarge);
-    assert!(!dest.exists());
+    assert!(sink.len() <= 1000, "{}", sink.len());
 }
 
 #[test]
@@ -711,26 +749,6 @@ fn a_slow_download_succeeds_while_each_gap_stays_under_the_read_timeout() {
     );
     assert_eq!(n, 6000);
     assert_eq!(sink, parts.concat());
-}
-
-#[test]
-fn download_to_an_existing_path_keeps_that_file_and_fetches_nothing() {
-    let fake = FakeBotApi::start();
-    let client = client(&fake);
-    let dest = temp_path("taken.txt");
-    fs::write(&dest, b"owner's file").expect("write");
-    let file = FileInfo {
-        file_id: "F".to_owned(),
-        file_size: Some(3),
-        file_path: Some("documents/new.txt".to_owned()),
-    };
-    let err = client
-        .download_to_path(&file, &dest)
-        .expect_err("existing dest");
-    assert_eq!(err.kind, ErrorKind::Io);
-    assert_eq!(fs::read(&dest).expect("read"), b"owner's file");
-    assert!(fake.requests().is_empty());
-    fs::remove_file(dest).expect("cleanup");
 }
 
 #[test]

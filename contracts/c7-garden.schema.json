@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c7-garden.schema.json",
   "title": "Garden",
-  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
+  "description": "C7 (draft): the garden: typed facts about the owner's life with a valid-time and a transaction-time axis, provenance and expiry. `search` (active tier) returns full facts with ids, optionally `as_of` a past time; `pointers` (passive tier) returns at most three one-line pointers to fact ids and never fact text. `propose` writes a candidate into the seedbed, the day's records that `search` and `pointers` return marked `unprocessed` (and `disputed` when one conflicts with a current fact) until the night's processing, after which `search` alone returns a record of a curated document as a `passage` beside the facts; the night stage takes records with `seedbed_take` and hands them to the edge with `seedbed_done`, and the edge accepts each candidate on its own or queues contradictions and doubts for the owner (`digest`, `resolve`). `forget` marks seedbed records, which `search`, `pointers`, `seedbed_take` and `seedbed_done` then leave out until `undo` lifts the marks, and queues the current facts its refs reach for the night's reconciliation. The worker gives every fact the edge accepted without an attribute up to five hints, the current facts nearest to it by the stored vectors (lexical without them) among those of its entity and of the entities that share a name or an alias with it; the night stage takes them with `reconcile_take`, has a model judge each new fact against its hints and hands the verdicts to `reconcile_done`, which merges duplicates, applies supersedes by source rank (and a later dated `raw` or `owner` fact over an open-ended earlier one) and records contradictions for the digest, silently and reversibly: `reconcile_review` lists what was changed and `reconcile_undo` reverses one (ADR-0096). The night stage also takes pairs of entities that may be one with `merge_take`, has a model judge each pair and hands the verdicts to `merge_done`, which merges a pair judged `same` and records every verdict, so a judged pair is never offered again (ADR-0178). `split` moves chosen facts of an entity that mixes two to a new or an existing entity, and `split_undo` reverses one split (ADR-0178 section 10). `dated` lists the current facts that fall on the days of a range, the dated events and the birthdays (ADR-0190). `people` lists the people of the garden in pages, `person` answers one person's card with the value each attribute has now and `person_facts` their facts in pages (ADR-0199), and `person_important` sets or clears the owner's mark on one (ADR-0178 section 10). `people_named` answers who a name is, only where there is no doubt, and `people_now` whom stored entity ids stand for after merges and splits (ADR-0178 section 10). The night stage takes the people whose summary is due with `summary_take`, has a model write a few sentences from their facts and hands them to `summary_done`, which stores a summary only when each statement cites facts it may rest on; `people` and `person` show it only while every cited fact still stands (ADR-0199 section 7). `places_search` answers the places bed, typed places with per-attribute freshness, the owner's verdicts and the bed profile, apart from facts; `places_write` writes a batch of places with their attributes into it, `places_verdict` one verdict of the owner and `places_profile` one row of the bed profile (ADR-0080). Secrets enter only as a vault reference. A miss is reported as C1 `garden_miss`. The daemon `paseka-garden serve` serves the operations in `x-methods`: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0047, ADR-0051, ADR-0055). `search` and `pointers` take an optional `view`, a person's view of the garden, applied inside the store before ranking (ADR-0181 section 7); every other method is the owner's alone, and its input, closed like every input, refuses a `view` as `invalid_request`.",
   "x-methods": [
     {
       "name": "search",
@@ -120,9 +120,59 @@
       "output": "#/$defs/MergeUndoResponse"
     },
     {
+      "name": "split",
+      "input": "#/$defs/SplitRequest",
+      "output": "#/$defs/SplitResponse"
+    },
+    {
+      "name": "split_undo",
+      "input": "#/$defs/SplitUndoRequest",
+      "output": "#/$defs/SplitUndoResponse"
+    },
+    {
       "name": "dated",
       "input": "#/$defs/DatedRequest",
       "output": "#/$defs/DatedResponse"
+    },
+    {
+      "name": "people",
+      "input": "#/$defs/PeopleRequest",
+      "output": "#/$defs/PeopleResponse"
+    },
+    {
+      "name": "people_named",
+      "input": "#/$defs/PeopleNamedRequest",
+      "output": "#/$defs/PeopleNamedResponse"
+    },
+    {
+      "name": "people_now",
+      "input": "#/$defs/PeopleNowRequest",
+      "output": "#/$defs/PeopleNowResponse"
+    },
+    {
+      "name": "person",
+      "input": "#/$defs/PersonRequest",
+      "output": "#/$defs/PersonResponse"
+    },
+    {
+      "name": "person_facts",
+      "input": "#/$defs/PersonFactsRequest",
+      "output": "#/$defs/PersonFactsResponse"
+    },
+    {
+      "name": "person_important",
+      "input": "#/$defs/PersonImportantRequest",
+      "output": "#/$defs/PersonImportantResponse"
+    },
+    {
+      "name": "summary_take",
+      "input": "#/$defs/SummaryTakeRequest",
+      "output": "#/$defs/SummaryTakeResponse"
+    },
+    {
+      "name": "summary_done",
+      "input": "#/$defs/SummaryDoneRequest",
+      "output": "#/$defs/SummaryDoneResponse"
     }
   ],
   "x-transport": {
@@ -2498,7 +2548,7 @@
     },
     "MergeDoneRequest": {
       "type": "object",
-      "description": "Night stage: apply the judge's verdicts on pairs, each pair in its own unit of work (ADR-0178). A pair judged `same` is merged into the entity with more current facts; current facts of one attribute that keep it from merging are first settled by the supersede rule of `reconcile_done`, then the merge is tried once more. Every verdict is recorded, so the pair is never offered again. An unknown entity fails the call with `not_found`, a pair of one entity, of two kinds or with an empty reason with `invalid_request`, before any item.",
+      "description": "Night stage: apply the judge's verdicts on pairs, each pair in its own unit of work (ADR-0178). A pair of one kind judged `same` is merged into the entity with more current facts, a pair of two kinds into the entity of its `into_kind`; current facts of one attribute that keep it from merging are first settled by the supersede rule of `reconcile_done`, then the merge is tried once more. Every verdict is recorded, so the pair is never offered again. An unknown entity fails the call with `not_found`, a pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason with `invalid_request`, before any item.",
       "properties": {
         "judge": {
           "type": "string",
@@ -2524,7 +2574,7 @@
     },
     "MergeJudged": {
       "type": "object",
-      "description": "The judge's verdict on one pair.",
+      "description": "The judge's verdict on one pair. `into_kind` is the kind of the entity that stays, required for a pair of two kinds; for a pair of one kind it may only name that kind and changes nothing.",
       "properties": {
         "a": {
           "type": "string",
@@ -2544,6 +2594,9 @@
           "description": "The judge's one-line reason, kept with the verdict.",
           "minLength": 1,
           "maxLength": 500
+        },
+        "into_kind": {
+          "$ref": "#/$defs/EntityKind"
         }
       },
       "required": [
@@ -2630,7 +2683,7 @@
     },
     "MergeOutcome": {
       "type": "string",
-      "description": "What `merge_done` did with a pair: `merged` (one entity now), `refused` (judged `same` but still not mergeable after the retry; the verdict and any retractions stay), `recorded` (`different` or `unsure`, the verdict kept), `stale` (an entity of the pair was merged away; nothing recorded).",
+      "description": "What `merge_done` did with a pair: `merged` (one entity now), `refused` (judged `same` but still not mergeable after the retry, the verdict and any retractions kept; or of two kinds the store cannot merge, the verdict kept and nothing retracted: an attribute of another entity takes only the kind of the entity merged away, or that entity is a place of the bed), `recorded` (`different` or `unsure`, the verdict kept), `stale` (an entity of the pair was merged away; nothing recorded).",
       "enum": [
         "merged",
         "refused",
@@ -2812,7 +2865,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity or of two kinds or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
+      "description": "Error class; its HTTP status: `invalid_request` 400 (the body is not the method input, a `places_search` with `open_now` and no `local_time` or with a `local_time` on no real date from 1970 or with `max_distance_m` and no point, a `places_write` place with both or neither of `id` and `name`, a refused `places_verdict` or a refused `places_profile`, a `reconcile_done` hint that is not one of its item's, a `reconcile_undo` of a change that cannot be undone, a `merge_done` pair of one entity, of two kinds without `into_kind`, with an `into_kind` that neither entity has or that would merge the owner's entity away, or with an empty reason, a `merge_undo` of a merge already undone or whose surviving entity was merged away since, a `split` with both or neither of `entity` and `name` in `into` or refused by a rule of `SplitRequest`, a `split_undo` of a split already undone or with a side merged away since, a `person_important` of an entity that is not a person, a `people_named` without names or with more than 50, a `people_now` without ids, with more than 200 or whose answer is too large, a `summary_done` without items or with a blank or over-long `model` or `prompt_version`), `forbidden` 403, `unknown_method` 404, `not_found` 404 (a `resolve` of an unknown or closed item, a `seedbed_done` of an unknown or forgotten seedbed ref, a `forget` of an unknown seedbed ref, a `forget_done` of an unknown row, a `reconcile_done` of a fact that neither waits with hints nor was judged, a `reconcile_undo` of an unknown change, a `merge_done` of an unknown entity, a `merge_undo` of an unknown merge, a `split` of an unknown entity or fact, a `split_undo` of an unknown split, a `person_important` of an unknown entity, a `places_verdict` of a `place` or `better_than` that is no place of the bed), `replacement_refused` 409, `too_large` 413, `store_failed` 500, `busy` 503 (any method whose store stayed locked by another connection past its busy timeout; a transient failure, the call may be made again).",
       "enum": [
         "invalid_request",
         "forbidden",
@@ -2910,9 +2963,188 @@
       ],
       "additionalProperties": false
     },
+    "SplitInto": {
+      "type": "object",
+      "description": "Where a split moves its facts, named by exactly one of `entity`, an existing entity, and `name`, a new entity of the kind of the one split, also when another entity bears that name.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "Id of a live entity of the same kind.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the new entity.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "Aliases of the new entity, only with `name`; absent = none.",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "entity"
+          ]
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ]
+    },
+    "SplitRequest": {
+      "type": "object",
+      "description": "Move facts off an entity that mixes two, such as two people of one first name. Each fact is closed and written on the target with its sources, vectors, pin and place in the judge's queue; the entity keeps its names, its other facts and the owner's mark. The pair is not offered for a merge until the split is undone. Each split is an entry of the decision journal, so a rebuilt garden gets it again (ADR-0178 section 10). An unknown entity or fact is `not_found`; `invalid_request` is a fact listed twice or that is no current version about the entity, a target that is the entity itself, was merged away or is of another kind, a place of the places bed on either side, and facts that set an attribute a fact of the target sets over overlapping validity, with every such pair in `message`. Nothing changes then.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "Id of the live entity that holds the facts.",
+          "minLength": 1
+        },
+        "facts": {
+          "type": "array",
+          "description": "Ids of the facts that move, current versions about `entity`.",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "into": {
+          "$ref": "#/$defs/SplitInto"
+        },
+        "asked_by": {
+          "type": "string",
+          "description": "Who asked for the split, such as `owner`.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why the entity is two.",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      },
+      "required": [
+        "entity",
+        "facts",
+        "into",
+        "asked_by"
+      ],
+      "additionalProperties": false
+    },
+    "SplitResponse": {
+      "type": "object",
+      "description": "The split as written.",
+      "properties": {
+        "split_id": {
+          "type": "integer",
+          "description": "The split, for `split_undo`.",
+          "minimum": 1
+        },
+        "into": {
+          "type": "string",
+          "description": "Id of the entity the facts are about now.",
+          "minLength": 1
+        },
+        "facts": {
+          "type": "array",
+          "description": "Their new ids, in the order asked.",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "referring": {
+          "type": "array",
+          "description": "Ids of the live entities whose attributes name the entity split, by id. Their references stay as they are.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "split_id",
+        "into",
+        "facts",
+        "referring"
+      ],
+      "additionalProperties": false
+    },
+    "SplitUndoRequest": {
+      "type": "object",
+      "description": "Reverse one split: the facts it moved that still stand on the target are written back on the entity with their sources, vectors and pins; those superseded since stay in the target's history, and the target keeps facts of its own. A target a split created that holds nothing else then stands for the entity, as one merged into it, and is in no answer. The split no longer keeps the pair from a merge. An unknown split is `not_found`; one already undone, one with a side merged away since, or a moved fact that sets an attribute over the validity of a fact the entity got since is `invalid_request`. Nothing changes then.",
+      "properties": {
+        "split_id": {
+          "type": "integer",
+          "description": "The split.",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "split_id"
+      ],
+      "additionalProperties": false
+    },
+    "SplitUndoResponse": {
+      "type": "object",
+      "description": "What the undo wrote.",
+      "properties": {
+        "split_id": {
+          "type": "integer",
+          "description": "The split.",
+          "minimum": 1
+        },
+        "entity": {
+          "type": "string",
+          "description": "Id of the entity that was split.",
+          "minLength": 1
+        },
+        "into": {
+          "type": "string",
+          "description": "Id of the entity its facts had moved to.",
+          "minLength": 1
+        },
+        "gone": {
+          "type": "boolean",
+          "description": "Whether `into` held nothing else and now stands for `entity`."
+        },
+        "facts": {
+          "type": "array",
+          "description": "Ids of the facts written back on `entity`.",
+          "maxItems": 1000,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "split_id",
+        "entity",
+        "into",
+        "gone",
+        "facts"
+      ],
+      "additionalProperties": false
+    },
     "MergeChange": {
       "type": "object",
-      "description": "One entity merge, as its journal row records it.",
+      "description": "One entity merge, as its journal row records it. `kind` is the kind of the entity merged away, `into_kind` that of the surviving entity when it is another; absent = the same.",
       "properties": {
         "merge_id": {
           "type": "integer",
@@ -2925,6 +3157,9 @@
           "minimum": 0
         },
         "kind": {
+          "$ref": "#/$defs/EntityKind"
+        },
+        "into_kind": {
           "$ref": "#/$defs/EntityKind"
         },
         "from": {
@@ -3085,6 +3320,858 @@
         "truncated": {
           "type": "boolean",
           "description": "True when more than 500 items fell in the range and the latest were left out; absent = false."
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleRequest": {
+      "type": "object",
+      "description": "The people of the garden, for the owner: entities of kind `person` not merged away. Order: important ones first, then more facts, then the later last fact (a person without facts last), then `name` by code point, then `entity`. Reads only.",
+      "properties": {
+        "q": {
+          "type": "string",
+          "description": "Only people with this text in their name or an alias, whatever its case and its runs of whitespace; `%`, `_` and quotes are plain text. Absent or blank: everyone."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "At most this many people; default 50.",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "description": "How many people of the order to skip; default 0. The next page starts at this page's `offset` plus the number of its `people`.",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "Person": {
+      "type": "object",
+      "description": "One person of the garden. The facts counted are those the owner's readers see now: current, valid now, past the night's judge (ADR-0096), not secret and not expired.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name; one that takes over half of the page's bytes is cut to 240 characters with an ellipsis.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "The entity's other names. A person whose aliases alone go over the page's bytes is listed alone with the first ones that fit.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "facts": {
+          "type": "integer",
+          "description": "How many facts are counted.",
+          "minimum": 0
+        },
+        "last_fact_at": {
+          "type": "number",
+          "description": "The newest `observed_at` of the facts counted (Unix time, negative before 1970), not the time a fact was recorded, which a merge renews; absent without facts."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Whether the owner marked this person, or an entity merged into them, as important."
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "Whether this is the owner's own entity."
+        },
+        "summary": {
+          "$ref": "#/$defs/PersonSummary"
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "aliases",
+        "facts",
+        "important",
+        "owner"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleResponse": {
+      "type": "object",
+      "description": "A page of people, at most 512 KiB of JSON: it ends before the person that would take it over, with `more` true.",
+      "properties": {
+        "people": {
+          "type": "array",
+          "description": "The people, each whole.",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/Person"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "description": "How many people match `q`, on every page.",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean",
+          "description": "Whether more people follow this page."
+        }
+      },
+      "required": [
+        "people",
+        "total",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleNamedRequest": {
+      "type": "object",
+      "description": "Who each name is, for the owner, only where there is no doubt: for a writer that keeps the ids of people. A person is named by their name or an alias that is equal whatever its case and its runs of whitespace; only when no live person has an equal one, by one with an equal transliteration. The owner's own entity is matched like everyone else. A name one edit apart and an entity's id name nobody, and an entity of another kind neither answers nor makes a person ambiguous. Reads only.",
+      "properties": {
+        "names": {
+          "type": "array",
+          "description": "The names; a blank one is `unknown`.",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "names"
+      ],
+      "additionalProperties": false
+    },
+    "NameStatus": {
+      "type": "string",
+      "description": "Whom a name names: `known`, exactly one live person; `unknown`, nobody; `ambiguous`, two or more live people.",
+      "enum": [
+        "known",
+        "unknown",
+        "ambiguous"
+      ]
+    },
+    "PersonRef": {
+      "type": "object",
+      "description": "A live person.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name; cut to 240 characters with an ellipsis, like every name of the answer, when the answer would take more than 512 KiB.",
+          "minLength": 1
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "Whether this is the owner's own entity."
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "owner"
+      ],
+      "additionalProperties": false
+    },
+    "NamedPerson": {
+      "type": "object",
+      "description": "The answer for one name.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/NameStatus"
+        },
+        "person": {
+          "$ref": "#/$defs/PersonRef"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleNamedResponse": {
+      "type": "object",
+      "description": "The people named, at most 512 KiB of JSON; no fact is in it.",
+      "properties": {
+        "answers": {
+          "type": "array",
+          "description": "One answer for each name, in the order asked; `person` is there exactly when `status` is `known`.",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/NamedPerson"
+          }
+        }
+      },
+      "required": [
+        "answers"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleNowRequest": {
+      "type": "object",
+      "description": "Whom stored entity ids stand for now, for the owner: a merge makes the id merged away stand for the entity it was merged into, its undo makes it stand for itself again, and a split leaves the id with the entity that was split. An unknown id and one that is no person are answered in their place and fail nothing. An answer that takes more than 512 KiB with its names cut is `invalid_request`: ask for fewer ids. Reads only.",
+      "properties": {
+        "entities": {
+          "type": "array",
+          "description": "The ids.",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "entities"
+      ],
+      "additionalProperties": false
+    },
+    "EntityStatus": {
+      "type": "string",
+      "description": "What an id stands for now: `person`, a live person; `unknown`, no entity; `not_person`, an entity of another kind.",
+      "enum": [
+        "person",
+        "unknown",
+        "not_person"
+      ]
+    },
+    "EntityNow": {
+      "type": "object",
+      "description": "The answer for one id.",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/EntityStatus"
+        },
+        "entity": {
+          "type": "string",
+          "description": "The id of the live person it stands for, one of `people`; there exactly when `status` is `person`.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "PersonNow": {
+      "type": "object",
+      "description": "A live person and every id that stands for them.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name; cut to 240 characters with an ellipsis, like every name of the answer, when the answer would take more than 512 KiB.",
+          "minLength": 1
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "Whether this is the owner's own entity."
+        },
+        "merged": {
+          "type": "array",
+          "description": "The ids of all entities merged into this one, those merged into them before included and also those of another kind, by code point; empty without a merge.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "owner",
+        "merged"
+      ],
+      "additionalProperties": false
+    },
+    "PeopleNowResponse": {
+      "type": "object",
+      "description": "Whom the ids stand for, at most 512 KiB of JSON; no fact is in it.",
+      "properties": {
+        "answers": {
+          "type": "array",
+          "description": "One answer for each id, in the order asked.",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/EntityNow"
+          }
+        },
+        "people": {
+          "type": "array",
+          "description": "The people the answers name, each once, in the order first named.",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/PersonNow"
+          }
+        }
+      },
+      "required": [
+        "answers",
+        "people"
+      ],
+      "additionalProperties": false
+    },
+    "PersonImportantRequest": {
+      "type": "object",
+      "description": "Set or clear the owner's mark `important` on a person. A merged-away id means the entity it was merged into; clearing also clears the marks of everything merged into the person. Each change is an entry of the owner's decision journal, so a rebuilt garden gets it again (ADR-0178 section 10); setting what already holds writes nothing. An unknown id is `not_found`, an entity that is not a person `invalid_request`. Nothing changes then.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "important": {
+          "type": "boolean",
+          "description": "True sets the mark, false clears it."
+        }
+      },
+      "required": [
+        "entity",
+        "important"
+      ],
+      "additionalProperties": false
+    },
+    "PersonImportantResponse": {
+      "type": "object",
+      "description": "The mark as it now stands.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The id of the live entity it applies to.",
+          "minLength": 1
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Whether the person is important."
+        }
+      },
+      "required": [
+        "entity",
+        "important"
+      ],
+      "additionalProperties": false
+    },
+    "PersonRequest": {
+      "type": "object",
+      "description": "One person's whole card, for the owner; the owner's own card is the same call with their entity. A merged-away id means the entity it was merged into. An unknown id is `not_found`, an entity that is not a person `invalid_request`. Reads only.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "entity"
+      ],
+      "additionalProperties": false
+    },
+    "PersonAttribute": {
+      "type": "object",
+      "description": "One attribute of a person and the fact that holds its value now (ADR-0199), chosen among the current facts of that attribute in this order: a `source_kind` of `raw` or `owner` before the others, the newest `stated_at`, the higher source rank (owner, raw, internet, agent), the later `valid_from`, the later time of recording, the lesser `fact_id` by code point. The choice is made at the read and changes no fact.",
+      "properties": {
+        "attribute": {
+          "type": "string",
+          "description": "The attribute's name, as the facts carry it."
+        },
+        "fact": {
+          "$ref": "#/$defs/Fact"
+        },
+        "stated_at": {
+          "type": "number",
+          "description": "The newest time a source said this value (Unix time, negative before 1970), a repeat the edge or the night's judge counted as a duplicate included, also one from before an entity merge moved the fact."
+        },
+        "unconfirmed": {
+          "type": "boolean",
+          "description": "Whether the value may be out of date: `stated_at` is over two years ago (730.5 days) and the attribute is not a lasting one by the words of its name."
+        },
+        "others": {
+          "type": "array",
+          "description": "The ids of the other candidates in the order of the choice, as `person_facts` gives their facts.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "others_cut": {
+          "type": "boolean",
+          "description": "Whether some of the other candidates did not fit and are left out."
+        }
+      },
+      "required": [
+        "attribute",
+        "fact",
+        "stated_at",
+        "unconfirmed",
+        "others",
+        "others_cut"
+      ],
+      "additionalProperties": false
+    },
+    "PersonResponse": {
+      "type": "object",
+      "description": "The card of a person, at most 512 KiB of JSON. An entry of a list that does not fit is left out, and the list's `_cut` flag is true. The facts counted and shown are those the owner's readers see: past the night's judge (ADR-0096), not forgotten or retracted, not expired and not secret; no secret fact or text is in the answer. A fact of more than 64 KiB of JSON has its `fact`, `quote` and `source_ref` cut to 240 characters with an ellipsis.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The id of the live entity.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name; one that takes over half of the answer's bytes is cut to 240 characters with an ellipsis.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "The entity's other names.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "aliases_cut": {
+          "type": "boolean",
+          "description": "Whether some aliases are left out."
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "Whether this is the owner's own entity."
+        },
+        "important": {
+          "type": "boolean",
+          "description": "Whether the owner marked this person, or an entity merged into them, as important."
+        },
+        "current": {
+          "type": "integer",
+          "description": "How many facts hold now: the `total` of `person_facts` for `current`.",
+          "minimum": 0
+        },
+        "past": {
+          "type": "integer",
+          "description": "How many facts ended: the `total` for `past`.",
+          "minimum": 0
+        },
+        "upcoming": {
+          "type": "integer",
+          "description": "How many facts start later: the `total` for `upcoming`.",
+          "minimum": 0
+        },
+        "attributes": {
+          "type": "array",
+          "description": "One item for each attribute with a current fact, by the attribute's name by code point.",
+          "items": {
+            "$ref": "#/$defs/PersonAttribute"
+          }
+        },
+        "attributes_cut": {
+          "type": "boolean",
+          "description": "Whether some attributes are left out."
+        },
+        "contradictions": {
+          "type": "array",
+          "description": "The open contradictions of the `digest` that name a fact of this person, written or as the waiting candidate's rival, oldest first; the owner decides them with `resolve`.",
+          "items": {
+            "$ref": "#/$defs/DigestItem"
+          }
+        },
+        "contradictions_cut": {
+          "type": "boolean",
+          "description": "Whether some contradictions are left out."
+        },
+        "summary": {
+          "$ref": "#/$defs/PersonSummary"
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "aliases",
+        "aliases_cut",
+        "owner",
+        "important",
+        "current",
+        "past",
+        "upcoming",
+        "attributes",
+        "attributes_cut",
+        "contradictions",
+        "contradictions_cut"
+      ],
+      "additionalProperties": false
+    },
+    "FactsPart": {
+      "type": "string",
+      "description": "Which facts of a person: `current`, those that hold now; `past`, those the garden still believes but whose validity ended; `upcoming`, those that start later. A forgotten, retracted, expired or secret fact, or one that waits for the night's judge, is in none.",
+      "enum": [
+        "current",
+        "past",
+        "upcoming"
+      ]
+    },
+    "PersonFactsRequest": {
+      "type": "object",
+      "description": "The facts of one person in pages, for the owner. Order, total over the facts of a part: `current` and `past` newest first, by later `valid_from`, later time of recording, then `fact_id` by code point; `upcoming` soonest first, by earlier `valid_from`, earlier time of recording, then `fact_id`. The entity is read as in `PersonRequest`. Reads only.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "part": {
+          "$ref": "#/$defs/FactsPart"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "At most this many facts; default 50.",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "offset": {
+          "type": "integer",
+          "description": "How many facts of the order to skip; default 0. The next page starts at this page's `offset` plus the number of its `facts`.",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "entity",
+        "part"
+      ],
+      "additionalProperties": false
+    },
+    "PersonFactsResponse": {
+      "type": "object",
+      "description": "A page of a person's facts, at most 512 KiB of JSON: it ends before the fact that would take it over, with `more` true, and a page before the end holds at least one fact.",
+      "properties": {
+        "facts": {
+          "type": "array",
+          "description": "The facts, with `score` 0; one of more than 64 KiB of JSON has its `fact`, `quote` and `source_ref` cut to 240 characters with an ellipsis.",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/Fact"
+          }
+        },
+        "total": {
+          "type": "integer",
+          "description": "How many facts are in the part, on every page.",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean",
+          "description": "Whether more facts follow this page."
+        }
+      },
+      "required": [
+        "facts",
+        "total",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "PersonSummary": {
+      "type": "object",
+      "description": "What the night wrote about a person in a few sentences (ADR-0199 section 7). `people` and `person` answer it only while every fact it cites is one the person's summary may rest on (`SummaryPerson`), and leave the whole of it out otherwise.",
+      "properties": {
+        "statements": {
+          "type": "array",
+          "description": "The statements, in order.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SummaryStatement"
+          }
+        },
+        "written_at": {
+          "type": "number",
+          "description": "When the garden stored it (Unix time).",
+          "minimum": 0
+        },
+        "model": {
+          "type": "string",
+          "description": "The model that wrote it.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt_version": {
+          "type": "string",
+          "description": "The version of the prompt it was written with.",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "statements",
+        "written_at",
+        "model",
+        "prompt_version"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryStatement": {
+      "type": "object",
+      "description": "One statement of a summary. The type sets no bounds: `summary_done` answers a statement without text or without a fact with a `SummaryRefusal`.",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Its words."
+        },
+        "facts": {
+          "type": "array",
+          "description": "The ids of the facts it rests on.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "text",
+        "facts"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryTakeRequest": {
+      "type": "object",
+      "description": "Night stage: the people whose summary is due, with the facts it may rest on (ADR-0199 section 7). Offered are the people not merged away who are the owner, are important or have at least `min_facts` such facts, and whose stored summary is missing or was written from another set of facts; a person without any such fact is not offered. Order: the owner, then important people, then more such facts, then `entity` by code point. Reads only.",
+      "properties": {
+        "min_facts": {
+          "type": "integer",
+          "description": "How many facts a person who is neither the owner nor important needs to be offered.",
+          "minimum": 1
+        },
+        "limit": {
+          "type": "integer",
+          "description": "At most this many people; default 20.",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "skip": {
+          "type": "array",
+          "description": "Ids of entities to leave out, as this method gave them: the people the caller failed on. A person whose summary was stored is not due any more, so a caller that skips the others walks everyone due.",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "min_facts"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryPerson": {
+      "type": "object",
+      "description": "One person whose summary is due and the facts it may rest on: the person's current facts the owner's readers see (past the night's judge, not expired and not secret), without those that wait in the forget queue and those of an attribute `person` labels `unconfirmed`.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity's id.",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "description": "The entity's name; one that takes over half of the page's bytes is cut to 240 characters with an ellipsis.",
+          "minLength": 1
+        },
+        "aliases": {
+          "type": "array",
+          "description": "The entity's other names.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "aliases_cut": {
+          "type": "boolean",
+          "description": "Whether some aliases are left out."
+        },
+        "owner": {
+          "type": "boolean",
+          "description": "Whether this is the owner's own entity."
+        },
+        "facts": {
+          "type": "array",
+          "description": "The facts, newest first as `person_facts` orders `current`, with `score` 0; one of more than 64 KiB of JSON has its `fact`, `quote` and `source_ref` cut to 240 characters with an ellipsis.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Fact"
+          }
+        },
+        "facts_cut": {
+          "type": "boolean",
+          "description": "Whether older facts did not fit and are left out; `basis` covers them too."
+        },
+        "basis": {
+          "type": "string",
+          "description": "An opaque mark of the whole set of facts, for `summary_done`.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "entity",
+        "name",
+        "aliases",
+        "aliases_cut",
+        "owner",
+        "facts",
+        "facts_cut",
+        "basis"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryTakeResponse": {
+      "type": "object",
+      "description": "A page of people, at most 512 KiB of JSON: it ends before the person who would take it over, with `more` true. Only a person who does not fit into a page of their own is cut, under `aliases_cut` and `facts_cut`.",
+      "properties": {
+        "people": {
+          "type": "array",
+          "description": "The people, each due.",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/SummaryPerson"
+          }
+        },
+        "more": {
+          "type": "boolean",
+          "description": "Whether more people are due."
+        }
+      },
+      "required": [
+        "people",
+        "more"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryDoneRequest": {
+      "type": "object",
+      "description": "Night stage: store the summaries a model wrote, each in its own unit of work (ADR-0199 section 7). A summary is stored, in place of the person's previous one, when its `basis` is still that of the person and every statement cites at least one fact and only facts of that set; any other is refused and the previous one stays. No fact, record or search result comes from a summary.",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "The model that wrote them.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt_version": {
+          "type": "string",
+          "description": "The version of its prompt.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "items": {
+          "type": "array",
+          "description": "The summaries.",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/SummaryWritten"
+          }
+        }
+      },
+      "required": [
+        "model",
+        "prompt_version",
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryWritten": {
+      "type": "object",
+      "description": "The summary of one person: at most 10 statements of 2000 characters and 100 citations together. The type does not set these bounds: a summary outside them is refused by itself.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The person's id, as `summary_take` gave it.",
+          "minLength": 1
+        },
+        "basis": {
+          "type": "string",
+          "description": "The `basis` `summary_take` gave with the facts."
+        },
+        "statements": {
+          "type": "array",
+          "description": "The statements, in order.",
+          "items": {
+            "$ref": "#/$defs/SummaryStatement"
+          }
+        }
+      },
+      "required": [
+        "entity",
+        "basis",
+        "statements"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryOutcome": {
+      "type": "string",
+      "description": "What `summary_done` did with a summary: `stored`, or `refused` for its `reason`.",
+      "enum": [
+        "stored",
+        "refused"
+      ]
+    },
+    "SummaryRefusal": {
+      "type": "string",
+      "description": "Why a summary was refused, the first that applies: `empty` (no statement, or one without text), `too_long` (over a bound of `SummaryWritten`), `uncited` (a statement without a fact), `unknown_person` (no such entity, or not a person), `outdated_basis` (the facts the summary may rest on are others now), `unknown_fact` (a cited id the garden does not hold), `other_person` (a cited fact about another entity), `excluded_fact` (a cited fact of the person outside the set).",
+      "enum": [
+        "empty",
+        "too_long",
+        "uncited",
+        "unknown_person",
+        "outdated_basis",
+        "unknown_fact",
+        "other_person",
+        "excluded_fact"
+      ]
+    },
+    "SummaryDoneItem": {
+      "type": "object",
+      "description": "What `summary_done` did with one summary.",
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The person's id, as given."
+        },
+        "outcome": {
+          "$ref": "#/$defs/SummaryOutcome"
+        },
+        "reason": {
+          "$ref": "#/$defs/SummaryRefusal"
+        }
+      },
+      "required": [
+        "entity",
+        "outcome"
+      ],
+      "additionalProperties": false
+    },
+    "SummaryDoneResponse": {
+      "type": "object",
+      "description": "The outcomes, one item per summary in the order given.",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "Items.",
+          "items": {
+            "$ref": "#/$defs/SummaryDoneItem"
+          }
         }
       },
       "required": [

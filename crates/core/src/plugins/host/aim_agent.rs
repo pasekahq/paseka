@@ -35,7 +35,7 @@ const GIST_CHARS: usize = 120;
 /// Most characters of a next step's text in the block.
 const STEP_CHARS: usize = 80;
 /// The live states, in the order they are read.
-const LIVE: [State; 3] = [State::Open, State::Draft, State::LooksDone];
+pub(super) const LIVE: [State; 3] = [State::Open, State::Draft, State::LooksDone];
 /// The text the store refuses an edit with when it leaves the value as it is.
 const ALREADY: &str = "is already that";
 
@@ -102,7 +102,7 @@ pub fn aim_tools() -> Vec<Value> {
         json!({
             "name": name,
             "description": description,
-            "inputSchema": serde_json::from_str::<Value>(schema).unwrap_or_default(),
+            "inputSchema": serde_json::from_slice::<Value>(schema.as_bytes()).unwrap_or_default(),
         })
     })
     .collect()
@@ -406,6 +406,7 @@ mod tests {
             state,
             revision: 1,
             created_at: 1,
+            people: None,
             journal: Vec::new(),
         }
     }

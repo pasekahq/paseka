@@ -124,9 +124,9 @@ The research list of the owner (garden and retrieval items) names two small piec
 reference agent (`ref-agent` in `THIRD_PARTY_NOTICES.md`) to port as they are:
 
 - `is_trivial_prompt` (`agent/memory_provider.py`): ported with its word list and trailing
-  punctuation set. Deviations: Russian acknowledgements and greetings (`да`, `ок`, `спасибо`,
-  `привет`, `понятно`, ...) are added, because the owner writes Russian and the English list
-  alone would let "спасибо" fetch pointers; and a slash command is `/` and a command word
+  punctuation set. Deviations: Russian acknowledgements and greetings (the words for "yes", "ok",
+  "thanks", "hi", "got it", ...) are added, because the owner writes Russian and the English list
+  alone would let a Russian "thanks" fetch pointers; and a slash command is `/` and a command word
   without another `/`, because a search for an absolute path such as `/srv/example/data` must
   reach the passages of curated documents (ADR-0055, amendment of 2026-12-13).
 - `rewrite_memory_query` (`plugins/memory/query_rewrite.py`) asks an auxiliary LLM to turn the
@@ -269,7 +269,7 @@ The sections named below are those of the retired record, so an old reference st
   facts, keeps the unweighted fusion. Rejected: a dedup of near-duplicates, which added nothing on
   top of the weight, and another `source_kind` for history facts.
 - Section 2, the archive's unit: `MemoryHigh=128M` and `MemoryMax=256M` in
-  `deploy/systemd/paseka-memory.service`. The daemon's own memory keeps its 4 MiB budget (ADR-0051
+  `deploy/systemd/paseka-memory.service`. The daemon's own memory keeps its 3,456 kB budget (ADR-0051
   section 7); the rest is page cache, which the cgroup charges. Under the first limit of 32 MB the
   index pages of a 4.8 GB archive were reclaimed all the time, and a cold `health` took 30 s.
   `MemoryHigh` is the working set the kernel keeps, `MemoryMax` at twice that the hard stop. A slow

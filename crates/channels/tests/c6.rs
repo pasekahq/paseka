@@ -24,8 +24,8 @@ use paseka_channels::c6::Client;
 use paseka_channels::ingress::{Command, MessageKind, Output, Turn};
 use paseka_channels::render::{SendOptions, TYPING_INTERVAL, plan_reply};
 use paseka_channels::tg::{
-    Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, SentTexts, refusal_line,
-    spawn_vital, switch_line,
+    Dispatch, EMPTY_ANSWER, FailureReply, Hold, Link, Outbound, QUOTA_RESET_RU, QUOTA_RU,
+    SentTexts, refusal_line, spawn_vital, switch_line,
 };
 use paseka_civil::Zone;
 use paseka_contracts::config::Language;
@@ -59,15 +59,20 @@ impl Harness {
 
     /// The harness whose failure replies are in `language`.
     fn in_language(call_timeout: Duration, language: Language) -> Self {
-        Self::with(call_timeout, language, Hold::DEFAULT)
+        Self::with(call_timeout, language, Zone::utc(), Hold::DEFAULT)
+    }
+
+    /// The harness whose replies are in `language` with their times in `zone`.
+    fn in_zone(call_timeout: Duration, language: Language, zone: Zone) -> Self {
+        Self::with(call_timeout, language, zone, Hold::DEFAULT)
     }
 
     /// The harness whose engine thread holds work for an engine away by `hold`.
     fn holding(call_timeout: Duration, hold: Hold) -> Self {
-        Self::with(call_timeout, Language::En, hold)
+        Self::with(call_timeout, Language::En, Zone::utc(), hold)
     }
 
-    fn with(call_timeout: Duration, language: Language, hold: Hold) -> Self {
+    fn with(call_timeout: Duration, language: Language, zone: Zone, hold: Hold) -> Self {
         let bot = FakeBotApi::start();
         let mut config = Config::new("123456:TEST", Some(&bot.base_url()));
         config.read_timeout = Duration::from_secs(2);
@@ -76,9 +81,8 @@ impl Harness {
         let outbound = Outbound::start(Arc::new(sender), SentTexts::new()).expect("outbound");
         let socket = Socket::new("c6");
         let client = Client::new(&socket.0, Duration::from_secs(1), call_timeout).expect("client");
-        let link =
-            Link::start_holding(client, outbound.outbox(), Zone::utc(), language, true, hold)
-                .expect("link");
+        let link = Link::start_holding(client, outbound.outbox(), zone, language, true, hold)
+            .expect("link");
         Self {
             bot,
             clock,
@@ -384,10 +388,7 @@ fn new_stops_the_running_turn_and_the_next_turn_starts_a_new_session() {
     h.turn(8, "привет", None);
     h.turn(9, "ещё", None);
     let sent_texts = h.finish();
-    assert_eq!(
-        sent_texts,
-        [sent(7, "✨ Сеанс сброшен! Начинаем с чистого листа.")]
-    );
+    assert_eq!(sent_texts, [sent(7, "✨ Session reset! Starting fresh.")]);
     let methods: Vec<String> = engine
         .methods()
         .into_iter()
@@ -411,7 +412,7 @@ fn stop_interrupts_the_running_turn() {
     h.command(7, Command::Stop);
     assert_eq!(
         h.finish(),
-        [sent(7, "⚡ Остановлено. Вы можете продолжить этот сеанс.")]
+        [sent(7, "⚡ Stopped. You can continue this session.")]
     );
     assert_eq!(
         engine.calls(),
@@ -430,10 +431,10 @@ fn status_shows_the_session_state() {
         h.finish(),
         [sent(
             7,
-            "📊 **Состояние канала**\n\n**ID сеанса:** `agent:main:telegram:dm:1001`\n\
-             **Последняя активность:** 2026-09-21 15:13\n**Model:** `main`\n\
-             **Агент активен:** Да ⚡\n**Очередь продолжений:** 1\n\n\
-             **Подключённые платформы:** telegram"
+            "📊 **Channel status**\n\n**Session ID:** `agent:main:telegram:dm:1001`\n\
+             **Last activity:** 2026-09-21 15:13\n**Model:** `main`\n\
+             **Agent running:** Yes ⚡\n**Queued follow-ups:** 1\n\n\
+             **Connected platforms:** telegram"
         )]
     );
     assert_eq!(
@@ -459,8 +460,8 @@ fn model_with_an_alias_sets_the_route_of_the_session() {
         h.finish(),
         [sent(
             7,
-            "Модель изменена на `fast`\n\
-             _(только для этого сеанса — добавьте `--global`, чтобы сохранить)_"
+            "Model switched to `fast`\n\
+             _(this session only — add `--global` to keep it)_"
         )]
     );
     assert_eq!(
@@ -492,8 +493,8 @@ fn model_global_asks_the_engine_for_its_default_route() {
         h.finish(),
         [sent(
             7,
-            "Модель изменена на `fast`\n\
-             Сохранено как модель по умолчанию (`--global`): действует и после `/new`"
+            "Model switched to `fast`\n\
+             Saved as the default model (`--global`): it holds after `/new` too"
         )]
     );
     assert_eq!(
@@ -523,7 +524,7 @@ fn a_refused_alias_shows_the_engines_message() {
     );
     assert_eq!(
         h.finish(),
-        [sent(7, "Ошибка: body is not valid for the method input")]
+        [sent(7, "Error: body is not valid for the method input")]
     );
 }
 
@@ -1146,18 +1147,25 @@ fn a_final_that_is_a_silence_marker_sends_nothing_and_typing_stops() {
     let mut h = Harness::new(Duration::from_secs(2));
     let engine = h.engine();
     script_sends(&h.bot, 1);
-    let finals = ["NO_REPLY", "[SILENT]", "no reply", "*NO_REPLY*", "готово"];
+    let finals = [
+        "NO_REPLY",
+        "[silent]",
+        "NO REPLY",
+        " SILENT\n",
+        "*no_reply*",
+        "готово",
+    ];
     for (n, answer) in (0..).zip(finals) {
         engine.script("submit_turn", accepted(n));
         engine.script("turn_events", answered(&format!("t-{n}"), answer));
     }
-    for message_id in 7..12 {
+    for message_id in 7..13 {
         h.turn(message_id, "сделай", None);
     }
-    // The turns are read in order, so the last one's answer comes after the four markers.
+    // The turns are read in order, so the last one's answer comes after the five markers.
     h.bot.wait_sent(1);
     assert!(typing_calls(&h.bot.requests(), CHAT) >= 1);
-    assert_eq!(h.finish_with_typing_stopped(), [sent(11, "готово")]);
+    assert_eq!(h.finish_with_typing_stopped(), [sent(12, "готово")]);
 }
 
 #[test]
@@ -1251,12 +1259,12 @@ fn no_typing_reaches_telegram_after_the_final_answer() {
     assert_eq!(typing_calls(&requests[final_at..], CHAT), 0);
 }
 
-#[test]
-fn quota_exhausted_gives_exactly_its_line_and_nothing_is_retried() {
-    let mut h = Harness::new(Duration::from_secs(2));
+/// What the owner is sent for one `quota_exhausted` turn whose line is `line`, with the
+/// replies in `language` and their times in the eastern European zone; nothing is retried.
+fn shown_for_quota(language: Language, line: &str) -> Vec<(Option<i64>, String)> {
+    let mut h = Harness::in_zone(Duration::from_secs(2), language, eastern_european_zone());
     let engine = h.engine();
     script_sends(&h.bot, 1);
-    let line = "quota exhausted on route main; nearest reset 2026-09-21 18:00:00 UTC";
     engine.script("submit_turn", accepted(0));
     engine.script(
         "turn_events",
@@ -1266,10 +1274,70 @@ fn quota_exhausted_gives_exactly_its_line_and_nothing_is_retried() {
             &[start(), end(2, "quota_exhausted", Some(line))],
         ),
     );
-    h.turn(7, "сделай", None);
+    h.turn(7, "go", None);
     h.bot.wait_sent(1);
-    assert_eq!(h.finish_with_typing_stopped(), [sent(7, line)]);
+    let shown = h.finish_with_typing_stopped();
     assert_eq!(engine.methods(), ["submit_turn", "turn_events"]);
+    shown
+}
+
+#[test]
+fn quota_exhausted_gives_the_reset_in_the_owners_zone_without_the_route_and_nothing_is_retried() {
+    let line = "quota exhausted on route main; nearest reset 2026-09-21 18:00:00 UTC";
+    assert_eq!(
+        shown_for_quota(Language::En, line),
+        [sent(
+            7,
+            "⏳ The model's usage limit is used up. It resets at 21.09.2026 21:00 (your time); \
+             please write again after that."
+        )]
+    );
+    // Winter time: UTC+2, and the day changes with the zone.
+    let winter = "quota exhausted on route main; nearest reset 2026-12-16 23:30:00 UTC";
+    let ru = QUOTA_RESET_RU
+        .trim_end()
+        .replace("{time}", "17.12.2026 01:30");
+    assert_eq!(shown_for_quota(Language::Ru, winter), [sent(7, &ru)]);
+}
+
+#[test]
+fn quota_exhausted_without_a_reset_time_says_so_without_the_route() {
+    let line = "quota exhausted on route main; the gateway gave no reset time";
+    assert_eq!(
+        shown_for_quota(Language::En, line),
+        [sent(
+            7,
+            "⏳ The model's usage limit is used up, and the gateway did not say when it resets. \
+             Please try again later."
+        )]
+    );
+    let ru = QUOTA_RU.trim_end();
+    assert_eq!(shown_for_quota(Language::Ru, line), [sent(7, ru)]);
+}
+
+/// A zone with only a POSIX rule: UTC+2, UTC+3 from the last Sunday of March to the last of
+/// October.
+fn eastern_european_zone() -> Zone {
+    let mut tzif = Vec::new();
+    let counts = [0u32, 0, 0, 0, 1, 4];
+    let header = |out: &mut Vec<u8>| {
+        out.extend_from_slice(b"TZif2");
+        out.extend_from_slice(&[0; 15]);
+        for c in counts {
+            out.extend_from_slice(&c.to_be_bytes());
+        }
+    };
+    let data = |out: &mut Vec<u8>| {
+        out.extend_from_slice(&7200i32.to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.extend_from_slice(b"EET\0");
+    };
+    header(&mut tzif);
+    data(&mut tzif);
+    header(&mut tzif);
+    data(&mut tzif);
+    tzif.extend_from_slice(b"\nEET-2EEST,M3.5.0/3,M10.5.0/4\n");
+    Zone::from_tzif(&tzif).expect("tzif")
 }
 
 /// What the owner is sent for one accepted turn whose events after `start` are `events`.
@@ -1441,8 +1509,7 @@ fn session_storage_and_context_lines_keep_their_replies() {
     let storage = "⚠️ Session storage was temporarily unavailable, so this turn was stopped to \
                    protect your conversation history. Your message should already be saved — \
                    please send it again in a moment.";
-    let context = "⚠️ Session too large for the model's context window.\n\
-                   Use /compact to compress the conversation, or /reset to start fresh.";
+    let context = en(FailureReply::ContextExhausted);
     let cases = [
         (
             "session storage write failed: database is locked",
@@ -1454,12 +1521,48 @@ fn session_storage_and_context_lines_keep_their_replies() {
             "context_exhausted",
             context,
         ),
+        // The words of another failure do not make it one of the context.
+        (
+            "the login's token is too long",
+            "failed",
+            en(FailureReply::Provider),
+        ),
     ];
     for (line, outcome, reply) in cases {
         assert_eq!(
             shown_for(&[end(2, outcome, Some(line))]),
             [sent(7, reply)],
             "{line}"
+        );
+    }
+}
+
+#[test]
+fn the_context_reply_names_only_commands_the_channel_knows() {
+    let line = "Context length exceeded (210,000 tokens). Cannot compress further.";
+    for language in [Language::Ru, Language::En] {
+        let shown = shown_in(language, &[end(2, "context_exhausted", Some(line))]);
+        assert_eq!(shown.len(), 1, "{language:?}");
+        let text = &shown[0].1;
+        let commands: Vec<&str> = text
+            .split_whitespace()
+            .filter(|word| word.starts_with('/'))
+            .map(|word| word.trim_end_matches([',', '.']))
+            .collect();
+        assert!(!commands.is_empty(), "{text}");
+        for command in commands {
+            assert!(Command::parse(command).is_some(), "{command} in {text}");
+        }
+    }
+}
+
+#[test]
+fn an_answer_in_the_words_of_a_marker_is_delivered() {
+    for answer in ["No reply.", "Silent.", "no reply", "SILENT."] {
+        assert_eq!(
+            shown_for(&[text(2, "final", answer), end(3, "completed", None)]),
+            [sent(7, answer)],
+            "{answer}"
         );
     }
 }
@@ -1594,7 +1697,7 @@ fn stop_during_a_held_read_is_answered_at_once_and_the_turn_ends_with_typing_sto
     held.open(page("t-0", "ended", &[end(2, "interrupted", None)]));
     assert_eq!(
         h.finish_with_typing_stopped(),
-        [sent(8, "⚡ Остановлено. Вы можете продолжить этот сеанс.")]
+        [sent(8, "⚡ Stopped. You can continue this session.")]
     );
     assert_eq!(
         engine.methods(),

@@ -7,10 +7,11 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use common::inbox::{inbox_event, serve_inbox};
 use common::{
-    AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, mail, offered_aim, stage_goal_gap,
+    AIM_AT, DAY, Scratch, aim, aim_host, cause, entry, goal, mail, offered_aim, stage_goal_gap,
     turned_on_before_today,
 };
 use paseka_contracts::generated::c12::RefusalCode;
@@ -19,7 +20,7 @@ use paseka_contracts::plugin_client::{
 };
 use paseka_core::plugins::aims::{Actor, Aims, By, NewAim, State, Step, Who};
 use paseka_core::plugins::host::now;
-use paseka_core::plugins::{Host, Settings};
+use paseka_core::plugins::{Host, Settings, mcp};
 use serde_json::{Value, json};
 
 const HOUR: i64 = 3_600;
@@ -1041,6 +1042,87 @@ fn the_morning_summary_keeps_the_pause_and_the_quiet_window_and_is_off_when_empt
     );
 }
 
+/// One JSON-RPC `method` of the session `id`, posted to `face`: the answer and its session id.
+fn post(
+    face: &mcp::Server,
+    id: Option<&str>,
+    method: &str,
+    params: &Value,
+) -> (Value, Option<String>) {
+    let mut headers = vec![
+        ("host".to_owned(), "127.0.0.1".to_owned()),
+        ("authorization".to_owned(), "Bearer token".to_owned()),
+        ("content-type".to_owned(), "application/json".to_owned()),
+    ];
+    headers.extend(id.map(|id| ("mcp-session-id".to_owned(), id.to_owned())));
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let answer = face.handle(&mcp::Request {
+        method: "POST".to_owned(),
+        path: "/mcp".to_owned(),
+        headers,
+        body: message.to_string().into_bytes(),
+    });
+    assert_eq!(answer.status, 200, "{method}");
+    let session = answer
+        .headers
+        .iter()
+        .find(|(name, _)| *name == "Mcp-Session-Id")
+        .map(|(_, id)| id.clone());
+    let body: Value = serde_json::from_slice(&answer.body).unwrap();
+    (body["result"].clone(), session)
+}
+
+/// The `goal_nudges` tool of the agent's face is there for the core goals alone.
+#[test]
+fn with_no_plugin_on_the_agent_has_the_pause_and_it_stops_the_core_goals() {
+    let scratch = Scratch::new();
+    // The tool's `today` is the day of the clock.
+    let t = now();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    let host = Arc::new(host);
+    let face = mcp::Server::new(Arc::clone(&host), "token".to_owned());
+    let (_, session) = post(&face, None, "initialize", &json!({}));
+    let ask = |method: &str, params: Value| post(&face, session.as_deref(), method, &params).0;
+    let listed = || {
+        let list = ask("tools/list", json!({}));
+        let tools = list["tools"].as_array().unwrap();
+        tools
+            .iter()
+            .any(|tool| tool["name"] == json!("goal_nudges"))
+    };
+    let today = host.day_of(t);
+    let due = NewAim {
+        due: Some(&today),
+        ..aim("a synthetic parcel is collected")
+    };
+    let owner = By::Actor(Actor::Owner);
+    store
+        .create(&due, &cause(owner, "the user set it", 0), None)
+        .unwrap();
+    assert!(listed());
+    let paused = ask(
+        "tools/call",
+        json!({"name": "goal_nudges", "arguments": {"pause_until": "today"}}),
+    );
+    assert_eq!(paused["isError"], json!(false), "{paused}");
+
+    assert_eq!(host.goals_context(t, "en").none, Some(GoalsNone::Paused));
+    let minute = host.moment(t).minute;
+    let time = format!("{:02}:{:02}", minute / 60, minute % 60);
+    host.set_core_setting("morning_summary_time", &time, "en")
+        .unwrap();
+    host.morning_summary(t);
+    assert_eq!(inbox_event(&root, &morning_event(&host, t)).1, 0);
+    assert_eq!(
+        core_audit(&host, "morning summary"),
+        [format!("morning summary of {today}: none (paused)")]
+    );
+    // With the core goals' reminders off too there is nothing to pause.
+    host.set_core_setting("aim_reminders", "false", "en")
+        .unwrap();
+    assert!(!listed());
+}
+
 #[test]
 fn a_morning_summary_the_host_missed_goes_once_at_its_first_pass_that_day() {
     let scratch = Scratch::new();
@@ -1127,4 +1209,43 @@ fn a_done_goal_that_is_never_reported_has_its_history_read_at_most_once() {
         .unwrap();
     let (_, goal) = offered_aim(&host, t + 64 * 60);
     assert_eq!((goal.id, goal.why), (parcel, AimWhy::Due));
+}
+
+#[test]
+fn setting_a_goals_people_changes_neither_today_nor_its_reminders() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let own = Some(("call the synthetic bank", Who::Owner));
+    let waited = Some(("the synthetic office replies", Who::ThirdParty));
+    let gist = "a synthetic account is open";
+    let mine = goal(&mut store, gist, State::Open, None, own, 0);
+    let gist = "a synthetic permit is issued";
+    let theirs = goal(&mut store, gist, State::Open, None, waited, 0);
+    assert_eq!(
+        host.goals_context(t + HOUR, "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+    let today = host.aims_today(t + 2 * HOUR).unwrap();
+    assert_eq!(today.len(), 1);
+    let goals = [mine, theirs].map(|id| store.get(id).unwrap());
+
+    let people = ["person-a".to_owned()];
+    for id in [mine, theirs] {
+        host.aim_people(id, &people).unwrap();
+    }
+    assert_eq!(host.aims_today(t + 2 * HOUR).unwrap(), today);
+    assert_eq!(
+        host.goals_context(t + 2 * HOUR, "en").none,
+        Some(GoalsNone::NoGaps),
+        "no news for a step of someone else, no new step of the user"
+    );
+    for before in goals {
+        let after = store.get(before.id).unwrap();
+        assert_eq!(after.people.as_deref(), Some(&people[..]));
+        assert_eq!((after.revision, after.journal), (1, before.journal));
+        assert_eq!(store.history(before.id).unwrap().len(), 1);
+    }
+    let (_, reminded) = offered_aim(&host, t + DAY);
+    assert_eq!((reminded.id, reminded.why), (mine, AimWhy::Step));
 }

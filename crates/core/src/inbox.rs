@@ -296,17 +296,6 @@ impl Inbox {
         self.publish(&Value::Object(packet), now)
     }
 
-    /// [`Inbox::publish`] of a packet given as JSON text; text `serde_json` cannot hold is
-    /// [`Invalid::Json`].
-    ///
-    /// # Errors
-    /// As [`Inbox::publish`].
-    pub fn publish_json(&mut self, packet: &[u8], now: f64) -> Result<String, Error> {
-        let packet: Value =
-            serde_json::from_slice(packet).map_err(|_| Error::InvalidPacket(Invalid::Json))?;
-        self.publish(&packet, now)
-    }
-
     /// The stored row of `id`, or `None` when the id is unknown.
     ///
     /// # Errors
@@ -890,7 +879,7 @@ fn update_events(
 /// store did not hand on, which stays `uncertain`.
 fn handoff_original(id: &str, packet: &[u8]) -> Option<String> {
     let packet: Value = serde_json::from_slice(packet).ok()?;
-    let payload: Value = serde_json::from_str(packet["payload"].as_str()?).ok()?;
+    let payload: Value = serde_json::from_slice(packet["payload"].as_str()?.as_bytes()).ok()?;
     let original = payload["uncertain_event"].as_str()?;
     (uncertain_event_id(original) == id).then(|| original.to_owned())
 }

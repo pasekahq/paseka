@@ -710,6 +710,8 @@ enum Method {
     ForgetDone,
     Reconcile(ReconcileMethod),
     Merge(MergeMethod),
+    People(PeopleMethod),
+    Summary(SummaryMethod),
     Places(PlacesMethod),
 }
 
@@ -729,6 +731,26 @@ enum MergeMethod {
     Done,
     Review,
     Undo,
+    Split,
+    SplitUndo,
+}
+
+/// A C7 method of the people of the garden (ADR-0178 section 10, ADR-0199).
+#[derive(Clone, Copy, Debug)]
+enum PeopleMethod {
+    Page,
+    Named,
+    Now,
+    Card,
+    Facts,
+    Important,
+}
+
+/// A C7 method of the summaries of people (ADR-0199).
+#[derive(Clone, Copy, Debug)]
+enum SummaryMethod {
+    Take,
+    Done,
 }
 
 /// A C7 method of the places bed.
@@ -750,6 +772,12 @@ impl Method {
             "resolve" => Self::Resolve,
             "health" => Self::Health,
             "dated" => Self::Dated,
+            "people" => Self::People(PeopleMethod::Page),
+            "people_named" => Self::People(PeopleMethod::Named),
+            "people_now" => Self::People(PeopleMethod::Now),
+            "person" => Self::People(PeopleMethod::Card),
+            "person_facts" => Self::People(PeopleMethod::Facts),
+            "person_important" => Self::People(PeopleMethod::Important),
             "seedbed_take" => Self::SeedbedTake,
             "seedbed_done" => Self::SeedbedDone,
             "forget" => Self::Forget,
@@ -763,6 +791,10 @@ impl Method {
             "merge_done" => Self::Merge(MergeMethod::Done),
             "merge_review" => Self::Merge(MergeMethod::Review),
             "merge_undo" => Self::Merge(MergeMethod::Undo),
+            "split" => Self::Merge(MergeMethod::Split),
+            "split_undo" => Self::Merge(MergeMethod::SplitUndo),
+            "summary_take" => Self::Summary(SummaryMethod::Take),
+            "summary_done" => Self::Summary(SummaryMethod::Done),
             "places_search" => Self::Places(PlacesMethod::Search),
             "places_write" => Self::Places(PlacesMethod::Write),
             "places_verdict" => Self::Places(PlacesMethod::Verdict),
@@ -927,7 +959,7 @@ impl<C: Clock> Server<C> {
                 let req: c7::ForgetDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
                 let done = g.garden_forget_done(&req, now).map_err(|e| failure(&e))?;
                 if done.closed() {
-                    self.closed(now);
+                    self.changed(now);
                 }
                 if let Some(e) = done.failed {
                     return Err(self.rolled_back("forget_done", &e.into()));
@@ -936,6 +968,8 @@ impl<C: Clock> Server<C> {
             }
             Method::Reconcile(m) => return self.reconcile(m, body, now),
             Method::Merge(m) => return self.merge(m, body, now),
+            Method::People(m) => people(g, m, body, now)?,
+            Method::Summary(m) => summaries(g, m, body, now)?,
             Method::Places(m) => places(g, m, body, now)?,
             Method::Dated => {
                 let req: c7::DatedRequest = serde_json::from_slice(body).map_err(invalid)?;
@@ -950,9 +984,10 @@ impl<C: Clock> Server<C> {
             .map_err(|_| error(ErrorCode::StoreFailed, "answer does not serialize"))
     }
 
-    /// Runs a method of the night's judge at `now`: a `reconcile_done` that retracted a fact,
-    /// and every undo, render the core profile and wake the worker; a failed `reconcile_done`
-    /// item is counted and named as a failed write.
+    /// Runs a method of the night's judge at `now`: a `reconcile_take` that hints, a
+    /// `reconcile_done` with items and every undo let facts in or close them, so they render the
+    /// core profile and wake the worker; a failed `reconcile_done` item is counted and named as
+    /// a failed write.
     fn reconcile(
         &mut self,
         method: ReconcileMethod,
@@ -965,10 +1000,13 @@ impl<C: Clock> Server<C> {
             ReconcileMethod::Take => {
                 let req: c7::ReconcileTakeRequest =
                     serde_json::from_slice(body).map_err(invalid)?;
-                serde_json::to_vec(
-                    &g.garden_reconcile_take(&req, now)
-                        .map_err(|e| failure(&e))?,
-                )
+                let answer = g
+                    .garden_reconcile_take(&req, now)
+                    .map_err(|e| failure(&e))?;
+                if req.hint != Some(false) {
+                    self.changed(now);
+                }
+                serde_json::to_vec(&answer)
             }
             ReconcileMethod::Done => {
                 let req: c7::ReconcileDoneRequest =
@@ -976,8 +1014,8 @@ impl<C: Clock> Server<C> {
                 let done = g
                     .garden_reconcile_done(&req, now)
                     .map_err(|e| failure(&e))?;
-                if done.retracted() {
-                    self.closed(now);
+                if !done.items.is_empty() {
+                    self.changed(now);
                 }
                 if let Some(e) = done.failed {
                     return Err(self.rolled_back("reconcile_done", &e.into()));
@@ -995,7 +1033,7 @@ impl<C: Clock> Server<C> {
                 let answer = g
                     .garden_reconcile_undo(&req, now)
                     .map_err(|e| failure(&e))?;
-                self.closed(now);
+                self.changed(now);
                 serde_json::to_vec(&answer)
             }
         };
@@ -1018,7 +1056,7 @@ impl<C: Clock> Server<C> {
                 let req: c7::MergeDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
                 let done = g.garden_merge_done(&req, now).map_err(|e| failure(&e))?;
                 if done.changed() {
-                    self.closed(now);
+                    self.changed(now);
                 }
                 if let Some(e) = done.failed {
                     return Err(self.rolled_back("merge_done", &e.into()));
@@ -1032,7 +1070,19 @@ impl<C: Clock> Server<C> {
             MergeMethod::Undo => {
                 let req: c7::MergeUndoRequest = serde_json::from_slice(body).map_err(invalid)?;
                 let answer = g.garden_merge_undo(&req, now).map_err(|e| failure(&e))?;
-                self.closed(now);
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+            MergeMethod::Split => {
+                let req: c7::SplitRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_split(&req, now).map_err(|e| failure(&e))?;
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+            MergeMethod::SplitUndo => {
+                let req: c7::SplitUndoRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_split_undo(&req, now).map_err(|e| failure(&e))?;
+                self.changed(now);
                 serde_json::to_vec(&answer)
             }
         };
@@ -1106,9 +1156,9 @@ impl<C: Clock> Server<C> {
         }
     }
 
-    /// Renders the core profile at `now` and wakes the worker, which drops the facts a
-    /// `forget_done` closed from the resident matrix.
-    fn closed(&self, now: UnixTime) {
+    /// Renders the core profile at `now` and wakes the worker, which drops the facts a call
+    /// closed from the resident matrix and adds those that left the judge's queue.
+    fn changed(&self, now: UnixTime) {
         if let Some(profile) = &self.profile {
             profile.update(self.garden.store(), now);
         }
@@ -1238,6 +1288,65 @@ fn content_length<'a>(lines: impl Iterator<Item = &'a str>) -> Result<usize, Ref
 
 fn bad(message: &'static str) -> Refused {
     Refused::Answer(ErrorCode::InvalidRequest, message)
+}
+
+/// Runs `method` of the people on `g` at `now`; `Err` is a C7 `Error` reply.
+fn people(
+    g: &mut Garden,
+    method: PeopleMethod,
+    body: &[u8],
+    now: UnixTime,
+) -> Result<serde_json::Result<Vec<u8>>, Reply> {
+    let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
+    Ok(match method {
+        PeopleMethod::Page => {
+            let req: c7::PeopleRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_people(&req, now).map_err(|e| failure(&e))?)
+        }
+        PeopleMethod::Named => {
+            let req: c7::PeopleNamedRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_people_named(&req).map_err(|e| failure(&e))?)
+        }
+        PeopleMethod::Now => {
+            let req: c7::PeopleNowRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_people_now(&req).map_err(|e| failure(&e))?)
+        }
+        PeopleMethod::Card => {
+            let req: c7::PersonRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_person(&req, now).map_err(|e| failure(&e))?)
+        }
+        PeopleMethod::Facts => {
+            let req: c7::PersonFactsRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_person_facts(&req, now).map_err(|e| failure(&e))?)
+        }
+        PeopleMethod::Important => {
+            let req: c7::PersonImportantRequest = serde_json::from_slice(body).map_err(invalid)?;
+            let answer = g
+                .garden_person_important(&req, now)
+                .map_err(|e| failure(&e))?;
+            serde_json::to_vec(&answer)
+        }
+    })
+}
+
+/// Runs `method` of the summaries of people on `g` at `now`; `Err` is a C7 `Error` reply.
+fn summaries(
+    g: &mut Garden,
+    method: SummaryMethod,
+    body: &[u8],
+    now: UnixTime,
+) -> Result<serde_json::Result<Vec<u8>>, Reply> {
+    let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
+    Ok(match method {
+        SummaryMethod::Take => {
+            let req: c7::SummaryTakeRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_summary_take(&req, now).map_err(|e| failure(&e))?)
+        }
+        SummaryMethod::Done => {
+            let req: c7::SummaryDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_summary_done(&req, now).map_err(|e| failure(&e))?)
+        }
+    })
 }
 
 /// Runs the places bed's `method` on `g` at `now`; `Err` is a C7 `Error` reply.

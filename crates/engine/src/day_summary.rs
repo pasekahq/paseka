@@ -29,7 +29,7 @@ use crate::agent::{side_turn, text_message};
 use crate::config::{self, Config, Fault, Setting};
 use crate::gateway::Client;
 use crate::journal::{self, Journal, unix_now};
-use crate::night::client::Archive;
+use crate::night::client::{Archive, LIST_PAGE, runs};
 use crate::night::inventory::{self, Shape, Verdict};
 use crate::tools::{Interrupt, random_hex};
 use crate::{night, plugin_host};
@@ -63,18 +63,14 @@ pub const NAME_CHARS: usize = 80;
 pub const NOTE_CHARS: usize = 200;
 /// Most characters of one record's text the model reads.
 pub const RECORD_CHARS: usize = 500;
-/// Most bytes of all the records the model reads.
-pub const INPUT_BYTES: usize = 60_000;
+/// Most characters of all the records the model reads.
+pub const INPUT_CHARS: usize = 60_000;
 /// Output tokens of the model's request.
 pub const MAX_TOKENS: u64 = 2_000;
 /// The longest the model's request may take.
 pub const TIMEOUT: Duration = Duration::from_secs(300);
 /// The connect deadline of the gateway and of the engine's socket.
 const CONNECT: Duration = Duration::from_secs(5);
-/// Entries per archive `list` page.
-const LIST_PAGE: u64 = 500;
-/// Most entries between two kept ones that one `list` of the second pass reads over.
-const RUN_GAP: u64 = 32;
 /// The plugin host's deadline for the `days` of one day.
 const PLUGINS_DEADLINE: Duration = Duration::from_secs(30);
 /// Most bytes of the plugin host's answer.
@@ -135,14 +131,14 @@ impl Settings {
         env: &dyn Fn(&str) -> Option<OsString>,
         zone: Zone,
     ) -> Result<Self, config::Error> {
-        let optional = |setting: Setting| match config.path(setting, env(setting.env)) {
+        let optional = |setting: Setting| match config.path(setting, env) {
             Ok(path) => Ok(Some(path)),
             Err(config::Error::Missing(_)) => Ok(None),
             Err(e) => Err(e),
         };
-        let journal = config.path(config::JOURNAL, env(config::JOURNAL.env))?;
+        let journal = config.path(config::JOURNAL, env)?;
         let route = config
-            .text(night::ROUTE, env(night::ROUTE.env))?
+            .text(night::ROUTE, env)?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
         if !crate::serve::is_route_alias(&route) {
             return Err(config::Error::Item {
@@ -152,7 +148,7 @@ impl Settings {
             });
         }
         let day_start = config
-            .text(DAY_START, env(DAY_START.env))?
+            .text(DAY_START, env)?
             .as_deref()
             .map_or(0, day_start_seconds);
         Ok(Self {
@@ -161,7 +157,7 @@ impl Settings {
             gateway: optional(config::QB_SOCKET)?,
             archive: optional(config::MEMORY_SOCKET)?,
             plugins: optional(config::PLUGINS_SOCKET)?,
-            owner: config.text(config::OWNER_SESSION, env(config::OWNER_SESSION.env))?,
+            owner: config.text(config::OWNER_SESSION, env)?,
             route,
             language: config.language()?,
             day_start,
@@ -218,10 +214,17 @@ pub fn window(zone: &Zone, day_start: i64, day: &str) -> Option<(i64, i64)> {
     ))
 }
 
-/// The Unix time whose wall time in `zone` is `local` seconds since the epoch.
-fn utc_of(zone: &Zone, local: i64) -> i64 {
-    let guess = local - zone.offset_at(local);
-    local - zone.offset_at(guess)
+/// The first Unix time whose wall time in `zone` is `local` seconds since the epoch; the change
+/// of the clock itself when it skips that wall time.
+pub(crate) fn utc_of(zone: &Zone, local: i64) -> i64 {
+    let before = local - zone.offset_at(local - 86_400);
+    let after = local - zone.offset_at(local + 86_400);
+    let first = before.min(after);
+    if first + zone.offset_at(first) == local {
+        first
+    } else {
+        before.max(after)
+    }
 }
 
 /// `HH:MM` of Unix time `t` in `zone`.
@@ -522,9 +525,10 @@ fn kinds(records: &[Record]) -> Vec<DaySourceKind> {
 }
 
 /// The records as the model reads them, one line each with its local time, kind, source,
-/// author and text, at most [`INPUT_BYTES`]; the lines left out are counted in a last line.
+/// author and text, at most [`INPUT_CHARS`]; the lines left out are counted in a last line.
 fn render(zone: &Zone, records: &[Record]) -> String {
     let mut out = String::new();
+    let mut chars = 0_usize;
     let mut left = 0_usize;
     for record in records {
         let time = record
@@ -535,9 +539,11 @@ fn render(zone: &Zone, records: &[Record]) -> String {
             let _ = write!(line, " {}:", cut(who, NAME_CHARS));
         }
         let _ = writeln!(line, " {}", record.text);
-        if out.len() + line.len() > INPUT_BYTES {
+        let length = line.chars().count();
+        if chars + length > INPUT_CHARS {
             left += 1;
         } else {
+            chars += length;
             out.push_str(&line);
         }
     }
@@ -557,7 +563,7 @@ pub fn parse(
 ) -> Option<DaySummary> {
     let start = answer.find('{')?;
     let end = answer.rfind('}')?;
-    let value: Value = serde_json::from_str(answer.get(start..=end)?).ok()?;
+    let value: Value = serde_json::from_slice(answer.get(start..=end)?.as_bytes()).ok()?;
     let object = value.as_object()?;
     let text = object.get("text")?.as_str()?.trim();
     if text.is_empty() {
@@ -659,7 +665,8 @@ fn is_clock(text: &str) -> bool {
         && b[3] <= b'5'
 }
 
-fn cut(text: &str, max: usize) -> String {
+/// The first `max` characters of `text`.
+pub(crate) fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
@@ -789,7 +796,7 @@ fn archive_records(
             }
             records.push(Record {
                 at,
-                kind: kind_of(source, &entry.external_id),
+                kind: kind_of(source, &entry),
                 label: cut(source, NAME_CHARS),
                 who: if source == DIALOGUE {
                     Some("owner".to_owned())
@@ -858,7 +865,7 @@ fn kept(source: &str, entry: &Listed, owner: Option<&str>, (start, end): (i64, i
         return inventory::owner_role(who)
             && owner.is_some_and(|o| owner_message(&entry.external_id, o).is_some());
     }
-    let key = inventory::key(source, &entry.external_id);
+    let key = inventory::key(source, &entry.external_id, &entry.kind, &entry.text);
     inventory::screen(&key, who, &entry.kind, entry.text_len.unwrap_or(1)) == Verdict::Kept
 }
 
@@ -904,7 +911,12 @@ fn texts(archive: &Archive, source: &str, seqs: &[u64]) -> Result<Vec<Listed>, S
             let Some(end) = page.entries.last().map(|e| e.seq) else {
                 break;
             };
-            entries.extend(page.entries.into_iter().filter(|e| wanted.contains(&e.seq)));
+            // A page of a sparse source reaches past the run, into the next one's entries.
+            entries.extend(
+                page.entries
+                    .into_iter()
+                    .filter(|e| e.seq <= last && wanted.contains(&e.seq)),
+            );
             if end <= after || !page.more {
                 break;
             }
@@ -914,28 +926,15 @@ fn texts(archive: &Archive, source: &str, seqs: &[u64]) -> Result<Vec<Listed>, S
     Ok(entries)
 }
 
-/// The runs `(first, last)` of ascending `seqs`, each within one `list` page and with gaps of at
-/// most [`RUN_GAP`].
-fn runs(seqs: &[u64]) -> Vec<(u64, u64)> {
-    let mut runs: Vec<(u64, u64)> = Vec::new();
-    for &seq in seqs {
-        match runs
-            .last_mut()
-            .filter(|run| seq - run.1 <= RUN_GAP && seq - run.0 < LIST_PAGE)
-        {
-            Some(run) => run.1 = seq,
-            None => runs.push((seq, seq)),
-        }
-    }
-    runs
-}
-
 /// The kind of an entry of `source`: `mail` for a source named for mail, `chat` for a message,
 /// else `other`.
-fn kind_of(source: &str, external_id: &str) -> DaySourceKind {
+fn kind_of(source: &str, entry: &Listed) -> DaySourceKind {
     if source.contains("mail") {
         DaySourceKind::Mail
-    } else if source == DIALOGUE || inventory::key(source, external_id).shape == Shape::Message {
+    } else if source == DIALOGUE
+        || inventory::key(source, &entry.external_id, &entry.kind, &entry.text).shape
+            == Shape::Message
+    {
         DaySourceKind::Chat
     } else {
         DaySourceKind::Other
@@ -1016,6 +1015,37 @@ mod tests {
         assert!(parse("no json", Vec::new(), 7, None).is_none());
         assert!(parse("{\"text\": \"  \"}", Vec::new(), 7, None).is_none());
         assert!(parse("{\"text\": \"t\", \"events\": 3}", Vec::new(), 7, None).is_none());
+    }
+
+    #[test]
+    fn the_input_limit_counts_characters_in_any_script() {
+        let records = |letter: &str, count: usize| -> Vec<Record> {
+            (0..count)
+                .map(|n| Record {
+                    at: Some(i64::try_from(n).unwrap() * 60),
+                    kind: DaySourceKind::Chat,
+                    label: "chat".into(),
+                    who: None,
+                    text: letter.repeat(400),
+                })
+                .collect()
+        };
+        for letter in ["a", "\u{436}"] {
+            // About 42,000 characters, over 60,000 bytes in Cyrillic.
+            let all = render(&Zone::utc(), &records(letter, 100));
+            assert_eq!(all.lines().count(), 100, "{letter}");
+            assert!(!all.contains("left out"), "{letter}");
+            let cut = render(&Zone::utc(), &records(letter, 200));
+            let (kept, last) = cut.trim_end().rsplit_once('\n').unwrap();
+            assert!(
+                (59_500..=60_000).contains(&kept.chars().count()),
+                "{letter}"
+            );
+            assert!(
+                last.ends_with(" more records of the day left out)"),
+                "{last}"
+            );
+        }
     }
 
     #[test]

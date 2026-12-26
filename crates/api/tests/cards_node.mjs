@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, makeDocument, texts } from './dom.mjs';
 
 const stored = {};
 const window = {
@@ -31,7 +31,6 @@ I.setLang('ru');
 const failures = [];
 function check(ok, what) { if (!ok) failures.push(what); }
 async function settle() { for (let i = 0; i < 5; i++) await new Promise(function (r) { setImmediate(r); }); }
-function texts(nodes) { return nodes.map(function (n) { return n.textContent; }); }
 
 const CARDS = {
   items: [

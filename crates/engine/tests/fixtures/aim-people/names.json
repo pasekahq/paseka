@@ -1,0 +1,90 @@
+[
+  {
+    "case": "a first name in the dative",
+    "gist": "Позвонить Глебу насчёт дрели",
+    "people": [{"name": "Глеб", "words": "Глебу"}],
+    "garden": {"Глеб": "e-gleb"},
+    "links": ["e-gleb"]
+  },
+  {
+    "case": "a full name in the instrumental",
+    "gist": "Встретиться с Ниной Соколовой",
+    "people": [{"name": "Нина Соколова", "words": "Ниной Соколовой"}],
+    "garden": {"Нина Соколова": "e-nina"},
+    "links": ["e-nina"]
+  },
+  {
+    "case": "stems that change",
+    "gist": "Собрать подарки Льву, Павлу и Петру Зайцу",
+    "people": [
+      {"name": "Лев", "words": "Льву"},
+      {"name": "Павел", "words": "Павлу"},
+      {"name": "Пётр Заяц", "words": "Петру Зайцу"}
+    ],
+    "garden": {"Лев": "e-lev", "Павел": "e-pavel", "Пётр Заяц": "e-petr"},
+    "links": ["e-lev", "e-pavel", "e-petr"]
+  },
+  {
+    "case": "short names",
+    "gist": "Купить билеты Яне и Ие",
+    "people": [{"name": "Яна", "words": "Яне"}, {"name": "Ия", "words": "Ие"}],
+    "garden": {"Яна": "e-yana", "Ия": "e-iya"},
+    "links": ["e-yana", "e-iya"]
+  },
+  {
+    "case": "the garden knows only the words as written",
+    "gist": "Позвонить Глебу насчёт дрели",
+    "people": [{"name": "Глеб", "words": "Глебу"}],
+    "garden": {"Глебу": "e-gleb"},
+    "links": ["e-gleb"]
+  },
+  {
+    "case": "a base form that does not fit its words",
+    "gist": "Позвонить Глебу, Лизе и Ивановичу",
+    "people": [
+      {"name": "Олег", "words": "Глебу"},
+      {"name": "Глеб Орлов", "words": "Глебу"},
+      {"name": "Глеб Глебов", "words": "Глебу"},
+      {"name": "Лев", "words": "Лизе"},
+      {"name": "Иван", "words": "Ивановичу"},
+      {"name": "", "words": "Глебу"}
+    ],
+    "garden": {
+      "Олег": "e-oleg",
+      "Глеб Орлов": "e-orlov",
+      "Глеб Глебов": "e-glebov",
+      "Лев": "e-lev",
+      "Иван": "e-ivan",
+      "Глебу": "e-gleb"
+    },
+    "links": []
+  },
+  {
+    "case": "words that are not in the text, or only inside a longer word",
+    "gist": "Забрать дрель у Глебушки",
+    "people": [{"name": "Нина", "words": "Нине"}, {"name": "Глеб", "words": "Глеб"}],
+    "garden": {"Нина": "e-nina", "Глеб": "e-gleb"},
+    "links": []
+  },
+  {
+    "case": "the base form and the words name two people",
+    "gist": "Позвонить Глебу насчёт дрели",
+    "people": [{"name": "Глеб", "words": "Глебу"}],
+    "garden": {"Глеб": "e-gleb", "Глебу": "e-other"},
+    "links": []
+  },
+  {
+    "case": "the words are ambiguous",
+    "gist": "Позвонить Глебу насчёт дрели",
+    "people": [{"name": "Глеб", "words": "Глебу"}],
+    "garden": {"Глеб": "e-gleb", "Глебу": null},
+    "links": []
+  },
+  {
+    "case": "the base form is ambiguous",
+    "gist": "Позвонить Глебу насчёт дрели",
+    "people": [{"name": "Глеб", "words": "Глебу"}],
+    "garden": {"Глеб": null, "Глебу": "e-gleb"},
+    "links": []
+  }
+]

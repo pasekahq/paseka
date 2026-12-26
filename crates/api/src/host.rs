@@ -17,12 +17,13 @@ pub const MAX_ANSWER: u64 = 1024 * 1024;
 /// The longest one request may take.
 pub const DEADLINE: Duration = Duration::from_secs(30);
 
-/// A refusal of the host, or of this daemon on the host's behalf.
+/// A refusal of the host, the engine or the garden, or of this daemon on its behalf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
-    /// `unknown_plugin`, `off`, `unknown_tool`, `face`, `invalid`, `unavailable`, `internal`.
+    /// `unknown_plugin`, `off`, `unknown_tool`, `face`, `invalid`, `not_found`, `unavailable`,
+    /// `busy`, `internal`, `not_configured`, or the garden's own C7 code.
     pub code: String,
-    /// The host's words.
+    /// Its words.
     pub message: String,
 }
 
@@ -38,11 +39,12 @@ impl Refusal {
     /// The HTTP status a client gets for it (ADR-0130 section 4).
     pub fn status(&self) -> u16 {
         match self.code.as_str() {
-            "unknown_plugin" | "unknown_tool" | "unknown_prompt" => 404,
+            "unknown_plugin" | "unknown_tool" | "unknown_prompt" | "not_found"
+            | "not_configured" => 404,
             "off" => 409,
             "face" => 403,
-            "invalid" => 400,
-            "unavailable" => 503,
+            "invalid" | "invalid_request" => 400,
+            "unavailable" | "busy" => 503,
             _ => 502,
         }
     }

@@ -5,7 +5,9 @@ Date: 2026-11-17
 Affects: crates/engine, dep:ureq, dep:rustls, dep:ring, dep:webpki-roots
 Amended by: ADR-0183 (section 1: `ureq` comes with `rustls-no-provider` and `rustls-webpki-roots`,
 and every agent names the `ring` provider itself), ADR-0185 (section 1: the provider is
-`aws-lc-rs` with the hybrid X25519MLKEM768 first; the `paseka-web` size limit).
+`aws-lc-rs` with the hybrid X25519MLKEM768 first; the `paseka-web` size limit), ADR-0128 (section 2:
+the CI graph check no longer names `ring`), ADR-0159 (sections 2, 5 and 6: `EXA_API_KEY` comes from
+the stash; `engine.web_env_file` is gone).
 Takes over: ADR-0021 (the last section).
 
 ## Context
@@ -127,13 +129,14 @@ Budget row of `ulei-web`, added to `ci/budgets.sh` by the implementing change:
 | Measure | Limit | Environment variable |
 |---|---|---|
 | Static size | ≤ 2,752,512 B since ADR-0185 (aws-lc-rs); 2,097,152 B (2 MiB) before, statically linked | `ULEI_WEB_MAX_BINARY_BYTES` |
-| Peak RSS of one `web_extract` whose Exa reply is at the 16 MiB cap | ≤ 81,920 kB | `ULEI_WEB_MAX_RSS_KB` |
+| Peak RSS of one `web_extract` whose Exa reply is at the 16 MiB cap | ≤ 47,104 kB | `ULEI_WEB_MAX_RSS_KB` |
 
 The helper has no idle state: it exists only during a call.
 
 - Size: the limit leaves 451,544 B over the gnu measurement. The margin covers the musl
   difference and the ported shaping code.
-- RSS: the limit leaves 13,148 kB over the 68,772 kB measured at a 16,700,000-byte reply.
+- RSS: the limit leaves 10,120 kB over the 36,984 kB `ci/web_rss.py` measured at a
+  16,700,000-byte reply.
 - CI: `ci/web_rss.py` serves the reply from a fake Exa on loopback plain http to the helper
   built with the `web-loopback-http` test switch (ADR-0021, below) and reads the helper's peak RSS
   with GNU `time`. The shipped `web` build takes only `https://` base URLs and trusts only the
@@ -285,7 +288,6 @@ Other deviations from the reference, each deliberate:
 | No `security.allow_private_urls` toggle and no trusted private-address host list (`_TRUSTED_PRIVATE_IP_HOSTS`): every private, loopback, link-local, metadata, multicast and reserved target is refused | The deployment reads public pages only; the one trusted host of the list serves a messenger outside the port map. |
 | IDNA of a host outside ASCII: each such label is lowercased and stripped of the characters nameprep maps to nothing, then Punycode-encoded; nameprep's NFKC step and the NFKC check of `urlsplit` on a netloc outside ASCII are not ported | The helper carries no Unicode normalisation tables. A host that changes only under NFKC gets another name, which fails the DNS check or names another public host. |
 | Transport failure texts: ureq's (connect, TLS, timeout, size limit) and serde_json's parse errors replace those of `requests` and `json`; a 3xx answer reads `redirect not followed: status code <n>` | Another HTTP client. The shapes stay the reference's: `Exa search failed: ...`, the per-page `Exa extract failed: ...`, and the SDK's `Request failed with status code <n>: <body>` alone. |
-| No per-result cap: a result over 100,000 characters reaches the model whole instead of as a stored file with a preview | The engine ports no per-result persistence for any tool (ADR-0016 section 3). |
 | Full texts of truncated pages go to the directory of `engine.web_store`, not `cache/web` under the agent home | Deployment paths come from config (AGENTS.md hard rule 7). |
 
 ### 6. Secrets and vendor hosts

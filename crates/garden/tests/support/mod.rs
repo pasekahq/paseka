@@ -3,9 +3,13 @@
 //! visibility rule with its space, source, viewer and membership builders, the garden of the
 //! read leak test over it and the garden of the merge rule with its judge's queue, the entity,
 //! fact and candidate builders and the seedbed record
-//! writer, the synthetic garden of the decision journal with its decisions, the garden that
-//! keeps an owner with its bulk import through the night's path, and the gardens fed the same
-//! records that a rebuild from the archive compares, with the old one's decisions.
+//! writer, the night's merge of two entities, the synthetic garden of the decision journal with
+//! its decisions, the garden that keeps an owner with its bulk import through the night's path, the scripted judge and the
+//! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
+//! the owner or a person, the pages of C7 `people`, `person` and `person_facts`, the summaries
+//! of people due, handed over and shown, the owner's forget and its clearing, every row of a store
+//! as text, and the gardens fed the same records that a rebuild from the archive compares,
+//! with the old one's decisions and their apply.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -22,16 +26,20 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_SEEDBED_BATCH};
+use paseka_garden::dated::parse_day;
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted};
 use paseka_garden::embed::HashEmbedder;
+use paseka_garden::judge;
 use paseka_garden::miss::ProducerKey;
 use paseka_garden::model::{
-    Attrs, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Posted, Provenance,
-    Sensitivity, Source, SourceKind, Space, TtlKind, TtlTable, Viewer, VisitAttrs,
+    Attrs, Entity, EntityId, EntityKind, Fact, FactId, GrantTarget, Hardness, Polarity, Posted,
+    PreferenceAttrs, Provenance, Sensitivity, Source, SourceKind, Space, TtlKind, TtlTable, Viewer,
+    VisitAttrs,
 };
+use paseka_garden::people::MAX_PAGE_BYTES;
 use paseka_garden::places::{Bed, Observation, PlaceRef, PlaceWrite, Status, VerdictWrite};
 use paseka_garden::rerank::{self, NoReranker};
-use paseka_garden::search::index_missing;
+use paseka_garden::search::{PointerGate, index_missing};
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings};
 use paseka_garden::store::{
@@ -160,10 +168,28 @@ pub(crate) fn unresolved_garden(people: &[(&str, &str)], facts: &[Fact]) -> Gard
 
 /// The C7 garden over `store`, without an embedder or reranker.
 pub(crate) fn lexical(store: Store) -> Garden {
+    lexical_with(store, ApiConfig::default())
+}
+
+/// Settings under which every lexical candidate becomes a pointer: in a store of a few facts bm25
+/// stays near zero, far below the default gate, which is set on a larger corpus.
+pub(crate) fn open_gate() -> ApiConfig {
+    ApiConfig {
+        pointers: PointerGate {
+            min_cosine: 0.0,
+            min_lexical: 0.0,
+            ..PointerGate::default()
+        },
+        ..ApiConfig::default()
+    }
+}
+
+/// [`lexical`] under the settings `config`.
+pub(crate) fn lexical_with(store: Store, config: ApiConfig) -> Garden {
     Garden::new(
         store,
         Hybrid::new(None, Box::new(NoReranker)),
-        ApiConfig::default(),
+        config,
         ProducerKey::from_bytes(&[0x5a; 32]).unwrap(),
     )
 }
@@ -305,6 +331,338 @@ pub(crate) fn bulk_import(
         outcomes.extend(answer.items.into_iter().flat_map(|item| item.outcomes));
     }
     outcomes
+}
+
+/// Writes `req` through the seedbed and the edge at `now`; the fact's id.
+pub(crate) fn accept(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> String {
+    let seeded = g.garden_propose(req, now).unwrap();
+    let done = c7::SeedbedDoneRequest {
+        items: vec![c7::SeedbedDoneItem {
+            r#ref: seeded.proposal_id,
+            candidates: None,
+        }],
+    };
+    let items = g.garden_seedbed_done(&done, now).unwrap().items;
+    let outcome = &items[0].outcomes[0];
+    assert_eq!(outcome.status, c7::ProposalStatus::Accepted, "{}", req.fact);
+    outcome.fact_id.clone().unwrap()
+}
+
+/// The judge of [`done`].
+pub(crate) const JUDGE: &str = "scripted judge-v1";
+
+/// The judge's `relation` of a fact to its hint `hint`, for the reason `note`.
+pub(crate) fn verdict(
+    hint: &str,
+    relation: c7::ReconcileRelation,
+    note: &str,
+) -> c7::ReconcileVerdict {
+    c7::ReconcileVerdict {
+        hint: hint.into(),
+        relation,
+        note: Some(note.into()),
+    }
+}
+
+/// Judges each fact of `items` with its verdicts through C7 `reconcile_done` at `now`; what was
+/// applied to each, in order.
+pub(crate) fn done(
+    g: &mut Garden,
+    items: Vec<(String, Vec<c7::ReconcileVerdict>)>,
+    now: i64,
+) -> Vec<c7::ReconcileDoneItem> {
+    let req = c7::ReconcileDoneRequest {
+        judge: JUDGE.into(),
+        items: items
+            .into_iter()
+            .map(|(fact_id, verdicts)| c7::ReconcileJudged { fact_id, verdicts })
+            .collect(),
+        stats: None,
+    };
+    let answer = g.garden_reconcile_done(&req, now).unwrap();
+    assert!(answer.failed.is_none(), "{:?}", answer.failed);
+    answer.items
+}
+
+/// What C7 `reconcile_take` lists at `now` after the queue place `after`.
+pub(crate) fn taken(g: &mut Garden, after: Option<u64>, now: i64) -> Vec<c7::ReconcileItem> {
+    let take = c7::ReconcileTakeRequest {
+        limit: None,
+        after,
+        hint: None,
+    };
+    g.garden_reconcile_take(&take, now).unwrap().items
+}
+
+/// The C7 view of the person `p`, the owner's without one.
+fn view(p: Option<&str>) -> Option<c7::View> {
+    p.map(|p| c7::View { person: p.into() })
+}
+
+/// The facts C7 `search` answers `p` (the owner without one) for `q` at `now`, at most `k`, with
+/// no miss recorded.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn searched(
+    g: &mut Garden,
+    p: Option<&str>,
+    q: &str,
+    as_of: Option<i64>,
+    private: Option<bool>,
+    k: Option<u64>,
+    now: i64,
+) -> Vec<c7::Fact> {
+    let req = c7::SearchRequest {
+        q: q.into(),
+        k,
+        as_of: as_of.map(|t| t as f64),
+        private,
+        no_miss: Some(true),
+        view: view(p),
+    };
+    g.garden_search(&req, now).unwrap().response.facts
+}
+
+/// The card of `id` at `now`, within its bound of bytes.
+pub(crate) fn card(g: &Garden, id: &str, now: i64) -> c7::PersonResponse {
+    let req = c7::PersonRequest { entity: id.into() };
+    let answer = g.garden_person(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// At most `limit` facts of `id` in `part` after `offset` others at `now`, within the bound of
+/// bytes.
+pub(crate) fn facts_page(
+    g: &Garden,
+    id: &str,
+    part: c7::FactsPart,
+    (limit, offset): (u64, u64),
+    now: i64,
+) -> c7::PersonFactsResponse {
+    let req = c7::PersonFactsRequest {
+        entity: id.into(),
+        part,
+        limit: Some(limit),
+        offset: Some(offset),
+    };
+    let answer = g.garden_person_facts(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// The page of at most `limit` people matching `q` after `offset` others at `now`, within its
+/// bound of bytes.
+pub(crate) fn people_page(
+    g: &Garden,
+    q: Option<&str>,
+    limit: u64,
+    offset: u64,
+    now: i64,
+) -> c7::PeopleResponse {
+    let req = c7::PeopleRequest {
+        q: q.map(Into::into),
+        limit: Some(limit),
+        offset: Some(offset),
+    };
+    let answer = g.garden_people(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// The people due a summary at `now` but those of `skip`, at most `limit` of them, with the facts
+/// it may rest on, `min_facts` or more for one neither the owner nor important; within the bound
+/// of bytes.
+pub(crate) fn due_page(
+    g: &Garden,
+    min_facts: u64,
+    limit: Option<u64>,
+    skip: &[String],
+    now: i64,
+) -> c7::SummaryTakeResponse {
+    let req = c7::SummaryTakeRequest {
+        min_facts,
+        limit,
+        skip: (!skip.is_empty()).then(|| skip.to_vec()),
+    };
+    let answer = g.garden_summary_take(&req, now).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= MAX_PAGE_BYTES);
+    answer
+}
+
+/// The entry of `id` among the people due a summary at `now`, if they are.
+pub(crate) fn due(g: &Garden, id: &str, now: i64) -> Option<c7::SummaryPerson> {
+    let page = due_page(g, 1, Some(100), &[], now);
+    assert!(!page.more);
+    page.people.into_iter().find(|p| p.entity == id)
+}
+
+/// A statement `text` resting on `facts`.
+pub(crate) fn statement(text: &str, facts: &[&str]) -> c7::SummaryStatement {
+    c7::SummaryStatement {
+        text: text.into(),
+        facts: facts.iter().map(|f| (*f).to_owned()).collect(),
+    }
+}
+
+/// Hands the summaries `items` to C7 `summary_done` at `now`; the outcomes.
+pub(crate) fn hand(
+    g: &mut Garden,
+    items: Vec<c7::SummaryWritten>,
+    now: i64,
+) -> Vec<c7::SummaryDoneItem> {
+    let req = c7::SummaryDoneRequest {
+        model: "sample-model".into(),
+        prompt_version: "summary-v1".into(),
+        items,
+    };
+    g.garden_summary_done(&req, now).unwrap().items
+}
+
+/// Stores a summary of `id`, due one at `now`, of one statement resting on `facts`.
+pub(crate) fn summarise(g: &mut Garden, id: &str, facts: &[&str], now: i64) {
+    let item = c7::SummaryWritten {
+        entity: id.into(),
+        basis: due(g, id, now).unwrap().basis,
+        statements: vec![statement(&format!("In short, {id}."), facts)],
+    };
+    let stored = c7::SummaryDoneItem {
+        entity: id.into(),
+        outcome: c7::SummaryOutcome::Stored,
+        reason: None,
+    };
+    assert_eq!(hand(g, vec![item], now), [stored]);
+}
+
+/// The summary of the live person `id` at `now`, the same on their card and in the list of people.
+pub(crate) fn summary_of(g: &Garden, id: &str, now: i64) -> Option<c7::PersonSummary> {
+    let shown = card(g, id, now).summary;
+    let people = people_page(g, None, 200, 0, now).people;
+    let listed = people.into_iter().find(|p| p.entity == id).unwrap();
+    assert_eq!(listed.summary, shown, "{id}");
+    shown
+}
+
+/// The owner's forget of `source` at `now`, or its undo.
+pub(crate) fn ask_forget(g: &mut Garden, source: &str, undo: bool, now: i64) {
+    let asked = c7::ForgetRequest {
+        refs: vec![source.into()],
+        reason: Some("Not true.".into()),
+        provenance: "s1-t1".into(),
+        undo: undo.then_some(true),
+    };
+    g.garden_forget(&asked, now).unwrap();
+}
+
+/// Clears the one waiting row of the forget queue at `now` as the night does.
+pub(crate) fn clear_forgotten(g: &mut Garden, now: i64) {
+    let take = c7::ForgetTakeRequest {
+        limit: None,
+        after: None,
+    };
+    let rows = g.garden_forget_take(&take).unwrap().rows;
+    assert_eq!(rows.len(), 1);
+    let ids = rows.iter().map(|r| r.id).collect();
+    let closed = g
+        .garden_forget_done(&c7::ForgetDoneRequest { ids }, now)
+        .unwrap();
+    assert!(closed.closed());
+}
+
+/// The entity, its kind and the text of each fact C7 `search` finds for `q` at `now`.
+pub(crate) fn hits(
+    g: &mut Garden,
+    q: &str,
+    now: i64,
+) -> Vec<(String, Option<c7::EntityKind>, String)> {
+    searched(g, None, q, None, None, None, now)
+        .into_iter()
+        .map(|f| (f.entity, f.kind, f.fact))
+        .collect()
+}
+
+/// Proposes `c` at `now`, which repeats a current fact.
+pub(crate) fn repeat(g: &mut Garden, c: &c7::ProposeRequest, now: i64) {
+    let outcome = &bulk_import(g, std::slice::from_ref(c), now)[0];
+    assert_eq!(outcome.status, c7::ProposalStatus::Duplicate, "{outcome:?}");
+}
+
+/// The ids of the facts and records `facts`, in order.
+pub(crate) fn fact_ids(facts: Vec<c7::Fact>) -> Vec<String> {
+    facts.into_iter().map(|f| f.fact_id.unwrap()).collect()
+}
+
+/// The ids C7 `pointers` points `p` (the owner without one) to for `q` at `now`.
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn pointed(
+    g: &Garden,
+    p: Option<&str>,
+    q: &str,
+    as_of: Option<i64>,
+    private: Option<bool>,
+    now: i64,
+) -> Vec<String> {
+    let req = c7::PointersRequest {
+        q: q.into(),
+        k: None,
+        as_of: as_of.map(|t| t as f64),
+        private,
+        view: view(p),
+    };
+    let pointers = g.garden_pointers(&req, now).unwrap().pointers;
+    pointers
+        .into_iter()
+        .map(|pointer| pointer.fact_id)
+        .collect()
+}
+
+/// Lets every fact waiting for the night's judge into the garden of `store` at `now`: hints it
+/// lexically and judges it with no verdict.
+pub(crate) fn settle(store: &mut Store, now: i64) {
+    let config = EdgeConfig::default();
+    judge::hint_again(store, config, None, now).unwrap();
+    judge::hint_lexically(store, config, true, None, now).unwrap();
+    loop {
+        let hinted = judge::waiting(store, 0, 100).unwrap();
+        if hinted.is_empty() {
+            break;
+        }
+        for w in hinted {
+            let compatible = c7::ReconcileJudged {
+                fact_id: w.fact.id.0,
+                verdicts: Vec::new(),
+            };
+            judge::apply(store, config, &compatible, "scripted", now).unwrap();
+        }
+    }
+    let left = judge::stats(store).unwrap();
+    assert_eq!((left.waiting, left.hinted), (0, 0), "facts still wait");
+}
+
+/// [`settle`] over C7, where `ask` answers a method's body from a daemon without an embedder.
+pub(crate) fn settle_over(mut ask: impl FnMut(&str, &serde_json::Value) -> Vec<u8>) {
+    loop {
+        let taken = ask("reconcile_take", &serde_json::json!({}));
+        let taken: c7::ReconcileTakeResponse = serde_json::from_slice(&taken).unwrap();
+        if taken.items.is_empty() {
+            break;
+        }
+        let compatible: Vec<_> = taken
+            .items
+            .iter()
+            .map(|i| serde_json::json!({"fact_id": i.fact.fact_id, "verdicts": []}))
+            .collect();
+        let request = serde_json::json!({"judge": "scripted", "items": compatible});
+        ask("reconcile_done", &request);
+    }
+    let health: c7::Health =
+        serde_json::from_slice(&ask("health", &serde_json::json!({}))).unwrap();
+    let left = health.reconcile.unwrap();
+    assert_eq!((left.waiting, left.hinted), (0, 0), "facts still wait");
+}
+
+/// 00:00 UTC of the day `YYYY-MM-DD`.
+pub(crate) fn midnight(day: &str) -> i64 {
+    parse_day(day).unwrap() * 86_400
 }
 
 /// An in-memory store holding the people `(id, name)`.
@@ -636,6 +994,35 @@ pub(crate) fn hint(g: &mut Garden, id: &str, now: i64) -> Vec<String> {
     }
 }
 
+/// Every row of every table outside the lexical index, as text, sorted.
+pub(crate) fn all_rows(store: &Store) -> Vec<String> {
+    let conn = store.conn();
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'fact_fts%'",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let mut rows = Vec::new();
+    for table in tables {
+        let mut select = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = select.column_count();
+        let mut found = select.query([]).unwrap();
+        while let Some(row) = found.next().unwrap() {
+            let cells: Vec<String> = (0..columns)
+                .map(|col| format!("{:?}", row.get_ref(col).unwrap()))
+                .collect();
+            rows.push(format!("{table}: {}", cells.join(" | ")));
+        }
+    }
+    rows.sort();
+    rows
+}
+
 /// Whether the fact version `id` is current.
 pub(crate) fn current(store: &Store, id: &str) -> bool {
     let f = store.fact(&FactId(id.into())).unwrap().unwrap();
@@ -708,6 +1095,20 @@ pub(crate) fn visit_with(place: &str, with: &[&str]) -> Entity {
             with: with.iter().map(|w| EntityId((*w).into())).collect(),
         }),
         ..entity("v-1", EntityKind::Visit, "Lunch at Lumen", &[])
+    }
+}
+
+/// The preference `pr-1` of `holder` for `object` with `weight`.
+pub(crate) fn preference(holder: &str, object: &str, weight: f32) -> Entity {
+    Entity {
+        attrs: Attrs::Preference(PreferenceAttrs {
+            holder: EntityId(holder.into()),
+            object: EntityId(object.into()),
+            polarity: Polarity::Like,
+            weight,
+            hardness: Hardness::Soft,
+        }),
+        ..entity("pr-1", EntityKind::Preference, "Mira likes Cafe Lumen", &[])
     }
 }
 
@@ -795,7 +1196,7 @@ pub(crate) fn admin_section(source_ref: &str) -> c7::ProposeRequest {
 }
 
 /// Processes the record `r` of `c` through `seedbed_done` at `now` into the one fact
-/// [`ADMIN_FACT`] from the `source_ref` of `c`.
+/// [`ADMIN_FACT`] from the `source_ref` of `c`, and lets it in ([`settle`]).
 pub(crate) fn lift_admin_fact(g: &mut Garden, r: &str, c: &c7::ProposeRequest, now: i64) {
     let done = c7::SeedbedDoneRequest {
         items: vec![c7::SeedbedDoneItem {
@@ -808,6 +1209,7 @@ pub(crate) fn lift_admin_fact(g: &mut Garden, r: &str, c: &c7::ProposeRequest, n
     };
     let items = g.garden_seedbed_done(&done, now).unwrap().items;
     assert_eq!(items[0].outcomes[0].status, c7::ProposalStatus::Accepted);
+    settle(&mut g.store_mut(), now);
 }
 
 /// One entity of a merge as `merge_review` and `merge_undo` name it.
@@ -821,6 +1223,15 @@ pub(crate) fn merge_party(entity: &str, name: &str) -> c7::MergeParty {
 /// The entity id `id`.
 pub(crate) fn entity_id(id: &str) -> EntityId {
     EntityId(id.into())
+}
+
+/// Merges `from` into `into` at `at` for the night; the merge's id.
+pub(crate) fn merge(g: &mut Garden, from: &str, into: &str, at: i64) -> i64 {
+    let night = MergeOrigin::new("night");
+    g.store_mut()
+        .merge_entities(&entity_id(from), &entity_id(into), &night, at)
+        .unwrap()
+        .id
 }
 
 /// When the decisions of [`decide`] start; they are a second apart.
@@ -943,14 +1354,23 @@ pub(crate) fn decide(store: &mut Store) -> Merged {
 }
 
 /// Makes the store file at `path` one of version 19 that keeps its decisions but has no
-/// journal and no links, running `sql` on it as well.
+/// journal, no links and no marks of people, running `sql` on it as well.
 pub(crate) fn before_the_journal(path: &Path, sql: &str) {
     rusqlite::Connection::open(path)
         .unwrap()
         .execute_batch(&format!(
-            "DROP TABLE fact_links; DROP TABLE decision_journal; {sql} PRAGMA user_version = 19;"
+            "DROP TABLE important_people; DROP TABLE fact_links; DROP TABLE decision_journal; {sql}
+             PRAGMA user_version = 19;"
         ))
         .unwrap();
+}
+
+/// Performs the decisions of `old` in `new` at `at`; the report's lines.
+pub(crate) fn apply(new: &mut Garden, old: &mut Garden, at: i64) -> Vec<String> {
+    new.store_mut()
+        .apply_decisions(&mut old.store_mut(), at)
+        .unwrap()
+        .lines()
 }
 
 /// When a garden of [`fed`] imports its records, before the decisions of [`DECIDED`].

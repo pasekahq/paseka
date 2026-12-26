@@ -1,14 +1,15 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! Blocking Bot API client: one call per method, the response envelope parsed into values.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use ureq::config::ConfigBuilder;
+use ureq::typestate::AgentScope;
 use ureq::{Agent, Body, SendBody, http::Response};
 
 use super::config::Config;
@@ -62,10 +63,7 @@ pub struct Client {
 impl Client {
     /// A client for `config`; it opens no connection until the first call.
     pub fn new(config: Config) -> Self {
-        let agent = Agent::config_builder()
-            .tls_config(tls())
-            .http_status_as_error(false)
-            .max_redirects(0)
+        let agent = agent_config()
             .timeout_resolve(Some(config.connect_timeout))
             .timeout_connect(Some(config.connect_timeout))
             .timeout_per_write(Some(config.write_timeout))
@@ -286,32 +284,6 @@ impl Client {
         }
     }
 
-    /// Downloads `file` into a new file at `dest` with mode 0600; removes it on failure.
-    ///
-    /// # Errors
-    ///
-    /// As [`Client::download`], and `Io` when `dest` exists or cannot be created.
-    pub fn download_to_path(&self, file: &FileInfo, dest: &Path) -> Result<u64, Error> {
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(dest)
-            .map_err(|e| self.error(ErrorKind::Io, &format!("create: {e}")))?;
-        let result = self
-            .download(file, &mut out)
-            .and_then(|n| match out.sync_all() {
-                Ok(()) => Ok(n),
-                Err(e) => Err(self.error(ErrorKind::Io, &format!("sync: {e}"))),
-            });
-        if result.is_err() {
-            drop(out);
-            // A partial file must not look like a finished attachment.
-            let _ = fs::remove_file(dest);
-        }
-        result
-    }
-
     /// `sendDocument`, `sendPhoto`, `sendVoice`, `sendAudio` or `sendVideo` with the file
     /// streamed from disk.
     ///
@@ -525,10 +497,28 @@ impl Client {
     }
 }
 
+/// Bytes of a connection's input buffer and of its output buffer: what one TLS record holds. ureq's
+/// default of 128 KiB each only costs memory here, since bodies of any length are streamed.
+const CONNECTION_BUFFER: usize = 16 * 1024;
+
+/// What every agent of the channel starts from: this TLS, small connection buffers, every status
+/// an answer and no redirects.
+pub(crate) fn agent_config() -> ConfigBuilder<AgentScope> {
+    Agent::config_builder()
+        .tls_config(tls())
+        .input_buffer_size(CONNECTION_BUFFER)
+        .output_buffer_size(CONNECTION_BUFFER)
+        // Headers are parsed in the input buffer. Longer ones are refused as such: with the buffer
+        // full ureq would take them for a closed connection.
+        .max_response_header_size(CONNECTION_BUFFER - 1)
+        .http_status_as_error(false)
+        .max_redirects(0)
+}
+
 /// TLS of an agent: rustls with the aws-lc-rs provider (ADR-0185), set explicitly so that no
 /// agent depends on ureq's own choice. Its key exchange offers the hybrid post-quantum
 /// X25519MLKEM768 first.
-pub(crate) fn tls() -> ureq::tls::TlsConfig {
+fn tls() -> ureq::tls::TlsConfig {
     ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .build()
@@ -551,6 +541,10 @@ pub(crate) fn transport(err: ureq::Error) -> (ErrorKind, String) {
         ureq::Error::BodyExceedsLimit(_) => {
             (ErrorKind::InvalidResponse, "response too large".to_owned())
         }
+        ureq::Error::LargeResponseHeader(..) => (
+            ErrorKind::InvalidResponse,
+            "response headers too large".to_owned(),
+        ),
         _ => (
             ErrorKind::Network,
             "network: malformed HTTP exchange".to_owned(),

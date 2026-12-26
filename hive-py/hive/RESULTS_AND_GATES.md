@@ -58,6 +58,14 @@ on and the attempt not spent. Either records a `gate_unknown` event (`round` or
 unknown in a row of the same round or attempt, or when the next ask would fall at or past
 `recheck_until`.
 
+A card's first recheck is due one `recheck_every` after it became `done`, and each next one that
+long after the last ran, so a check that is late, after a dispatcher's outage for example, stands
+for the ones it missed. A card done less than one interval before `recheck_until` has none.
+
+An acceptance that cannot be started, because the card's workspace is gone for example, is a
+failure with exit 126 and the error as its output: it spends the round or the recheck attempt like
+any other false answer and is never asked again on every tick.
+
 A failed gate fails the round with its output as feedback and calls no model. A head card whose
 gate passed goes to its reviewer if it has `--review`, then to the one-shot judge
 (`hive/judge.py`); a script card and an epic finish on the gate, and a round an external
@@ -218,7 +226,7 @@ the last 500 characters of its stderr. The script is not launched again before
 a card has `script_defer_max` (default 6) deferrals, its next exit 75 blocks it with
 the count in the reason. Every other exit, a timeout or a crash blocks the card.
 
-Direct tasks whose `created_by` is the config's `owner_actor` and `source=msg:…` default
+One-off cards of class `owner_task`, whoever created them, default
 to priority 100 (explicit priority is retained). Series instances are never owner tasks,
 even if the owner created their container.
 
@@ -321,8 +329,10 @@ An urgent head or script counts against no other ceiling (`max_local_runs`,
 PSI gate and its cooldown and needs only three hard floors: the host sample was read, free
 disk is at least `[resources] min_free_mb`, and MemAvailable minus starting runs ×
 `per_run_mb` is at least `[admission] urgent_floor_mb` (this floor replaces the
-`reserve_mb` arithmetic for urgent work). Detached gates never pass a closed gate. No
-ordinary run is stopped, paused or frozen to make room. The `claimed` event of a head or
+`reserve_mb` arithmetic for urgent work). The detached gate of an `owner_task` or owner-visible
+card passes a closed gate and a full pool too, held only by the free-disk and MemAvailable
+floors; any other detached gate never does. No ordinary run is stopped, paused or frozen
+to make room. The `claimed` event of a head or
 script carries `bypass`: `"pressure"` when the host gate admitted no ordinary run, else
 `"cap"` when a ceiling it skipped was full, otherwise `null`. Hive meta `resource_gate`
 keeps the last urgent admission under `last_urgent`: card, run, bypass, the gate reasons it

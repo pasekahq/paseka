@@ -388,10 +388,20 @@ impl Journal {
     /// [`Error::InvalidKey`] or [`Error::Sqlite`].
     pub fn session(&mut self, key: &str) -> Result<Session, Error> {
         check_key(key)?;
-        match self.current(key)? {
-            Some(session) => Ok(session),
-            None => self.new_session(key),
+        if let Some(session) = self.current(key)? {
+            return Ok(session);
         }
+        // The read and the insert share one write lock, so two openers of a key with no session
+        // cannot each create one.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let session = match current_of(&tx, key)? {
+            Some(session) => session,
+            None => insert_session(&tx, key)?,
+        };
+        tx.commit()?;
+        Ok(session)
     }
 
     /// The route alias stored with the current session of `key`; `None` when it stores none or
@@ -491,14 +501,7 @@ impl Journal {
 
     /// The session of `key` with the highest id that is not a background session, if any.
     fn current(&self, key: &str) -> Result<Option<Session>, Error> {
-        Ok(self
-            .conn
-            .query_row(
-                &format!("{SESSION} WHERE key=?1 AND parent IS NULL ORDER BY id DESC LIMIT 1"),
-                [key],
-                session_row,
-            )
-            .optional()?)
+        current_of(&self.conn, key)
     }
 
     /// The session `id`, a background one included.
@@ -523,16 +526,7 @@ impl Journal {
     /// [`Error::InvalidKey`] or [`Error::Sqlite`].
     pub fn new_session(&mut self, key: &str) -> Result<Session, Error> {
         check_key(key)?;
-        self.conn
-            .execute("INSERT INTO sessions (key) VALUES (?1)", [key])?;
-        Ok(Session {
-            id: self.conn.last_insert_rowid().cast_unsigned(),
-            key: key.to_owned(),
-            system_prompt: None,
-            route: None,
-            parent: None,
-            detached_turn: None,
-        })
+        insert_session(&self.conn, key)
     }
 
     /// Starts the background session of `turn`, the detached turn `detached`, in one
@@ -604,7 +598,8 @@ impl Journal {
             .conn
             .prepare("SELECT message FROM messages WHERE session=?1 AND active=1 ORDER BY seq")?;
         let rows = stmt.query_map([session.cast_signed()], |r| r.get::<_, String>(0))?;
-        rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+        rows.map(|text| Ok(serde_json::from_slice(text?.as_bytes())?))
+            .collect()
     }
 
     /// Every message record of session `session`, live and archived, in `seq` order.
@@ -711,7 +706,10 @@ impl Journal {
             )
             .optional()?
             .flatten();
-        Ok(usage.as_deref().map(serde_json::from_str).transpose()?)
+        Ok(usage
+            .as_deref()
+            .map(|text| serde_json::from_slice(text.as_bytes()))
+            .transpose()?)
     }
 
     /// The rough tokens the live set of session `session` must reach before its next proactive
@@ -1061,6 +1059,31 @@ fn session_row(r: &Row<'_>) -> rusqlite::Result<Session> {
     })
 }
 
+/// The session of `key` with the highest id that is not a background session, if any, read on
+/// `conn`.
+fn current_of(conn: &Connection, key: &str) -> Result<Option<Session>, Error> {
+    Ok(conn
+        .query_row(
+            &format!("{SESSION} WHERE key=?1 AND parent IS NULL ORDER BY id DESC LIMIT 1"),
+            [key],
+            session_row,
+        )
+        .optional()?)
+}
+
+/// Inserts an empty session of `key` on `conn` and returns it.
+fn insert_session(conn: &Connection, key: &str) -> Result<Session, Error> {
+    conn.execute("INSERT INTO sessions (key) VALUES (?1)", [key])?;
+    Ok(Session {
+        id: conn.last_insert_rowid().cast_unsigned(),
+        key: key.to_owned(),
+        system_prompt: None,
+        route: None,
+        parent: None,
+        detached_turn: None,
+    })
+}
+
 /// Creates the background session of `turn`, the detached turn `detached`, inside `tx`: a child
 /// of the turn's session with its key, system prompt and route, whose turn 1 is a copy of the
 /// parent's live set with origin `compaction`; its id.
@@ -1350,5 +1373,5 @@ fn next_turn(conn: &Connection, session: u64) -> Result<u64, Error> {
 }
 
 fn object(text: &str) -> Result<Map<String, Value>, Error> {
-    Ok(serde_json::from_str(text)?)
+    Ok(serde_json::from_slice(text.as_bytes())?)
 }

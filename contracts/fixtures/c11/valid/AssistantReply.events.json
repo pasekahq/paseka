@@ -1,0 +1,18 @@
+{
+  "result": {
+    "from": "2026-12-15T22:59:59Z",
+    "to": "2026-12-16T23:00:00Z",
+    "count": 1,
+    "more": false,
+    "events": [
+      {
+        "id": "evt0001",
+        "summary": "Review",
+        "start": "2026-12-16T09:30:00+01:00",
+        "end": "2026-12-16T10:00:00+01:00",
+        "location": null
+      }
+    ]
+  },
+  "untrusted": true
+}

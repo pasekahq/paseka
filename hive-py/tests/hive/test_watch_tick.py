@@ -479,6 +479,26 @@ def test_failed_tick_switches_its_own_card_to_owner_inbox(world, monkeypatch):
     assert api.card_row(world.conn, world.tick_card)['deliver'] == 'owner-inbox'
 
 
+def test_a_tick_killed_by_its_timeout_reaches_the_owner_inbox(world, monkeypatch):
+    """A killed tick runs no handler, so the failure is routed before it starts; a tick that ends well is quiet again."""
+    job = world.job()
+    world.start(job)
+    with store.tx(world.conn):
+        store.cas_card(world.conn, api.card_row(world.conn, world.tick_card), 'running', round=1)
+    monkeypatch.setenv('HIVE_CARD', world.tick_card)
+    monkeypatch.chdir(world.workdir)
+    routed = []
+    tick = watch.tick
+
+    def watched(*args, **kw):
+        routed.append(api.card_row(world.conn, world.tick_card)['deliver'])
+        return tick(*args, **kw)
+    monkeypatch.setattr(watch, 'tick', watched)
+    assert watch.main(['tick', str(job.path)]) == 0
+    assert routed == ['owner-inbox']
+    assert api.card_row(world.conn, world.tick_card)['deliver'] == 'local'
+
+
 def test_live_step_timeout_is_the_lease_floor(world, monkeypatch, capsys):
     """The live config's `[timeouts]` for the child's step, plus `gate_timeout_s`, is the floor a tick's lease must
     exceed."""

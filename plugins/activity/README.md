@@ -1,4 +1,4 @@
-# activity — Спорт и движение
+# activity: Sport and movement
 
 The activity product plugin of paseka (ADR-0141, ADR-0147). The program
 `paseka-plugin-activity` (crate `crates/plugin-activity`) keeps the owner's own kinds of activity
@@ -8,6 +8,9 @@ it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 
 - `plugin.toml`: the manifest (C12 `Manifest`); three typed settings, `primary_source` and the
   calendar's optional goals `sleep_goal_hours` and `weight_goal_kg`.
+- `locale.json`: the Russian of the texts the program builds that are not in the manifest;
+  a file that does not parse or is not an object of `{en, ru}` texts is named on stderr, and
+  the texts stay English.
 - `schema/`: the store's migrations (`NNNN-<slug>.sql`, forward only; a store older than
   v0.1.0-alpha.9's is refused) and the tools' input and output schemas (`tools.json`).
 - `skills/activity-logging/`: the agent's skill, copied into the engine's skills directory under
@@ -17,7 +20,7 @@ it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
   goes (C12 view `settings`).
 - `evals/`: the scenarios of ADR-0141 section 7.
 
-Turn it on in Settings → Plugins (or on the Functions page) or with `paseka plugin enable
+Turn it on in Settings → Plugins (or on the Plugins page) or with `paseka plugin enable
 activity`; turn it off with `paseka plugin disable activity` (the data is kept). It reads the
 C12 data types `steps_day` and `workout` from any connector, such as `garmin` (ADR-0160): the host
 delivers them to `activity_data`, which keeps each record once by its `source_ref`, so a replay

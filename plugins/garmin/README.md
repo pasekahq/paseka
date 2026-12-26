@@ -1,4 +1,4 @@
-# garmin — шаги и тренировки с часов Garmin
+# garmin: steps and workouts from a Garmin watch
 
 The garmin data connector of paseka (ADR-0151, ADR-0160, ADR-0167), C12 class `connector`. It is off
 by default. The program `paseka-plugin-garmin` (crate `crates/plugin-garmin`) reads the owner's
@@ -17,7 +17,7 @@ setting `weight` is on, and the nights while `sleep` is. With none of them it ma
 answers zero counts. Per type the store keeps the last day fetched and whether its history was read.
 A sync reads the sync's days, widened for each type: - once, the first time the type is subscribed
 after the owner imported the history: its history, the last `history_days` of steps, workouts or
-nights, every weigh-in; - after the type went unread: from the day after its last fetched day, at
+nights, every weigh-in; - after the type went unread: from its last fetched day, read again, at
 most `history_days` back, in steps requests of at most 28 days, Garmin's pages of workouts and one
 nights request per date.
 
@@ -54,7 +54,9 @@ Garmin's path.
 - `plugin.toml`: the manifest (C12 1.0.0): `rights.network` (one host), `rights.secrets`, the
   hourly job, the settings `history_days` and `weight`, `[[writes]]` `steps_day`, `workout`,
   `weight` and `sleep`.
-- `locale.json`: the Russian of the texts the program builds that are not in the manifest.
+- `locale.json`: the Russian of the texts the program builds that are not in the manifest;
+  a file that does not parse or is not an object of `{en, ru}` texts is named on stderr, and
+  the texts stay English.
 - `schema/`: the store's migrations (a store older than v0.1.0-alpha.9's is refused) and the
   tools' schemas.
 - `views/settings.json`: Settings → Connectors → Garmin, which shows the connection, the last sync

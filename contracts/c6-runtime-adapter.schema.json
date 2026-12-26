@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://paseka.invalid/contracts/c6-runtime-adapter.schema.json",
   "title": "RuntimeAdapter",
-  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `detached_turn`, `rerun_detached`, `answer_detached`, `steer_turn`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`, `day_summary`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
+  "description": "C6 (draft): wire protocol between the core and an agent runtime: a runtime adapter (a plugin of a foreign runtime, which may be Python) or the engine `paseka-engine`. The runtime is the server and serves the operations in `x-methods`; the core and other local callers are clients: each is `POST /v1/<name>` with the input as the JSON body over HTTP/1.1 on a unix socket, one request per connection; a `200` answer carries the output and any other status carries `Error` (`x-transport`, `x-error`, ADR-0008). Methods: `inject`, `is_idle`, `status`, `submit_turn`, `turn_events`, `interrupt`, `detached_turn`, `rerun_detached`, `answer_detached`, `steer_turn`, `set_route`, `skills_dir`, `mcp_register`, `raw_sessions`, `owner_channel`, `inbox_turns`, `report_delivery`, `job_results`, `jobs_done`, `draft_bug_report`, `day_summary`, `day_meetings`; session and turn semantics: ADR-0028; a turn's reply: ADR-0031.",
   "x-methods": [
     {
       "name": "inject",
@@ -106,6 +106,12 @@
       "description": "The summary of one past logical day of the owner (ADR-0188): what happened to the owner that day by their mail, chats and plugin records, never what agents did. A stored summary is `ready`; without one, `generate` false answers `missing`, and `generate` true starts one generation in the background and answers `pending` (also while another day's generation runs, which this one then waits for); a generation that failed within the last hour answers `failed` with its reason. A day that is not before the owner's logical today is `bad_request`.",
       "input": "#/$defs/DaySummaryRequest",
       "output": "#/$defs/DaySummaryAnswer"
+    },
+    {
+      "name": "day_meetings",
+      "description": "The meetings of one date in the owner's connected calendar (ADR-0194 section 3): `connected` with the list, `not_connected`, or `failed` with a reason. It reads the primary calendar at each call, starts no turn, calls no model and writes no journal entry, and answers within 15 seconds while the runtime serves its other callers. A `date` that is no date is `bad_request`.",
+      "input": "#/$defs/DayMeetingsRequest",
+      "output": "#/$defs/DayMeetings"
     },
     {
       "name": "job_results",
@@ -1906,6 +1912,113 @@
       "required": [
         "day",
         "state"
+      ],
+      "additionalProperties": false
+    },
+    "DayMeetingsRequest": {
+      "type": "object",
+      "description": "Ask for the owner's meetings of one date.",
+      "properties": {
+        "date": {
+          "type": "string",
+          "description": "The date, `YYYY-MM-DD`, from its midnight to the next one in `engine.timezone`; `engine.day_start` does not move it.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      },
+      "required": [
+        "date"
+      ],
+      "additionalProperties": false
+    },
+    "DayMeetingsState": {
+      "type": "string",
+      "description": "`not_connected` the calendar is not in `connectors.enabled` or no Google grant of the owner is stored, `connected` the calendar was read and `meetings` lists the date's, perhaps none, `failed` it is connected and could not be read.",
+      "enum": [
+        "not_connected",
+        "connected",
+        "failed"
+      ]
+    },
+    "DayMeetings": {
+      "type": "object",
+      "description": "The answer of `day_meetings`. Titles and places are other people's text: a client shows them as plain text and never follows them.",
+      "properties": {
+        "date": {
+          "type": "string",
+          "description": "The date asked for, `YYYY-MM-DD`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "state": {
+          "$ref": "#/$defs/DayMeetingsState"
+        },
+        "meetings": {
+          "type": "array",
+          "description": "`connected` only, and always then: the all-day ones first, then by start. Each occurrence of a repeated event is a meeting of its own.",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/Meeting"
+          }
+        },
+        "more": {
+          "type": "boolean",
+          "description": "`connected` only, and always then: the calendar holds more events of the date than `meetings` lists."
+        },
+        "reason": {
+          "type": "string",
+          "description": "`failed` only, and always then: why, in a few words of the engine's own, never a secret or an event's text.",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "date",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "Meeting": {
+      "type": "object",
+      "description": "One event of the owner's calendar on the date asked for: no guests, description or id.",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "The title without control characters, cut to its bound; absent when the event has none.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "all_day": {
+          "type": "boolean",
+          "description": "The event takes whole days and has no `start` and `end`."
+        },
+        "start": {
+          "type": "string",
+          "description": "When it starts, the owner's wall time `YYYY-MM-DD HH:MM`; on an earlier date with `starts_before`. Absent for an all-day event.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} ([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "end": {
+          "type": "string",
+          "description": "When it ends, the owner's wall time `YYYY-MM-DD HH:MM`; on a later date with `ends_after`. Absent for an all-day event.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2} ([01][0-9]|2[0-3]):[0-5][0-9]$"
+        },
+        "place": {
+          "type": "string",
+          "description": "Where, without control characters, cut to its bound; absent when the event names no place.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "starts_before": {
+          "type": "boolean",
+          "description": "It began before the date's first midnight."
+        },
+        "ends_after": {
+          "type": "boolean",
+          "description": "It goes on after the date's last midnight."
+        }
+      },
+      "required": [
+        "all_day",
+        "starts_before",
+        "ends_after"
       ],
       "additionalProperties": false
     },

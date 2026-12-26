@@ -1,5 +1,5 @@
-//! Client of the garden's C7 `forget`, `propose`, `search`, `reconcile_review` and
-//! `merge_review`: HTTP/1.1 with JSON bodies over its Unix socket, one request per connection,
+//! Client of the garden's C7 `forget`, `propose`, `search`, `reconcile_review`, `merge_review`
+//! and `people_named`: HTTP/1.1 with JSON bodies over its Unix socket, one request per connection,
 //! every connect, read and write within 5 s; the `search` of an owner turn's recall (ADR-0156)
 //! ends within the deadline `garden.pointers_deadline_ms`, by default
 //! [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047 section 3b, ADR-0107). A `propose` that times out is
@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c7::{
     Error as GardenError, ForgetRequest, ForgetResponse, MergeReviewRequest, MergeReviewResponse,
-    ProposeRequest, ProposeResponse, ReconcileReviewRequest, ReconcileReviewResponse,
-    SearchRequest, SearchResponse,
+    PeopleNamedRequest, PeopleNamedResponse, ProposeRequest, ProposeResponse,
+    ReconcileReviewRequest, ReconcileReviewResponse, SearchRequest, SearchResponse,
 };
 
 use crate::config::{self, Config};
@@ -40,7 +40,7 @@ const MAX_BODY: usize = 1024 * 1024;
 /// [`config::Error::NotPositive`] for a value that is not a positive decimal integer.
 pub fn pointers_deadline(
     config: &Config,
-    env: Option<OsString>,
+    env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Duration, config::Error> {
     let default = usize::try_from(DEFAULT_POINTERS_DEADLINE.as_millis()).unwrap_or(usize::MAX);
     let ms = config.positive(config::GARDEN_POINTERS_DEADLINE_MS, env, default)?;
@@ -200,6 +200,20 @@ impl Client {
             .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
         let answer = self.call("POST /v1/merge_review", &body)?;
         serde_json::from_slice(&answer).map_err(|_| malformed("not a MergeReviewResponse"))
+    }
+
+    /// C7 `people_named`, one answer for each name in its place.
+    ///
+    /// # Errors
+    /// [`Error`]; an answer that leaves a name out is [`Error::Unreachable`] as malformed.
+    pub fn people_named(&self, request: &PeopleNamedRequest) -> Result<PeopleNamedResponse, Error> {
+        let body = serde_json::to_vec(request)
+            .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
+        let answer = self.call("POST /v1/people_named", &body)?;
+        serde_json::from_slice(&answer)
+            .ok()
+            .filter(|named: &PeopleNamedResponse| named.answers.len() == request.names.len())
+            .ok_or_else(|| malformed("not a PeopleNamedResponse of every name"))
     }
 
     /// The body of the `200` answer to `line` with `body`.

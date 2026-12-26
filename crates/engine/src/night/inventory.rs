@@ -1,8 +1,7 @@
-//! The night's queue over the whole archive (ADR-0186): with
-//! `night.sources = "*"` stage c finds every source of the archive itself, takes stock of every
-//! entry, groups the entries by the shape of their key (a chat or a session family, a folder of
-//! files, the slices of one file), screens duplicates and machine output without the model, has
-//! the model label samples of each group, ranks the groups by six criteria and spends the budget
+//! The night's queue (ADR-0186): stage c takes stock of every entry of the sources it reads,
+//! groups the entries by the shape of their key (a chat or a session family, a folder of files,
+//! the slices of one file), screens duplicates and machine output without the model, has the
+//! model label samples of each group, ranks the groups by six criteria and spends the budget
 //! across them by rank. This module holds its pure parts: keys, the screen, the stock, labels,
 //! scores, quotas and the order of a group's units; `stages::queue` drives it.
 
@@ -20,8 +19,9 @@ use serde_json::{Map, Value, json};
 
 use crate::night::spend::{WEIGHT_PER_TOKEN, weight};
 use crate::sort;
+use crate::zone;
 
-/// The value of `night.sources` that has stage c walk every source of the archive.
+/// The value of `night.sources` that has stage c read every source of the archive.
 pub const ALL: &str = "*";
 /// Characters of each entry's head the stock reads.
 pub const HEAD_CHARS: u64 = 400;
@@ -35,6 +35,9 @@ pub const UNIT_TOKENS: u64 = 10_000;
 pub const SAMPLES: usize = 3;
 /// Characters of one sample.
 pub const SAMPLE_CHARS: usize = 220;
+/// Most bytes of a base subject in a unit's key, within what the heads of a mail and of its
+/// replies both hold and the 512 bytes of a forest record's session.
+const SUBJECT_BYTES: usize = 300;
 /// Share of the extraction budget the label calls may spend.
 pub const LABEL_SHARE: f64 = 0.12;
 /// Groups per label call.
@@ -120,7 +123,7 @@ const NOTICE_MARKS: [&str; 9] = [
 /// How an entry's key reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
-    /// A message of a chat, a session or a dialogue without sessions.
+    /// A message of a chat, a session or a dialogue without sessions, a mail or a calendar event.
     Message,
     /// A whole file.
     Document,
@@ -133,10 +136,13 @@ pub enum Shape {
 pub struct Key {
     /// The group: `chat:<source>[:<conversation>]` or `files:<folder>`.
     pub group: String,
-    /// The session of a message (empty without one), the path of a document or a slice's file.
+    /// The session of a message (empty without one), the thread of a mail, the day of a calendar
+    /// event, the path of a document or a slice's file.
     pub unit: String,
     /// The shape.
     pub shape: Shape,
+    /// Whether an entry without `who` is a service record: only a chat message is.
+    pub needs_who: bool,
 }
 
 /// Whether the last segment of a path names a file: a stem and an extension of one to eight
@@ -152,14 +158,30 @@ pub fn has_extension(segment: &str) -> bool {
     })
 }
 
-/// The group and unit of the entry `external_id` of `source`: a numbered segment after a file
-/// name is a slice of that file; a path ending in a file name is a document, grouped by its
-/// folder whatever the source, so that the copies of one file in several sources meet; any
-/// other id with a `/` is a message of the session before its last `/`, grouped by the
-/// conversation before the session's first `/`, or by its source when the session has none;
-/// an id without either is a message of its source's one dialogue.
+/// The group, unit and shape of the entry `external_id` of `source`, whose media type is `kind`
+/// and whose text starts with `text`. A mail is in the thread of its base subject, or alone by
+/// its id without one. For any other entry, a numbered segment after a file name is a slice of
+/// that file; a path ending in a file name is a document, grouped by its folder whatever the
+/// source, so that the copies of one file in several sources meet; any other id with a `/` is a
+/// message of the session before its last `/`, grouped by the conversation before the session's
+/// first `/`, or by its source when the session has none; an id without either is a calendar
+/// event of the day its text names, or a message of its source's one dialogue.
 #[must_use]
-pub fn key(source: &str, external_id: &str) -> Key {
+pub fn key(source: &str, external_id: &str, kind: &str, text: &str) -> Key {
+    if is_kind(kind, "message/rfc822") {
+        let subject = base_subject(text.lines().next().unwrap_or_default());
+        return Key {
+            group: format!("chat:{source}"),
+            unit: if subject.is_empty() {
+                external_id.to_owned()
+            } else {
+                // The closing quote keeps the thread `a#2` apart from part 2 of the thread `a`.
+                format!("thread:\"{subject}\"")
+            },
+            shape: Shape::Message,
+            needs_who: false,
+        };
+    }
     let last = external_id.rsplit('/').next().unwrap_or(external_id);
     if let Some(file) = external_id
         .strip_suffix(last)
@@ -171,6 +193,7 @@ pub fn key(source: &str, external_id: &str) -> Key {
             group: folder(source, file),
             unit: file.to_owned(),
             shape: Shape::Slice,
+            needs_who: false,
         };
     }
     if has_extension(last) {
@@ -178,23 +201,96 @@ pub fn key(source: &str, external_id: &str) -> Key {
             group: folder(source, external_id),
             unit: external_id.to_owned(),
             shape: Shape::Document,
+            needs_who: false,
         };
     }
-    match external_id.rsplit_once('/') {
-        Some((session, _)) if !session.is_empty() => Key {
+    if let Some((session, _)) = external_id.rsplit_once('/').filter(|(s, _)| !s.is_empty()) {
+        return Key {
             group: match session.split_once('/') {
                 Some((conversation, _)) => format!("chat:{source}:{conversation}"),
                 None => format!("chat:{source}"),
             },
             unit: session.to_owned(),
             shape: Shape::Message,
-        },
-        _ => Key {
-            group: format!("chat:{source}"),
-            unit: String::new(),
-            shape: Shape::Message,
-        },
+            needs_who: true,
+        };
     }
+    let day = event_day(text).filter(|_| is_kind(kind, "application/json"));
+    Key {
+        group: format!("chat:{source}"),
+        unit: day.map_or_else(String::new, |day| format!("day:{day}")),
+        shape: Shape::Message,
+        needs_who: day.is_none(),
+    }
+}
+
+/// Whether the media type `kind`, its parameters left out, is `media_type`.
+fn is_kind(kind: &str, media_type: &str) -> bool {
+    kind.split(';')
+        .next()
+        .is_some_and(|k| k.trim().eq_ignore_ascii_case(media_type))
+}
+
+/// The base subject of the subject `line` (RFC 5256 section 2.1) in lower case, cut to
+/// [`SUBJECT_BYTES`]; empty when nothing but reply and forward marks is left.
+fn base_subject(line: &str) -> String {
+    let line = line
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let mut base = line.as_str();
+    while let Some(rest) = base
+        .strip_suffix("(fwd)")
+        .or_else(|| after_reply(base))
+        .or_else(|| after_blob(base).filter(|rest| !rest.is_empty()))
+        .or_else(|| base.strip_prefix("[fwd:")?.strip_suffix(']'))
+    {
+        base = rest.trim();
+    }
+    let mut base = base.to_owned();
+    while base.len() > SUBJECT_BYTES {
+        base.pop();
+    }
+    base
+}
+
+/// What follows the reply or forward prefix `text` starts with (`re:`, `fw:` or `fwd:`, with
+/// bracketed blobs before it and one before its colon).
+fn after_reply(text: &str) -> Option<&str> {
+    let mut rest = text;
+    while let Some(next) = after_blob(rest) {
+        rest = next;
+    }
+    let rest = ["re", "fwd", "fw"]
+        .iter()
+        .find_map(|mark| rest.strip_prefix(mark))?
+        .trim_start();
+    after_blob(rest).unwrap_or(rest).strip_prefix(':')
+}
+
+/// What follows the bracketed blob `text` starts with, such as a list's name or a reply's count.
+fn after_blob(text: &str) -> Option<&str> {
+    let (blob, rest) = text.strip_prefix('[')?.split_once(']')?;
+    (!blob.contains('[')).then(|| rest.trim_start())
+}
+
+/// The day a calendar event's text names, as written: the date of the line `<start> to <end>` or
+/// `<start>`, which is the second line of an event with a title and the first of one without.
+fn event_day(text: &str) -> Option<&str> {
+    let mut lines = text.lines();
+    let (first, second) = (lines.next()?, lines.next());
+    // The second line first: a title may itself be a date.
+    second.and_then(start_day).or_else(|| start_day(first))
+}
+
+/// The day of the line `<start> to <end>` or `<start>`, each an RFC 3339 time or a date.
+fn start_day(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let (start, end) = line.split_once(" to ").unwrap_or((line, line));
+    crate::zone::parse_utc(start, false)?;
+    crate::zone::parse_utc(end, false)?;
+    start.get(..10)
 }
 
 fn folder(source: &str, path: &str) -> String {
@@ -281,7 +377,7 @@ pub fn screen(key: &Key, who: Option<&str>, kind: &str, text_len: u64) -> Verdic
     }
     match key.shape {
         Shape::Message => match who.as_deref() {
-            None => Verdict::Service,
+            None if key.needs_who => Verdict::Service,
             Some(w) if SERVICE_ROLES.contains(&w) => Verdict::Service,
             Some(_)
                 if key
@@ -292,7 +388,7 @@ pub fn screen(key: &Key, who: Option<&str>, kind: &str, text_len: u64) -> Verdic
             {
                 Verdict::Service
             }
-            Some(_) => Verdict::Kept,
+            None | Some(_) => Verdict::Kept,
         },
         Shape::Document | Shape::Slice => {
             let path = &key.unit;
@@ -356,12 +452,32 @@ pub fn tokens_of(head: &str, len: u64) -> u64 {
     ((len as f64 * per_char) / WEIGHT_PER_TOKEN as f64).ceil() as u64
 }
 
-/// One line of a chat export as `time who: text`, or `None` for a line that is not a message
-/// object with a text: the keys of the compact export (`d`, `from`, `me`, `t`) and the usual
-/// longer ones are read, and the owner's lines are marked.
+/// The keys of a chat line's time.
+const WHEN: [&str; 7] = [
+    "d",
+    "date",
+    "at",
+    "time",
+    "timestamp",
+    "ts",
+    "date_unixtime",
+];
+
+/// One message of a chat export.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatLine {
+    /// The message's own time (Unix time), `None` when the line gives none that reads.
+    pub at: Option<f64>,
+    /// `who: text`, after the time as the line writes it when that does not read.
+    pub text: String,
+}
+
+/// One line of a chat export, or `None` for a line that is not a message object with a text: the
+/// keys of the compact export (`d`, `from`, `me`, `t`) and the usual longer ones are read, and the
+/// owner's lines are marked.
 #[must_use]
-pub fn chat_line(line: &str) -> Option<String> {
-    let value: Value = serde_json::from_str(line.trim()).ok()?;
+pub fn chat_line(line: &str) -> Option<ChatLine> {
+    let value: Value = serde_json::from_slice(line.trim().as_bytes()).ok()?;
     let map = value.as_object()?;
     if map.get("svc").is_some_and(|v| !v.is_null()) {
         return None;
@@ -372,11 +488,12 @@ pub fn chat_line(line: &str) -> Option<String> {
             .filter(|t| !t.trim().is_empty())
     };
     let text = pick(&["t", "text", "content", "message", "body"])?;
-    let when = pick(&["d", "date", "at", "time", "timestamp"]).unwrap_or_default();
+    let when = pick(&WHEN).unwrap_or_default();
     let who = pick(&["from", "who", "author", "sender", "role"]).unwrap_or_default();
     let me = map.get("me").and_then(Value::as_bool) == Some(true);
+    let at = chat_time(&when);
     let mut out = String::new();
-    if !when.is_empty() {
+    if at.is_none() && !when.is_empty() {
         let _ = write!(out, "{} ", when.chars().take(16).collect::<String>());
     }
     out.push_str(&who);
@@ -384,7 +501,50 @@ pub fn chat_line(line: &str) -> Option<String> {
         out.push_str(" (owner)");
     }
     let _ = write!(out, ": {}", text.trim());
-    Some(out)
+    Some(ChatLine { at, text: out })
+}
+
+/// The Unix time of a chat line's `when`: a date, a date-time (in UTC without an offset, since an
+/// export names no zone) or a Unix time in seconds or milliseconds of 1980 to 2100; `None` for
+/// anything else.
+fn chat_time(when: &str) -> Option<f64> {
+    let when = when.trim();
+    if let Ok(at) = when.parse::<f64>() {
+        let at = if at >= 1e11 { at / 1e3 } else { at };
+        return (315_532_800.0..4_102_444_800.0).contains(&at).then_some(at);
+    }
+    zone::parse_utc(when, false)
+        .or_else(|| zone::parse_utc(&format!("{when}Z"), false))
+        .or_else(|| zone::parse_utc(&format!("{when}:00Z"), false))
+        .map(|at| at as f64)
+}
+
+/// The start and end of the month or day the name of the file `path` is, `YYYY-MM` or
+/// `YYYY-MM-DD` before its extension; `None` for any other name. The number of a slice or of a
+/// part after the name is left out.
+#[must_use]
+pub fn name_period(path: &str) -> Option<(f64, f64)> {
+    let mut segments = path.rsplit('/');
+    let last = segments.next()?;
+    let digits = !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit());
+    let name = if digits { segments.next()? } else { last };
+    let stem = name.split(['.', '#']).next()?;
+    let (first, last) = match stem.len() {
+        7 => {
+            let year = stem[..4].parse().ok()?;
+            let month = stem.get(5..)?.parse().ok()?;
+            if !(1..=12).contains(&month) {
+                return None;
+            }
+            let days = paseka_civil::month_len(year, month);
+            (format!("{stem}-01"), format!("{stem}-{days:02}"))
+        }
+        10 => (stem.to_owned(), stem.to_owned()),
+        _ => return None,
+    };
+    let from = zone::parse_utc(&first, false)?;
+    let to = zone::parse_utc(&last, true)?;
+    Some((from as f64, to as f64))
 }
 
 fn text_of(value: &Value) -> Option<String> {
@@ -406,16 +566,90 @@ fn text_of(value: &Value) -> Option<String> {
     }
 }
 
-/// A chat export's text as one line per message, when most of its lines are messages; `None`
-/// for any other text.
+/// The messages of a chat export's text, when most of its lines are messages: JSON objects
+/// ([`chat_line`]) or lines `YYYY-MM-DD HH:MM who: text`; `None` for any other text. The first
+/// line may be the rest of one that a part of a long file cut: it is kept as it is, at the time of
+/// the message after it.
 #[must_use]
-pub fn compact_chat(text: &str) -> Option<String> {
+pub fn compact_chat(text: &str) -> Option<Vec<ChatLine>> {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    if lines.is_empty() || !lines[0].trim_start().starts_with('{') {
+    let opens = |n: usize| {
+        lines
+            .get(n)
+            .is_some_and(|l| l.trim_start().starts_with('{'))
+    };
+    let cut = !opens(0);
+    if cut && !opens(1) {
+        return transcript(&lines);
+    }
+    let mut kept: Vec<ChatLine> = lines.iter().filter_map(|l| chat_line(l)).collect();
+    if kept.len() * 2 < lines.len() {
         return None;
     }
-    let kept: Vec<String> = lines.iter().filter_map(|l| chat_line(l)).collect();
-    (kept.len() * 2 >= lines.len()).then(|| kept.join("\n"))
+    if cut {
+        let at = kept.first().and_then(|l| l.at);
+        let text = lines[0].trim().to_owned();
+        kept.insert(0, ChatLine { at, text });
+    }
+    Some(kept)
+}
+
+/// The messages of a chat kept as text, when at least two and half of its `lines` are
+/// [`stamped`]. A line without a stamp goes on with the message before it; those before the first
+/// message are one line at its time.
+fn transcript(lines: &[&str]) -> Option<Vec<ChatLine>> {
+    let count = lines.iter().filter(|l| stamped(l).is_some()).count();
+    if count < 2 || count * 2 < lines.len() {
+        return None;
+    }
+    let mut out: Vec<ChatLine> = Vec::new();
+    for line in lines {
+        match (stamped(line), out.last_mut()) {
+            (Some(message), _) => out.push(message),
+            (None, Some(before)) => {
+                before.text.push('\n');
+                before.text.push_str(line.trim());
+            }
+            (None, None) => out.push(ChatLine {
+                at: lines.iter().find_map(|l| stamped(l)).and_then(|m| m.at),
+                text: line.trim().to_owned(),
+            }),
+        }
+    }
+    Some(out)
+}
+
+/// A message of a chat kept as text, `YYYY-MM-DD HH:MM[:SS] who: text`, the author's name at most
+/// 60 characters; `None` for any other line.
+fn stamped(line: &str) -> Option<ChatLine> {
+    let line = line.trim();
+    let (day, rest) = line.split_once([' ', 'T'])?;
+    let (clock, text) = rest.split_once(' ')?;
+    if day.len() != 10 || !matches!(clock.len(), 5 | 8) {
+        return None;
+    }
+    let (who, _) = text.split_once(": ")?;
+    if who.is_empty() || who.chars().count() > 60 {
+        return None;
+    }
+    let at = chat_time(&format!("{day}T{clock}"))?;
+    Some(ChatLine {
+        at: Some(at),
+        text: text.to_owned(),
+    })
+}
+
+/// The time a chat export with the name `path` and the head `head` is of: that of its first dated
+/// message, else the start of the period it is named for; `None` for any other text.
+#[must_use]
+pub fn chat_at(path: &str, head: &str) -> Option<f64> {
+    if !head.trim_start().starts_with('{') {
+        return compact_chat(head)?.iter().find_map(|l| l.at);
+    }
+    head.lines()
+        .filter_map(chat_line)
+        .find_map(|l| l.at)
+        .or_else(|| name_period(path).map(|(from, _)| from))
 }
 
 /// The owner's share of the messages in a chat export's head, `None` when it holds none.
@@ -424,7 +658,7 @@ pub fn owner_share_of_export(head: &str) -> Option<f64> {
     let mut mine = 0u64;
     let mut all = 0u64;
     for line in head.lines() {
-        let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line.trim()) else {
+        let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(line.trim().as_bytes()) else {
             continue;
         };
         if let Some(me) = map.get("me").and_then(Value::as_bool) {
@@ -654,8 +888,9 @@ Answer with one JSON object and nothing else: {\"groups\":[{\"g\":1,\"what\":\".
 pub fn parse_labels(text: &str, count: usize) -> Result<Vec<(usize, Label)>, &'static str> {
     let start = text.find('{').ok_or("no JSON object")?;
     let end = text.rfind('}').ok_or("no JSON object")?;
-    let value: Value = serde_json::from_str(text.get(start..=end).ok_or("no JSON object")?)
-        .map_err(|_| "not JSON")?;
+    let value: Value =
+        serde_json::from_slice(text.get(start..=end).ok_or("no JSON object")?.as_bytes())
+            .map_err(|_| "not JSON")?;
     let groups = value
         .get("groups")
         .and_then(Value::as_array)
@@ -946,9 +1181,14 @@ mod tests {
         assert_eq!(groups[4].label, None, "nothing kept, nothing to rank");
     }
 
+    /// The key of an entry whose text tells nothing of it.
+    fn plain(source: &str, external_id: &str) -> Key {
+        key(source, external_id, "application/json", "hello")
+    }
+
     #[test]
     fn keys_read_chats_sessions_files_and_slices() {
-        let k = key("dialogue", "agent:main:telegram:dm:1/36/2408");
+        let k = plain("dialogue", "agent:main:telegram:dm:1/36/2408");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str(), k.shape),
             (
@@ -957,22 +1197,22 @@ mod tests {
                 Shape::Message
             )
         );
-        let k = key("runtime", "20260923_185456_8c24e6/2");
+        let k = plain("runtime", "20260923_185456_8c24e6/2");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str()),
             ("chat:runtime", "20260923_185456_8c24e6")
         );
-        let k = key("legacy-dialogue", "msg:17");
+        let k = plain("legacy-dialogue", "msg:17");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str(), k.shape),
             ("chat:legacy-dialogue", "", Shape::Message)
         );
-        let k = key("brain", "life/raw/telegram/chats/100/2022-01.jsonl");
+        let k = plain("brain", "life/raw/telegram/chats/100/2022-01.jsonl");
         assert_eq!(
             (k.group.as_str(), k.shape),
             ("files:life/raw/telegram/chats/100", Shape::Document)
         );
-        let k = key(
+        let k = plain(
             "legacy-library",
             "life/raw/telegram/chats/100/2022-01.jsonl",
         );
@@ -980,12 +1220,12 @@ mod tests {
             k.group, "files:life/raw/telegram/chats/100",
             "copies meet in one group"
         );
-        let k = key("notes", "life/events/2022.jsonl/0431");
+        let k = plain("notes", "life/events/2022.jsonl/0431");
         assert_eq!(
             (k.group.as_str(), k.unit.as_str(), k.shape),
             ("files:life/events", "life/events/2022.jsonl", Shape::Slice)
         );
-        let k = key("owner-files", "cv.pdf#1efba6f0373de0c5");
+        let k = plain("owner-files", "cv.pdf#1efba6f0373de0c5");
         assert_eq!(
             (k.group.as_str(), k.shape),
             ("files:owner-files:", Shape::Document)
@@ -996,8 +1236,78 @@ mod tests {
     }
 
     #[test]
+    fn a_mail_is_in_the_thread_of_its_base_subject() {
+        let moving = "thread:\"moving to town 3\"";
+        for (text, unit) in [
+            ("Moving to Town 3\n\nHello", moving),
+            ("Re: Moving to Town 3\n\nHello", moving),
+            ("  RE: re :FWD:  Moving\tto  Town 3 (fwd) ", moving),
+            ("Re[2]: moving to town 3", moving),
+            ("[family] Re: Fw: Moving to Town 3", moving),
+            ("[family] Moving to Town 3", moving),
+            ("[Fwd: Re: Moving to Town 3]", moving),
+            ("Regards: the choir", "thread:\"regards: the choir\""),
+            ("[family]", "thread:\"[family]\""),
+            ("Invoice#2", "thread:\"invoice#2\""),
+            ("\n\nHello", "18c1"),
+            ("Re: Fwd:\n\nHello", "18c1"),
+            ("Re: (fwd)", "18c1"),
+        ] {
+            let k = key("post", "18c1", "message/rfc822", text);
+            assert_eq!(
+                (k.group.as_str(), k.unit.as_str(), k.shape),
+                ("chat:post", unit, Shape::Message),
+                "{text:?}"
+            );
+        }
+        let long = "\u{1f33f}".repeat(396);
+        let first = key("post", "18c1", "message/rfc822", &long);
+        let reply = key("post", "18c2", "message/rfc822", &format!("Re: {long}"));
+        assert_eq!(first, reply);
+        assert!(first.unit.len() < 512, "{}", first.unit.len());
+    }
+
+    #[test]
+    fn a_calendar_event_is_in_the_day_its_start_names() {
+        let (day, dialogue) = ("day:2026-12-24", "");
+        for (text, unit) in [
+            (
+                "Dinner\n2026-12-24T23:30:00-05:00 to 2026-12-25T01:00:00-05:00\nCafe Moss",
+                day,
+            ),
+            ("Holiday\n2026-12-24 to 2026-12-26", day),
+            ("2026-12-24T09:00:00Z to 2026-12-24T10:00:00Z", day),
+            ("2026-12-24\nCafe Moss", day),
+            ("2026-12-01\n2026-12-24T09:00:00.000Z", day),
+            ("2026-12-01 to 2026-12-02\n2026-12-24", day),
+            ("Cancelled: Dinner\n2026-12-24", day),
+            ("Cancelled\n2026-12-24T19:00:00+01:00", day),
+            ("Cancelled", dialogue),
+            ("Dinner\nCafe Moss\n2026-12-24", dialogue),
+            ("2026-12-24 was a good day", dialogue),
+            ("Dinner\n2026-02-30", dialogue),
+            ("Dinner\n2026-12-24 to the end", dialogue),
+            ("", dialogue),
+        ] {
+            let k = key("plans", "ev1", "application/json", text);
+            assert_eq!(
+                (k.group.as_str(), k.unit.as_str(), k.shape),
+                ("chat:plans", unit, Shape::Message),
+                "{text:?}"
+            );
+            for version in ["ev1#1796115600", "ev1#1796119200.125"] {
+                assert_eq!(key("plans", version, "application/json", text), k);
+            }
+        }
+        let chat = key("dialogue", "s-1/2", "application/json", "2026-12-24");
+        assert_eq!((chat.unit.as_str(), chat.needs_who), ("s-1", true));
+        let note = key("notes", "msg-1", "text/plain", "2026-12-24");
+        assert_eq!((note.unit.as_str(), note.needs_who), ("", true));
+    }
+
+    #[test]
     fn the_screen_drops_service_code_binaries_and_notices() {
-        let msg = key("dialogue", "s/1/2");
+        let msg = plain("dialogue", "s/1/2");
         assert_eq!(
             screen(&msg, Some("tool"), "application/json", 10),
             Verdict::Service
@@ -1011,23 +1321,26 @@ mod tests {
             screen(&msg, Some("user"), "application/json", 0),
             Verdict::Empty
         );
-        let cron = key("runtime", "cron_3b93_20261106/4");
+        let cron = plain("runtime", "cron_3b93_20261106/4");
         assert_eq!(
             screen(&cron, Some("user"), "application/json", 10),
             Verdict::Service
         );
-        let venv = key("brain", ".venv/lib/site-packages/x/readme.md");
+        let venv = plain("brain", ".venv/lib/site-packages/x/readme.md");
         assert_eq!(screen(&venv, None, "text/markdown", 10), Verdict::Code);
-        let py = key("brain", "tools/run.py");
+        let py = plain("brain", "tools/run.py");
         assert_eq!(screen(&py, None, "text/x-python", 10), Verdict::Code);
-        let img = key("brain", "inbox/a.jpg");
+        let img = plain("brain", "inbox/a.jpg");
         assert_eq!(screen(&img, None, "image/jpeg", 10), Verdict::Binary);
-        let mail = key("mail", "thread-1/m-2");
+        let mail = key("mail", "thread-1/m-2", "message/rfc822", "Sale");
         assert_eq!(
             screen(&mail, Some("no-reply@shop.example"), "message/rfc822", 10),
             Verdict::Notice
         );
-        let note = key("brain", "life/people/ada.md");
+        assert_eq!(screen(&mail, None, "message/rfc822", 10), Verdict::Kept);
+        let event = key("calendar", "ev1", "application/json", "Dinner\n2026-12-24");
+        assert_eq!(screen(&event, None, "application/json", 10), Verdict::Kept);
+        let note = plain("brain", "life/people/ada.md");
         assert_eq!(screen(&note, None, "text/markdown", 10), Verdict::Kept);
     }
 
@@ -1037,12 +1350,116 @@ mod tests {
                     {\"id\":2,\"d\":\"2022-01-11T14:25:00\",\"from\":\"Bob\",\"me\":false,\"t\":[\"see \",{\"type\":\"link\",\"text\":\"you\"}]}\n\
                     {\"id\":3,\"d\":\"2022-01-11T14:26:00\",\"from\":\"Bob\",\"svc\":\"pin\",\"t\":\"x\"}";
         let compact = compact_chat(text).expect("a chat export");
-        assert_eq!(
-            compact,
-            "2022-01-11T14:23 Ada (owner): Moving to Sample Town\n2022-01-11T14:25 Bob: see you"
-        );
+        let line = |at, text: &str| ChatLine {
+            at: Some(at),
+            text: text.to_owned(),
+        };
+        let messages = [
+            line(1_641_910_994.0, "Ada (owner): Moving to Sample Town"),
+            line(1_641_911_100.0, "Bob: see you"),
+        ];
+        assert_eq!(compact, messages);
         assert_eq!(owner_share_of_export(text), Some(0.5));
         assert_eq!(compact_chat("# A note\nplain text"), None);
+        // A part of a long file starts inside a line: the rest of it keeps the time of the next.
+        let part = format!("ld place\"}}\n{text}");
+        let compact = compact_chat(&part).expect("a part of a chat export");
+        assert_eq!(compact[0], line(1_641_910_994.0, "ld place\"}"));
+        assert_eq!(compact[1..], messages);
+    }
+
+    #[test]
+    fn a_chat_line_reads_its_time_or_keeps_it_as_written() {
+        let read =
+            |when: Value| chat_line(&json!({"d": when, "from": "Bo", "t": "hi"}).to_string());
+        for when in [
+            json!("2022-01-11T14:23:14"),
+            json!("2022-01-11 14:23:14"),
+            json!("2022-01-11T14:23:14Z"),
+            json!("2022-01-11T16:23:14+02:00"),
+            json!(1_641_910_994),
+            json!("1641910994"),
+            json!(1_641_910_994_000_u64),
+        ] {
+            let line = read(when.clone()).unwrap();
+            assert_eq!(line.at, Some(1_641_910_994.0), "{when}");
+            assert_eq!(line.text, "Bo: hi", "{when}");
+        }
+        assert_eq!(
+            read(json!("2022-01-11T14:23")).unwrap().at,
+            Some(1_641_910_980.0)
+        );
+        assert_eq!(read(json!("2022-01-11")).unwrap().at, Some(1_641_859_200.0));
+        for key in WHEN {
+            let line = json!({key: 1_641_910_994.5, "from": "Bo", "t": "hi"}).to_string();
+            assert_eq!(chat_line(&line).unwrap().at, Some(1_641_910_994.5), "{key}");
+        }
+        for (when, text) in [(json!("11 Jan"), "11 Jan Bo: hi"), (json!(17), "17 Bo: hi")] {
+            let line = read(when).unwrap();
+            assert_eq!((line.at, line.text.as_str()), (None, text));
+        }
+    }
+
+    #[test]
+    fn a_chat_kept_as_text_is_one_line_per_message() {
+        let text = "Chat with Bo, 2 messages\n\n2022-01-11 14:23 Ada:  Moving\nto Sample Town\n\
+                    2022-01-11 14:25:00 Bo: see you";
+        let line = |at, text: &str| ChatLine {
+            at: Some(at),
+            text: text.to_owned(),
+        };
+        assert_eq!(
+            compact_chat(text).expect("a transcript"),
+            [
+                line(1_641_910_980.0, "Chat with Bo, 2 messages"),
+                line(1_641_910_980.0, "Ada:  Moving\nto Sample Town"),
+                line(1_641_911_100.0, "Bo: see you"),
+            ]
+        );
+        for other in [
+            "2022-01-11 14:23 Ada: one message",
+            "2022-01-11 a day\n2022-01-12 another day",
+            "2022-01-11 14:23 Ada: a\nx\ny\nz\n2022-01-11 14:25 Bo: b",
+        ] {
+            assert_eq!(compact_chat(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_chat_export_is_as_old_as_its_first_message() {
+        let name = "chats/7/2023-02.jsonl";
+        let head = "{\"d\":\"2023-02-11T09:30:00\",\"from\":\"Bo\",\"t\":\"one\"}\n{\"d\":\"20";
+        assert_eq!(chat_at(name, head), Some(1_676_107_800.0));
+        // A first message longer than the head.
+        assert_eq!(chat_at(name, "{\"d\":\"2023"), Some(1_675_209_600.0));
+        assert_eq!(chat_at("chats/7/result.jsonl", "{\"d\":\"2023"), None);
+        assert_eq!(chat_at("diary/2023-02.md", "A note."), None);
+    }
+
+    #[test]
+    fn a_file_named_for_a_month_or_a_day_names_its_period() {
+        let period = |from: &str, to: &str| {
+            let at = |t, end| zone::parse_utc(t, end).unwrap() as f64;
+            Some((at(from, false), at(to, true)))
+        };
+        let february = period("2024-02-01", "2024-02-29");
+        assert_eq!(name_period("chats/7/2024-02.jsonl"), february);
+        assert_eq!(name_period("chats/7/2024-02.jsonl#p3"), february);
+        assert_eq!(name_period("chats/7/2024-02.jsonl/0003"), february);
+        assert_eq!(
+            name_period("chats/2024-02-07.jsonl"),
+            period("2024-02-07", "2024-02-07")
+        );
+        for name in [
+            "2024.jsonl",
+            "2024-13.jsonl",
+            "chat-24.jsonl",
+            "a/result.json",
+            "",
+            "7",
+        ] {
+            assert_eq!(name_period(name), None, "{name}");
+        }
     }
 
     #[test]

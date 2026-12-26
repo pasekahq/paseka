@@ -679,7 +679,8 @@ The whole record is in `archive/`; what holds of it:
 - Decision 4: a mark names the C6 turn of its message. One without a turn attaches to the newest
   turn that started before it; one whose turn no journal line names waits 10 minutes for it first.
 - Decision 6: the days of the aggregates and a batch's period are UTC days, since the crate links
-  no time zone database.
+  no time zone database. A batch holds only finished days: the next one starts after its last day,
+  so a day answered before its end would lose the rest of it.
 - Decision 7, a deviation from section 8.5: the normalisation is NFKC only for the characters that
   can hide a scrubbed shape (wide and halfwidth ASCII, wide spaces, Latin ligatures, superscript
   and subscript digits), because full NFKC needs the Unicode tables of a new dependency; the secret

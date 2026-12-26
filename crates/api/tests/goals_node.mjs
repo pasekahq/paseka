@@ -3,15 +3,12 @@
 // whose row's `states` (or the answer's `sums_states` for the sums line) says `met` is green (`goal-met`), `over` and
 // a finished day's `under` red (`goal-missed`); a cell without a state stays plain, and `under` of today or of a week
 // that holds today is not marked. A second answer, a past week, marks its sums line's `under` red.
-// usage: node goals_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// usage: node goals_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, block, loadClient, makeDocument, webView } from './dom.mjs';
 
 const dir = process.argv[2];
-const WEB_VIEW = JSON.parse(fs.readFileSync(path.join(dir, '../../../../plugins/activity/views/web.json'), 'utf8'));
+const WEB_VIEW = webView(dir, 'activity');
 const ACTIVITY = { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts, weight.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: [], writes: [] };
 const GARMIN = { name: 'garmin', version: '0.3.0', class: 'connector', enabled: false, title: 'Garmin', summary: 'Steps.', has_program: true, tabs: ['settings'], settings_count: 0, reads: [], writes: [] };
 const CONNECTED = { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY', state: 'connected', observed: 'ok' };
@@ -63,10 +60,6 @@ function fetch(url, opts) {
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -87,18 +80,16 @@ const sandbox = {
   localStorage: { getItem: function (k) { return k === 'paseka.lang' ? 'en' : null; }, setItem: function () {} },
 };
 sandbox.window = sandbox;
-vm.createContext(sandbox);
 
 async function settle() { for (let i = 0; i < 30; i++) await new Promise(function (r) { setImmediate(r); }); }
 const main = document.getElementById('main');
-function block(id) { return main.all().find(function (e) { return e.getAttribute('id') === 'c-' + id; }) || null; }
 
-for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+loadClient(dir, sandbox);
 await settle();
 
 // The table shows its main columns first (the push-ups and steps, the columns with a number); "In detail" shows all.
 function weekCells() {
-  const b = block('week');
+  const b = block(main, 'week');
   if (!b) return null;
   const more = b.querySelector('button.matrix-more');
   if (more && more.getAttribute('aria-expanded') !== 'true') {

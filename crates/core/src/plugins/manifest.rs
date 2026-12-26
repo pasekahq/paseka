@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "1.2.0";
+pub const CONTRACT: &str = "1.4.0";
 /// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
 /// None: the window of C12 0.5 after the break of 1.0.0 closed with v0.1.0 (ADR-0177 section 2).
 pub const PREVIOUS: Option<(u64, u64)> = None;
@@ -761,8 +761,8 @@ impl Package {
         }
         let path = self.dir.join(file);
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let doc: Value =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let doc: Value = serde_json::from_slice(text.as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         doc.pointer(pointer)
             .cloned()
             .ok_or_else(|| format!("{}: no {pointer}", path.display()))
@@ -790,7 +790,7 @@ impl Package {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        serde_json::from_str(&text)
+        serde_json::from_slice(text.as_bytes())
             .map(Some)
             .map_err(|e| format!("{}: {e}", path.display()))
     }

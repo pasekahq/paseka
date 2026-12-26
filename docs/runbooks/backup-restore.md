@@ -34,8 +34,9 @@ named by `<CONFIG_HOME>/paseka/hive.toml`, is built in). It runs the manifests'
 units run, or as SQL text of its rows for a state with `copy = "rows"` such as the hive's store,
 reusing a copy whose database is unchanged, streams each command state's output into
 `<SPOOL>`, and makes one restic snapshot per repository, or copies the snapshot of a repository's
-`copy_from` source. Then it removes the repository's stale locks with `restic unlock` (those of a
-restic of this host that no longer runs, or not refreshed for 30 minutes), forgets the host's
+`copy_from` source. Before the snapshot or copy it removes the repository's stale locks with
+`restic unlock` (those of a restic of this host that no longer runs, or not refreshed for 30
+minutes); after it, it forgets the host's
 `nightly` snapshots by the retention, never one carrying a tag of `keep_tags`, and runs
 `restic check`. A failed `unlock` is one `warning: unlock <REPO>: ...` line and the run goes on.
 The schema and its refusals are ADR-0118 section 4. A `<CONFIG_HOME>/paseka/backup.env` makes
@@ -318,6 +319,21 @@ prints one `ok` line per check and `exit 0`; a message to the bot gets its answe
 
 Pass: both exit 0. Fail: a `down` line of `paseka status` or a `FAIL` line of `paseka doctor`:
 roll back by step 8.
+
+A snapshot taken before an upgrade brings back that release's data and config, not one release of
+the programs: the binaries in `~/.local/bin` and the hive's release can end up on different
+releases. After restoring such a snapshot, run the install command again ([Upgrade](../install.md#upgrade)),
+with the same flags as the install: it brings every component to one release and migrates the
+restored stores forward. Then check:
+
+```sh
+~/.local/bin/paseka doctor; echo "exit $?"
+```
+
+Expected: the line `ok hive: <release>, the release of these binaries`, no `ok rollout` line naming
+a unit that still runs another release, and `exit 0`. `FAIL hive: <release>, but these binaries are
+<other>` means the hive and the binaries are on different releases: run the install command again.
+An `ok rollout` line names the unit to restart.
 
 ## 8. Confirm, or roll back
 

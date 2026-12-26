@@ -15,7 +15,7 @@ import threading
 import time
 import tomllib
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import classification, delivery
 
@@ -38,7 +38,7 @@ REMOVED_KEYS = {('admission', 'urgent_reserve'): 'urgent cards take a head slot 
                 ('resources', 'head_io_write_max'): 'use resources.head_io_write_iops'}
 HEAD_IO_IOPS = ('head_io_read_iops', 'head_io_write_iops')
 # Deployment values without a default: a config that lacks one is refused with the key's name.
-REQUIRED_KEYS = ('owner_actor', 'owner_tz', 'delivery', 'results_dir', 'card_show_command',
+REQUIRED_KEYS = ('db', 'owner_actor', 'owner_tz', 'delivery', 'results_dir', 'card_show_command',
                  'head_env', 'gate_env', 'script_env', 'script_env_file', 'steward_dir', 'rotation_log', 'texts',
                  'gateway_socket', 'judge', 'steward', 'reminders')
 JUDGE_NUMBERS = ('max_tokens', 'timeout_s', 'retry_s')
@@ -189,7 +189,10 @@ def load_config(path=None):
         raise ValueError('config: no path given and HIVE_CONFIG is not set')
     path = Path(path)
     with path.open('rb') as f:
-        cfg = tomllib.load(f)
+        try:
+            cfg = tomllib.load(f)
+        except ValueError as e:
+            raise ValueError(f'{path}: {e}') from e
     if os.environ.get('HIVE_DB'):
         cfg['db'] = os.environ['HIVE_DB']
     cfg['ladder'] = {int(k): v for k, v in cfg['ladder'].items()}
@@ -253,7 +256,10 @@ def check_deployment(cfg):
     for name in TEXTS:
         if name not in cfg['texts']:
             raise missing(f'texts.{name}')
-    ZoneInfo(cfg['owner_tz'])
+    try:
+        ZoneInfo(cfg['owner_tz'])
+    except (ZoneInfoNotFoundError, OSError, ValueError) as e:
+        raise ValueError(f"config: owner_tz must be an IANA zone of this host, got {cfg['owner_tz']!r}") from e
     delivery.check(cfg)
     from .heads import VENDORS
     for name, vc in cfg.get('vendors', {}).items():

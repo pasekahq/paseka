@@ -43,7 +43,12 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
   changes on demand and `reconcile_undo` reverses one. The garden offers pairs of entities that
   may be one to a judge (`merge_take`) and merges a pair judged `same` (`merge_done`,
   ADR-0178); the night's stage e calls both. `merge_review` lists the merges on demand and
-  `merge_undo` reverses one.
+  `merge_undo` reverses one. `split` moves chosen facts of an entity that mixes two people to a
+  new or an existing entity, and `split_undo` reverses it.
+- Summaries of people (ADR-0199 section 7): `summary_take` offers the people whose summary is due
+  with the facts it may rest on, `summary_done` stores a summary whose every statement cites such
+  facts, and `people` and `person` show it while all of them stand. No caller in this repository
+  writes one.
 - The places bed (ADR-0080): places as `place` entities with a status (`candidate`, `active`,
   `gone`) and the source that found them, typed attributes each with its own `checked_at`,
   `source`, `confidence` and a due time from the TTL of its key, the replaced and older values
@@ -83,16 +88,18 @@ first 3000 and last 900 characters when it is longer than 4000; the dense side e
 first 600 and last 200 when it is longer than 800, on a thread of its own while the lexical
 side runs. These knobs are constants of the build, not keys of `paseka.toml`.
 
-The seedbed records the night has not processed answer beside the facts (ADR-0055 section 3). A
+The seedbed records the night has not settled answer beside the facts (ADR-0055 section 3). A
 record has no vector, so it ranks by the lexical side alone, and it answers a request from its
-writing until its processing, within its valid interval, before its expiry, while it is not
-forgotten and, when private, only with `private`. In `search` it is a fact `seed:<seq>` with
-`unprocessed: true`, and with `disputed: true` and `conflicts_with` when it disputes a current fact.
+writing until its processing or, unless its evidence is a history archive item, until the night's
+judge settled the fact it became or repeated (ADR-0096 section 1), within its valid interval,
+before its expiry, while it is not forgotten and, when private, only with `private`. In `search`
+it is a fact `seed:<seq>` with `unprocessed: true`, and with `disputed: true` and
+`conflicts_with` when it disputes a current fact.
 In `pointers` its hint is `there is an unprocessed record about <entity> (<kind>)`, or `(<kind>,
 disputed)`, one pointer per entity and none for a record without an entity. A `search` that finds
 only records is no miss.
 
-Once processed, a record from a curated document (a `source_ref` that names no conversation,
+Once settled, a record from a curated document (a `source_ref` that names no conversation,
 archive item, session, import or internet page) stays in the lexical index as a passage, so an
 identifier the night's facts dropped (a URL, a path, a phone) is still found (ADR-0055,
 amendment of 2026-12-13). A passage answers a request at any valid time known at or after its
@@ -182,21 +189,24 @@ paseka-garden decisions export STORE
 paseka-garden decisions apply --from OLD_STORE NEW_STORE
 ```
 
-The garden keeps the owner's merges, unmerges, place verdicts and forgets in an append-only
-journal named by stable keys, written with each decision (ADR-0178 section 10). `export`
-opens the store file `STORE`, upgrading it as the daemon does, and writes the entries of the
-owner's decisions it already holds: the owner's merges, the unmerges, the live forget marks and
-forgotten refs, and the place verdicts. It prints one JSON object on stdout, exit 0: `written`
-and `present` (decisions an entry of the journal already covers) per kind, and every decision
-without a stable key under `unkeyed` and `unkeyed_decisions`. A second run writes nothing. A
-missing store or a failure is an error, exit 1.
+The garden keeps the owner's merges, unmerges, place verdicts, forgets and marks of important
+people, and every merge of two kinds, split and undo of a split whoever judged it, in an
+append-only journal named by stable keys, written with each decision (ADR-0178 section 10).
+`export` opens the store file `STORE`, upgrading it as the daemon does, and writes the entries of
+the decisions it already holds: the owner's merges, the unmerges, the splits and their undos, the
+live forget marks and forgotten refs, and the place verdicts. It prints one JSON object on stdout,
+exit 0: `written` and `present` (decisions an entry of the journal already covers) per kind, and
+every decision without a stable key under `unkeyed` and `unkeyed_decisions`. A second run writes
+nothing. A missing store or a failure is an error, exit 1.
 
 `apply` ends a rebuild of the garden from the archive: it runs `export` on `OLD_STORE`, then
 performs each entry of its journal again in `NEW_STORE`, in journal order, by stable keys. It
-prints `applied <n> present <n> pending <n> refused <n>` and one line per pending or refused
-entry (its id, kind and reason), exit 0. An entry whose effect already holds is `present`, so a
-second run applies nothing; one naming what `NEW_STORE` does not hold yet is `pending` until a
-later import brings it in. A store failure exits 1; bad arguments or a missing store exit 2.
+prints `applied <n> present <n> pending <n> refused <n>` and one line per entry applied in part,
+pending or refused (its id, kind and reason), exit 0. A split is applied in part when a source gave
+facts to both entities: facts of the same text move, the line names the others. An entry whose
+effect already holds is `present`, so a second run applies nothing; one naming what `NEW_STORE`
+does not hold yet is `pending` until a later import brings it in. A store failure exits 1; bad
+arguments or a missing store exit 2.
 
 ## Owner's namesakes
 
@@ -218,8 +228,11 @@ namesake may be another person and is left. Each merge is also an entry of the o
 journal, which `decisions apply` performs again on a rebuilt garden. A merge the store refuses,
 such as one that would clash on a single-valued attribute, is reported and skipped. Stop the
 daemon before `--apply`. It prints
-`namesakes <n> mergeable <n> merged <n> refused <n> over_bound <n>` and one line per namesake,
-`<id> facts <n>` with `mergeable`, `over_bound`, `merged <merge id>` or `refused <reason>`, exit 0.
+`namesakes <n> mergeable <n> merged <n> refused <n> over_bound <n>`, then per namesake the line
+`<id> facts <n> clashes <n>` with `mergeable` (within the bound, in a dry run), `over_bound`,
+`merged <merge id>` or `refused <reason>`, and after it one line per clash,
+`<id> clash <its fact id> <the owner's fact id> <attribute>`: two current facts of one attribute
+over overlapping validity, which keep the namesake from merging until one is superseded. Exit 0.
 A store failure exits 1, a store without `owner` included, and so does an `owner` of a kind other
 than person, whose one line names `[garden.owner]` as the fix, with or without `--apply` and
 before any merge. Bad arguments or a missing store exit 2.
@@ -265,9 +278,20 @@ ADR-0047 section 2.
 | `reconcile_review` | the judge's changes, newest first, by entity, relation and open contradictions only |
 | `reconcile_undo` | reverses one change and keeps its pair from the judge |
 | `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, each side with its newest current non-secret facts; reads only |
-| `merge_done` | applies the judge's verdict per pair: merges a pair judged `same` into the entity with more current facts, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity or two kinds `400 invalid_request` before any pair |
-| `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, who asked, the judge, the reason and whether it is undone; reads only |
+| `merge_done` | applies the judge's verdict per pair: merges a pair of one kind judged `same` into the entity with more current facts and one of two kinds into the entity of its `into_kind`, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity, of two kinds without `into_kind`, or with an `into_kind` neither has or that would merge the owner's entity away `400 invalid_request` before any pair; a pair of two kinds is `refused`, with nothing retracted, while an attribute of another entity takes only the kind of the entity merged away or that entity is a place of the bed |
+| `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, the kind merged away and the survivor's when it is another, who asked, the judge, the reason and whether it is undone; reads only |
 | `merge_undo` | reverses one merge as the owner and keeps its pair from the judge; an unknown merge is `404 not_found`, one already undone or whose surviving entity was merged away since `400 invalid_request` |
+| `split` | moves up to 1000 current facts of an entity to `into`, an existing `entity` of the same kind or a new one by `name` and `aliases`; answers the split's id, the target, the new fact ids and the entities whose attributes name the entity split; its pair is not offered for a merge until the split is undone; an unknown entity or fact is `404 not_found`, a fact of another entity or no longer current, a target merged away or of another kind, a place of the places bed on either side, or an attribute both sides set (every pair named) `400 invalid_request` |
+| `split_undo` | reverses one split as the owner: the facts still on the target go back, and a new entity left with nothing is `gone` from every answer; an unknown split is `404 not_found`, one already undone, with a side merged away since or whose fact clashes with one the entity got since `400 invalid_request` |
+| `people` | a page of the live person entities, up to `limit` (at most 200) after `offset`, all or those whose name or an alias holds `q`: names, the count and last time of the facts the owner's readers see, `important`, `owner` and the `summary` that stands; important first, then by facts, last fact, name and id; at most 512 KiB; reads only |
+| `people_named` | who each of 1 to 50 `names` is, in order: `known` with the one live person who has it as name or alias, whatever its case and whitespace, else in an equal transliteration; `ambiguous` for two or more people, `unknown` for nobody; never by a likeness, an entity's id or an entity of another kind; at most 512 KiB; reads only |
+| `people_now` | whom each of 1 to 200 `entities` stands for after merges, their undo and splits, in order: a live `person`, `unknown` or `not_person`; and those people, each once, with name, `owner` and every id merged into them; at most 512 KiB, `400 invalid_request` when the ids alone take more; reads only |
+| `dated` | the current facts that fall on the days `from` to `to` (at most 62): the dated events and the birthdays; reads only |
+| `person` | one person's card: names, `owner`, `important`, the counts of the current, past and upcoming facts, the value each attribute has now with `stated_at`, `unconfirmed` and the other candidates, the open contradictions and the `summary` that stands; at most 512 KiB, a list that does not fit is cut under its `_cut` flag; an unknown entity is `404 not_found`, one that is not a person `400 invalid_request`; reads only |
+| `person_facts` | a page of a person's `current`, `past` or `upcoming` facts, up to `limit` (at most 200) after `offset`, with the part's total: newest first, the upcoming ones soonest first; at most 512 KiB; refuses an entity as `person` does; reads only |
+| `person_important` | sets or clears the owner's mark on a person, kept over merges and their undo; answers the live entity; an unknown entity is `404 not_found`, one that is not a person `400 invalid_request` |
+| `summary_take` | the night stage's page of people due a summary, up to `limit` (at most 100) without those of `skip`: the owner, important people and those with `min_facts` or more facts to rest on, whose summary is missing or was written from another set of facts; each with names, `owner`, the facts and the `basis` of their set; at most 512 KiB, a person larger than a page is cut under `facts_cut`; reads only |
+| `summary_done` | stores each summary of `items` in place of the person's previous one, or answers it `refused` with its `reason` and keeps that one; no items or a blank `model` or `prompt_version` is `400 invalid_request` before any item |
 | `places_search` | places of the bed by status, distance from `near` or the profile's `home`, cuisine, rating and price, without the latest verdict -1 or a banned cuisine, ranked by verdict, vibe, quality with stale demotion, distance and id; each with its attributes' age and staleness, its marks and `maps_url`; `open_now` answers `open: unknown` until `hours` are read |
 | `places_write` | a batch of places of the bed by `id` or `name` with their attributes' observations, one unit of work; answers per place and attribute what was written or the rule that refused it |
 | `places_verdict` | one verdict of the owner on a place of the bed; a repeated `source_ref` answers its row `repeated` |

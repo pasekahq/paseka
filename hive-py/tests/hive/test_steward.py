@@ -102,6 +102,7 @@ def test_cli_dry_run_digest_and_apply_guard(env, monkeypatch, tmp_path):
             from datetime import datetime
             return datetime(2026, 11, 8, 2, tzinfo=tz)
     monkeypatch.setattr(module, 'datetime', Night)
+    monkeypatch.setattr(module, 'next_starts', lambda tz: [])
     output = tmp_path/'steward'
     assert module.main(['--apply', '--output', str(output)]) == 0
     assert not output.exists()
@@ -725,6 +726,7 @@ def test_apply_window_boundaries_and_outside_zero_calls_or_writes(
     monkeypatch.setattr(module, 'snapshot', snapshot)
     monkeypatch.setattr(steward, 'query_model', model)
     monkeypatch.setattr(module.subprocess, 'run', forbidden)
+    monkeypatch.setattr(module, 'next_starts', lambda tz: [])
     if not 7 <= hour < 12:
         monkeypatch.setattr(module, 'save', forbidden)
         monkeypatch.setattr(module, 'record', forbidden)
@@ -735,6 +737,58 @@ def test_apply_window_boundaries_and_outside_zero_calls_or_writes(
     else:
         assert calls == [] and output.exists() == existing
         assert ({p.name: p.read_bytes() for p in output.iterdir()} if existing else {}) == before
+
+
+def calendar(next_elapse):
+    """What systemd-analyze prints of a calendar whose next start is `next_elapse`, local lines above the UTC one."""
+    return f'Normalized form: *-*-* 07:30:00\n{next_elapse}\n       From now: 15h left\n'
+
+
+UTC_HOST = calendar('    Next elapse: Mon 2026-11-09 07:30:00 UTC')
+KOLKATA_HOST = calendar('    Next elapse: Mon 2026-11-09 07:30:00 IST\n       (in UTC): Mon 2026-11-09 02:00:00 UTC')
+TIMER = '{ OnCalendar=*-*-* 07:30:00 ; next_elapse=Mon 2026-11-09 07:30:00 UTC }\n'
+
+
+@pytest.mark.parametrize('timer,starts,warned', [
+    (TIMER, [UTC_HOST], True), (TIMER, [KOLKATA_HOST], False), (TIMER * 2, [UTC_HOST, KOLKATA_HOST], False),
+    (TIMER * 2, [UTC_HOST, UTC_HOST], True), ('\n', [], False), (TIMER, [None], False), (None, [], False),
+    (TIMER, ['Next elapse: never\n'], False)],
+    ids=['host-utc', 'equal-zones', 'one-of-two-inside', 'both-outside', 'no-timer', 'no-analyze', 'no-systemctl',
+         'never'])
+def test_a_timer_that_never_starts_inside_the_window_fails_the_run(
+        env, scheduled_steward, monkeypatch, capsys, timer, starts, warned):
+    """owner_tz Asia/Kolkata, where 07:30 UTC is 13:00: the unit fails and names the drop-in. A catch-up of a timer
+    that is right, or one nobody can read, stays a skip."""
+    from datetime import datetime
+    cfg, _, _ = env
+    module, output = scheduled_steward
+    path = Path(cfg['db']).with_name('config.toml')
+    path.write_text(path.read_text().replace(f'owner_tz = "{cfg["owner_tz"]}"', 'owner_tz = "Asia/Kolkata"'))
+
+    class Afternoon(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2026, 11, 8, 13, tzinfo=tz)
+    monkeypatch.setattr(module, 'datetime', Afternoon)
+    answers = [timer, *starts]
+
+    def run(argv, **kw):
+        assert list(argv) == (['systemctl', '--user', 'show', 'paseka-hive-steward.timer', '--property=TimersCalendar',
+                         '--value'] if len(answers) == 1 + len(starts) else ['systemd-analyze', 'calendar', '*-*-* 07:30:00'])
+        if (out := answers.pop(0)) is None:
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, out, '')
+    monkeypatch.setattr(module.subprocess, 'run', run)
+    assert module.main(['--apply', '--config', str(path), '--output', str(output)]) == int(warned)
+    out, err = capsys.readouterr()
+    assert not output.exists()
+    if warned:
+        assert out == '' and err == (
+            'steward: paseka-hive-steward.timer starts outside 07:00–12:00 Asia/Kolkata (next at 13:00 there), so the '
+            'daily review never runs; run systemctl --user edit paseka-hive-steward.timer and write three lines into the '
+            'drop-in it opens: [Timer], OnCalendar= and OnCalendar=*-*-* 07:30:00 Asia/Kolkata\n')
+    else:
+        assert (out, err) == ('steward: outside 07:00–12:00 Asia/Kolkata; skipped\n', '')
 
 
 @pytest.mark.parametrize('vendor', ['claude', 'codex'])

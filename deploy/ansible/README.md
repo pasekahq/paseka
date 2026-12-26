@@ -13,7 +13,8 @@
   ports 80 and 443 open for it only.
 
 Supported: Ubuntu 24.04 LTS, Ubuntu 26.04 LTS, Debian 13, and Debian testing, on x86_64 and
-arm64. CI runs the playbook on each of them (workflow `hardening.yml`).
+arm64. CI runs the playbook on each of them (workflow `hardening.yml`); Debian testing runs on
+x86_64 only, and its failure does not fail the workflow.
 
 ## OpenSSH 10.6
 
@@ -68,11 +69,13 @@ prints its fingerprint.
 
 You need an account on the server that may use sudo (the playbook turns root logins off), and
 ansible-core 2.17 or newer on your computer. The version CI uses, from the lock beside this file,
-into a venv (the commands here run in `deploy/ansible`):
+into a venv (the commands here run in `deploy/ansible`; Debian and Ubuntu need the package
+`python3-venv` first):
 
 ```sh
 python3 -m venv ~/.venvs/paseka-ansible
 ~/.venvs/paseka-ansible/bin/pip install --require-hashes --no-deps -r requirements.lock
+. ~/.venvs/paseka-ansible/bin/activate   # puts ansible-playbook on PATH in this shell
 ```
 
 A fresh VPS usually has only root. Make the admin account as root first; it logs in with the key

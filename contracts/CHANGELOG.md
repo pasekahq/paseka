@@ -6,6 +6,156 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C2 0.14.0
+- `CardStatus` (`hive_list`, `hive_show`) and `HiveInspectOutput` gain the optional `working`, whether a head of the
+  card runs now, and `owner_question`, the question the card asks the owner (additive, ADR-0140 section 11): two
+  independent facts, since a head that asked goes on working while its card is `blocked`. `HiveAskInput`'s
+  description says where the board shows such a card. No existing field changes meaning. Fixture
+  `CardStatus.asking`.
+
+## C6 0.26.0
+- New method `day_meetings` (additive, ADR-0194 section 3): `DayMeetingsRequest` (`date`,
+  `YYYY-MM-DD`, midnight to midnight in `engine.timezone`) answered by `DayMeetings` (`date`,
+  `state` a `DayMeetingsState` of `not_connected`, `connected` or `failed`; when `connected` up to
+  100 `meetings` and `more`, when `failed` the `reason`). A `Meeting` has the optional `title` and
+  `place` (at most 200 characters each), `all_day`, for a timed one `start` and `end` as the owner's
+  wall time `YYYY-MM-DD HH:MM`, and `starts_before` and `ends_after`, the sides on which it crosses
+  the date. No existing method or definition changes. Fixtures `DayMeetingsRequest.date`,
+  `DayMeetings.connected`, `DayMeetings.none`, `DayMeetings.not_connected`, `DayMeetings.failed`,
+  `DayMeetingsRequest.bad_date`, `DayMeetingsRequest.extra_query`, `DayMeetings.unknown_state`,
+  `Meeting.missing_all_day`, `Meeting.bad_start`, `Meeting.extra_guests` and `Meeting.long_title`.
+
+## C11 0.6.0
+- `AssistantReply` gains the optional boolean `no_grant` (additive, ADR-0194 section 3): true beside
+  `error` when the runner's stash holds no Google grant of the owner. The description of its `result`
+  names the fields of `calendar_events`, with the new `more`; that of `AssistantCall.turn` the `0:0` of
+  a call outside a turn. No existing field changes meaning. Fixtures `AssistantReply.no_grant`,
+  `AssistantReply.events` and `AssistantReply.bad_no_grant`.
+
+## C11 0.5.1
+- Descriptions of `Item`, `RunRecord.conflict` and `RunRecord.conflict_ids`: the runner puts an item
+  with `at` that C10 refuses `409 conflict` once more under `<external_id>#<at>`, so a later version
+  of a record is stored beside the first, and `conflict` counts only the items of which no version
+  could be stored (ADR-0056 section 3). Description only: no definition, field or validation keyword
+  changes.
+
+## C12 1.4.0
+- A plugin's day names its goal (additive, ADR-0187). `DayCell` gains the optional `goal`, a
+  `DayGoal`: the bounds `min` and `max`, at least one of them, in the layer's unit and rounded as
+  the day's `value` is, and the `text` the owner reads (1 to 32 characters). It is the goal in
+  force on that day, given on a day without data too and absent when none was in force. A plugin
+  that sends it needs a host of 1.4.0: declare `contract = "1.4.0"`. The descriptions of
+  `PluginClass`, `ComponentType`, `ViewKind` and `Tone` name the dashboard's one look and its page
+  Plugins. No existing field changes meaning. Fixtures `Days.goals`, `DayGoal.range`,
+  `DayGoal.no_bound`, `DayGoal.missing_text`, `DayGoal.empty_text`, `DayGoal.long_text` and
+  `DayCell.goal_number`.
+## C9 0.39.0
+- `[night]` gains the optional integer `summary_min_facts` (additive, ADR-0078 section 2): the facts
+  a person who is neither the owner nor marked important needs before the night's stage g writes a
+  summary of them, 1 to 100, 5 when absent. `max_usd` and `weekly_share` bound stage g too, inside
+  the same budget as stages a and c. Fixture `root.night_full`.
+
+## C7 0.29.0
+- New methods `people_named` and `people_now` (additive, ADR-0178 section 10). `PeopleNamedRequest`
+  (1 to 50 `names`) is answered by `PeopleNamedResponse`: per name, in order, a `NamedPerson` with
+  its `NameStatus` (`known`, `unknown` or `ambiguous`) and, when `known`, the `PersonRef` (`entity`,
+  `name`, `owner`). `PeopleNowRequest` (1 to 200 `entities`) is answered by `PeopleNowResponse`: per
+  id, in order, an `EntityNow` with its `EntityStatus` (`person`, `unknown` or `not_person`) and the
+  id of the live person, and those `people`, each once as a `PersonNow` (`entity`, `name`, `owner`
+  and `merged`, every id merged into them). Each answer is at most 512 KiB, its names cut to 240
+  characters when it would take more. Both only read and are the owner's alone. No existing method
+  or definition changes, but for the text of `ErrorCode`. Fixtures `PeopleNamedRequest.two`,
+  `PeopleNamedResponse.mixed`, `PeopleNowRequest.two`, `PeopleNowResponse.mixed`,
+  `PeopleNowResponse.nobody`, `PeopleNamedRequest.no_names`, `PeopleNamedRequest.names_over`,
+  `PeopleNamedRequest.extra_view`, `NamedPerson.unknown_status`, `PersonRef.missing_owner`,
+  `PeopleNowRequest.no_entities`, `PeopleNowRequest.entities_over`, `PeopleNowRequest.extra_view`,
+  `EntityNow.missing_status` and `PersonNow.missing_merged`.
+
+## C7 0.28.0
+- New methods `summary_take` and `summary_done` (additive, ADR-0199 section 7). `SummaryTakeRequest`
+  (`min_facts`, the optional `limit`, at most 100, and `skip`) is answered by `SummaryTakeResponse`:
+  a page of `SummaryPerson` of at most 512 KiB (names, `owner`, the `facts` a summary may rest on,
+  `facts_cut` and the opaque `basis`) and `more`. `SummaryDoneRequest` (`model`, `prompt_version`
+  and 1 to 100 `items` of `SummaryWritten`: `entity`, `basis` and the `statements`, each a
+  `SummaryStatement` of `text` and `facts`) is answered by `SummaryDoneResponse`: per item a
+  `SummaryOutcome` and, when refused, the `SummaryRefusal`. Both are the owner's alone. `Person` and
+  `PersonResponse` gain the optional `summary`, a `PersonSummary` (`statements`, `written_at`,
+  `model`, `prompt_version`), absent while a fact it cites no longer stands. No existing field
+  changes meaning. Fixtures `PersonResponse.summary`, `PeopleResponse.summary`,
+  `SummaryTakeRequest.first`, `SummaryTakeRequest.skipping`, `SummaryTakeResponse.one`,
+  `SummaryTakeResponse.none`, `SummaryDoneRequest.one`, `SummaryDoneRequest.refusable`,
+  `SummaryDoneResponse.mixed`, `SummaryTakeRequest.missing_min_facts`,
+  `SummaryTakeRequest.limit_over`, `SummaryTakeRequest.extra_view`, `SummaryPerson.missing_basis`,
+  `SummaryDoneRequest.no_items`, `SummaryDoneRequest.missing_prompt_version`,
+  `SummaryDoneRequest.extra_view`, `SummaryStatement.missing_facts`,
+  `SummaryDoneItem.unknown_reason` and `PersonSummary.no_statements`.
+
+## C7 0.27.0
+- New methods `split` and `split_undo` (additive, ADR-0178 section 10). `SplitRequest` (`entity`,
+  1 to 1000 `facts`, `into`, `asked_by`, the optional `reason`) moves facts of an entity to the one
+  `SplitInto` names by exactly one of `entity` and `name` (with the optional `aliases`, a new entity
+  of the same kind) and is answered by `SplitResponse`: `split_id`, `into`, the new ids `facts` and
+  `referring`, the entities whose attributes name the entity split. `SplitUndoRequest` (`split_id`)
+  is answered by `SplitUndoResponse`: `split_id`, `entity`, `into`, `gone` and the `facts` written
+  back. Both are the owner's alone. No existing method or definition changes, but for the text of
+  `ErrorCode`. Fixtures `SplitRequest.new_person`, `SplitRequest.existing`, `SplitResponse.referred`,
+  `SplitUndoRequest.one`, `SplitUndoResponse.gone`, `SplitUndoResponse.kept`,
+  `SplitRequest.no_facts`, `SplitRequest.missing_asked_by`, `SplitRequest.entity_and_name`,
+  `SplitRequest.no_target`, `SplitRequest.extra_view`, `SplitResponse.missing_referring`,
+  `SplitUndoRequest.missing_split` and `SplitUndoResponse.missing_gone`.
+
+## C7 0.26.0
+- New methods `person` and `person_facts` (additive, ADR-0199). `PersonRequest` (`entity`) is
+  answered by `PersonResponse`: names, `owner`, `important`, the counts `current`, `past` and
+  `upcoming`, one `PersonAttribute` for each attribute with a current fact (`fact`, `stated_at`,
+  `unconfirmed`, the ids of the `others`) and the open `contradictions` as `DigestItem`, at most
+  512 KiB, with a `_cut` flag for each list. `PersonFactsRequest` (`entity`, `part` of `FactsPart`,
+  the optional `limit`, at most 200, and `offset`) is answered by `PersonFactsResponse`: a page of
+  `Fact` of at most 512 KiB, the `total` of the part and `more`. Both are the owner's alone. No
+  existing method or definition changes. Fixtures `PersonRequest.one`, `PersonResponse.owner`,
+  `PersonResponse.bare`, `PersonFactsRequest.part`, `PersonFactsRequest.page`,
+  `PersonFactsResponse.one`, `PersonFactsResponse.empty`, `PersonRequest.missing_entity`,
+  `PersonRequest.extra_view`, `PersonFactsRequest.unknown_part`, `PersonFactsRequest.limit_over`,
+  `PersonFactsRequest.extra_view`, `PersonAttribute.missing_stated_at` and
+  `PersonResponse.negative_past`.
+
+## C7 0.25.0
+- `merge_done` merges a pair of two kinds (additive, ADR-0178 section 3). `MergeJudged` gains the
+  optional `into_kind`, the `EntityKind` of the entity that stays: with it a pair of two kinds
+  judged `same` merges into that entity; without it such a pair stays `invalid_request`, and so is
+  an `into_kind` that neither entity has or that would merge the owner's entity away. A pair of two
+  kinds the store cannot merge is `refused` with `why`. `MergeChange` gains the optional
+  `into_kind`, the kind of the surviving entity when it is not `kind`. No existing field changes
+  meaning. Fixtures `MergeDoneRequest.two_kinds`, `MergeReviewResponse.two_kinds` and
+  `MergeJudged.unknown_into_kind`.
+
+## C7 0.24.0
+- New methods `people` and `person_important` (additive, ADR-0178 section 10). `PeopleRequest`
+  (the optional `q`, `limit`, at most 200, and `offset`) is answered by `PeopleResponse`: a page of
+  `Person` (`entity`, `name`, `aliases`, `facts`, the optional `last_fact_at`, `important`,
+  `owner`) of at most 512 KiB, the `total` of matching people and `more`.
+  `PersonImportantRequest` (`entity`, `important`) sets or clears the owner's mark and is answered
+  by `PersonImportantResponse`, the live entity and its mark. Both are the owner's alone, like
+  every method but `search` and `pointers`. No existing method or definition changes. Fixtures
+  `PeopleRequest.empty`, `PeopleRequest.page`, `PeopleResponse.two`, `PeopleResponse.empty`,
+  `PersonImportantRequest.set`, `PersonImportantResponse.cleared`, `PeopleRequest.limit_over`,
+  `PeopleRequest.extra_view`, `Person.negative_facts` and
+  `PersonImportantRequest.missing_important`.
+## C4 0.4.1
+- Transcribed again at the qb release pin pasekahq/quota-balancer@3aaedaf (qb 0.6.0). Descriptions
+  only: `run_id` of `PickRequest` is at most 128 bytes, and an `ok` `ReportRequest` by `login` that
+  names a `model` clears that model's `model_unavailable` mark. C4G 1.5.0 is the same bytes.
+
+## C9 0.38.0
+- `[night]` gains the optional `weekly_share` (integer or decimal text, additive, ADR-0078
+  section 6): the share of the weekly limit of the route's subscriptions that stages a and c spend
+  in one run without `max_usd`, above 0 and at most 1; default `"0.05"`. A `max_usd` that is set
+  still wins; without it 1 USD is the budget only when no limit is known. The night also reads
+  `api.qbd_socket` and `api.qbd_bearer_file`. Fixture `root.night_full`.
+- The descriptions of `[night]` `max_usd`, `judge_max_usd`, `sources`, `separator`, `roles`,
+  `concurrency` and `person_min_facts` and of `[api]` `qbd_socket` and `qbd_bearer_file` say what
+  the keys do.
+
 ## C9 0.37.1
 - The descriptions of `[night]` `aims_max_calls` and `aims_max_usd` name their new defaults, 60
   and `"3"`, so one run of `paseka-aims` catches up two weeks of the owner's dialogue (about

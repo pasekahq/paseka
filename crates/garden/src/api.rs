@@ -3,9 +3,11 @@
 //! `garden_resolve`, the night stage's `garden_seedbed_take`, `garden_seedbed_done`,
 //! `garden_forget_take` and `garden_forget_done`, the night's entity merges `garden_merge_take`
 //! and `garden_merge_done` with the owner's `garden_merge_review` and `garden_merge_undo`, the
-//! owner's `garden_forget`, the places bed's
-//! search `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict`
-//! and `garden_places_profile`.
+//! split of an entity `garden_split` and its `garden_split_undo`, the owner's `garden_forget`,
+//! `garden_dated`, `garden_people`, `garden_people_named`, `garden_people_now`, `garden_person`,
+//! `garden_person_facts` and `garden_person_important`, the summaries of people
+//! `garden_summary_take` and `garden_summary_done`, the places bed's search `garden_places_search` and its writes
+//! `garden_places_write`, `garden_places_verdict` and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
 //! forgotten, marked `unprocessed`; search also with the processed records of curated documents
 //! not forgotten, marked `passage`. Made for a person's `view`, they answer only the facts that
@@ -20,13 +22,16 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, MutexGuard};
 
 use crate::dated;
+use crate::decisions::OWNER;
 use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind};
 use crate::embed::Embedder;
 use crate::embed::supervisor::Supervisor;
 use crate::judge::{self, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
-use crate::model::{EntityId, Fact, Sensitivity, SourceKind, UnixTime, Viewer};
+use crate::model::{EntityId, Fact, FactId, Sensitivity, SourceKind, UnixTime, Viewer};
+use crate::people;
+use crate::person;
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
     Status, VerdictWrite,
@@ -34,7 +39,10 @@ use crate::places::{
 use crate::places_search::{self, FindError};
 use crate::rerank::Reranker;
 use crate::search::{self, PointerGate, SearchError, SearchParams, Searcher, is_trivial_prompt};
-use crate::store::{ForgetRef, Indexed, SeedRecord, Store, StoreError, Writer};
+use crate::store::{
+    ForgetRef, Indexed, SeedRecord, SplitInto, SplitOrder, Store, StoreError, Writer,
+};
+use crate::summary;
 use crate::wire::c7;
 
 /// What a retriever found, and whether it comes from the lexical side alone because the dense
@@ -302,6 +310,10 @@ const MERGE_TAKE: usize = 20;
 pub const MAX_MERGE_TAKE_BYTES: usize = 768 * 1024;
 /// Bytes of one pair of a `merge_take` answer at most, so that a page holds six pairs or more.
 pub const MAX_MERGE_ITEM_BYTES: usize = 128 * 1024;
+/// Facts of one `split` at most.
+pub const MAX_SPLIT_FACTS: usize = 1000;
+/// Characters of the `model` and of the `prompt_version` of a `summary_done` at most.
+const MAX_AUTHOR: usize = 200;
 /// Bytes of a `forget` provenance at most.
 const MAX_PROVENANCE: usize = 64;
 /// Places of a `places_write` batch at most.
@@ -328,8 +340,9 @@ pub enum ApiError {
     UnknownRow(u64),
     /// The places bed refused the write, which wrote nothing.
     Refused(Refusal),
-    /// A `reconcile_done`, `reconcile_undo`, `merge_done` or `merge_undo` names a fact, a change,
-    /// an entity or a merge the garden does not hold for it.
+    /// A `reconcile_done`, `reconcile_undo`, `merge_done`, `merge_undo`, `split`,
+    /// `split_undo`, `person`, `person_facts` or `person_important` names a fact, a change, an
+    /// entity, a merge or a split the garden does not hold for it.
     Unknown(String),
 }
 
@@ -373,6 +386,12 @@ impl From<StoreError> for ApiError {
     }
 }
 
+impl From<rusqlite::Error> for ApiError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Store(e.into())
+    }
+}
+
 impl From<SearchError> for ApiError {
     fn from(e: SearchError) -> Self {
         match e {
@@ -405,18 +424,6 @@ pub struct ReconcileDone {
     pub items: Vec<c7::ReconcileDoneItem>,
     /// The failure that left its item and every later one unapplied.
     pub failed: Option<EdgeError>,
-}
-
-impl ReconcileDone {
-    /// Whether this call retracted a fact (a merge or a supersede).
-    pub fn retracted(&self) -> bool {
-        self.items.iter().flat_map(|i| &i.outcomes).any(|o| {
-            matches!(
-                o.applied,
-                c7::ReconcileApplied::Merged | c7::ReconcileApplied::Superseded
-            )
-        })
-    }
 }
 
 /// What `merge_done` applied, in the request's order up to the first failure.
@@ -614,10 +621,12 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Active tier: full facts for `q` with their proof counts, best first, as the garden knew
-    /// them at `as_of` (else `now`); a pinned fact and a fact of a kind with
-    /// `recheck_before_acting` carry the flag. A seedbed record is a fact `seed:<seq>` marked
-    /// `unprocessed`, and `disputed` with `conflicts_with` when it disputes a current fact; once
-    /// processed, a record of a curated document is one marked `passage`.
+    /// them at `as_of` (else `now`), without those waiting for the night's judge now; a pinned
+    /// fact and a fact of a kind with `recheck_before_acting` carry the flag. A seedbed record is
+    /// a fact `seed:<seq>` marked `unprocessed`, and `disputed` with `conflicts_with` when it
+    /// disputes a current fact, until it is processed and, unless its evidence is a history item,
+    /// the judge has settled the facts it became; from then on a record of a curated document is
+    /// one marked `passage`.
     /// Secret-pointer and private facts only with `private`. A non-trivial query that finds
     /// neither facts nor records is queued as a miss ([`miss::queue`]) unless `no_miss` is set;
     /// a trivial prompt (a greeting, an acknowledgement, a slash command) gets nothing and no
@@ -1041,7 +1050,8 @@ impl<R: Retriever> Garden<R> {
         })
     }
 
-    /// Night stage: unless `hint` is false, first gives lexical hints, at `now`, to the facts that get them
+    /// Night stage: unless `hint` is false, first hints again, at `now`, the facts whose hints
+    /// are all closed ([`judge::hint_again`]) and gives lexical hints to the facts that get them
     /// ([`judge::hint_lexically`], at most [`judge::LEXICAL_PER_TAKE`]), then answers the first
     /// `limit` (default 50, at most 100) facts waiting with their hints for the judge after
     /// queue place `after`, in queue order ([`judge::waiting`]).
@@ -1057,6 +1067,7 @@ impl<R: Retriever> Garden<R> {
         let (all, ready) = self.retriever.hint_basis();
         let mut store = self.conn.write();
         if req.hint != Some(false) {
+            judge::hint_again(&mut store, self.config.edge, ready.as_deref(), now)?;
             judge::hint_lexically(&mut store, self.config.edge, all, ready.as_deref(), now)?;
         }
         let limit = req
@@ -1243,7 +1254,8 @@ impl<R: Retriever> Garden<R> {
     /// # Errors
     ///
     /// [`ApiError::Invalid`] for no pairs or more than 100, an empty `judge`, a pair of one
-    /// entity, of two kinds or with an empty reason, and [`ApiError::Unknown`] for an unknown
+    /// entity, of two kinds without an `into_kind`, with an `into_kind` neither has or that ends
+    /// the owner's entity, or with an empty reason, and [`ApiError::Unknown`] for an unknown
     /// entity, all before any pair is applied; failures of the store while checking them.
     pub fn garden_merge_done(
         &mut self,
@@ -1324,6 +1336,161 @@ impl<R: Retriever> Garden<R> {
         Ok(dated::dated(self.conn.read(), first, last, now)?)
     }
 
+    /// A page of the people of the garden at `now` ([`people::people`]). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_people(
+        &self,
+        req: &c7::PeopleRequest,
+        now: UnixTime,
+    ) -> Result<c7::PeopleResponse, ApiError> {
+        people::people(self.conn.read(), req, now)
+    }
+
+    /// Who each name of `req` is, where there is no doubt (ADR-0178 section 10). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for no names or more than [`people::MAX_NAMES`]; failures of the
+    /// store.
+    pub fn garden_people_named(
+        &self,
+        req: &c7::PeopleNamedRequest,
+    ) -> Result<c7::PeopleNamedResponse, ApiError> {
+        if req.names.is_empty() || req.names.len() > people::MAX_NAMES {
+            return Err(ApiError::Invalid(format!(
+                "`names` holds 1 to {} names",
+                people::MAX_NAMES
+            )));
+        }
+        people::named(self.conn.read(), &req.names)
+    }
+
+    /// The people the ids of `req` stand for now (ADR-0178 section 10). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for no ids, more than [`people::MAX_IDS`] or an answer over
+    /// [`people::MAX_PAGE_BYTES`] with its names cut; failures of the store.
+    pub fn garden_people_now(
+        &self,
+        req: &c7::PeopleNowRequest,
+    ) -> Result<c7::PeopleNowResponse, ApiError> {
+        if req.entities.is_empty() || req.entities.len() > people::MAX_IDS {
+            return Err(ApiError::Invalid(format!(
+                "`entities` holds 1 to {} ids",
+                people::MAX_IDS
+            )));
+        }
+        people::now(self.conn.read(), &req.entities)
+    }
+
+    /// The card of a person at `now` (ADR-0199). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown id, [`ApiError::Invalid`] for an entity that is not a
+    /// person; failures of the store.
+    pub fn garden_person(
+        &self,
+        req: &c7::PersonRequest,
+        now: UnixTime,
+    ) -> Result<c7::PersonResponse, ApiError> {
+        let store = self.conn.read();
+        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(store_refusal)?;
+        person::card(store, e, now)
+    }
+
+    /// A page of the facts of a person at `now` (ADR-0199). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::garden_person`].
+    pub fn garden_person_facts(
+        &self,
+        req: &c7::PersonFactsRequest,
+        now: UnixTime,
+    ) -> Result<c7::PersonFactsResponse, ApiError> {
+        let store = self.conn.read();
+        let e = people::live_person(store, &EntityId(req.entity.clone())).map_err(store_refusal)?;
+        let bounds = people::page_bounds(req.limit, req.offset);
+        person::facts(store, &e.id, req.part, bounds, now)
+    }
+
+    /// Sets or clears the owner's mark on a person at `now` ([`people::set_important`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown id, [`ApiError::Invalid`] for an entity that is not a
+    /// person; failures of the store. Nothing changes then.
+    pub fn garden_person_important(
+        &mut self,
+        req: &c7::PersonImportantRequest,
+        now: UnixTime,
+    ) -> Result<c7::PersonImportantResponse, ApiError> {
+        let asked = EntityId(req.entity.clone());
+        let live = people::set_important(&mut self.conn.write(), &asked, req.important, now)
+            .map_err(store_refusal)?;
+        Ok(c7::PersonImportantResponse {
+            entity: live.0,
+            important: req.important,
+        })
+    }
+
+    /// Night stage: the people whose summary is due at `now` with the facts it may rest on
+    /// (ADR-0199 section 7). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_summary_take(
+        &self,
+        req: &c7::SummaryTakeRequest,
+        now: UnixTime,
+    ) -> Result<c7::SummaryTakeResponse, ApiError> {
+        summary::take(self.conn.read(), req, now)
+    }
+
+    /// Night stage: stores or refuses each summary of `req` at `now` in its own unit of work, in
+    /// the request's order (ADR-0199 section 7).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for no summaries or more than 100 and for a blank or over-long
+    /// `model` or `prompt_version`, before any is stored; failures of the store, which leave the
+    /// summaries before them stored.
+    pub fn garden_summary_done(
+        &mut self,
+        req: &c7::SummaryDoneRequest,
+        now: UnixTime,
+    ) -> Result<c7::SummaryDoneResponse, ApiError> {
+        if req.items.is_empty() || req.items.len() > summary::MAX_BATCH {
+            return Err(ApiError::Invalid(format!(
+                "`items` holds 1 to {} summaries",
+                summary::MAX_BATCH
+            )));
+        }
+        for (field, text) in [
+            ("model", &req.model),
+            ("prompt_version", &req.prompt_version),
+        ] {
+            if text.trim().is_empty() || text.chars().count() > MAX_AUTHOR {
+                return Err(ApiError::Invalid(format!(
+                    "`{field}` holds 1 to {MAX_AUTHOR} characters"
+                )));
+            }
+        }
+        let by = (req.model.as_str(), req.prompt_version.as_str());
+        let mut store = self.conn.write();
+        let mut items = Vec::with_capacity(req.items.len());
+        for item in &req.items {
+            items.push(summary::write(&mut store, item, by, now)?);
+        }
+        Ok(c7::SummaryDoneResponse { items })
+    }
+
     /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).
     ///
     /// # Errors
@@ -1338,6 +1505,85 @@ impl<R: Retriever> Garden<R> {
     ) -> Result<c7::MergeUndoResponse, ApiError> {
         Ok(c7::MergeUndoResponse {
             change: merge::undo(&mut self.conn.write(), req.merge_id, now)?,
+        })
+    }
+
+    /// Moves facts of an entity to a new or an existing one at `now` ([`Store::split`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Invalid`] for no facts or more than [`MAX_SPLIT_FACTS`], an empty `asked_by`,
+    /// an `into` with both or neither of `entity` and `name` or with `aliases` beside `entity`,
+    /// and what the store refuses; [`ApiError::Unknown`] for an unknown entity or fact; failures
+    /// of the store. Nothing changes then.
+    pub fn garden_split(
+        &mut self,
+        req: &c7::SplitRequest,
+        now: UnixTime,
+    ) -> Result<c7::SplitResponse, ApiError> {
+        if req.facts.is_empty() || req.facts.len() > MAX_SPLIT_FACTS {
+            return Err(ApiError::Invalid(format!(
+                "`facts` holds 1 to {MAX_SPLIT_FACTS} ids"
+            )));
+        }
+        if req.asked_by.trim().is_empty() {
+            return Err(ApiError::Invalid("`asked_by` is empty".into()));
+        }
+        let into = match (&req.into.entity, &req.into.name, &req.into.aliases) {
+            (Some(id), None, None) => SplitInto::Existing(EntityId(id.clone())),
+            (None, Some(name), aliases) => SplitInto::New {
+                name: name.clone(),
+                aliases: aliases.clone().unwrap_or_default(),
+            },
+            _ => {
+                return Err(ApiError::Invalid(
+                    "`into` has either `entity` alone or `name` with its `aliases`".into(),
+                ));
+            }
+        };
+        let order = SplitOrder {
+            entity: EntityId(req.entity.clone()),
+            facts: req.facts.iter().cloned().map(FactId).collect(),
+            into,
+            by: req.asked_by.clone(),
+            reason: req.reason.clone(),
+        };
+        let split = self
+            .conn
+            .write()
+            .split(&order, now)
+            .map_err(store_refusal)?;
+        Ok(c7::SplitResponse {
+            split_id: split.id.unsigned_abs(),
+            into: split.into.0,
+            facts: split.copies.into_iter().map(|f| f.0).collect(),
+            referring: split.referring.into_iter().map(|e| e.0).collect(),
+        })
+    }
+
+    /// Reverses one split at `now` for the owner ([`Store::unsplit`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown split, [`ApiError::Invalid`] for one the store does
+    /// not reverse; failures of the store. Nothing changes then.
+    pub fn garden_split_undo(
+        &mut self,
+        req: &c7::SplitUndoRequest,
+        now: UnixTime,
+    ) -> Result<c7::SplitUndoResponse, ApiError> {
+        let id = i64::try_from(req.split_id).unwrap_or(i64::MAX);
+        let undone = self
+            .conn
+            .write()
+            .unsplit(id, OWNER, now)
+            .map_err(store_refusal)?;
+        Ok(c7::SplitUndoResponse {
+            split_id: req.split_id,
+            entity: undone.entity.0,
+            into: undone.into.0,
+            gone: undone.gone,
+            facts: undone.copies.into_iter().map(|f| f.0).collect(),
         })
     }
 
@@ -1597,13 +1843,19 @@ impl<R: Retriever> Garden<R> {
     }
 }
 
+/// The refusal of a request that names what the store does not hold or breaks one of its rules,
+/// else the store's failure.
+fn store_refusal(e: StoreError) -> ApiError {
+    match e {
+        StoreError::NotFound(m) => ApiError::Unknown(m),
+        StoreError::Invalid(m) => ApiError::Invalid(m),
+        e => e.into(),
+    }
+}
+
 /// The length of a serialized answer or part of one.
-fn json_len(json: serde_json::Result<Vec<u8>>) -> Result<usize, ApiError> {
-    let json = json.map_err(|e| {
-        ApiError::Store(StoreError::Corrupt(format!(
-            "answer does not serialize: {e}"
-        )))
-    })?;
+pub(crate) fn json_len(json: serde_json::Result<Vec<u8>>) -> Result<usize, StoreError> {
+    let json = json.map_err(|e| StoreError::Corrupt(format!("answer does not serialize: {e}")))?;
     Ok(json.len())
 }
 
@@ -1611,7 +1863,7 @@ fn json_len(json: serde_json::Result<Vec<u8>>) -> Result<usize, ApiError> {
 /// JSON takes at most `max` bytes; the bytes it takes then, `None` when it takes more without
 /// facts.
 fn fit(item: &mut c7::MergeItem, max: usize) -> Result<Option<usize>, ApiError> {
-    let measure = |facts: &[c7::Fact]| -> Result<Vec<usize>, ApiError> {
+    let measure = |facts: &[c7::Fact]| -> Result<Vec<usize>, StoreError> {
         facts
             .iter()
             .map(|f| json_len(serde_json::to_vec(f)))
@@ -1690,7 +1942,7 @@ fn record_fact(
     score: f32,
     known_at: UnixTime,
 ) -> c7::Fact {
-    let passage = r.processed_by(known_at);
+    let passage = r.settled_by(known_at);
     let c = r.candidate;
     let conflicts_with = r.conflicts_with.filter(|_| !passage);
     c7::Fact {

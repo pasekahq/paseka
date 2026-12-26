@@ -8,8 +8,8 @@ Amended by: ADR-0190 (the core answers the layer `important` from the garden's d
 ## Context
 
 The dashboard's home is the agents' board: what the hive queued, did and failed (ADR-0130
-section 8). The owner wants it to show their own day instead, and chose variant A "Sheet" of the
-mockups of 2026-12-17 (issue #966): one calm column under a one-line summary, the day's tiles
+section 8). The owner wants it to show their own day instead, as in the
+mockups of 2026-12-17 (issue #966): under a one-line summary the day's tiles
 (food, steps, sleep, weight) coloured against their goals, the place of the goals (#668),
 "Waiting for you" and the day's meetings; beside it a shared calendar, a week matrix whose rows
 are layers (food, sport and steps, sleep, weight, finances, goals and deadlines, important days)
@@ -29,17 +29,20 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
 
 ## Decision
 
-1. **One contract, the plugin's days (C12 1.2.0, additive).** A plugin declares `[days] tool =
-   "<read tool>"`. The host calls the tool with `{"from", "to", "today"}`, at most 42 days (a
-   month grid of six weeks), and the tool answers `Days`: up to 8 `DayLayer`s, each a stable
-   `id` (`food`, `steps`, `sleep`, `weight`, `money`, `goals`, `important` or its own), a label
-   and unit in the asked language, one `DayCell` per day and an optional `DayTotal`. A cell is a
-   `DayState` (`met`, `missed`, `no_data`, or `open`: recorded but not judged, because the layer
-   has no goal set or the day is not over), an optional value with its display `text`, and up to
-   three short `lines` of the day's summary. The total is of the finished days only (today and
-   later left out): the sum where a sum means something, the mean, and how many days were met
-   of those judged. The plugin computes every number and every judgement; the matrix, the month
-   grid, the Today tiles and the day page read only this.
+1. **One contract, the plugin's days (C12 1.2.0, a day's goal 1.4.0, both additive).** A plugin
+   declares `[days] tool = "<read tool>"`. The host calls the tool with `{"from", "to", "today"}`,
+   at most 42 days (a month grid of six weeks), and the tool answers `Days`: up to 8 `DayLayer`s,
+   each a stable `id` (`food`, `steps`, `sleep`, `weight`, `money`, `goals`, `important` or its
+   own), a label and unit in the asked language, one `DayCell` per day and an optional `DayTotal`. A
+   cell is a `DayState` (`met`, `missed`, `no_data`, or `open`: recorded but not judged, because the
+   layer has no goal set or the day is not over), an optional value with its display `text`, an
+   optional `goal` and up to three short `lines` of the day's summary. The goal (`DayGoal`) is the
+   one in force on that day, by which the state is judged: a lower bound, an upper bound or both, in
+   the layer's unit and rounded as the value is, and its display `text`. Every day up to today on
+   which a goal is in force carries it, a day without data included; otherwise it is absent. The
+   total is of the finished days only (today and later left out): the sum where a sum means
+   something, the mean, and how many days were met of those judged. The plugin computes every number
+   and every judgement; the matrix, the month grid, the Today tiles and the day page read only this.
 2. **The host fans out (`plugins.socket` op `days`).** The client op `days` with `from` and `to`
    calls the `[days]` tool of every enabled plugin, in name order, with the logical `today`,
    checks each answer against C12 `Days` and returns `{"plugins": [...]}`: per plugin its name,
@@ -51,16 +54,30 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
    `sleep` (against the new optional setting `sleep_goal_hours`) and `weight` (against the new
    optional setting `weight_goal_kg`, a ceiling); finances `money` (the day's spending against
    the new optional setting `daily_budget`). A layer without its goal set is `open` on a day with
-   data, never judged by a default the owner did not choose.
+   data, never judged by a default the owner did not choose. Each of these five layers names its
+   goal; the core's own layers `goals` and `important` have none.
 4. **The dashboard.** `GET /api/days?from=&to=` asks the host's `days` and passes its answer
-   unchanged. The navigation becomes Today, Calendar, Agents, the plugins' tabs and Settings.
-   Today (`#/`) is the date, the one-line summary, the four tiles of today's cells, the goals'
-   place (an empty state until #668 gives goals a source; it reads the `goals` layer of this
-   contract), "Waiting for you" and today's meetings (an empty state until a calendar connector
-   exists). Calendar (`#/calendar/week/<day>`, `#/calendar/month/<YYYY-MM>`) is the matrix and
-   the month grid with a layer filter, arrows and "Today"; a past day opens the day page
-   (`#/day/<day>`), which shows each layer's cell and lines with a link into the plugin's tab on
-   that day. Agents (`#/agents`) is the former board, with "done today" and "next". The week's
+   unchanged. The dashboard draws a day's bar from the value and the goal's bound and takes the
+   colour from the state only: rounding may put a missed value on its bound.
+   The sections are on top (ADR-0130 section 5); the calendar is linked
+   from Today and a plugin's page from Plugins. Today (`#/`) is the date, the one-line summary, the four
+   tiles of today's cells, the week matrix of the seven days ending today, "Waiting for you", today's
+   meetings (`GET /api/days/<day>/meetings`, ADR-0194 section 3) and the goals of `GET /api/home`
+   (ADR-0189). The meetings load by themselves; a calendar that is not connected, a day without
+   meetings and a failed read, a refusal of the route included, each have their own words.
+   A tile shows the value, the goal's text and a bar, full at the goal's lower bound, else
+   at its upper one; without a goal or a value it has no bar. Today is running, so a tile is green for
+   `met` and never amber. The tiles and the matrix read one answer; the week setting and the layer
+   filter are the calendar's own and do not change Today. From 1100 px the matrix and the questions are
+   on the left, the meetings and the goals on the right; below that "Waiting for you" comes before the
+   matrix. A refused plugin, a failed `days`, refused questions, refused proposals and refused goals are
+   each a line of their own that leaves the other blocks. Calendar (`#/calendar/week/<day>`,
+   `#/calendar/month/<YYYY-MM>`) is the matrix and the month grid with a layer filter, arrows and
+   "Today"; a cell of a plugin's row up to today opens the plugin's page on that day
+   (`#/tab/<plugin>?day=<day>`), and a past date of the matrix's head, a past cell of a row without a plugin
+   and a past day of the month grid open the day page (`#/day/<day>`), which shows each layer's cell and lines with a link into the plugin's page on
+   that day. Plugins shows the first layer of each plugin as Today's tiles do (ADR-0130 section 5), and
+   Agents (`#/agents`) is the hive's board with "done today" and "next" (ADR-0130 section 8). The week's
    start is a setting of the browser (`paseka.week`): `rolling` (default, the 7 days ending
    today), `monday` or `sunday`; the client computes only dates, never a plugin's number.
 5. **Goals and important days ride the same contract.** The goals of #668 and the important days

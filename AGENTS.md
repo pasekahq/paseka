@@ -8,7 +8,7 @@ Read this before changing anything. `README.md` is for humans; this file is for 
 facade, CLI), hive (cards and heads), garden (facts and retrieval), memory (forest), runtime adapters,
 channels, glue to separate products and engine (own agent loop, models only through qb).
 **The code is Rust**, optimised for size, RSS, CPU, IO and cold start, except the Python task hive
-(`hive-py/`, ADR-0068), the dashboard's web client (`crates/api/src/web/`) and the scripts of `ci/`
+(`hive-py/`, ADR-0068), the dashboard's web client (`crates/dashboard/src/web/`) and the scripts of `ci/`
 and `deploy/`. Architecture: `docs/dev/architecture/adr/`, generated map:
 `docs/dev/architecture/module-map.md`, plan: `ROADMAP.md`.
 
@@ -22,8 +22,8 @@ and the retired ones, whose file is gone; read a number that a comment cites the
 Every crate and `hive-py/` has its own `AGENTS.md`; read it before changing that tree.
 
 Documentation is split by reader. `docs/` holds only what a person installing paseka needs:
-install and upgrade, CLI, dashboard, secrets, plugins, connectors, feedback, budgets, systemd
-units, the example config and the owner's runbooks (backup and restore, moving to a fresh host,
+install and upgrade, CLI, dashboard, secrets, plugins, connectors, skills, feedback, budgets,
+systemd units, the example config and the owner's runbooks (backup and restore, moving to a fresh host,
 IO classes, places import, the canary). Everything for development goes under `docs/dev/`: ADRs and
 architecture, contracts, development, testing, modules, internal runbooks and specs.
 Put a new document by the same rule; the README's documentation section links only to `docs/`.
@@ -71,7 +71,9 @@ e5-small model on x86_64, Linux aarch64 and Apple M1 (workflow `encoder.yml`, pa
 and, on demand and on each pull request into a release branch `release/*` only, mutation testing, fuzzing,
 ASan, TSan, Miri and the garden's end-to-end scenarios (workflow `assurance.yml`, nightly Rust only
 there; ADR-0087 E12a, `docs/dev/architecture/encoder/assurance.md`; ADR-0153, amendment of
-2026-12-08). Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
+2026-12-08). Workflow `hive-mutants.yml` runs mutation testing of `hive-py/hive/` weekly (ADR-0197),
+`engine-mutants.yml` that of a share of `paseka-engine`.
+Two eval profiles without a model run in CI, both informational (ADR-0125, amendment
 of 2026-12-11): `fast` in `ci.yml` (job `evals-fast`, artifact `evals-fast`) and `long` in
 `assurance.yml` (job `evals-long`). The snapshot evals of ADR-0180 (jobs `evals-snapshot` and
 `night-replay`: the paseka-evals workflows at `ci/paseka-evals.pin` on the snapshot set of
@@ -146,7 +148,7 @@ Release builds use fat LTO, minutes of linking each. The musl build compiles bun
    enum values, database keys, manifest names, labels in code, comments, docs, ADRs, test names,
    commit messages and pull request titles are English, even when the owner or the card writes
    in Russian. A string the owner sees gets an English key and its Russian in a locale file
-   (`crates/api/src/web/i18n.js`, a `_ru`/`"ru"` key of a plugin's manifest or view); Russian
+   (`crates/dashboard/src/web/i18n.js`, a `_ru`/`"ru"` key of a plugin's manifest or view); Russian
    test input goes in a fixture or a test string; the owner's exact words go on a `> ` quote line
    with an English translation. `cargo xtask lang` fails on Cyrillic outside
    `xtask/lang-allowlist.txt`; never add a `debt` entry or raise its budget, and lower the budget

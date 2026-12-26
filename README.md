@@ -48,8 +48,9 @@ add `--provider chatgpt`: the hive then stays out, and the sign-in and OpenAI's 
   again.
 - **Config:** `~/.config/paseka/paseka.toml` and the bot token beside it, both written by the
   installer. It also writes the hive's config `~/.config/paseka/hive.toml`, once: edit it in
-  place. With `--profile minimal` the hive is off until you write that file, starting from
-  `~/.local/share/paseka/hive/current/config.example.toml`, and run the command again.
+  place. With `--profile minimal` the hive is off; running the command again with
+  `--profile full` sets it up with the rest of that profile, or
+  [write the file by hand](docs/install.md#hive).
 - **Check:** as the account, `~/.local/bin/paseka doctor` prints one `ok` or `FAIL` line per
   check, with what to do for each `FAIL`; exit 0 means everything is up.
 - **Install through an agent:** an agent can run both steps over ssh for you, without a terminal.
@@ -63,6 +64,10 @@ add `--provider chatgpt`: the hive then stays out, and the sign-in and OpenAI's 
   [docs/install-agent.md](docs/install-agent.md).
 
 Without root, verifying downloads and the other options: [docs/install.md](docs/install.md).
+
+These pages follow `main` and may be ahead of the stable release the command installs. When a flag
+or a command they name is missing, read them at the installed tag, the start of what
+`paseka --version` prints: `https://github.com/pasekahq/paseka/tree/<tag>`.
 
 ## What next
 
@@ -89,14 +94,14 @@ about your life, source connectors, the web dashboard. Standalone products such 
 - [Server hardening](deploy/ansible/README.md), [install, upgrade and release](docs/install.md), [systemd units](docs/systemd.md),
   [example config](docs/paseka.example.toml), [resource budgets](docs/budgets.md)
 - [Command line](docs/cli.md), [web dashboard](docs/dashboard.md), [secrets](docs/secrets.md),
-  [plugins and nutrition](docs/plugins.md), [feedback](docs/feedback.md),
+  [plugins and nutrition](docs/plugins.md), [skills](docs/skills.md), [feedback](docs/feedback.md),
   [source connectors](docs/connectors.md)
 - [Backup and restore](docs/runbooks/backup-restore.md),
   [moving to a fresh host](docs/runbooks/fresh-host-restore.md),
   [nightly updates with a rollback](docs/runbooks/canary.md),
   [IO and CPU classes](docs/runbooks/io-classes.md),
   [importing a places list](docs/runbooks/places-import.md)
-- [README по-русски](README.ru.md)
+- [README in Russian](README.ru.md)
 
 For developers: [docs/dev/](docs/dev/) (architecture and ADRs, contracts, development, testing,
 modules, roadmap, internal runbooks).

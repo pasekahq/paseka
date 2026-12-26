@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-12-19
 Affects: crates/core, crates/engine, crates/stash, crates/connector-google, crates/connector-custom,
-  contract:C11, contract:C12
+  contract:C6, contract:C11, contract:C12
 Amends: ADR-0191 (sections 2, 3, 12 and 13: the call paths of the callers `assistant` and
   `plugin`, a call's body, and the Calendar and Gmail writes told apart by it)
 Relates to: ADR-0056 (the runner `paseka-connectors serve`), ADR-0151 (a plugin run's broker),
@@ -81,6 +81,28 @@ when `connectors.enabled` lists `gmail`, the calendar tools when it lists `calen
 | `calendar_add` | `calendar.events.insert` without attendees and with `sendUpdates=none` |
 | `calendar_delete` | `calendar.events.delete`, gated |
 
+The engine makes one call outside a turn, for the owner's day on the dashboard: C6 0.26.0
+`day_meetings` answers the meetings of one date, from its midnight to the next in `engine.timezone`.
+Whoever may call the engine's C6 socket, which admits only the engine's own user, may ask; the
+dashboard's API is the caller, and it never connects to `assistant.sock`. The request holds a date
+and nothing else, so no caller can choose the tool or its arguments: the engine sends
+`calendar_events` with that date's window, a limit of 100 and the turn `0:0`, which no turn has. It
+starts no turn, calls no model, writes no journal entry, and answers within 15 seconds from a thread
+of its own, so a slow calendar holds up no other request. The answer's `state` is one of three:
+
+- `not_connected`: `connectors.enabled` does not list `calendar`, or the runner's error says
+  `no_grant` (C11 0.6.0), that its stash was read and holds no `GOOGLE_OAUTH_TOKEN`;
+- `connected`, with at most 100 `meetings` and `more` when the calendar holds others;
+- `failed`, with a `reason` in fixed words of the engine: the runner is down or late, answers
+  an error or out of contract, or the engine's settings are invalid. A stash that cannot be read, a
+  grant Google refuses and one without the calendar's scope are `failed` too.
+
+A meeting is the title, the place, whether it is all day, a timed one's start and end as the owner's
+wall time, and the sides on which it crosses the date; never its guests, description or id. An event
+that ended at the date's first midnight is not in it. The title and the place are other people's
+text: control characters and marks that turn the text's direction are removed, and each is cut to 200
+characters.
+
 The runner builds a message deterministically (no `Date`, no `Message-ID`; Gmail adds them), so
 the same arguments make the same call. These tools are an owner-designed addition, not a port.
 
@@ -134,6 +156,11 @@ tag; section 2 applies first, so a listed `calendar.events.insert` with attendee
 - `crates/engine/tests/connectors.rs`: the thin tools over a fake assistant socket, the call line
   of each turn, the untrusted frame, `confirm` refused outside a top-level owner turn before
   anything connects, and the tools offered for each enabled connector.
+- `crates/engine/tests/day_meetings.rs`: C6 `day_meetings` over the same fake, its fixed call, the
+  three states and every way to fail, the edges of a day of 23, 24 and 25 hours, the text of
+  others, the bound, and another request answered while the runner is slow.
+- `crates/core/src/connectors/assistant.rs`: `no_grant` for a stash without the grant and not for
+  one that holds it or cannot be read.
 - The engine's evals gain the cases "send an email to X" and "find the bank's letter"
   (`crates/engine/tests/mail_eval.rs`, a real `paseka-engine serve` with the model replayed).
 

@@ -138,8 +138,8 @@ only, no root or password logins, a firewall, fail2ban and automatic security up
 1. Your ssh client must be OpenSSH 10.6 or newer (`ssh -V`; on macOS `brew install openssh`).
    Make the key: `ssh-keygen -t mldsa44-ed25519 -f ~/.ssh/id_mldsa44_ed25519`.
 2. In a checkout of this repository, in `deploy/ansible`, install ansible-core from the lock
-   into a venv, copy `inventory.example.ini` to `inventory.ini` and fill in the address, with
-   `ansible_user=admin`.
+   into a venv and activate it, copy `inventory.example.ini` to `inventory.ini` and fill in the
+   address, with `ansible_user=admin`.
 3. Run `ansible-playbook -i inventory.ini hardening.yml -e paseka_hardening_dashboard_public=true`.
    The first run connects as `admin` with your classic key and authorizes the post-quantum one. It
    installs the pending upgrades and reboots the server once on the way; that is expected. The
@@ -177,13 +177,14 @@ expected, not errors:
 - `the garden searches by meaning and words: its model ... verified, ...`: vector search is on;
 - one `info:` line about IOPS caps and the engine's sandbox;
 - one `left out until what each lacks is there, then rerun bootstrap.sh: ...` line naming the
-  connector runner and the backup replication, which need settings the person may never want;
+  units of the backup replication, which need settings the person may never want;
 - with `--provider chatgpt`, `left the hive out: its heads need a Claude account, ...` and,
   before the sign-in, one `warning: qb signs in as the vendor's own CLI client (the Codex CLI)
   ...` line, the warning of step 1.
 
 Near the end it prints `no terminal for qb login: the model is not signed in ...` with the
-command that finishes the sign-in, and the sign-in URL on a line of its own.
+command that finishes the sign-in, and the sign-in URL on a line of its own. With `--lang ru` this
+line, the last line and those of step 3.4 are in Russian.
 
 ### 3.4 Sign the model in
 
@@ -229,7 +230,7 @@ the dashboard (section 4) and the keys (section 5).
 ## 4. The dashboard
 
 The dashboard ([dashboard](dashboard.md)) is the assistant's web page: its settings, the plugins'
-tabs and the board of its agents. paseka serves it only inside the server (`127.0.0.1:8760`), so
+pages and the board of its agents. paseka serves it only inside the server (`127.0.0.1:8760`), so
 give it a public HTTPS address. The person then needs nothing but their browser: they send
 `/dashboard` to the bot and tap the link it answers with.
 
@@ -351,6 +352,8 @@ off; it needs 8 GB or more. Its config, and turning it on by hand: [install](ins
 | The server stops answering during the playbook's sshd switch | systemd crashed; the playbook makes the server reboot on such a crash, so wait a few minutes. If it stays down, reset it through the provider's API or console and run the playbook again: a rerun is safe. |
 | The playbook reboots the server on its first run | Expected: the pending upgrades asked for it. The run goes on by itself. |
 | `bootstrap.sh: answers: no terminal to ask for the bot token: pass --token-file FILE` (or `--owner-id ID`) | Pass the flag it names. |
+| `cannot fetch https://api.github.com/...: HTTP 403` | GitHub's limit of 60 anonymous API requests an hour for the server's address is used up. Wait an hour, or pass `--tag <tag>` with the release's tag, which needs no API request. |
+| `paseka-garden-embed verify refused ...: Permission denied` | `/tmp` is mounted `noexec`. Run the install with another directory: `... \| sudo TMPDIR=/var/tmp sh -s -- --user paseka ...`. The rerun finishes what the first run began. |
 | `the bot token is not of the form <digits>:<letters, digits, _ or ->` | The token file's first line holds quotes, spaces or something else besides the token. |
 | `paseka: command not found` | A shell without `~/.local/bin` on `PATH`: run `~/.local/bin/paseka`, as the install's last lines say. |
 | The install prints `no terminal for qb login: ... run as root: stty -echo; runuser ...` and no URL | The waiting sign-in could not start. Run the install again (step 3.4); if it still prints no URL, run that command in `ssh -t admin@<host> 'sudo ...'`, pass the URL it prints to the person and type the code they send back. |
@@ -362,7 +365,7 @@ off; it needs 8 GB or more. Its config, and turning it on by hand: [install](ins
 | `FAIL units: ...` naming a unit that is not active | `sudo su - paseka -c 'journalctl --user -u <unit> -n 50'` shows why. Once that is fixed, `sudo su - paseka -c 'XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user restart <unit>'`. |
 | The bot is silent | Check `paseka doctor`. The bot answers only the id given as `--owner-id`: a wrong id needs the install run again with the right one. The person may be writing to another bot. |
 | `getUpdates` answers `409 Conflict`, or shows no message | paseka's channel already reads the updates: ask the person to use @userinfobot. No message: they have not written to the bot yet. |
-| During a rerun or an upgrade the bot answers a message with its failure text | The install restarts the engine, which first lets a running turn end (up to two minutes) and takes no new message meanwhile. Send the message again once it is back; run upgrades while the bot is idle. |
+| During a rerun or an upgrade the bot answers that the engine is restarting | The install restarts the engine, which first lets a running turn end (up to two minutes) and takes no new message meanwhile; the bot holds a message for up to three minutes, then answers this. Send the message again once the engine is back; run upgrades while the bot is idle. |
 | The `/secret` form does not open or does nothing | It is Telegram Web, or the link is older than 15 minutes or used. Send `/secret` again and open it on a phone or in Telegram Desktop. |
 | The dashboard link does not load | A link that starts with `http://127.0.0.1` means `api.url` is not set: section 4.1. No answer at `https://<address>/`: the playbook ran without `paseka_hardening_dashboard_public=true`, or the provider's firewall blocks 80 or 443. A certificate error: Caddy has not got the certificate yet (`ssh admin@<host> 'sudo journalctl -u caddy -n 50'` says why). The page says the link is used or old: send `/dashboard` again. |
 

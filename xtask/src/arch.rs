@@ -5,7 +5,7 @@
 //! - every crate lives in `crates/<dir>` and is named `paseka-<dir>` (plus the `xtask` tool);
 //! - `paseka-contracts` depends on no workspace crate;
 //! - a library crate (class `"lib"`, ADR-0072) depends on no workspace crate, uses no contract,
-//!   has no binary or build script, and names the modules that may use it in `users = [...]`;
+//!   has no binary, and names the modules that may use it in `users = [...]`;
 //! - a module crate (class 2) may depend on `paseka-contracts` and on the library crates that list
 //!   it in their `users`, and on no other workspace crate;
 //! - a binary package (class `"bin"`, ADR-0104) holds binaries of the one module crate it names in
@@ -24,13 +24,15 @@
 //! - no model-vendor hosts or vendor credential paths (ADR-0009): models are reached only
 //!   through the qb gateway.
 //! - a library's `src/` reads no environment or `paseka.toml`, spawns no process and opens no
-//!   socket (ADR-0072): it holds computation, the caller hands it paths and values.
+//!   socket (ADR-0072): it holds computation, the caller hands it paths and values. Its `build.rs`
+//!   keeps the same bans but may read the environment, where Cargo gives it `OUT_DIR` (ADR-0196).
 //!
 //! Python tree `hive-py/` (ADR-0068):
 //! - `hive-py/**/*.py` and `hive-py/**/*.toml` keep the bans above that are not Rust syntax;
 //! - `module.toml` names only contracts of `contracts/index.json`;
 //! - `requirements.lock` and `requirements-test.lock` pin only admitted packages, each with
-//!   license ids from `[licenses] allow` of `deny.toml`.
+//!   license ids from `[licenses] allow` of `deny.toml`, and in the test lock also PSF-2.0
+//!   (ADR-0197).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -43,17 +45,17 @@ use crate::util::{self, Errors, Res};
 pub const CONTRACTS_CRATE: &str = "paseka-contracts";
 /// `[package.metadata.paseka] class` of a library crate (ADR-0072).
 pub const LIBRARY_CLASS: &str = "lib";
-/// Cargo target kinds a library crate may have: no `bin`, no `custom-build` (ADR-0072).
-const LIBRARY_TARGET_KINDS: &[&str] = &["lib", "rlib", "test", "example", "bench"];
+/// Cargo target kinds a library crate may have: no `bin` (ADR-0072).
+const LIBRARY_TARGET_KINDS: &[&str] = &["lib", "rlib", "test", "example", "bench", "custom-build"];
 /// `[package.metadata.paseka] class` of a module's binary package (ADR-0104).
 pub const BINARY_CLASS: &str = "bin";
 /// Cargo target kinds a binary package may have: no library, no `custom-build` (ADR-0104).
 const BINARY_TARGET_KINDS: &[&str] = &["bin", "test", "bench"];
-/// What a library's `src/` must not contain (ADR-0072): environment and config reading,
+/// How a library's `src/` would read the environment (ADR-0072); its `build.rs` may (ADR-0196).
+const LIBRARY_ENVIRONMENT_BANS: &[&str] = &["std::env", "env::var"];
+/// What neither a library's `src/` nor its `build.rs` may contain (ADR-0072): config reading,
 /// processes, sockets.
 const LIBRARY_SOURCE_BANS: &[&str] = &[
-    "std::env",
-    "env::var",
     "std::process",
     "process::Command",
     "std::net",
@@ -336,11 +338,18 @@ fn library_dirs(meta: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Returns the violations of the library source bans (ADR-0072) in one file of a library's `src/`.
+/// Returns the violations of the library source bans (ADR-0072) in one file of a library: its
+/// `build.rs` or a file of its `src/`.
 pub fn library_violations(rel: &str, text: &str) -> Vec<String> {
+    let environment: &[&str] = if rel.contains("/src/") {
+        LIBRARY_ENVIRONMENT_BANS
+    } else {
+        &[]
+    };
+    let bans = || environment.iter().chain(LIBRARY_SOURCE_BANS);
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
-        if let Some(ban) = LIBRARY_SOURCE_BANS.iter().find(|b| line.contains(*b)) {
+        if let Some(ban) = bans().find(|b| line.contains(*b)) {
             out.push(format!(
                 "{rel}:{}: `{ban}` in a library crate; config, environment, processes and sockets belong to the module that links it (ADR-0072)",
                 n + 1
@@ -418,10 +427,9 @@ fn check_sources(root: &Path, libraries: &[String], errors: &mut Errors) {
         match util::read(&file) {
             Ok(text) => {
                 errors.extend(source_violations(&rel, &text));
-                if libraries
-                    .iter()
-                    .any(|dir| rel.starts_with(&format!("{dir}src/")))
-                {
+                if libraries.iter().any(|dir| {
+                    rel.starts_with(&format!("{dir}src/")) || rel == format!("{dir}build.rs")
+                }) {
                     errors.extend(library_violations(&rel, &text));
                 }
             }
@@ -464,12 +472,18 @@ fn check_python_tree(root: &Path, known: &BTreeSet<String>, errors: &mut Errors)
             None
         }
     };
-    for (lock, pins, admitted) in [
-        ("requirements.lock", &tree.packages, pytree::ADMITTED),
+    for (lock, pins, admitted, licenses) in [
+        (
+            "requirements.lock",
+            &tree.packages,
+            pytree::ADMITTED,
+            &[][..],
+        ),
         (
             "requirements-test.lock",
             &tree.test_packages,
             pytree::TEST_ADMITTED,
+            pytree::TEST_LICENSES,
         ),
     ] {
         let dir = pytree::DIR;
@@ -482,10 +496,12 @@ fn check_python_tree(root: &Path, known: &BTreeSet<String>, errors: &mut Errors)
             }
         }
         if let Some(allow) = &allow {
+            let mut allow = allow.clone();
+            allow.extend(licenses.iter().map(|id| id.to_string()));
             errors.extend(pytree::license_violations(
                 &format!("{dir}/{lock}"),
                 pins,
-                allow,
+                &allow,
             ));
         }
     }
@@ -643,7 +659,7 @@ mod tests {
             {"name": "demo", "kind": ["example"]},
         ]);
         let errors = graph(vec![pkg(r, "contracts", json!("contracts"), &[]), bad]);
-        assert_eq!(errors.len(), 5, "{errors:?}");
+        assert_eq!(errors.len(), 4, "{errors:?}");
         let mut none = lib(r, "infer", &[], &[]);
         none["metadata"]["paseka"]
             .as_object_mut()
@@ -749,6 +765,17 @@ let f = std::fs::File::open(path)?;
                 "crates/infer/src/weights.rs:2",
                 "crates/infer/src/weights.rs:3",
                 "crates/infer/src/weights.rs:4",
+            ],
+            "{v:?}"
+        );
+        let v = library_violations("crates/infer/build.rs", bad);
+        let at: Vec<&str> = v.iter().map(|e| e.split(": ").next().unwrap()).collect();
+        assert_eq!(
+            at,
+            [
+                "crates/infer/build.rs:2",
+                "crates/infer/build.rs:3",
+                "crates/infer/build.rs:4",
             ],
             "{v:?}"
         );
@@ -917,6 +944,39 @@ let f = std::fs::File::open(path)?;
                 "hive-py/requirements-test.lock:2: `packaging==25.0`: license `BSD-2-Clause` is not in `[licenses] allow` of deny.toml (ADR-0068 section 3.5)",
             ]
         );
+    }
+
+    #[test]
+    fn python_tree_runtime_lock_refuses_psf() {
+        let errors = python_tree(
+            "psf-runtime",
+            &[
+                ("module.toml", MODULE),
+                ("requirements.lock", "cronsim==2.7  # MIT AND PSF-2.0\n"),
+            ],
+        );
+        assert_eq!(
+            errors,
+            [
+                "hive-py/requirements.lock:1: `cronsim==2.7`: license `PSF-2.0` is not in `[licenses] allow` of deny.toml (ADR-0068 section 3.5)"
+            ]
+        );
+    }
+
+    #[test]
+    fn python_tree_test_lock_accepts_psf() {
+        let errors = python_tree(
+            "psf-test",
+            &[
+                ("module.toml", MODULE),
+                ("requirements.lock", LOCK),
+                (
+                    "requirements-test.lock",
+                    "typing-extensions==4.16.0  # PSF-2.0\nlibcst==1.10.0  # MIT AND PSF-2.0 AND Apache-2.0\n",
+                ),
+            ],
+        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]

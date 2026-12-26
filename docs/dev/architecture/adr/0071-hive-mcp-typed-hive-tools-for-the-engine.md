@@ -20,7 +20,7 @@ workspace). The engine's tools are the built-in ones and MCP servers (ADR-0026: 
 on loopback, request headers from an env-file). Item 4.6 of the cutover runbook ("Delegation to
 the hive and its return") therefore fails: blocker B2 of the go/no-go.
 
-The owner's card asks for the hive tool "по C11". C11 (ADR-0056, ADR-0059) is the contract of a
+The owner's card asks for the hive tool "per C11". C11 (ADR-0056, ADR-0059) is the contract of a
 *source connector*: a program the runner starts to pull items into the archive. A hive tool
 pulls nothing; the engine calls it. C2 (draft 0.1.0) is the contract of the MCP tools the core
 exposes to an agent runtime, and already has `hive_create`, `hive_show`, `hive_list` and
@@ -28,7 +28,7 @@ exposes to an agent runtime, and already has `hive_create`, `hive_show`, `hive_l
 
 ## Decision
 
-### 1. Reading of "по C11": C2 shapes, the C11 connector pattern for the packaging
+### 1. Reading of "per C11": C2 shapes, the C11 connector pattern for the packaging
 
 - The tools' input and output shapes are C2: they are agent-facing MCP tools, which is what C2
   is for, and C11's shapes (`ulei_pull`, `Page`, `Item`) describe the archive feed only.
@@ -211,7 +211,7 @@ engine can name any source the pattern allows, as the secretary can today.
   `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `MemoryMax=256M`, `TasksMax=64`,
   `ProtectSystem=strict`, `ProtectHome=read-only`, `PrivateTmp`), writable only in the hive's
   root named by a drop-in `ReadWritePaths=` the host writes (the hive's store, its lock,
-  workspaces and results; the unit's default is `%h/.local/share/hive`). On a host of
+  workspaces and results; the unit's default is `%S/paseka/hive`). On a host of
   ADR-0069 case (b) the namespace options are inert, as for `ulei-inbox` and `ulei-tg`; the
   server's guarantees of section 7 do not rest on them.
 - Released as `ulei-hive-mcp` in `ci/release.sh`, `SHA256SUMS` and `deploy/install.sh`; the

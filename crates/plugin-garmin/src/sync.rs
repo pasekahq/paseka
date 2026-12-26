@@ -607,6 +607,19 @@ pub fn record_weight(conn: &Connection, trouble: Option<&Trouble>) -> Result<(),
     .map_err(|e| sql(&e))
 }
 
+/// Records the outcome of the requests for nights: their trouble as one line, or none.
+///
+/// # Errors
+/// A database error.
+pub fn record_sleep(conn: &Connection, trouble: Option<&Trouble>) -> Result<(), String> {
+    conn.execute(
+        "UPDATE sync SET sleep_trouble = ?1 WHERE id = 1",
+        params![trouble.map(Trouble::detail)],
+    )
+    .map(|_| ())
+    .map_err(|e| sql(&e))
+}
+
 /// Records the outcome of a sync try.
 ///
 /// # Errors

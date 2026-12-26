@@ -95,21 +95,28 @@ pub struct Total {
     pub estimated: bool,
 }
 
-/// Totals over items given as `(values, estimates)`; a nutrient of [`SEVEN`] or present in an
-/// item is totalled, an item missing it makes it incomplete. A nutrient of [`SEVEN`] over no
-/// item is 0: an empty day ate nothing (the owner, 2026-12-01).
+impl Total {
+    /// Whether the value is only the known part of the sum: some item lacks it.
+    pub fn is_partial(&self) -> bool {
+        self.value.is_some() && !self.complete
+    }
+}
+
+/// Totals of every nutrient over items given as `(values, estimates)`: an item missing one makes
+/// it incomplete, and one no item knows has no value. Over no item [`SEVEN`] are 0, an empty day
+/// ate nothing, and [`OPTIONAL`] have no total.
 pub fn totals<'a>(
     items: impl IntoIterator<Item = (&'a Values, &'a BTreeSet<String>)>,
 ) -> BTreeMap<String, Total> {
     let items: Vec<(&Values, &BTreeSet<String>)> = items.into_iter().collect();
     let mut keys: BTreeSet<String> = SEVEN.iter().map(|k| (*k).to_owned()).collect();
-    for (values, _) in &items {
-        keys.extend(values.keys().cloned());
+    if !items.is_empty() {
+        keys.extend(OPTIONAL.iter().map(|k| (*k).to_owned()));
     }
     let mut out = BTreeMap::new();
     for key in keys {
         let mut total = Total {
-            value: SEVEN.contains(&key.as_str()).then_some(0.0),
+            value: items.is_empty().then_some(0.0),
             complete: true,
             estimated: false,
         };
@@ -232,7 +239,8 @@ mod tests {
         assert!(t["energy_kcal"].complete);
         assert_eq!(t["protein_g"].value, Some(10.0));
         assert!(!t["protein_g"].complete);
-        assert!(!t["fat_g"].complete && t["fat_g"].value == Some(0.0));
+        assert!(!t["fat_g"].complete);
+        assert_eq!(t["fat_g"].value, None, "no item knew it");
     }
 
     #[test]

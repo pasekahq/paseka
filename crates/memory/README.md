@@ -174,7 +174,7 @@ is sent.
 | answered `duplicate` (the same `(source, external_id)` and bytes are stored) | `duplicate` | |
 | not an import line: not JSON, an unknown member, bad base64, both or neither of `bytes_b64` and `bytes_path` (not sent) | `refused` | `import: line <n>: refused invalid_request` |
 | `bytes_path` not a readable regular file, or an original whose SHA-256 is not `id` (not sent) | `refused` | `import: line <n>: refused invalid_request: <reason>` |
-| members but `bytes_b64` over 4 MiB (not sent) | `refused` | `import: line <n>: refused too_large` |
+| members but `bytes_b64` over 4 MiB, or members but it and `text` over 1 MiB (not sent) | `refused` | `import: line <n>: refused too_large` |
 | answered `invalid_request` (an upload whose parts do not hash to its id included), `conflict` or `too_large` | `refused` | `import: line <n>: refused <code>` |
 
 Lines are numbered from 1; `--skip N` reads and drops the first `N`. A transport failure

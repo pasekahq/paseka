@@ -16,7 +16,7 @@ import sys
 import time
 from datetime import datetime
 
-from . import script, watch
+from . import pipes, script, watch
 
 
 def environment(cfg):
@@ -90,16 +90,13 @@ def merge(signals):
 
 
 def command(argv, timeout, env):
-    """Run argv in its own process group; returns (exit code, stdout, stderr). A timeout kills the group."""
+    """Run argv in its own process group; returns (exit code, stdout, stderr). A timeout kills the group; a process argv
+    left in another session is not waited for (pipes.communicate)."""
     process = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
-    try:
-        out, err = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
-        raise SourceError('timeout') from None
+    out, err, timed_out = pipes.communicate(process, timeout)
+    if timed_out:
+        raise SourceError('timeout')
     return process.returncode, out.decode('utf-8', 'replace'), err.decode('utf-8', 'replace')
 
 

@@ -1,18 +1,17 @@
 // Settings → Connectors under Node: the dashboard's own `i18n.js`, `views.js` and `app.js` on the stand-in DOM of
 // `dom.mjs`, with `fetch` answering fixtures. The host's entries show in its order with each state's words, "Check
 // again" asks the host once more, a guide shows on a row still to connect, a host failure is the page's error; a
-// plugin of class `connector` has its page under Connectors with its settings view and is not on Functions, in the
-// nav or in Settings → Plugins, while a product plugin stays on Functions.
-// usage: node connectors_node.mjs <dir of i18n.js, views.js and app.js>; exit 0 when every check holds.
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
+// plugin of class `connector` has its page under Connectors with its settings view and is on neither the
+// Plugins page nor in Settings → Plugins, while the Plugins page links to the page of each product and developer
+// plugin that is on.
+// usage: node connectors_node.mjs <dir of the client's files>; exit 0 when every check holds.
 
-import { Node, Element, makeDocument } from './dom.mjs';
+import { Node, Element, held, loadClient, makeDocument, withAttr } from './dom.mjs';
 
 const PLUGINS = [
   { name: 'activity', version: '0.3.0', class: 'product', enabled: true, title: 'Sport and movement', summary: 'Steps, workouts and their goals.', has_program: true, tabs: ['web', 'settings'], settings_count: 0, reads: [], writes: [] },
   { name: 'garmin', version: '0.2.0', class: 'connector', enabled: true, title: 'Garmin', summary: 'Steps and workouts from the watch.', has_program: true, tabs: ['settings'], settings_count: 1, reads: [], writes: [] },
+  { name: 'probe', version: '0.1.0', class: 'developer', enabled: true, title: 'Probe', summary: 'A developer plugin.', has_program: true, tabs: ['web'], settings_count: 0, reads: [], writes: [] },
 ];
 const CONNECTORS = [
   { name: 'garmin', title: 'Garmin', capabilities: ['source'], secret: 'GARMIN_API_KEY', state: 'connected', observed: 'the key-for-token exchange answered 200' },
@@ -37,9 +36,11 @@ const routes = {
   'GET /api/settings': function () { return { body: { today: '2030-01-15' } }; },
   'GET /api/plugins': function () { return { body: PLUGINS }; },
   'GET /api/connectors': function () { return { body: CONNECTORS }; },
+  'GET /api/days': function () { return { body: { plugins: [] } }; },
   'GET /api/plugins/activity/settings': function () { return { body: [] }; },
   'GET /api/plugins/garmin/settings': function () { return { body: [{ key: 'history_days', type: 'int', value: '30', default: '30', label: { en: 'History to import, days' }, dated: false }] }; },
   'GET /api/plugins/garmin/view/settings': function () { return { body: SETTINGS_VIEW }; },
+  'POST /api/plugins/probe/toggle': function () { return { body: Object.assign({}, PLUGINS[2], { enabled: false }) }; },
   'POST /api/plugins/garmin/call/garmin_status': function () { return { body: { items: [{ text: 'Key saved, last sync at 10:05' }] } }; },
   'POST /api/plugins/garmin/call/garmin_waiting': function () { return { body: [] }; },
 };
@@ -58,10 +59,6 @@ function asked(key) { return requests.filter(function (r) { return r === key; })
 const document = makeDocument();
 const html = document.documentElement;
 html.setAttribute('lang', 'en');
-html.setAttribute('data-theme', 'tetrad');
-const theme = new Element('link');
-theme.setAttribute('id', 'theme');
-html.appendChild(theme);
 for (const [tag, id] of [['a', 'skip'], ['header', 'top'], ['nav', 'nav'], ['main', 'main'], ['footer', 'foot']]) {
   const el = new Element(tag);
   el.setAttribute('id', id);
@@ -82,29 +79,26 @@ const sandbox = {
   localStorage: { getItem: function (k) { return k === 'paseka.lang' ? 'en' : null; }, setItem: function () {} },
 };
 sandbox.window = sandbox;
-vm.createContext(sandbox);
 
 async function settle() { for (let i = 0; i < 20; i++) await new Promise(function (r) { setImmediate(r); }); }
 async function runTimers() { while (timers.length) { timers.shift()(); await settle(); } }
 async function go(hash) { sandbox.location.hash = hash; (listeners.hashchange || []).forEach(function (fn) { fn(); }); await settle(); }
 const main = document.getElementById('main');
-const nav = document.getElementById('nav');
-function withAttr(root, k, v) { return root.all().filter(function (e) { return e.getAttribute(k) === v; }); }
 function rows() { return main.querySelectorAll('li.conn-row'); }
 function row(name) { return withAttr(main, 'data-connector', name)[0] || null; }
 function status() { return main.querySelector('p.conn-status'); }
 function currentSubtab() { const a = withAttr(main, 'aria-current', 'page')[0]; return a ? a.textContent : null; }
 
 // The first answer is held back: the loading line shows while the checks run.
-let release = null;
-routes['GET /api/connectors'] = function () { return new Promise(function (r) { release = function () { r({ body: CONNECTORS }); }; }); };
+let wait = held();
+routes['GET /api/connectors'] = function () { return wait.answer; };
 const dir = process.argv[2];
-for (const name of ['i18n.js', 'views.js', 'calendar.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(dir, name), 'utf8'), sandbox, { filename: name });
+loadClient(dir, sandbox);
 await settle();
 check(currentSubtab() === 'Connectors', 'the Connectors sub-tab is current, got ' + currentSubtab());
 check(!status().hidden && status().textContent.indexOf('Checking the connectors') === 0, 'a loading line shows while the checks run, got «' + status().textContent + '»');
 check(rows().length === 0, 'no rows before the host answers');
-release();
+wait.release({ body: CONNECTORS });
 await settle();
 check(status().hidden, 'the loading line goes once the host answered');
 check(JSON.stringify(rows().map(function (r) { return r.getAttribute('data-connector'); })) === '["garmin","searcher","weather"]', 'one row per entry in the host\'s order');
@@ -132,13 +126,13 @@ check(asked('GET /api/connectors') === 1, 'the page asks the host once, got ' + 
 }
 
 // "Check again" asks the host once more and redraws from its answer.
-routes['GET /api/connectors'] = function () { return new Promise(function (r) { release = function () { r({ body: CONNECTORS.slice(2) }); }; }); };
+wait = held();
 const again = main.querySelector('button.conn-again');
 again.click();
 await settle();
 check(asked('GET /api/connectors') === 2, '"Check again" asks the host once more, got ' + asked('GET /api/connectors'));
 check(again.disabled && !status().hidden && rows().length === 0, 'the loading line shows again while the checks run');
-release();
+wait.release({ body: CONNECTORS.slice(2) });
 await settle();
 check(rows().length === 1 && rows()[0].getAttribute('data-connector') === 'weather' && !again.disabled, 'the page shows the new answer only');
 
@@ -223,11 +217,19 @@ routes['GET /api/connectors'] = function () { return { body: CONNECTORS }; };
     'the search\'s form of the connector points to its page');
 }
 
-// Functions, the nav and Settings → Plugins: the product plugin, not the connector.
+// The Plugins page and Settings → Plugins: the product plugin, not the connector.
 await go('#/functions');
-check(withAttr(main, 'data-plugin', 'activity').length === 1, 'a product plugin still shows on Functions');
-check(withAttr(main, 'data-plugin', 'garmin').length === 0, 'a connector plugin is not on Functions');
-check(withAttr(nav, 'data-plugin', 'activity').length === 1 && withAttr(nav, 'data-plugin', 'garmin').length === 0, 'the nav has the product plugin\'s tab and no connector\'s');
+check(withAttr(main, 'data-plugin', 'activity').length === 1, 'a product plugin still shows on Plugins');
+check(withAttr(main, 'data-plugin', 'garmin').length === 0, 'a connector plugin is not on Plugins');
+function openLinks() { return main.querySelectorAll('a.fn-open').filter(function (a) { return !a.hidden; }).map(function (a) { return a.getAttribute('href'); }).join(' '); }
+check(openLinks() === '#/tab/activity #/tab/probe', 'Plugins links to the page of each plugin that is on, developer ones included, got ' + openLinks());
+{
+  const sw = withAttr(main, 'id', 'sw-probe')[0];
+  sw.checked = false;
+  sw.dispatch('change');
+  await settle();
+  check(openLinks() === '#/tab/activity', 'a plugin turned off loses its link, got ' + openLinks());
+}
 await go('#/settings/plugins');
 check(withAttr(main, 'data-plugin', 'activity').length === 1 && withAttr(main, 'data-plugin', 'garmin').length === 0, 'Settings → Plugins lists the product plugin and not the connector');
 

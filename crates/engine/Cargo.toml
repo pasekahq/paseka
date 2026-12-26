@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+build = "../pack_relocs.rs"
 
 [[bin]]
 name = "paseka-engine"
@@ -57,6 +58,7 @@ turn-tokens = []
 [dependencies]
 paseka-civil = { path = "../civil" }
 paseka-contracts.workspace = true
+paseka-lasting = { path = "../lasting" }
 # Reads the owner's secrets for `{{secret:NAME}}` and their redaction (ADR-0128); links ring's
 # AES-256-GCM, not TLS.
 paseka-stash = { path = "../stash" }
@@ -77,4 +79,4 @@ workspace = true
 [package.metadata.paseka]
 class = 2
 role = "Engine: own agent loop, tools, sessions; models only through the qb gateway (ADR-0009)."
-contracts = ["C1", "C2", "C4G", "C6", "C7", "C8", "C9", "C10", "C11", "C12"]
+contracts = ["C1", "C2", "C4", "C4G", "C6", "C7", "C8", "C9", "C10", "C11", "C12"]

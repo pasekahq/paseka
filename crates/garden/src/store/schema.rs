@@ -12,10 +12,11 @@ pub(super) const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
-/// `SCHEMA_19`, `SCHEMA_20`, then `SCHEMA_21`. A store of [`ALPHA9_VERSION`],
-/// `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION` or `JOURNAL_VERSION` is upgraded to it at open; an
-/// older one is refused.
-pub const SCHEMA_VERSION: i64 = 21;
+/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, `SCHEMA_24`, then `SCHEMA_25`.
+/// A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
+/// `LINKS_VERSION`, `MARKS_VERSION`, `SAID_AT_VERSION` or `SPLITS_VERSION` is upgraded to it at
+/// open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 25;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -31,6 +32,22 @@ const SOURCES_VERSION: i64 = 19;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_20`, which added the
 /// decision journal.
 const JOURNAL_VERSION: i64 = 20;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_21`, which added the
+/// links of facts.
+const LINKS_VERSION: i64 = 21;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_22`, which added the
+/// marks of important people.
+const MARKS_VERSION: i64 = 22;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_23`, which added the times
+/// of the statements.
+const SAID_AT_VERSION: i64 = 23;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_24`, which added the
+/// journal of the splits.
+const SPLITS_VERSION: i64 = 24;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -496,11 +513,84 @@ CREATE TABLE IF NOT EXISTS fact_links (
 CREATE INDEX IF NOT EXISTS fact_links_b ON fact_links(b);
 ";
 
-/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`] and [`SCHEMA_21`] in an empty
-/// database (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
-/// [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`] or [`JOURNAL_VERSION`], each in one immediate
-/// transaction, so a failed change leaves the store as it was; opens a store of
-/// [`SCHEMA_VERSION`] as it is and refuses any other.
+/// What schema 22 adds: the owner's marks of important people ([`crate::people`]), empty after
+/// an upgrade, and more kinds of the decision journal, which keeps its rows. SQLite cannot alter
+/// a `CHECK`, so the journal is written again under its name.
+const SCHEMA_22: &str = r"
+-- One row per entity the owner marked; a merge leaves it on that entity.
+CREATE TABLE IF NOT EXISTS important_people (
+    entity TEXT PRIMARY KEY REFERENCES entities(id)
+) STRICT;
+ALTER TABLE decision_journal RENAME TO decision_journal_21;
+-- `answer` is reserved.
+CREATE TABLE decision_journal (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    by TEXT NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('merge', 'unmerge', 'place_verdict', 'forget', 'answer',
+            'person_important', 'split', 'unsplit')),
+    payload TEXT NOT NULL
+) STRICT;
+INSERT INTO decision_journal (id, at, by, kind, payload)
+    SELECT id, at, by, kind, payload FROM decision_journal_21;
+DROP TABLE decision_journal_21;
+CREATE TRIGGER decision_journal_no_update BEFORE UPDATE ON decision_journal
+BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
+CREATE TRIGGER decision_journal_no_delete BEFORE DELETE ON decision_journal
+BEGIN SELECT RAISE(ABORT, 'the decision journal is append-only'); END;
+";
+
+/// What schema 23 adds: when the statement of a proposal was made, which
+/// [`crate::edge::stated_at`] reads of the duplicates. A row written before has none.
+const SCHEMA_23: &str = "ALTER TABLE edge_proposal ADD COLUMN said_at INTEGER;";
+
+/// Finds the column of [`SCHEMA_23`], which SQLite cannot add only where it is missing.
+const HAS_SAID_AT: &str = "SELECT 1 FROM pragma_table_info('edge_proposal') WHERE name = 'said_at'";
+
+/// What schema 24 adds: the journal of the splits of entities, empty after an upgrade.
+const SCHEMA_24: &str = r"
+-- One row per split with what its undo needs: whether it created `into_entity`, the facts it
+-- moved as a JSON array of pairs of the original and its copy, and the payload its entries of
+-- `decision_journal` carry.
+CREATE TABLE IF NOT EXISTS split_journal (
+    id INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES entities(id),
+    into_entity TEXT NOT NULL REFERENCES entities(id),
+    created INTEGER NOT NULL CHECK (created IN (0, 1)),
+    at INTEGER NOT NULL,
+    asked_by TEXT NOT NULL,
+    reason TEXT,
+    copies TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    undone_at INTEGER,
+    undone_by TEXT,
+    CHECK (undone_at IS NULL OR undone_at >= at),
+    CHECK ((undone_at IS NULL) = (undone_by IS NULL))
+) STRICT;
+";
+
+/// What schema 25 adds: the summaries of people the night wrote, empty after an upgrade.
+const SCHEMA_25: &str = r"
+-- One row per person; `basis` marks the set of facts the summary was written from and
+-- `statements` is the JSON array of its C7 `SummaryStatement`s. Derived data: a move of facts off
+-- or onto the entity deletes the row.
+CREATE TABLE IF NOT EXISTS person_summaries (
+    entity TEXT PRIMARY KEY REFERENCES entities(id),
+    basis TEXT NOT NULL,
+    statements TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    written_at INTEGER NOT NULL
+) STRICT;
+";
+
+/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`], [`SCHEMA_22`],
+/// [`SCHEMA_23`], [`SCHEMA_24`] and [`SCHEMA_25`] in an empty database (`user_version` 0) and adds
+/// the later ones to a store of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`],
+/// [`JOURNAL_VERSION`], [`LINKS_VERSION`], [`MARKS_VERSION`], [`SAID_AT_VERSION`] or
+/// [`SPLITS_VERSION`], each in one immediate transaction, so a failed change leaves the store as it
+/// was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -522,6 +612,10 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         MERGE_JOURNAL_VERSION,
         SOURCES_VERSION,
         JOURNAL_VERSION,
+        LINKS_VERSION,
+        MARKS_VERSION,
+        SAID_AT_VERSION,
+        SPLITS_VERSION,
     ]
     .contains(&have)
     {
@@ -537,6 +631,12 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(SCHEMA_19)?;
     tx.execute_batch(SCHEMA_20)?;
     tx.execute_batch(SCHEMA_21)?;
+    tx.execute_batch(SCHEMA_22)?;
+    if !tx.prepare(HAS_SAID_AT)?.exists([])? {
+        tx.execute_batch(SCHEMA_23)?;
+    }
+    tx.execute_batch(SCHEMA_24)?;
+    tx.execute_batch(SCHEMA_25)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

@@ -40,8 +40,8 @@ Telegram-бота и ваш id и запускает службы: бота, а�
   `--uninstall` и поставьте заново.
 - **Настройки:** `~/.config/paseka/paseka.toml` и токен бота рядом, их пишет установщик. Настройки
   Улья `~/.config/paseka/hive.toml` он тоже пишет, один раз: правьте их на месте. С
-  `--profile minimal` Улей выключен, пока вы не напишете этот файл (начните с
-  `~/.local/share/paseka/hive/current/config.example.toml`) и не запустите команду ещё раз.
+  `--profile minimal` Улей выключен; та же команда с `--profile full` настроит
+  его и остальное из этого профиля, или [напишите файл сами](docs/install.md#hive).
 - **Проверка:** от имени аккаунта `~/.local/bin/paseka doctor` печатает по строке `ok` или `FAIL`
   на проверку и что сделать при `FAIL`; код выхода 0 значит, что всё работает.
 - **Установка через агента:** агент может сделать оба шага за вас по ssh, без терминала. Ответы
@@ -54,6 +54,10 @@ Telegram-бота и ваш id и запускает службы: бота, а�
   сервера до первого ответа бота: [docs/install-agent.md](docs/install-agent.md).
 
 Без root, проверка загрузки и другие варианты: [docs/install.md](docs/install.md).
+
+Эти страницы описывают `main` и могут опережать стабильный релиз, который ставит команда. Если
+флага или команды с этих страниц у вас нет, читайте их на теге установленного релиза, с него
+начинается вывод `paseka --version`: `https://github.com/pasekahq/paseka/tree/<тег>`.
 
 ## Что дальше
 
@@ -76,7 +80,7 @@ Telegram-бота и ваш id и запускает службы: бота, а�
 - [Защита сервера](deploy/ansible/README.md), [установка, обновление и релизы](docs/install.md), [юниты systemd](docs/systemd.md),
   [пример настроек](docs/paseka.example.toml), [бюджеты ресурсов](docs/budgets.md)
 - [Командная строка](docs/cli.md), [дашборд](docs/dashboard.md), [секреты](docs/secrets.md),
-  [плагины и питание](docs/plugins.md), [обратная связь](docs/feedback.md),
+  [плагины и питание](docs/plugins.md), [навыки](docs/skills.md), [обратная связь](docs/feedback.md),
   [коннекторы источников](docs/connectors.md)
 - [Бэкап и восстановление](docs/runbooks/backup-restore.md),
   [переезд на новый сервер](docs/runbooks/fresh-host-restore.md),

@@ -1,4 +1,6 @@
 """Hive engine tests with fake heads (no model calls, no live DB/inbox)."""
+import concurrent.futures
+import contextlib
 import json
 import datetime as dt
 import errno
@@ -436,18 +438,23 @@ def test_recheck_skips_before_due_at_deadline_and_while_initial_card_is_held(env
     assert api.get(conn, held)['runs'] == []
 
 
+def in_threads(work, count):
+    """What `work` returned in each of `count` threads at once; the error of one that raised is raised here, where a bare
+    thread would lose it."""
+    with concurrent.futures.ThreadPoolExecutor(count) as pool:
+        return [f.result() for f in [pool.submit(work) for _ in range(count)]]
+
+
 def test_idempotency_race(env):
     cfg, _, _ = env
-    results, barrier = [], threading.Barrier(8)
+    barrier = threading.Barrier(8)
 
     def worker():
         c = store.connect(cfg['db'])
         barrier.wait()
-        results.append(api.create(c, title='[ok] same', goal='g', acceptance='true', step=1, source='system:test',
-                                  created_by='secretary', idem_key='k-1'))
-    ts = [threading.Thread(target=worker) for _ in range(8)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
+        return api.create(c, title='[ok] same', goal='g', acceptance='true', step=1, source='system:test',
+                          created_by='secretary', idem_key='k-1')
+    results = in_threads(worker, 8)
     ids = {r[0] for r in results}
     assert len(ids) == 1 and sum(1 for r in results if r[1]) == 1
     conn = store.connect(cfg['db'])
@@ -924,9 +931,7 @@ def test_double_dispatch_no_duplicate_heads(env):
         barrier.wait()
         x.advance()
         x.launch()
-    ts = [threading.Thread(target=go) for _ in range(4)]
-    [t.start() for t in ts]
-    [t.join() for t in ts]
+    in_threads(go, 4)
     assert conn.execute('SELECT count(*) FROM runs WHERE card_id=?', (cid,)).fetchone()[0] == 1
     assert conn.execute("SELECT count(*) FROM events WHERE card_id=? AND kind='claimed'", (cid,)).fetchone()[0] == 1
     d = dispatcher.Dispatcher(cfg, conn)
@@ -940,7 +945,7 @@ def test_tick_lock_skips_second(env):
     import fcntl
     with Path(cfg['db']).with_name('dispatcher.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        assert 'skipped' in d.tick()
+        assert d.tick() == {'skipped': 'another dispatcher holds the lock'}
 
 
 def test_crashed_heads_wait_for_provider_recovery(env):
@@ -1348,6 +1353,30 @@ def record_spawns(d):
     spawned = []
     d.spawn = lambda run_id, workdir: spawned.append(run_id)
     return spawned
+
+
+def before_next_lock(monkeypatch, action):
+    """`action` runs once, just before the next write transaction of the store takes its lock."""
+    tx, waiting = store.tx, [action]
+
+    @contextlib.contextmanager
+    def locked(conn, *args, **kwargs):
+        if waiting:
+            waiting.pop()()
+        with tx(conn, *args, **kwargs) as c:
+            yield c
+    monkeypatch.setattr(store, 'tx', locked)
+
+
+def ticks_before(monkeypatch, d, write):
+    """What a tick of `d` returns each time the store function `write` is about to run."""
+    ticks, real = [], getattr(store, write)
+
+    def tick_first(*args, **kwargs):
+        ticks.append(d.tick())
+        return real(*args, **kwargs)
+    monkeypatch.setattr(store, write, tick_first)
+    return ticks
 
 
 def test_waiting_card_is_blocked_without_finishing_or_heads(env):
@@ -2527,6 +2556,25 @@ def test_more_active_steers_than_failure_budget_finish_once(env, live):
     assert deliveries(conn, cid) == [('acknowledged', last)] * 3
     assert events_of(conn, cid, 'steer_check')[-1]['data']['acknowledged'] == ids
     assert [s['delivery'] for s in json.loads(c['outbox'][0]['payload'])['steers']] == ['acknowledged'] * 3
+
+
+def test_a_burst_of_stops_leaves_the_runner_able_to_finish(env, live):
+    """The dispatcher repeats a steer stop on each of its passes, so a SIGTERM can reach a runner while its handler for
+    the previous one runs. The nested handler must not deadlock on the runner's stop flag (it did on a threading.Event,
+    leaving the runner alive and its head unsignalled). The head ignores SIGTERM, so every signal of the burst lands
+    while it is held; its release then lets the runner record the stopped run and exit."""
+    cfg, conn, d = env
+    cid = mk(conn, '[ok] [ignore-term] stopped many times')
+    live.hold(cid, 1)
+    d.tick()
+    live.ready(cid, 1)
+    run = run_of(conn, cid, 1)
+    for _ in range(2000):
+        os.kill(live.procs[run['id']].pid, signal.SIGTERM)
+    live.release(cid, 1)
+    live.finish(run['id'])
+    row = run_of(conn, cid, 1)
+    assert row['status'] == 'exited' and row['error'] == 'stopped by SIGTERM'
 
 
 def test_more_late_steers_than_failure_budget_are_each_acknowledged(env):

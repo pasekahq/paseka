@@ -1,12 +1,13 @@
 //! A fake of the connectors runner's assistant socket (ADR-0194) for the engine's tests: it
 //! reads one C11 `AssistantCall` a connection, records it, and answers like the runner with a
-//! fictional mailbox, a gate and its one fixed token.
+//! fictional mailbox, a calendar the test fills, a gate and its one fixed token.
 
 #![allow(dead_code, missing_docs, clippy::unwrap_used)]
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -23,6 +24,10 @@ struct State {
     /// The tool, arguments and turn the gate holds.
     pending: Option<(String, Value, String)>,
     done: Vec<Value>,
+    /// The bytes that answer `calendar_events`; an empty calendar when unset.
+    calendar: Option<Vec<u8>>,
+    /// The next call is answered once this channel has a message or no sender.
+    held: Option<Receiver<()>>,
 }
 
 /// The fake on `dir/assistant.sock`.
@@ -44,8 +49,19 @@ impl FakeAssistant {
                     continue;
                 }
                 let call: Value = serde_json::from_str(&line).unwrap();
-                let reply = answer(&mut shared.lock().unwrap(), &call);
-                let _ = writeln!(&conn, "{reply}");
+                let (reply, held) = {
+                    let mut state = shared.lock().unwrap();
+                    let reply = format!("{}\n", answer(&mut state, &call)).into_bytes();
+                    let calendar = state.calendar.clone();
+                    let reply = calendar
+                        .filter(|_| call["tool"] == "calendar_events")
+                        .unwrap_or(reply);
+                    (reply, state.held.take())
+                };
+                if let Some(held) = held {
+                    let _ = held.recv();
+                }
+                let _ = (&conn).write_all(&reply);
             }
         });
         Self { socket, state }
@@ -54,6 +70,27 @@ impl FakeAssistant {
     /// Every call line read, in order.
     pub(crate) fn calls(&self) -> Vec<Value> {
         self.state.lock().unwrap().calls.clone()
+    }
+
+    /// `calendar_events` answers `events` as the runner does, with `more` of them in the calendar.
+    pub(crate) fn events(&self, events: &[Value], more: bool) {
+        let result = json!({"count": events.len(), "events": events, "more": more});
+        self.calendar_line(&format!(
+            "{}\n",
+            json!({"untrusted": true, "result": result})
+        ));
+    }
+
+    /// `calendar_events` answers the bytes of `line`.
+    pub(crate) fn calendar_line(&self, line: &str) {
+        self.state.lock().unwrap().calendar = Some(line.as_bytes().to_vec());
+    }
+
+    /// Holds the answer of the next call until the returned sender sends or is dropped.
+    pub(crate) fn hold(&self) -> Sender<()> {
+        let (release, held) = channel();
+        self.state.lock().unwrap().held = Some(held);
+        release
     }
 
     /// The gated calls that went through.
@@ -85,7 +122,9 @@ fn answer(state: &mut State, call: &Value) -> Value {
         }
         "mail_draft" => json!({"success": true, "draft_id": "r1", "sent": false}),
         "mail_label" => json!({"success": true, "id": args["id"]}),
-        "calendar_events" => return json!({"untrusted": true, "result": {"events": []}}),
+        "calendar_events" => {
+            return json!({"untrusted": true, "result": {"events": [], "more": false}});
+        }
         "calendar_add" => json!({"success": true, "event_id": "e1"}),
         "mail_send" | "mail_trash" | "calendar_delete" => {
             let held = (tool.clone(), args.clone());
