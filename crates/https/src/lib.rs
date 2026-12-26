@@ -17,6 +17,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 /// How a request's error ends when its response is over [`MAX_RESPONSE`].
 pub const TOO_LARGE: &str = "the response is over 16 MiB";
+/// How the error of a request other than `GET` and `HEAD` ends when all of it was sent and no whole
+/// response came: the server may have done it.
+pub const NO_ANSWER: &str = "the request was sent and no whole answer came";
 
 /// One HTTP response: its status and body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +36,8 @@ pub trait Https {
     /// the response.
     ///
     /// # Errors
-    /// The connection or TLS failed, the response is not HTTP, or the caller refused the request.
+    /// The connection or TLS failed, the response is not HTTP, or the caller refused the request;
+    /// the error ends with [`NO_ANSWER`] when the server may have done a write all the same.
     fn request(
         &mut self,
         method: &str,
@@ -95,6 +99,14 @@ impl<D: Dial> Https for Client<D> {
     ) -> Result<Reply, String> {
         let head = request_head(self.agent, method, host, path, headers, body.len())?;
         let no_body = method == "HEAD";
+        let reads = matches!(method, "GET" | "HEAD");
+        let failed = |lost: Lost| {
+            if reads || !lost.sent || lost.why == TOO_LARGE {
+                format!("{host}: {}", lost.why)
+            } else {
+                format!("{host}: {}: {NO_ANSWER}", lost.why)
+            }
+        };
         if let Some((open, mut conn)) = self.open.take()
             && open == host
         {
@@ -105,15 +117,14 @@ impl<D: Dial> Https for Client<D> {
                     }
                     return Ok(reply);
                 }
-                // The server closed the idle connection before it read the request: once more
-                // on a new one.
-                Err((_, true)) => {}
-                Err((e, false)) => return Err(format!("{host}: {e}")),
+                // The server closed the idle connection: once more on a new one, unless it may
+                // have done a write before.
+                Err(lost) if lost.closed && (reads || !lost.sent) => {}
+                Err(lost) => return Err(failed(lost)),
             }
         }
         let mut conn = self.dial.dial(host)?;
-        let (reply, keep) =
-            exchange(&mut conn, &head, body, no_body).map_err(|(e, _)| format!("{host}: {e}"))?;
+        let (reply, keep) = exchange(&mut conn, &head, body, no_body).map_err(failed)?;
         if keep {
             self.open = Some((host.to_owned(), conn));
         }
@@ -160,20 +171,47 @@ fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
+/// Why an [`exchange`] gave no reply.
+struct Lost {
+    why: String,
+    /// The whole request was written, so the server may have done it.
+    sent: bool,
+    /// The connection broke, not by a timeout, before anything came back.
+    closed: bool,
+}
+
+/// Whether `error` is a socket's timeout.
+fn timed_out(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    )
+}
+
 /// Sends `head` and `body` on `conn` and reads one response, which ends at its head when
 /// `no_body` (the answer to `HEAD`), past any interim ones: the reply and whether `conn` may carry
-/// the next request, or the error and whether nothing at all came back. A connection that sent
-/// more than the response carries no other request: the rest would pass for its answer.
+/// the next request. A connection that sent more than the response carries no other request: the
+/// rest would pass for its answer.
 fn exchange(
     conn: &mut (impl Read + Write),
     head: &str,
     body: &[u8],
     no_body: bool,
-) -> Result<(Reply, bool), (String, bool)> {
+) -> Result<(Reply, bool), Lost> {
     conn.write_all(head.as_bytes())
         .and_then(|()| conn.write_all(body))
         .and_then(|()| conn.flush())
-        .map_err(|e| (e.to_string(), true))?;
+        .map_err(|e| Lost {
+            why: e.to_string(),
+            sent: false,
+            closed: !timed_out(&e),
+        })?;
+    let lost = |why: String, closed: bool| Lost {
+        why,
+        sent: true,
+        closed,
+    };
+    let broken = |why: String| lost(why, false);
     let mut raw = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     let mut total = 0;
@@ -185,7 +223,7 @@ fn exchange(
                 raw.extend_from_slice(&buf[..n]);
                 total += n;
                 if total > MAX_RESPONSE {
-                    return Err((TOO_LARGE.to_owned(), false));
+                    return Err(broken(TOO_LARGE.to_owned()));
                 }
                 false
             }
@@ -193,27 +231,28 @@ fn exchange(
             // servers that close at once do.
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => true,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err((e.to_string(), raw.is_empty() && !interim)),
+            Err(e) => {
+                let closed = raw.is_empty() && !interim && !timed_out(&e);
+                return Err(lost(e.to_string(), closed));
+            }
         };
-        while let Some(end) = interim_end(&raw).map_err(|e| (e, false))? {
+        while let Some(end) = interim_end(&raw).map_err(broken)? {
             raw.drain(..end);
             interim = true;
         }
-        if no_body && let Some((reply, len, keep)) = bodiless(&raw).map_err(|e| (e, false))? {
+        if no_body && let Some((reply, len, keep)) = bodiless(&raw).map_err(broken)? {
             return Ok((reply, keep && !ended && raw.len() == len));
         }
         if ended {
             if raw.is_empty() {
-                return Err(("the connection closed".to_owned(), !interim));
+                return Err(lost("the connection closed".to_owned(), !interim));
             }
-            return parse(&raw)
-                .map(|reply| (reply, false))
-                .map_err(|e| (e, false));
+            return parse(&raw).map(|reply| (reply, false)).map_err(broken);
         }
-        if let Some((len, keep)) = framed(&raw).map_err(|e| (e, false))? {
+        if let Some((len, keep)) = framed(&raw).map_err(broken)? {
             return parse(&raw[..len])
                 .map(|reply| (reply, keep && raw.len() == len))
-                .map_err(|e| (e, false));
+                .map_err(broken);
         }
     }
 }
@@ -704,19 +743,28 @@ mod tests {
         assert!(framed(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n").is_err());
     }
 
+    /// An answer of [`Told`] that never comes: the read times out.
+    const LATE: &str = "late";
+    /// An answer of [`Told`] to a request it does not take: the write fails.
+    const GONE: &str = "gone";
+
     /// A connection that answers each request with the next of its scripted texts, `chunk` bytes
-    /// a read.
+    /// a read, and reads as closed after them.
     struct Told {
         answers: std::collections::VecDeque<&'static str>,
         chunk: usize,
         out: std::collections::VecDeque<u8>,
+        late: bool,
     }
 
     impl Write for Told {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             if buf.ends_with(b"\r\n\r\n") {
-                let answer = self.answers.pop_front().unwrap_or_default();
-                self.out.extend(answer.bytes());
+                match self.answers.pop_front().unwrap_or_default() {
+                    LATE => self.late = true,
+                    GONE => return Err(io::ErrorKind::BrokenPipe.into()),
+                    answer => self.out.extend(answer.bytes()),
+                }
             }
             Ok(buf.len())
         }
@@ -728,6 +776,9 @@ mod tests {
 
     impl Read for Told {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.late {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             let n = buf.len().min(self.chunk).min(self.out.len());
             for (slot, byte) in buf.iter_mut().zip(self.out.drain(..n)) {
                 *slot = byte;
@@ -751,6 +802,7 @@ mod tests {
                 answers: answers.into(),
                 chunk: self.chunk,
                 out: std::collections::VecDeque::new(),
+                late: false,
             })
         }
     }
@@ -812,6 +864,42 @@ mod tests {
             let error = replies[1].as_ref().unwrap_err();
             assert!(error.contains(why), "{error}");
             assert_eq!(left, 1);
+        }
+    }
+
+    #[test]
+    fn a_write_that_was_sent_is_not_sent_again_and_its_error_says_so() {
+        for method in ["POST", "PATCH", "PUT", "DELETE"] {
+            // The server reads the write, then times out, closes, or cuts its answer.
+            for answer in [LATE, "", "HTTP/1.1 200 OK\r\nContent-Le"] {
+                let (replies, left) = told(&[&[A, answer], &[B]], 4096, &["GET", method]);
+                let error = replies[1].as_ref().unwrap_err();
+                assert!(error.ends_with(NO_ANSWER), "{method} {answer:?}: {error}");
+                assert_eq!(left, 1, "{method} {answer:?}");
+                // The same on a connection of its own.
+                let (replies, _) = told(&[&[answer]], 4096, &[method]);
+                let error = replies[0].as_ref().unwrap_err();
+                assert!(error.ends_with(NO_ANSWER), "{method} {answer:?}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_or_an_unsent_write_is_sent_again_after_a_close_and_never_after_a_timeout() {
+        let again = vec![Ok((200, "a".to_owned())), Ok((200, "b".to_owned()))];
+        for (method, answer) in [("GET", ""), ("GET", GONE), ("POST", GONE)] {
+            let answered = told(&[&[A, answer], &[B]], 4096, &["GET", method]);
+            assert_eq!(answered, (again.clone(), 0), "{method} {answer:?}");
+        }
+        let (replies, left) = told(&[&[A, LATE], &[B]], 4096, &["GET", "GET"]);
+        let error = replies[1].as_ref().unwrap_err();
+        assert!(!error.contains(NO_ANSWER), "{error}");
+        assert_eq!(left, 1);
+        // No connection, or one that did not take the request: nothing was done.
+        for conns in [&[][..], &[&[GONE][..]]] {
+            let (replies, _) = told(conns, 4096, &["POST"]);
+            let error = replies[0].as_ref().unwrap_err();
+            assert!(!error.contains(NO_ANSWER), "{error}");
         }
     }
 
