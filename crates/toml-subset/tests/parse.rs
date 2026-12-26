@@ -1,7 +1,12 @@
 //! The subset of ADR-0118 section 4.1 through `paseka_toml_subset::parse`, and every TOML form,
 //! floats included, through `parse_lenient` (ADR-0136).
 
-use paseka_toml_subset::{Document, Entry, Table, Value, parse, parse_lenient};
+use paseka_toml_subset::{Document, Entry, Error, Table, Value, parse, parse_lenient};
+
+type Reader = fn(&str) -> Result<Document, Error>;
+
+/// Both entry points.
+const READERS: [Reader; 2] = [parse, parse_lenient];
 
 fn entry(key: &str, value: Value, line: usize) -> Entry {
     Entry {
@@ -516,4 +521,73 @@ fn parse_lenient_still_refuses_text_that_is_no_toml() {
             "{text:?}: {e:?}"
         );
     }
+}
+
+#[test]
+fn a_comment_ends_at_its_line_end_and_holds_no_other_control_character() {
+    for text in [
+        "# c\rallowed = [1]\n",
+        "a = 1 # c\rb = 2\n",
+        "a = [ # c\r1]\n",
+        "# c\u{1}\n",
+        "# c\u{7f}\n",
+        "# c\r",
+    ] {
+        for read in READERS {
+            let e = read(&format!("\n{text}")).expect_err(text);
+            assert_eq!(
+                (e.line, e.reason.as_str()),
+                (2, "control character in a comment"),
+                "{text:?}"
+            );
+        }
+    }
+    for read in READERS {
+        let doc = read("# c\r\na = 1\r\n#\tt\u{85}\r\n").expect("parses");
+        assert_eq!(doc.root, vec![entry("a", Value::Int(1), 2)]);
+    }
+}
+
+#[test]
+fn parse_lenient_skips_a_byte_order_mark_and_parse_refuses_it() {
+    let doc = parse_lenient("\u{feff}a = 1\n").expect("parses");
+    assert_eq!(doc.root, vec![entry("a", Value::Int(1), 1)]);
+    assert!(parse_lenient("a = 1\n\u{feff}b = 1\n").is_err());
+    assert!(parse("\u{feff}a = 1\n").is_err());
+}
+
+#[test]
+fn parse_lenient_reads_a_hex_escape() {
+    let doc = parse_lenient("a = \"\\x41\\xe9\"\nb = \"\"\"\\x42\"\"\"\n").expect("parses");
+    assert_eq!(
+        doc.root,
+        vec![
+            entry("a", Value::Str("A\u{e9}".into()), 1),
+            entry("b", Value::Str("B".into()), 2),
+        ]
+    );
+    for text in ["a = \"\\x4\"\n", "a = \"\\xzz\"\n"] {
+        let e = parse_lenient(text).expect_err(text);
+        assert_eq!(e.reason, "malformed unicode escape", "{text}");
+    }
+    assert!(parse("a = \"\\x41\"\n").is_err());
+}
+
+#[test]
+fn parse_lenient_reads_the_c1_characters_toml_allows_in_a_string() {
+    for (open, close) in [
+        ("\"", "\""),
+        ("'", "'"),
+        ("\"\"\"", "\"\"\""),
+        ("'''", "'''"),
+    ] {
+        let text = format!("a = {open}x\u{80}\u{85}\u{9f}{close}\n");
+        let doc = parse_lenient(&text).expect(&text);
+        let want = Value::Str("x\u{80}\u{85}\u{9f}".into());
+        assert_eq!(doc.root, vec![entry("a", want, 1)]);
+        for bad in ['\u{1}', '\u{7f}'] {
+            assert!(parse_lenient(&text.replace('\u{85}', &bad.to_string())).is_err());
+        }
+    }
+    assert_refused(&[("a = \"\u{85}\"\n", 1, "control character")]);
 }
