@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use paseka_civil::Zone;
 use paseka_contracts::generated::c11::{AssistantCall, AssistantReply};
 use paseka_stash::connectors::{Check, Connector};
 
@@ -78,7 +79,8 @@ impl Drop for Listening {
 
 /// Listens on `run_dir/assistant.sock`, mode 0600, a file left by an earlier runner replaced,
 /// and serves each connection on its own thread as caller `assistant` with the grant read from
-/// the stash `stash` when it connects, through the holder `holder`, under one gate.
+/// the stash `stash` when it connects, through the holder `holder`, under one gate; a plain date
+/// in a call is a day in `zone`.
 ///
 /// # Errors
 /// The socket cannot be bound or its mode set; the text names the path.
@@ -86,6 +88,7 @@ pub fn listen(
     run_dir: &Path,
     stash: Option<PathBuf>,
     holder: PathBuf,
+    zone: Zone,
 ) -> Result<Listening, String> {
     let path = run_dir.join(SOCKET);
     let failed = |e: io::Error| format!("assistant socket {}: {e}", path.display());
@@ -97,10 +100,10 @@ pub fn listen(
     }
     let entry = paseka_stash::connectors::find(ENTRY)
         .ok_or_else(|| format!("the registry has no {ENTRY}"))?;
-    let gate = Arc::new(Gate::default());
+    let (gate, zone) = (Arc::new(Gate::default()), Arc::new(zone));
     thread::Builder::new()
         .name("assistant".into())
-        .spawn(move || accept(&listener, entry, stash.as_deref(), &holder, &gate))
+        .spawn(move || accept(&listener, entry, stash.as_deref(), &holder, &gate, &zone))
         .map_err(failed)?;
     Ok(Listening { path })
 }
@@ -112,6 +115,7 @@ fn accept(
     stash: Option<&Path>,
     holder: &Path,
     gate: &Arc<Gate>,
+    zone: &Arc<Zone>,
 ) {
     for conn in listener.incoming() {
         let Ok(conn) = conn else {
@@ -119,12 +123,12 @@ fn accept(
         };
         let grant = assistant_grant(entry, stash, holder);
         let absent = grant_absent(entry, stash);
-        let gate = Arc::clone(gate);
+        let (gate, zone) = (Arc::clone(gate), Arc::clone(zone));
         // A thread that cannot start drops the connection, which the engine reads as a failure.
         let _ = thread::Builder::new()
             .name("assistant-call".into())
             .spawn(move || {
-                answer(&conn, absent, |runner| {
+                answer(&conn, absent, &zone, |runner| {
                     broker::serve_assistant(runner, grant, &gate);
                 });
             });
@@ -134,9 +138,14 @@ fn accept(
 /// Reads the one `AssistantCall` of `conn`, runs its tool against the broker `serve` serves, and
 /// writes the one `AssistantReply`; a line out of contract is answered with its `error`, and an
 /// `error` says `no_grant` when the owner's grant is `absent`.
-pub(super) fn answer(conn: &UnixStream, absent: bool, serve: impl FnOnce(&UnixStream) + Send) {
+pub(super) fn answer(
+    conn: &UnixStream,
+    absent: bool,
+    zone: &Zone,
+    serve: impl FnOnce(&UnixStream) + Send,
+) {
     let mut reply = match read_call(conn) {
-        Ok(call) => tools::run(&call, serve),
+        Ok(call) => tools::run(&call, zone, serve),
         Err(why) => tools::failure(why),
     };
     reply.no_grant = (absent && reply.error.is_some()).then_some(true);
@@ -204,7 +213,7 @@ mod tests {
         let stash = dir.0.join("stash");
         // No holder starts, so every call fails, with or without a grant.
         let holder = dir.0.join("no-holder");
-        let _socket = listen(&dir.0, Some(stash.clone()), holder).expect("listen");
+        let _socket = listen(&dir.0, Some(stash.clone()), holder, Zone::utc()).expect("listen");
         let absent = listing(&dir.0);
         assert!(absent.error.is_some());
         assert_eq!(absent.no_grant, Some(true));

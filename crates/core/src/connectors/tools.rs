@@ -13,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use paseka_civil::{civil_from_days, days_from_civil, month_len};
+use paseka_civil::{Zone, civil_from_days, days_from_civil, month_len};
 use paseka_contracts::generated::c11::{
     AssistantCall, AssistantReply, BrokerCall, BrokerCallError, BrokerCallReply,
 };
@@ -114,8 +114,12 @@ impl Kind {
 
 /// The answer to `call`: its tool runs against a broker that `serve` serves on one end of a
 /// socket pair, on its own thread, for as long as the tool runs. `serve` returns once the tool
-/// closed its end.
-pub(super) fn run(call: &AssistantCall, serve: impl FnOnce(&UnixStream) + Send) -> AssistantReply {
+/// closed its end. A plain date in the arguments is a day in `zone`, the owner's.
+pub(super) fn run(
+    call: &AssistantCall,
+    zone: &Zone,
+    serve: impl FnOnce(&UnixStream) + Send,
+) -> AssistantReply {
     let Some(kind) = Kind::of(&call.tool) else {
         return failure(format!("the runner has no tool {:?}", call.tool));
     };
@@ -126,7 +130,12 @@ pub(super) fn run(call: &AssistantCall, serve: impl FnOnce(&UnixStream) + Send) 
     thread::scope(|scope| {
         let served = scope.spawn(move || serve(&runner));
         let answer = Session::over(&engine, &call.turn).and_then(|session| {
-            Tool { kind, session }.call(&Args(&call.args), call.confirm.as_deref())
+            Tool {
+                kind,
+                session,
+                zone,
+            }
+            .call(&Args(&call.args), call.confirm.as_deref())
         });
         let _ = engine.shutdown(Shutdown::Both);
         let _ = served.join();
@@ -185,11 +194,17 @@ impl<'a> Args<'a> {
             .transpose()
     }
 
-    /// The UTC time of field `name`, a date standing for its last second with `end_of_day`.
-    fn opt_utc(&self, name: &str, end_of_day: bool) -> Result<Option<i64>, String> {
+    /// The Unix time of field `name`; a date stands for the first second of its day in `zone`, or
+    /// the last one with `end_of_day`.
+    fn opt_unix(&self, name: &str, zone: &Zone, end_of_day: bool) -> Result<Option<i64>, String> {
         self.opt_str(name)?
             .map(|text| {
-                parse_utc(text, end_of_day).ok_or_else(|| {
+                let at = parse_utc(text).map(|at| match (text.len(), end_of_day) {
+                    (10, false) => utc_of(zone, at),
+                    (10, true) => utc_of(zone, at + 86_400) - 1,
+                    _ => at,
+                });
+                at.ok_or_else(|| {
                     format!("{name} must be an RFC 3339 time or YYYY-MM-DD, not {text}")
                 })
             })
@@ -521,9 +536,22 @@ fn rfc3339(unix: i64) -> String {
     )
 }
 
-/// Unix seconds of `text`, an RFC 3339 date-time or a `YYYY-MM-DD` date in UTC; a date stands
-/// for its first second, or its last one with `end_of_day`. `None` for anything else.
-fn parse_utc(text: &str, end_of_day: bool) -> Option<i64> {
+/// The first Unix time whose wall time in `zone` is `local` seconds since the epoch; the change
+/// of the clock itself when it skips that wall time.
+fn utc_of(zone: &Zone, local: i64) -> i64 {
+    let before = local - zone.offset_at(local - 86_400);
+    let after = local - zone.offset_at(local + 86_400);
+    let first = before.min(after);
+    if first + zone.offset_at(first) == local {
+        first
+    } else {
+        before.max(after)
+    }
+}
+
+/// Unix seconds of `text`, an RFC 3339 date-time or a `YYYY-MM-DD` date, which stands for its
+/// first second in UTC. `None` for anything else.
+fn parse_utc(text: &str) -> Option<i64> {
     let b = text.as_bytes();
     let num = |from: usize, len: usize| -> Option<i64> {
         let digits = b.get(from..from + len)?;
@@ -540,7 +568,7 @@ fn parse_utc(text: &str, end_of_day: bool) -> Option<i64> {
     }
     let day = days_from_civil(y, m, d) * 86_400;
     if b.len() == 10 {
-        return Some(if end_of_day { day + 86_399 } else { day });
+        return Some(day);
     }
     if !matches!(b.get(10), Some(&(b'T' | b't' | b' ')))
         || b.get(13) != Some(&b':')
@@ -680,6 +708,7 @@ fn message(to: &[String], cc: &[String], subject: &str, text: &str) -> Result<Ve
 struct Tool<'s> {
     kind: Kind,
     session: Session<'s>,
+    zone: &'s Zone,
 }
 
 impl Tool<'_> {
@@ -950,8 +979,10 @@ impl Tool<'_> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        let from = args.opt_utc("from", false)?.unwrap_or(now);
-        let to = args.opt_utc("to", true)?.unwrap_or(from + 7 * 86_400);
+        let from = args.opt_unix("from", self.zone, false)?.unwrap_or(now);
+        let to = args
+            .opt_unix("to", self.zone, true)?
+            .unwrap_or(from + 7 * 86_400);
         if to <= from {
             return Err("to must be after from".to_owned());
         }
@@ -987,7 +1018,7 @@ impl Tool<'_> {
         }
         let (start, end) = (args.str("start")?.trim(), args.str("end")?.trim());
         let when = |text: &str, name: &str| -> Result<(Value, i64), String> {
-            let at = parse_utc(text, false).ok_or_else(|| {
+            let at = parse_utc(text).ok_or_else(|| {
                 format!("{name} must be an RFC 3339 time with its offset or YYYY-MM-DD, not {text}")
             })?;
             let key = if text.len() == 10 { "date" } else { "dateTime" };
@@ -1228,8 +1259,19 @@ mod tests {
     }
 
     /// The reply to `tool` with `args` from `turn` with `confirm`, through `gate` against
-    /// `google`.
+    /// `google`, for an owner in UTC.
     fn ask(
+        google: &FakeGoogle,
+        gate: &Gate,
+        call: (&str, &Value, &str),
+        confirm: Option<&str>,
+    ) -> AssistantReply {
+        ask_in(&Zone::utc(), google, gate, call, confirm)
+    }
+
+    /// [`ask`] for an owner in `zone`.
+    fn ask_in(
+        zone: &Zone,
         google: &FakeGoogle,
         gate: &Gate,
         (tool, args, turn): (&str, &Value, &str),
@@ -1242,7 +1284,7 @@ mod tests {
             confirm: confirm.map(str::to_owned),
         };
         let addr = google.addr;
-        run(&call, |runner| {
+        run(&call, zone, |runner| {
             broker::serve_gated(runner, grant(), gate, in_process(addr));
         })
     }
@@ -1402,6 +1444,65 @@ mod tests {
         }
     }
 
+    /// The zone of the POSIX rule `rule`, standard time `offset` seconds from UTC.
+    fn zone_of(rule: &str, offset: i32) -> Zone {
+        let mut block = b"TZif2".to_vec();
+        block.extend([0; 15]);
+        // The counts: UTC and standard indicators, leap seconds, transitions, types, characters.
+        for count in [0_u32, 0, 0, 0, 1, 4] {
+            block.extend(count.to_be_bytes());
+        }
+        block.extend(offset.to_be_bytes());
+        block.extend(b"\0\0STD\0");
+        let tzif = [&block[..], &block[..], format!("\n{rule}\n").as_bytes()].concat();
+        Zone::from_tzif(&tzif).expect("a zone file")
+    }
+
+    #[test]
+    fn a_plain_date_is_the_owners_day_also_when_the_clock_changes() {
+        let zone = zone_of("PST8PDT,M3.2.0,M11.1.0", -8 * 3_600);
+        let google = FakeGoogle::start();
+        google.route("GET", EVENTS, 200, &json!({"items": []}));
+        let gate = Gate::default();
+        for (from, to, min, max) in [
+            (
+                "2026-12-25",
+                "2026-12-25",
+                "2026-12-25T08:00:00Z",
+                "2026-12-26T07:59:59Z",
+            ),
+            // The day of 23 hours and the one of 25.
+            (
+                "2026-03-08",
+                "2026-03-08",
+                "2026-03-08T08:00:00Z",
+                "2026-03-09T06:59:59Z",
+            ),
+            (
+                "2026-11-01",
+                "2026-11-01",
+                "2026-11-01T07:00:00Z",
+                "2026-11-02T07:59:59Z",
+            ),
+            // A time with its offset is that time.
+            (
+                "2026-12-25T09:00:00+03:00",
+                "2026-12-25",
+                "2026-12-25T06:00:00Z",
+                "2026-12-26T07:59:59Z",
+            ),
+        ] {
+            let window = json!({"from": from, "to": to});
+            let call = ("calendar_events", &window, "0:0");
+            let listed = result(&ask_in(&zone, &google, &gate, call, None));
+            assert_eq!(listed["from"], min, "{from}");
+            assert_eq!(listed["to"], max, "{to}");
+            let line = google.take_lines().pop().expect("the listing");
+            let query = format!("timeMin={}&timeMax={}&", quote(min), quote(max));
+            assert!(line.contains(&query), "{from}: {line}");
+        }
+    }
+
     #[test]
     fn a_label_is_found_or_created_and_set_on_the_message() {
         let google = FakeGoogle::start();
@@ -1438,7 +1539,7 @@ mod tests {
             let (engine, runner) = UnixStream::pair().expect("pair");
             let mut writer = &engine;
             writeln!(writer, "{line}").expect("call");
-            assistant::answer(&runner, false, |_: &UnixStream| {});
+            assistant::answer(&runner, false, &Zone::utc(), |_: &UnixStream| {});
             let mut reply = String::new();
             BufReader::new(&engine)
                 .read_line(&mut reply)
@@ -1516,10 +1617,9 @@ mod tests {
 
     #[test]
     fn a_time_parses_with_its_offset_and_formats_in_utc() {
-        assert_eq!(parse_utc("1970-01-02", false), Some(86_400));
-        assert_eq!(parse_utc("1970-01-01", true), Some(86_399));
-        assert_eq!(parse_utc("1970-01-01T03:00:00+03:00", false), Some(0));
-        assert_eq!(parse_utc("1970-02-30", false), None);
+        assert_eq!(parse_utc("1970-01-02"), Some(86_400));
+        assert_eq!(parse_utc("1970-01-01T03:00:00+03:00"), Some(0));
+        assert_eq!(parse_utc("1970-02-30"), None);
         assert_eq!(rfc3339(86_400 + 61), "1970-01-02T00:01:01Z");
     }
 }

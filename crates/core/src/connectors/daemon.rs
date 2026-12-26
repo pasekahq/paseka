@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
+use paseka_civil::Zone;
 use paseka_contracts::config::{Config, Value};
 use paseka_contracts::generated::c10::SyncResponse;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -77,6 +78,20 @@ pub fn sync_every(config: &Config) -> Result<u32, String> {
     }
 }
 
+/// The zone of `engine.timezone`, else of the host's `/etc/localtime`; UTC, after one stderr
+/// line, when it cannot be read.
+fn owner_zone(config: &Config) -> Zone {
+    let dirs = paseka_civil::ZONEINFO_DIRS.map(Path::new);
+    match config.get("engine.timezone").map(|e| &e.value) {
+        Some(Value::String(name)) => Zone::named(name, &dirs),
+        _ => Zone::from_file(Path::new("/etc/localtime")),
+    }
+    .unwrap_or_else(|e| {
+        say(&format!("time zone: {e}; using UTC"));
+        Zone::utc()
+    })
+}
+
 /// The assistant's socket in `connectors.run_dir`, with the stash of `config` and the holder
 /// beside this runner; none, after one stderr line, when it cannot listen.
 fn assistant_socket(config: &Config, paths: &Paths) -> Option<assistant::Listening> {
@@ -94,6 +109,7 @@ fn assistant_socket(config: &Config, paths: &Paths) -> Option<assistant::Listeni
                 &paths.run_dir,
                 stash,
                 runner.with_file_name(holder::PROGRAM),
+                owner_zone(config),
             )
         });
     match listening {
