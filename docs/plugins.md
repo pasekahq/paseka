@@ -70,8 +70,9 @@ introduces. A plugin may also ask for operations of your Google account (such as
 deletes. Turning the plugin on approves exactly those: the host makes them for it with your
 Google grant, and the plugin never sees the grant. The plugin stays off until you turn it on.
 
-Installing the same package again changes nothing; a changed package replaces the old one, keeps
-its data and, when the plugin is on, turns it on again. An archive whose member is not a plain
+Installing the same package again changes no file; a changed package replaces the old one and keeps
+its data. Either way a plugin that is on is turned on again, which brings its data to the package's
+version: when that step failed, repeat the same command. An archive whose member is not a plain
 file or directory, or whose path leaves the archive, is refused, and so is a package with a
 symlink or with the name of one of paseka's own plugins.
 
