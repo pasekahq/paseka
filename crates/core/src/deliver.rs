@@ -27,10 +27,7 @@ use paseka_contracts::generated::c6::{
 use serde_json::{Map, Value, json};
 
 use crate::c6::{self, Client};
-use crate::inbox::{
-    self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY, UNCERTAIN_EVENT_PREFIX,
-    uncertain_event_id,
-};
+use crate::inbox::{self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY, uncertain_event_id};
 use crate::prompt::model_text;
 use crate::serve::now;
 
@@ -52,8 +49,8 @@ pub const ENGINE_REACHABLE: &str = "paseka-inbox: engine reachable again";
 pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// The prefix of the event id of a job's result, before the job id.
 pub const JOB_EVENT_PREFIX: &str = "engine:job:";
-/// Uncertain events read at once for the handoff: C1's largest `uncertain` limit.
-pub const HANDOFF_LIMIT: u32 = 100;
+/// Uncertain events handed to the agent at once.
+pub const HANDOFF_LIMIT: usize = 100;
 /// The stderr line written once when handing the uncertain events to the agent starts failing.
 pub const HANDOFF_FAILED: &str =
     "paseka-inbox: uncertain events not handed to the agent; the alerter still counts them";
@@ -356,14 +353,8 @@ impl Consumer {
     /// event itself, so a handoff that ends `uncertain` goes to the alerter alone.
     fn hand_off_all(&mut self) -> Result<(), Failed> {
         let mut failed = false;
-        for event in self.inbox.uncertain(HANDOFF_LIMIT)? {
-            if event.id.starts_with(UNCERTAIN_EVENT_PREFIX) {
-                continue;
-            }
+        for event in self.inbox.uncertain_unhanded(HANDOFF_LIMIT)? {
             let id = uncertain_event_id(&event.id);
-            if self.inbox.get(&id)?.is_some() {
-                continue;
-            }
             match self
                 .inbox
                 .publish_own(uncertain_packet(&id, &event), now()?)

@@ -1502,6 +1502,49 @@ fn an_event_uncertain_before_the_start_is_handed_on_at_the_first_step() {
 }
 
 #[test]
+fn an_event_is_handed_on_past_a_hundred_older_ones_that_already_were() {
+    let (run, ()) = Run::seeded(
+        own_uid().expect("uid"),
+        Pace::DEFAULT,
+        None,
+        |inbox, engine| {
+            let at = unix_now();
+            let mut publish = |id: &str, kind: &str, at: f64| {
+                inbox.publish(&packet(id, kind, "{}"), at).expect("publish");
+            };
+            for n in 0..100_u32 {
+                // Every tenth id is too long to stand in its handoff's id as it is.
+                let tail = if n % 10 == 0 {
+                    "x".repeat(80)
+                } else {
+                    String::new()
+                };
+                let id = format!("old:{n}{tail}");
+                let created = at - 1_000.0 + f64::from(n);
+                publish(&id, "task_result", created);
+                publish(&uncertain_event_id(&id), "watchdog_alert", created);
+            }
+            publish("new:1", "task_result", at);
+            for _ in 0..201 {
+                let row = inbox.claim(at, 60.0).expect("claim").expect("row");
+                let lease = row.lease.expect("lease");
+                assert!(inbox.start(&row.id, &lease, SESSION).expect("start"));
+            }
+            inbox.recover(at + 61.0).expect("recover");
+            assert_eq!(inbox.counts().expect("counts").uncertain, 201);
+            engine.script("is_idle", idle(true));
+            engine.script("inject", accepted());
+            engine.script("status", status("ended", Some("silent_done")));
+        },
+    );
+    let handed = wait_stored(&run.inbox, "inbox:uncertain:new:1", settled);
+    assert_eq!(payload_of(&handed)["uncertain_event"], "new:1");
+    assert_eq!(run.engine.calls("inject").len(), 1, "an old one again");
+    let left = run.inbox.uncertain_unhanded(100).expect("unhanded");
+    assert_eq!(left, []);
+}
+
+#[test]
 fn with_the_handoff_off_an_uncertain_event_is_left_to_the_alerter() {
     let pace = Pace {
         handoff: false,
