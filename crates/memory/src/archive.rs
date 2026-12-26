@@ -499,12 +499,13 @@ impl Archive {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let put = insert_item(&tx, item, put_at)?;
+        let put = insert_item(&tx, item, &hex(&Sha256::digest(item.bytes)), put_at)?;
         tx.commit()?;
         Ok(put)
     }
 
-    /// Stores `page` in one transaction: each item as [`Archive::put`] does, each skip as a
+    /// Stores `page` in one transaction: each item as [`Archive::put`] does unless a delete
+    /// removed its entry, since a source's last page is read again by every pull; each skip as a
     /// reference unless its `(source, external_id)` is kept, and the page's cursor as the
     /// position of its source. Answers how many items were `stored`.
     ///
@@ -532,7 +533,11 @@ impl Archive {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut stored = 0;
         for item in &page.items {
-            if insert_item(&tx, item, at)?.status == PutStatus::Stored {
+            let id = hex(&Sha256::digest(item.bytes));
+            if deleted(&tx, item, &id)? {
+                continue;
+            }
+            if insert_item(&tx, item, &id, at)?.status == PutStatus::Stored {
                 stored += 1;
             }
         }
@@ -1326,16 +1331,34 @@ fn check_item(item: &Item<'_>) -> Result<(), Error> {
     check_non_empty("kind", item.kind)
 }
 
-/// Archives the checked `item` in `tx` as [`Archive::put`] describes, its entry put at `put_at`.
-fn insert_item(tx: &Transaction<'_>, item: &Item<'_>, put_at: f64) -> Result<PutResponse, Error> {
-    let id = hex(&Sha256::digest(item.bytes));
-    if let Some(put) = settle(tx, item, &id, put_at)? {
+/// Whether an [`Archive::delete`] removed the entry of `item` with the original `id`.
+fn deleted(tx: &Transaction<'_>, item: &Item<'_>, id: &str) -> Result<bool, Error> {
+    let mut st = tx.prepare("SELECT entries FROM deletions WHERE id = ?1")?;
+    let mut rows = st.query([id])?;
+    while let Some(r) = rows.next()? {
+        let entries: Vec<Entry> = serde_json::from_str(&r.get::<_, String>(0)?)?;
+        if (entries.iter()).any(|e| e.source == item.source && e.external_id == item.external_id) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Archives the checked `item`, whose bytes hash to `id`, in `tx` as [`Archive::put`] describes,
+/// its entry put at `put_at`.
+fn insert_item(
+    tx: &Transaction<'_>,
+    item: &Item<'_>,
+    id: &str,
+    put_at: f64,
+) -> Result<PutResponse, Error> {
+    if let Some(put) = settle(tx, item, id, put_at)? {
         return Ok(put);
     }
-    insert_blob(tx, &id, item)?;
-    insert_entry(tx, item, &id, put_at)?;
+    insert_blob(tx, id, item)?;
+    insert_entry(tx, item, id, put_at)?;
     Ok(PutResponse {
-        id,
+        id: id.to_owned(),
         status: PutStatus::Stored,
     })
 }

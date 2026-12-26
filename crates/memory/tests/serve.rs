@@ -775,6 +775,31 @@ fn a_repeated_sync_adds_nothing_and_a_later_message_comes_with_the_next() {
 }
 
 #[test]
+fn a_deleted_message_of_the_engines_last_page_does_not_come_back() {
+    let scratch = Scratch::new();
+    let engine = FakeEngine::start(&scratch.engine(), 100, journal());
+    let daemon = start(&scratch);
+    let socket = scratch.socket();
+    let hits = search(&socket, "bulbs").hits;
+    assert_eq!(hits.len(), 1);
+    let (out, _) = delete(&scratch, &hits[0].id, "synthetic cleanup");
+    assert!(out.status.success(), "{out:?}");
+
+    let again = sync(&socket);
+    assert_eq!((again.put, again.synced), (0, true));
+    assert_eq!(search(&socket, "bulbs").hits, []);
+    assert_eq!(health(&socket).items, 4, "the page's other messages stay");
+    drop(daemon);
+
+    // The same words in a later message are another entry, which is stored.
+    engine.append(vec![message("owner", 1, 4, "user", "And the bulbs?")]);
+    let _daemon = start(&scratch);
+    let hits = search(&socket, "bulbs").hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(health(&socket).items, 5);
+}
+
+#[test]
 fn a_pull_cut_between_pages_resumes_at_the_stored_cursor_without_duplicates() {
     let scratch = Scratch::new();
     let engine = FakeEngine::start(&scratch.engine(), 2, journal());

@@ -126,7 +126,8 @@ until a page carries no cursor. Each message becomes an item: `source` `dialogue
 its `len` and `ts`. The page's items, references and cursor are stored in one transaction, so a
 pull cut between pages repeats at most one page, which dedup answers `duplicate`. The engine's
 last page carries no cursor, so the next pull reads that page again and stores nothing of it
-twice. A message without `session_key`, `seq` or `message`, a cursor that is not a number above
+twice. A message whose entry `paseka-memory delete` removed is not stored again: the pull leaves out
+an item that a `deletions` row names with the same source, external id and id. A message without `session_key`, `seq` or `message`, a cursor that is not a number above
 the one sent, a non-200 answer, an archive failure or a missed deadline stops the pull; the pages
 before it stay stored.
 
