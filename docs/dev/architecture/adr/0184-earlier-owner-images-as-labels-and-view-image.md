@@ -73,7 +73,9 @@ The sections named below are those of the retired record, so an old reference st
   `image` block after the turn's input in the copy each request of the turn sends. The journal
   keeps the prompt without the blocks: history does not grow by image bytes, and later turns are
   not billed for them again. An image it cannot attach becomes a text line in that copy that says
-  so.
+  so. So does an image past 6 MiB of base64 for all images of one request
+  (`images::MAX_REQUEST_IMAGES`), those `view_image` shows included: qb refuses a body over its
+  `max_request_bytes`, 8 MiB by default, and the refusal ends the turn.
 - Decision 4: a token estimate takes an image block at a flat 1500 tokens, not by the length of its
   base64.
 - A model without vision gets the block too: the routes of the owner's assistant have vision. A

@@ -1064,7 +1064,7 @@ impl Agent<'_> {
                 ..block(BlockType::ToolResult)
             })
             .collect();
-        results.extend(images::blocks(&shown));
+        results.extend(images::blocks(&shown, images::held(&live.request.messages)));
         Message {
             role: Role::User,
             content: results,

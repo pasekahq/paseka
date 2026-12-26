@@ -1264,7 +1264,7 @@ fn journaled(
             detached: detach.map(Detach::detached),
         }),
         context: context.as_deref(),
-        images: paseka_engine::images::blocks(&run.images),
+        images: paseka_engine::images::blocks(&run.images, 0),
         interim: Some(&mut seen as &mut dyn FnMut(&str)),
         trace: trace.as_ref(),
         steers: detach.map(Detach::steers),

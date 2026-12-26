@@ -1600,10 +1600,13 @@ fn the_images_follow_the_input_of_every_request_and_never_the_outcome() {
         text_step("Seen."),
     ]);
     let mut run = Run::new(&dir.0);
-    run.images = paseka_engine::images::blocks(&[
-        png.display().to_string(),
-        dir.0.join("missing.jpg").display().to_string(),
-    ]);
+    run.images = paseka_engine::images::blocks(
+        &[
+            png.display().to_string(),
+            dir.0.join("missing.jpg").display().to_string(),
+        ],
+        0,
+    );
     let out = run.go(&fake);
 
     assert!(
@@ -1683,7 +1686,7 @@ fn earlier_images_are_labels_and_view_image_shows_one_for_that_turn_only() {
             &format!("And this one?\n\n[Image attached at: {new}]\n\n[message_id: 7]"),
         ),
     ];
-    run.images = paseka_engine::images::blocks(std::slice::from_ref(&new));
+    run.images = paseka_engine::images::blocks(std::slice::from_ref(&new), 0);
     let out = run.go(&fake);
 
     assert!(
@@ -1747,6 +1750,85 @@ fn earlier_images_are_labels_and_view_image_shows_one_for_that_turn_only() {
     );
     assert!(!kept.contains("\"type\":\"image\""), "{kept}");
     assert_eq!(results(&out.messages[1]).len(), 2);
+}
+
+/// Two images of 3.5 MB each, both in the owner's message or the second one opened by
+/// `view_image`: the second is named as not attached and no request passes qb's 8 MiB.
+#[test]
+fn images_past_the_budget_of_a_request_are_named_and_the_turn_answers() {
+    let dir = Scratch::new();
+    let paths = ["a.png", "b.png"].map(|name| {
+        let path = dir.0.join(name);
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(3_500_000, 7);
+        fs::write(&path, bytes).unwrap();
+        path.display().to_string()
+    });
+    let refused = format!(
+        "[The user sent an image saved at {}, but it could not be attached (with the images \
+         before it, it is over the 6291456 bytes",
+        paths[1]
+    );
+    let count = |request: &Value| {
+        let content = |m: &Value| m["content"].as_array().cloned().unwrap_or_default();
+        let blocks = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(content);
+        blocks.fold((0, 0), |(images, notes), block| {
+            let note = block["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with(&refused));
+            (
+                images + usize::from(block["type"] == "image"),
+                notes + usize::from(note),
+            )
+        })
+    };
+    let requests = |fake: &FakeGateway| -> Vec<Value> {
+        let sent = turns(fake);
+        assert!(sent.iter().all(|body| body.len() < 8 * 1024 * 1024));
+        let parsed = sent
+            .iter()
+            .map(|body| serde_json::from_slice(body).unwrap());
+        parsed.collect()
+    };
+
+    let fake = FakeGateway::start(vec![text_step("Seen.")]);
+    let mut run = Run::new(&dir.0);
+    run.images = paseka_engine::images::blocks(&paths, 0);
+    let out = run.go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{:?}",
+        out.ended
+    );
+    assert_eq!(
+        requests(&fake).iter().map(count).collect::<Vec<_>>(),
+        [(1, 1)]
+    );
+
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call("v1", "view_image", json!({"id": "img1"}))]),
+        text_step("Seen."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    run.view_image = true;
+    run.history = vec![
+        text_message(Role::User, &format!("[Image attached at: {}]", paths[1])),
+        text_message(Role::Assistant, "Noted."),
+        text_message(Role::User, &format!("[Image attached at: {}]", paths[0])),
+    ];
+    run.images = paseka_engine::images::blocks(&paths[..1], 0);
+    let out = run.go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{:?}",
+        out.ended
+    );
+    let seen: Vec<_> = requests(&fake).iter().map(count).collect();
+    assert_eq!(seen, [(1, 0), (1, 1)]);
 }
 
 #[test]
