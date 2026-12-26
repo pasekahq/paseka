@@ -530,7 +530,7 @@ fn judged(
     relation: c7::ReconcileRelation,
     at: i64,
 ) -> c7::ReconcileOutcome {
-    assert!(hint(g, id, at).iter().any(|h| h == earlier));
+    assert!(hint(g, id, at).contains(&earlier.to_owned()));
     let verdicts = vec![verdict(earlier, relation, "one game")];
     let mut items = done(g, vec![(id.to_owned(), verdicts)], at);
     items.remove(0).outcomes.remove(0)

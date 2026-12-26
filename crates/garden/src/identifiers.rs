@@ -298,10 +298,10 @@ pub(crate) fn follow_split(
         let stays = left
             .iter()
             .any(|(by, _)| by.as_ref().is_none_or(|by| by == source));
-        let moves = gone
+        let follows = gone
             .iter()
             .any(|(by, sure)| *sure && by.as_ref() == Some(source));
-        if stays || !moves {
+        if stays || !follows {
             continue;
         }
         for (id, holder, _) in told {
