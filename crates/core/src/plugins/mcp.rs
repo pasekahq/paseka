@@ -2,7 +2,7 @@
 //! `Host`, `Origin` and bearer checks of `paseka-hive-mcp` (ADR-0071), listing the `agent` tools
 //! of the enabled plugins and calling them through the host. The bearer lives in
 //! `plugins.env_file` as `Authorization=Bearer <token>`, the file the engine's
-//! `[engine.mcp.plugins] env_file` names; the host writes it when it is missing.
+//! `[engine.mcp.plugins] env_file` names; the host writes it when it is missing or empty.
 
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
@@ -79,12 +79,13 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 
 /// The bearer token of `env_file`, written there with a new random token, mode 0600, when the
-/// file is missing.
+/// file is missing or empty: an empty one, left by a first write cut short, holds nothing to keep.
 ///
 /// # Errors
 /// The file cannot be read or written, or holds no `Authorization=Bearer <token>`.
 pub fn bearer(env_file: &Path) -> Result<String, String> {
-    if !env_file.exists() {
+    let empty = fs::metadata(env_file).is_ok_and(|m| m.is_file() && m.len() == 0);
+    if empty || !env_file.exists() {
         if let Some(dir) = env_file.parent() {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -93,17 +94,7 @@ pub fn bearer(env_file: &Path) -> Result<String, String> {
                 .map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         let token = random_hex(32).ok_or("no random bytes from /dev/urandom")?;
-        let written = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(env_file)
-            .and_then(|mut f| f.write_all(format!("Authorization=Bearer {token}\n").as_bytes()));
-        match written {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{}: {e}", env_file.display())),
-        }
+        write_token(env_file, &token, empty).map_err(|e| format!("{}: {e}", env_file.display()))?;
     }
     let entries = paseka_contracts::env_file::read(env_file)
         .map_err(|e| format!("{}: {e}", env_file.display()))?;
@@ -123,6 +114,40 @@ pub fn bearer(env_file: &Path) -> Result<String, String> {
                 env_file.display()
             )
         })
+}
+
+/// Puts the line of `token` at `env_file` whole or not at all: it is written and flushed under
+/// another name first. A file already there is kept, unless `replace`.
+fn write_token(env_file: &Path, token: &str, replace: bool) -> io::Result<()> {
+    let made = env_file.with_extension(format!("{}.tmp", std::process::id()));
+    match fs::remove_file(&made) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let placed = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&made)
+        .and_then(|mut f| {
+            f.write_all(format!("Authorization=Bearer {token}\n").as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| {
+            if replace {
+                return fs::rename(&made, env_file);
+            }
+            match fs::hard_link(&made, env_file) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                linked => linked,
+            }
+        });
+    let _ = fs::remove_file(&made);
+    placed?;
+    match env_file.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => File::open(dir)?.sync_all(),
+        _ => Ok(()),
+    }
 }
 
 /// `bytes` random bytes from `/dev/urandom` as lower-case hex.
@@ -818,6 +843,38 @@ mod tests {
         let first = bearer(&file).unwrap();
         assert_eq!(first.len(), 64);
         assert_eq!(bearer(&file).unwrap(), first);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_env_file_gets_a_token_and_a_failed_write_leaves_no_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("paseka-plugins-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mcp.env");
+        fs::write(&file, "").unwrap();
+        let token = bearer(&file).unwrap();
+        assert_eq!(bearer(&file).unwrap(), token);
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        // A file with other content is the owner's: named, not replaced.
+        fs::write(&file, "OTHER=1\n").unwrap();
+        assert!(
+            bearer(&file)
+                .unwrap_err()
+                .contains("no Authorization=Bearer")
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "OTHER=1\n");
+        // A write that fails before the token is whole leaves nothing under the file's name.
+        fs::remove_file(&file).unwrap();
+        let made = file.with_extension(format!("{}.tmp", std::process::id()));
+        fs::create_dir(&made).unwrap();
+        assert!(bearer(&file).is_err());
+        assert!(!file.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

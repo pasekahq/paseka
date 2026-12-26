@@ -506,6 +506,15 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     serde_json::from_value(Value::Object(root)).map_err(|e| format!("not a C12 manifest: {e}"))
 }
 
+/// Why no package may take `name`, when the host uses it itself.
+fn reserved(name: &str) -> Option<&'static str> {
+    match name {
+        super::host::data::LAYER => Some("the host's data layer listens and emits under it"),
+        super::install::OWN_DIR => Some("the host keeps the records of the own plugins under it"),
+        _ => None,
+    }
+}
+
 impl Package {
     /// The package in `dir`, its manifest checked: its name is the directory's and not the
     /// reserved name of the host's data layer, its contract compatible, its tool names unique
@@ -538,9 +547,9 @@ impl Package {
                 manifest.name
             ));
         }
-        if manifest.name == super::host::data::LAYER {
+        if let Some(why) = reserved(&manifest.name) {
             return Err(format!(
-                "{}: name {:?} is reserved: the host's data layer listens and emits under it",
+                "{}: name {:?} is reserved: {why}",
                 path.display(),
                 manifest.name
             ));

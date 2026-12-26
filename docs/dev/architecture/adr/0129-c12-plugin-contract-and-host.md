@@ -95,7 +95,7 @@ recorded and not granted. The broker for plugins comes with the first plugin tha
 - **The engine.** `serve` listens on `plugins.listen` with MCP Streamable HTTP (protocol
   2025-11-25 and older, the `Host`, `Origin` and bearer checks of `paseka-hive-mcp`, ADR-0071).
   The bearer is the value of `Authorization=Bearer <token>` in `plugins.env_file`, which the host
-  writes with a random token, mode 0600, when the file is missing. The engine reaches it as
+  writes with a random token, mode 0600, when the file is missing or empty. The engine reaches it as
   `[engine.mcp.plugins]` with that `url` and that `env_file`, as `deploy/paseka.toml.in`
   writes. `tools/list` lists the `agent` tools of the enabled plugins with their input schemas;
   the engine lists tools when a run starts, so a toggle takes effect at the next turn. A refusal

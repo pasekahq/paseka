@@ -1654,6 +1654,20 @@ fn a_package_named_core_is_refused_as_the_data_layers_name() {
     }
 }
 
+#[test]
+fn a_package_named_own_is_refused_as_the_directory_of_the_own_plugins_records() {
+    let scratch = Scratch::new("own-name");
+    let settings = settings_in(&scratch.0);
+    let source = scratch.0.join("package/own");
+    fs::create_dir_all(&source).unwrap();
+    let toml = FAKE_TOML.replace("name = \"fake\"", "name = \"own\"");
+    fs::write(source.join("plugin.toml"), toml).unwrap();
+    let error = paseka_core::plugins::install::install(&settings, &source).unwrap_err();
+    assert!(error.contains("name \"own\" is reserved"), "{error}");
+    assert!(!settings.dir.join("own").exists());
+    assert!(Package::load(&source).unwrap_err().contains("reserved"));
+}
+
 /// The package `net` in `scratch` asking for the `rights.network` items `network`, loaded.
 fn load_with_network(scratch: &Scratch, network: &str) -> Result<Package, String> {
     let dir = scratch.0.join("net");
