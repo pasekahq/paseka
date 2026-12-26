@@ -799,27 +799,13 @@ impl Night<'_> {
             }
             self.decide_budget();
         }
-        if self.proposes_before_judge()
-            && let Err(e) = self.read_hint_baseline()
-        {
-            return Stop::Failed(e);
-        }
         let mut failures = false;
         // A limit of the backlog, stage a or stage c ends the extraction, not the judges and stages
         // h and g, which spend from money of their own: a history import cannot starve them (ADR-0096
-        // section 3). So does a failure of stage a or c (a gateway out of quota, say): the facts
-        // it proposed before still get judged, and the run then reports the failure.
+        // section 3). So does a failure of the backlog, stage a or stage c (a gateway out of quota,
+        // say): the facts proposed before still get judged, and the run then reports the failure.
         let mut limited = None;
         let mut failed = None;
-        if self.settings.judge_backlog_first && self.proposes_before_judge() {
-            let backlog = self.judge_backlog();
-            match self.over_limit_ends(Stage::Judge, backlog) {
-                Ok(Stop::Done) => {}
-                Ok(Stop::DoneWithFailures) => failures = true,
-                Ok(stop) => limited = Some(stop),
-                Err(e) => return Stop::Failed(e),
-            }
-        }
         for stage in [
             Stage::Forget,
             Stage::Seedbed,
@@ -834,6 +820,20 @@ impl Night<'_> {
                 Stage::Judge | Stage::Merge | Stage::Cards | Stage::PersonSummaries
             );
             let extracts = matches!(stage, Stage::Seedbed | Stage::History);
+            if stage == Stage::Seedbed {
+                // After the forget queue, which costs nothing and waits for no model.
+                match self.before_extraction() {
+                    Ok(Stop::Done) => {}
+                    Ok(Stop::DoneWithFailures) => failures = true,
+                    Ok(stop) => {
+                        limited.get_or_insert(stop);
+                    }
+                    Err(e) => {
+                        limited.get_or_insert(Stop::Failed(e.clone()));
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
             if !self.options.stages.contains(&stage) || (limited.is_some() && extracts) {
                 continue;
             }
@@ -878,6 +878,21 @@ impl Night<'_> {
         } else {
             Stop::Done
         }
+    }
+
+    /// What a run that proposes facts and judges them does before any label or extraction call:
+    /// it reads the garden's count of facts waiting for hints and, with `judge_backlog_first`,
+    /// judges the facts an earlier run left.
+    fn before_extraction(&mut self) -> Result<Stop, Fail> {
+        if !self.proposes_before_judge() {
+            return Ok(Stop::Done);
+        }
+        self.read_hint_baseline()?;
+        if !self.settings.judge_backlog_first {
+            return Ok(Stop::Done);
+        }
+        let backlog = self.judge_backlog();
+        self.over_limit_ends(Stage::Judge, backlog)
     }
 
     fn line(&mut self, value: &Value) -> Result<(), Fail> {

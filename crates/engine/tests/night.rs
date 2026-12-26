@@ -2441,6 +2441,35 @@ fn a_backlog_over_both_budgets_sends_no_extraction_call_and_defers_the_rest() {
     );
 }
 
+/// A failed judge call on the backlog ends the run as failed and sends no extraction call; the
+/// owner's forget was cleared before it, and stage d still tried its queue.
+#[test]
+fn a_failed_call_on_the_backlog_holds_back_no_forget() {
+    let quota = fake_gateway::error_event(fake_gateway::gateway_error(
+        paseka_engine::wire::c4g::ErrorClass::QuotaExhausted,
+    ));
+    let refused = || Answer::Events(vec![route(), quota.clone()]);
+    let rig = Rig::new(vec![refused(), refused()], conversations(2, 1));
+    leave_hinted(&rig, 1);
+    seed(&rig.state, "Ada likes tea.", "c8:1");
+    rig.state.lock().unwrap().queue = vec![(1, "f-1".to_owned(), false)];
+    let settings = backlog_settings(&rig, 1.0, 0.15);
+    let stages = [Stage::Forget, Stage::Seedbed, Stage::History, Stage::Judge];
+    let (stop, totals, _) = rig.run(&settings, &stages, None);
+    assert!(
+        matches!(&stop, Stop::Failed(e) if e.contains("quota")),
+        "{stop:?}"
+    );
+    assert_eq!(totals.cleared, 1);
+    let state = rig.state.lock().unwrap();
+    assert_eq!(state.closed, ["f-1"]);
+    assert!(state.queue[0].2, "the row is taken");
+    assert_eq!(state.hinted.len(), 1);
+    assert_eq!((totals.sessions, totals.taken), (0, 0));
+    let judges: Vec<bool> = turns_after(&rig, 0).iter().map(|t| t.0).collect();
+    assert_eq!(judges, [true; 2], "no extraction call");
+}
+
 /// The reserve of new facts is taken from what the backlog left of the judge's budget: only the
 /// excess over that moves from the extraction's.
 #[test]

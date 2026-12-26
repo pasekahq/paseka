@@ -191,11 +191,12 @@ bounds what a night reads and changes nothing else. The template of a new instal
      with no call, under the label `cosine<0.90 <encoder>`. Once its budget is spent the walk
      goes on screening without calls. What it leaves stays in the garden's queue, out of every
      reader's sight.
-   - *The backlog first.* A night judges the facts earlier nights left before any label or
-     extraction call (`judge_backlog_first`): on the judge's budget, then on the extraction's,
+   - *The backlog first.* After stage b, which calls no model, a night judges the facts earlier
+     nights left before any label or extraction call (`judge_backlog_first`): on the judge's budget, then on the extraction's,
      from which each call moves only what it cost over the judge's own. When neither has the
      money for the next call, the run sends no label or extraction call and stops as
-     `spend_limit`; stages b, d and e still run. A call malformed twice and a fact an answer
+     `spend_limit`; stages d and e still run. So they do when a call of the backlog fails (a
+     gateway out of quota, a timeout), and the run then ends as failed. A call malformed twice and a fact an answer
      leaves undecided wait without holding the extraction back. Money only moves between the
      two budgets, so stages a, c and d together have the budget of stages a and c plus
      `judge_max_usd`; `judge_reserved` in the `total` counts all that moved, for the backlog and
