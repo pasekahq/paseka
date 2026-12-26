@@ -139,6 +139,7 @@ pub fn error(what: &str, refused: &Refused) -> Error {
         BrokerCallError::NotDeclared
         | BrokerCallError::Refused
         | BrokerCallError::Gated
+        | BrokerCallError::OutcomeUnknown
         | BrokerCallError::Internal => ErrorCode::Internal,
     };
     fail(code, format!("{what}: {}", refused.message))

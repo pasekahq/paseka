@@ -12,7 +12,7 @@ Amended by: ADR-0194 (sections 2, 3, 12 and 13: the assistant's and the plugins'
   call's body, the Calendar and Gmail writes told apart by it, and the owner's one-time gate);
   the amendment of 2026-12-19 below (release and install wiring: the release ships the
   connectors, their manifests, the holder and the custom wrapper; profile full runs Gmail and
-  Calendar on the google grant)
+  Calendar on the google grant); the amendment of 2026-12-27 (section 3: `outcome_unknown`)
 Relates to: ADR-0056 (C11, the runner, the broker of section 5.3 and the key of section 5.4),
 ADR-0159 (the registry's `google` connector, sections 4 and 6), ADR-0160 (data connectors and
 their `rights.secrets`), ADR-0189 (the core's goals, which read a connector's archive source,
@@ -138,6 +138,7 @@ A refusal answers one C11 `BrokerCallReply` line with a `BrokerCallError`:
 | `key_unreadable` | a secret of the grant is missing or is not a client or a grant |
 | `auth_failed` | the token endpoint refused the grant, or the grant lacks the service's scope |
 | `source_unavailable` | the refresh or the call failed in transport, HTTP 429 or a 5xx at the token endpoint |
+| `outcome_unknown` | a call other than `GET` and `HEAD` was sent and no whole answer came: it may have been done, so it is checked before it is made again |
 | `too_large` | the response is over 16 MiB |
 | `internal` | the holder cannot start or answers out of contract |
 

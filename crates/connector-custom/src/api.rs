@@ -216,6 +216,7 @@ fn refusal(from: &str, refused: &Refused) -> Error {
         BrokerCallError::NotDeclared
         | BrokerCallError::Refused
         | BrokerCallError::Gated
+        | BrokerCallError::OutcomeUnknown
         | BrokerCallError::Internal => ErrorCode::Internal,
     };
     error(code, format!("{from}: {}", refused.message))

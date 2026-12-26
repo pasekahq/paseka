@@ -388,6 +388,11 @@ fn refusal(error: BrokerCallError, reply: &BrokerCallReply) -> String {
              dashboard (Settings, Connectors)"
         ),
         BrokerCallError::SourceUnavailable => format!("Google could not be reached: {message}"),
+        BrokerCallError::OutcomeUnknown => format!(
+            "the outcome is unknown: Google got the call and may have done it, but its answer did \
+             not arrive: {message}; do not repeat it and do not say that it failed before you \
+             checked (mail_search with in:sent or in:drafts, calendar_events) and told the owner"
+        ),
         BrokerCallError::TooLarge => format!("Google's answer is over 16 MiB: {message}"),
         BrokerCallError::Gated | BrokerCallError::Internal => {
             format!("the connectors runner failed: {message}")
@@ -1386,6 +1391,62 @@ mod tests {
         let again = result(&ask(&google, &gate, used, Some(&token)));
         assert_eq!(again["status"], "awaiting_confirmation");
         assert_eq!(google.take_lines(), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_write_google_read_and_did_not_answer_has_an_unknown_outcome() {
+        let google = FakeGoogle::start();
+        let gate = Gate::default();
+        let send = format!("{MESSAGE}/send");
+        for route in [send.as_str(), DRAFTS, EVENTS] {
+            google.hang_up("POST", route);
+        }
+        let letter = json!({"to": ["ann@example.invalid"], "subject": "Hi", "text": "Hello"});
+        let event = json!({
+            "summary": "Dentist",
+            "start": "2026-12-21T10:00:00+03:00",
+            "end": "2026-12-21T11:00:00+03:00"
+        });
+        let gated = result(&ask(&google, &gate, ("mail_send", &letter, "5:1"), None));
+        let token = gated["confirm"].as_str().expect("a token");
+        for (call, confirm, line) in [
+            (
+                ("mail_send", &letter, "5:2"),
+                Some(token),
+                format!("POST {send}"),
+            ),
+            (
+                ("mail_draft", &letter, "5:2"),
+                None,
+                format!("POST {DRAFTS}"),
+            ),
+            (
+                ("calendar_add", &event, "5:2"),
+                None,
+                format!("POST {EVENTS}?sendUpdates=none"),
+            ),
+        ] {
+            let error = ask(&google, &gate, call, confirm).error.expect("an error");
+            assert!(error.contains("the outcome is unknown"), "{error}");
+            assert!(!error.contains("could not be reached"), "{error}");
+            assert_eq!(google.take_lines(), ["POST /token".to_owned(), line]);
+        }
+        // A read, a refresh without an answer and a refused connection did nothing.
+        google.hang_up("GET", MESSAGE);
+        let query = json!({"query": "from:bank"});
+        let read = ask(&google, &gate, ("mail_search", &query, "5:3"), None);
+        google.hang_up("POST", "/token");
+        let refresh = ask(&google, &gate, ("mail_draft", &letter, "5:3"), None);
+        let closed = FakeGoogle::closed();
+        let refused = ask(&closed, &gate, ("mail_draft", &letter, "5:3"), None);
+        for reply in [read, refresh, refused] {
+            let error = reply.error.expect("an error");
+            assert!(
+                error.starts_with("Google could not be reached: "),
+                "{error}"
+            );
+            assert!(!error.contains("was sent"), "{error}");
+        }
     }
 
     #[test]

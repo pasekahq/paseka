@@ -711,6 +711,7 @@ fn c11_fixtures_match_the_types() {
     roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.list.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.gated_confirm.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.ok.json");
+    roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.outcome_unknown.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.refused.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.not_allowed.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok.json");

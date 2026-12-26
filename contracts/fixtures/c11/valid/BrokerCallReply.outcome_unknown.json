@@ -1,0 +1,4 @@
+{
+  "error": "outcome_unknown",
+  "message": "POST gmail.googleapis.com/gmail/v1/users/me/messages/send failed: gmail.googleapis.com: the connection closed: the request was sent and no whole answer came"
+}

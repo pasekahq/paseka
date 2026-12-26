@@ -585,7 +585,7 @@
     },
     "BrokerCallError": {
       "type": "string",
-      "description": "Why the broker answered a `BrokerCall` without a response: `not_declared` no operation of the run's grant matches it; `refused` the caller's policy refuses the operation's tag; `gated` the operation needs the owner's confirmation, which only the gate gives; `key_unreadable` a secret of the grant is missing or not a client or a grant; `auth_failed` the token endpoint refused the grant or the grant holds no scope of the operation's service; `source_unavailable` the refresh or the request failed in transport or the token endpoint answered HTTP 429 or a 5xx; `too_large` the response is over 16 MiB; `internal` anything else.",
+      "description": "Why the broker answered a `BrokerCall` without a response: `not_declared` no operation of the run's grant matches it; `refused` the caller's policy refuses the operation's tag; `gated` the operation needs the owner's confirmation, which only the gate gives; `key_unreadable` a secret of the grant is missing or not a client or a grant; `auth_failed` the token endpoint refused the grant or the grant holds no scope of the operation's service; `source_unavailable` the refresh or the request failed in transport or the token endpoint answered HTTP 429 or a 5xx; `outcome_unknown` a request other than `GET` and `HEAD` was sent and no whole answer came, so it may have been done and is checked before it is made again; `too_large` the response is over 16 MiB; `internal` anything else.",
       "enum": [
         "not_declared",
         "refused",
@@ -593,6 +593,7 @@
         "key_unreadable",
         "auth_failed",
         "source_unavailable",
+        "outcome_unknown",
         "too_large",
         "internal"
       ]

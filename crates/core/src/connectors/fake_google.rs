@@ -1,7 +1,7 @@
 //! A fake of Google's token endpoint and Gmail on loopback for the tests of the broker and the
 //! holder, with the synthetic grant it accepts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,8 @@ struct State {
     oversize: Option<String>,
     /// Answers set by a test, by method and route, before the fake's own.
     routes: BTreeMap<(String, String), (u16, String)>,
+    /// The methods and routes whose requests are read and answered by a close alone.
+    hung_up: BTreeSet<(String, String)>,
     seen: Vec<Seen>,
 }
 
@@ -99,6 +101,21 @@ impl FakeGoogle {
         self.state.lock().expect("state").routes.insert(key, answer);
     }
 
+    /// `method` on `route` is read whole, then its connection closes without an answer.
+    pub(crate) fn hang_up(&self, method: &str, route: &str) {
+        let key = (method.to_owned(), route.to_owned());
+        self.state.lock().expect("state").hung_up.insert(key);
+    }
+
+    /// A fake whose port refuses every connection.
+    pub(crate) fn closed() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        Self {
+            addr: listener.local_addr().expect("address"),
+            state: Arc::default(),
+        }
+    }
+
     /// The message `id` answers one byte over the 16 MiB cap.
     pub(crate) fn oversize(&self, id: &str) {
         self.state.lock().expect("state").oversize = Some(id.to_owned());
@@ -129,7 +146,9 @@ fn serve(conn: TcpStream, state: &Mutex<State>) {
     };
     let mut reader = BufReader::new(conn);
     while let Some(seen) = read_request(&mut reader) {
-        let (status, body) = answer(state, seen);
+        let Some((status, body)) = answer(state, seen) else {
+            return;
+        };
         let head = format!(
             "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
             body.len()
@@ -176,17 +195,19 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Seen> {
     })
 }
 
-/// The status and body the fake answers `seen` with.
-fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
+/// The status and body the fake answers `seen` with; none when it hangs up instead.
+fn answer(state: &Mutex<State>, seen: Seen) -> Option<(u16, Vec<u8>)> {
     let mut state = state.lock().expect("state");
     let route = seen
         .path
         .split_once('?')
         .map_or(seen.path.as_str(), |(route, _)| route);
-    let set = state
-        .routes
-        .get(&(seen.method.clone(), route.to_owned()))
-        .cloned();
+    let key = (seen.method.clone(), route.to_owned());
+    if state.hung_up.contains(&key) {
+        state.seen.push(seen);
+        return None;
+    }
+    let set = state.routes.get(&key).cloned();
     let own = match (seen.method.as_str(), route) {
         ("POST", "/token") => {
             let granted = json!({
@@ -231,5 +252,5 @@ fn answer(state: &Mutex<State>, seen: Seen) -> (u16, Vec<u8>) {
         None => own,
     };
     state.seen.push(seen);
-    answered
+    Some(answered)
 }

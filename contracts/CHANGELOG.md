@@ -13,6 +13,11 @@ here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <re
   `who_question` may also be two such people of one whole name, without a `reason`. The descriptions say so.
   Fixtures `MergeTakeResponse.shared_identifier` and `WhoQuestionResponse.accounts`.
 
+## C11 0.7.0
+- `BrokerCallError` gains `outcome_unknown` (additive, ADR-0191 section 3): a request other than `GET` and
+  `HEAD` was sent and no whole answer came, so it may have been done. It was `source_unavailable` before. A
+  source connector's run makes only reads and never gets it. Fixture `BrokerCallReply.outcome_unknown`.
+
 ## C7 0.34.0
 - New methods `who_question`, `who_answer` and `who_undo` (additive, ADR-0202 section 4): the owner is asked who a
   person is, one question at a time with the biggest card first, about two people the merge judge could not settle or
