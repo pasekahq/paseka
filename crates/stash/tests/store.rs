@@ -54,6 +54,37 @@ fn an_absent_store_is_empty_and_reading_makes_nothing() {
     assert_eq!(store.get("x").unwrap(), None);
     assert!(!scratch.0.join("stash").exists());
     assert!(!store.delete("x").unwrap());
+    assert!(!scratch.0.join("stash").exists());
+}
+
+#[test]
+fn a_symlinked_lock_file_is_refused_and_its_target_left_alone() {
+    let scratch = Scratch::new("lock-symlink");
+    let dir = scratch.0.join("stash");
+    let store = Store::new(&dir);
+    store
+        .put(&secret("github_token", "", "own-value"), 1)
+        .unwrap();
+    let target = scratch.0.join("outside");
+    link(&target, &dir.join(".lock"));
+
+    let refused = format!("{}: must not be a symlink", dir.join(".lock").display());
+    assert_eq!(
+        store
+            .put(&secret("other", "", "v"), 2)
+            .unwrap_err()
+            .to_string(),
+        refused
+    );
+    assert_eq!(
+        store.delete("github_token").unwrap_err().to_string(),
+        refused
+    );
+    assert!(!target.exists(), "the link target was created");
+    assert_eq!(
+        store.get("github_token").unwrap().as_deref(),
+        Some("own-value")
+    );
 }
 
 #[test]
@@ -89,7 +120,8 @@ fn put_get_replace_delete_and_list_keep_values_sealed_with_private_modes() {
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(names.len(), 2, "{names:?}");
+    // The three entries are `key`, `secrets.json` and the lock file `.lock`.
+    assert_eq!(names.len(), 3, "{names:?}");
 
     assert_eq!(store.get("deploy_key").unwrap().as_deref(), Some(key_text));
     assert_eq!(
@@ -134,6 +166,33 @@ fn put_get_replace_delete_and_list_keep_values_sealed_with_private_modes() {
         reader.get("github_token").unwrap().as_deref(),
         Some("plain-marker-2")
     );
+}
+
+#[test]
+fn concurrent_puts_keep_every_name() {
+    let scratch = Scratch::new("concurrent");
+    for round in 0..30 {
+        let store = Store::new(scratch.0.join(format!("stash-{round}")));
+        store.put(&secret("seed", "", "value"), 1).unwrap();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|s| {
+            for name in ["first", "second"] {
+                let store = store.clone();
+                let start = &start;
+                s.spawn(move || {
+                    start.wait();
+                    store.put(&secret(name, "", "value"), 2).unwrap();
+                });
+            }
+        });
+        let names: Vec<String> = store.list().unwrap().into_iter().map(|e| e.name).collect();
+        for name in ["seed", "first", "second"] {
+            assert!(
+                names.iter().any(|n| n == name),
+                "lost update in round {round}: {name} missing from {names:?}"
+            );
+        }
+    }
 }
 
 #[test]

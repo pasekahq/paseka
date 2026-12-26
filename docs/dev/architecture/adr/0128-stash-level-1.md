@@ -74,8 +74,9 @@ and opens no socket.
 ### 4. The store at rest
 
 Directory `<dir>` (made 0700) with `<dir>/key` (32 random bytes, 0600, made by the first write,
-never replaced while sealed values exist) and `<dir>/secrets.json` (0600, written to a temporary
-file, flushed, renamed and the directory flushed):
+never replaced while sealed values exist), `<dir>/secrets.json` (0600, written to a temporary
+file, flushed, renamed and the directory flushed) and `<dir>/.lock` (an empty 0600 file whose
+exclusive `flock` serialises the writes; a symlink there is refused):
 `{"v":1,"secrets":[{"name","comment","updated","nonce","ct"}]}`, `updated` in unix seconds, each
 value AES-256-GCM under the key with additional data `paseka-stash v1\0` followed by the name.
 Operations: put (add or replace by name), delete, list (name, comment, updated; never values),

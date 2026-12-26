@@ -3,7 +3,8 @@
 //! atomically): `{"v":1,"secrets":[{"name","comment","updated","nonce","ct"}]}`, each value
 //! sealed with AES-256-GCM under the key, its additional data `paseka-stash v1\0` and the name.
 //! A read refuses a `key` or `secrets.json` that is a symlink, not a regular file or open to
-//! group or other.
+//! group or other. The writes of `secrets.json` are serialised by an exclusive `flock` on the
+//! empty file `.lock`, which is made beside them and refused when it is a symlink.
 //!
 //! The key lies beside the store on the same host: this keeps the values out of plain-text
 //! files, a grep of a backup, the chat and the model's context; it does not stop root or the
@@ -28,6 +29,8 @@ use crate::{b64, validate};
 pub const KEY_FILE: &str = "key";
 /// The file of the sealed secrets.
 pub const SECRETS_FILE: &str = "secrets.json";
+/// The empty file whose `flock` serialises the read-modify-write of `secrets.json` across processes.
+const LOCK_FILE: &str = ".lock";
 /// The version of `secrets.json`.
 pub const FORMAT_VERSION: u64 = 1;
 /// The start of every value's additional data; the name follows.
@@ -138,6 +141,7 @@ impl Store {
     pub fn put(&self, secret: &Secret, updated: u64) -> Result<bool, StoreError> {
         validate(&secret.name, &secret.comment, &secret.value)
             .map_err(|e| StoreError(e.to_string()))?;
+        let _lock = self.lock()?;
         let mut records = self.records()?;
         let key = match self.read_key()? {
             Some(key) => key,
@@ -180,6 +184,11 @@ impl Store {
     /// # Errors
     /// A file cannot be read or written.
     pub fn delete(&self, name: &str) -> Result<bool, StoreError> {
+        // Without a store there is nothing to delete: no directory or lock file is made.
+        if read_private(&self.dir.join(SECRETS_FILE))?.is_none() {
+            return Ok(false);
+        }
+        let _lock = self.lock()?;
         let mut records = self.records()?;
         let before = records.len();
         records.retain(|r| r.entry.name != name);
@@ -265,6 +274,36 @@ impl Store {
             Err(e) => return Err(io_error(&path, &e)),
         }
         self.read_key()?.ok_or_else(|| self.missing_key())
+    }
+
+    /// Holds an exclusive `flock` on `<dir>/.lock` until the returned file is dropped. The lock
+    /// is taken before `secrets.json` is read, so no two writers overlap and none loses the other's
+    /// record. As in [`read_private`], a symlink is refused before the open, and the opened file
+    /// must be the one `lstat` names after it, so a link planted in between is refused too.
+    fn lock(&self) -> Result<File, StoreError> {
+        self.make_dir()?;
+        let path = self.dir.join(LOCK_FILE);
+        let refused = |why: &str| StoreError(format!("{}: {why}", path.display()));
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(refused("must not be a symlink"));
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| io_error(&path, &e))?;
+        let named = fs::symlink_metadata(&path).map_err(|e| io_error(&path, &e))?;
+        if named.file_type().is_symlink() {
+            return Err(refused("must not be a symlink"));
+        }
+        let opened = file.metadata().map_err(|e| io_error(&path, &e))?;
+        if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+            return Err(refused("was replaced while it was opened"));
+        }
+        file.lock().map_err(|e| io_error(&path, &e))?;
+        Ok(file)
     }
 
     fn make_dir(&self) -> Result<(), StoreError> {
