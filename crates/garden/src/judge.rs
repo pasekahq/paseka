@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank, stated_at};
 use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::search::Basis;
-use crate::store::{LinkReason, Store, StoreError, add_sources, link, unlink};
+use crate::store::{LinkReason, Store, StoreError, add_sources, link, overlap, unlink};
 use crate::wire::c7;
 
 /// Upper bounds in seconds of the buckets of the time from a fact's recording to its judgement;
@@ -689,7 +689,7 @@ pub(crate) fn outranks(new: &Fact, old: &Fact) -> bool {
 
 /// Retracts `loser` in favour of `winner` at `now` as an applied supersede, kept outside the
 /// valid interval of `winner`, with a `reconcile_judgement` row of `judge` and `note`, so
-/// [`review`] lists it and [`undo`] reverses it. Returns the ids of the parts kept.
+/// [`review`] lists it and [`undo`] reverses it.
 ///
 /// # Errors
 ///
@@ -701,8 +701,8 @@ pub(crate) fn supersede_for_merge(
     judge: &str,
     note: &str,
     now: UnixTime,
-) -> Result<Vec<FactId>, EdgeError> {
-    let kept = edge.retract(&loser.id, &winner.id, true, now)?;
+) -> Result<(), EdgeError> {
+    edge.retract(&loser.id, &winner.id, true, now)?;
     record(
         edge.store().conn(),
         &Judged {
@@ -720,7 +720,7 @@ pub(crate) fn supersede_for_merge(
         c7::ReconcileApplied::Superseded,
         None,
     )?;
-    Ok(kept)
+    Ok(())
 }
 
 /// What one judged fact's records share.
@@ -1106,18 +1106,59 @@ pub fn review(
     Ok(c7::ReconcileReviewResponse { changes, next })
 }
 
+/// Writes the retracted version `closed` back at `now` and closes every current version that
+/// carries it on; returns the version that stands for it. That is one an earlier undo wrote back
+/// of what `closed` was cut from, and no second copy is written, or `None` when that one no longer
+/// spans the valid interval of `closed`.
+fn put_back(
+    store: &mut Store,
+    closed: &FactId,
+    now: UnixTime,
+) -> Result<Option<FactId>, StoreError> {
+    let line = store.lineage(closed)?;
+    let (Some(fact), Some(origin)) = (line.first(), line.last()) else {
+        return Ok(None);
+    };
+    // Read before `restore` writes a copy, which carries `closed` on too and must stay current.
+    let mut parts = Vec::new();
+    let mut standing = Vec::new();
+    for v in store.current_copies(&origin.id)? {
+        if store.lineage(&v.id)?.iter().any(|f| f.id == *closed) {
+            parts.push(v.id);
+        } else if overlap(&v, fact) {
+            standing.push(v);
+        }
+    }
+    let end = |f: &Fact| f.valid_to.unwrap_or(UnixTime::MAX);
+    let whole = standing
+        .iter()
+        .find(|v| v.valid_from <= fact.valid_from && end(v) >= end(fact));
+    let back = match whole {
+        Some(v) => v.id.clone(),
+        None if standing.is_empty() => store.restore(closed, now)?,
+        None => return Ok(None),
+    };
+    for part in parts {
+        store.supersede_by(&part, now, &back, &[])?;
+    }
+    Ok(Some(back))
+}
+
 /// Reverses the change `change_id` at `now` in one unit of work (ADR-0096 section 4): a merge
 /// writes the retracted new fact back as a current copy and withdraws its proof row; a
-/// supersede writes the retracted earlier fact back as a current copy and closes the slices of
-/// it the retraction kept; a contradiction withdraws its open digest item; a link of a pair of
-/// different visibility is removed, which alone marks it undone. The pair, and the copy with the
-/// other fact, are then kept apart from the judge. Returns the change as it now stands.
+/// supersede writes the retracted earlier fact back as a current copy and closes the parts of
+/// it the retraction kept, however often they were cut or moved since; neither writes a copy
+/// beside the whole fact an earlier undo wrote back; a contradiction withdraws its open digest
+/// item; a link of a pair of different visibility is removed, which alone marks it undone. The
+/// pair, and the version that stands with the other fact, are then kept apart from the judge.
+/// Returns the change as it now stands.
 ///
 /// # Errors
 ///
 /// [`Refused::NotFound`] for an unknown change; [`Refused::Invalid`] for one already undone, a
-/// contradiction the owner resolved, or a merge or supersede whose retracted fact was closed
-/// again since by something else; failures of the store. Nothing changes then.
+/// contradiction the owner resolved, or a merge or supersede whose retracted fact, or the whole
+/// an earlier undo wrote back for it, was closed again since by something else; failures of the
+/// store. Nothing changes then.
 pub fn undo(
     store: &mut Store,
     change_id: u64,
@@ -1153,7 +1194,7 @@ pub fn undo(
                 if !closed_by(store, &r.fact, &r.hint)? {
                     return Err(cannot());
                 }
-                let copy = store.restore(&r.fact, now)?;
+                let copy = put_back(store, &r.fact, now)?.ok_or_else(cannot)?;
                 if let Some(p) = r.proposal {
                     store.conn().execute(
                         "UPDATE edge_proposal SET status = 'undone' WHERE id = ?1",
@@ -1167,21 +1208,7 @@ pub fn undo(
                 if !closed_by(store, &r.hint, &r.fact)? {
                     return Err(cannot());
                 }
-                // The kept slices are read before the copy is written: an undo in the second of
-                // the verdict gives the copy an id of the slices' form, which must stay current.
-                let base = format!("{}~{}", r.hint.0, r.at);
-                let slices: Vec<String> = store
-                    .conn()
-                    .prepare(
-                        "SELECT id FROM facts WHERE superseded_at IS NULL
-                           AND (id = ?1 OR (id > ?1 || '.' AND id < ?1 || '/'))",
-                    )?
-                    .query_map([&base], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?;
-                let copy = store.restore(&r.hint, now)?;
-                for s in slices {
-                    store.supersede_by(&FactId(s), now, &copy, &[])?;
-                }
+                let copy = put_back(store, &r.hint, now)?.ok_or_else(cannot)?;
                 keep(store.conn(), &copy, &r.fact, now)?;
                 restored = Some(copy);
             }

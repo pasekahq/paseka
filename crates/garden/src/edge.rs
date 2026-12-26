@@ -18,7 +18,7 @@ use crate::model::{
 };
 use crate::search::{self, SearchError};
 use crate::store::{
-    LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, link, norm, sqlite_class,
+    COPIED_FROM, LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, link, norm, sqlite_class,
 };
 use crate::translit;
 use crate::wire::c7;
@@ -38,24 +38,6 @@ WITH RECURSIVE lineage(id, entity) AS (
 )
 SELECT 1 + count(*) FROM edge_proposal INDEXED BY edge_proposal_duplicates
 WHERE status = 'duplicate' AND fact_id IN (SELECT id FROM lineage)";
-
-/// [`stated_at`] of the fact `?1`. `said` holds it and every version it carries on: the one it is
-/// a copy of, by its id (`Store::supersede_by` and the merges name a copy `<id>~<time>`), and
-/// each one that said the same text and gave way to it.
-const STATED: &str = "
-WITH RECURSIVE said(id) AS (
-    SELECT ?1
-    UNION
-    SELECT f.id FROM said s JOIN facts l ON l.id = s.id
-    JOIN facts f ON f.superseded_by = l.id AND f.text = l.text
-    UNION
-    SELECT rtrim(rtrim(id, '0123456789.-'), '~') FROM said WHERE instr(id, '~')
-)
-SELECT max(at) FROM (
-    SELECT o.observed_at AS at FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
-    UNION ALL
-    SELECT p.said_at FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id
-    WHERE p.status = 'duplicate')";
 
 /// Hints a waiting fact gets: the earlier facts of its entity and of the entities sharing its
 /// name nearest to it, which the night's judge compares it with (ADR-0096 section 1). A budget
@@ -1175,9 +1157,7 @@ impl<'a> Edge<'a> {
         now: UnixTime,
     ) -> Result<Option<Outcome>, EdgeError> {
         match action {
-            c7::ResolveAction::Reject => {
-                self.retract(written, rival, false, now)?;
-            }
+            c7::ResolveAction::Reject => self.retract(written, rival, false, now)?,
             c7::ResolveAction::Accept => {
                 self.retract(rival, written, true, now)?;
                 self.close(id, "accepted", None, Some(written), now)?;
@@ -1192,16 +1172,16 @@ impl<'a> Edge<'a> {
     }
 
     /// Retracts `old`, while it is current, at `now` in favour of `by`; with `keep_outside` it
-    /// stays believed outside the valid interval of `by`. Returns the ids of the parts kept.
+    /// stays believed outside the valid interval of `by`.
     pub(crate) fn retract(
         &mut self,
         old: &FactId,
         by: &FactId,
         keep_outside: bool,
         now: UnixTime,
-    ) -> Result<Vec<FactId>, EdgeError> {
+    ) -> Result<(), EdgeError> {
         let Some(old) = self.store.fact(old)?.filter(|f| f.superseded_at.is_none()) else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         let keep = match self.store.fact(by)? {
             Some(by) if keep_outside => kept_slices(
@@ -1214,7 +1194,8 @@ impl<'a> Edge<'a> {
             ),
             _ => Vec::new(),
         };
-        Ok(self.store.supersede_by(&old.id, now, by, &keep)?)
+        self.store.supersede_by(&old.id, now, by, &keep)?;
+        Ok(())
     }
 
     /// Refusal checks that need no history: the reason to refuse `c`, if any.
@@ -1667,7 +1648,24 @@ pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestIte
 ///
 /// SQLite errors, one for an unknown fact among them.
 pub fn stated_at(store: &Store, id: &FactId) -> Result<UnixTime, EdgeError> {
-    Ok(store.conn().query_row(STATED, [&id.0], |r| r.get(0))?)
+    // `said` holds the fact and every version it carries on: the one it is a copy of, and each
+    // one that said the same text and gave way to it.
+    let sql = format!(
+        "WITH RECURSIVE said(id) AS (
+            SELECT ?1
+            UNION
+            SELECT f.id FROM said s JOIN facts l ON l.id = s.id
+            JOIN facts f ON f.superseded_by = l.id AND f.text = l.text
+            UNION
+            SELECT {COPIED_FROM} FROM said WHERE instr(id, '~')
+         )
+         SELECT max(at) FROM (
+            SELECT o.observed_at AS at FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
+            UNION ALL
+            SELECT p.said_at FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id
+            WHERE p.status = 'duplicate')"
+    );
+    Ok(store.conn().query_row(&sql, [&id.0], |r| r.get(0))?)
 }
 
 /// Writes `c` over `span` as a new current fact for proposal `pid`; the `restated` versions

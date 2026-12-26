@@ -351,20 +351,11 @@ fn a_clashing_fact_is_superseded_by_rank_before_the_merge_and_can_be_undone() {
 
 #[test]
 fn a_pair_still_clashing_after_a_round_is_settled_until_it_merges() {
-    let mut g = lexical_garden(
-        &[("p-mikhail", "Mikhail Holm"), ("p-misha", "Misha")],
-        &[
-            fact("f-tea", "p-mikhail", "Drinks green tea.", T, T),
-            address(
-                "f-flat",
-                "p-mikhail",
-                "Lives in a flat downtown.",
-                (0, None),
-            ),
-            address("f-dorm", "p-misha", "Lived in the dorm.", (50, Some(100))),
-            address("f-house", "p-misha", "Lives in a house.", (100, None)),
-        ],
-    );
+    let mut g = tenants([
+        address("f-flat", "p-mikhail", FLAT, (0, None)),
+        address("f-dorm", "p-misha", DORM, (50, Some(100))),
+        address("f-house", "p-misha", HOUSE, (100, None)),
+    ]);
     let answer = done(
         &mut g,
         vec![judged("p-misha", "p-mikhail", c7::MergeDecision::Same)],
@@ -380,15 +371,144 @@ fn a_pair_still_clashing_after_a_round_is_settled_until_it_merges() {
         answer[0].superseded,
         ["f-flat".to_owned(), format!("f-flat~{NOW}.2")]
     );
-    assert_eq!(
-        addresses(&g, "p-mikhail"),
-        [
-            stay("Lives in a flat downtown.", (0, Some(50))),
-            stay("Lived in the dorm.", (50, Some(100))),
-            stay("Lives in a house.", (100, None)),
-        ]
-    );
+    assert_eq!(addresses(&g, "p-mikhail"), flat_until(Some(50)));
     assert_eq!(ids(&take(&g)), Vec::<(String, String)>::new());
+}
+
+const FLAT: &str = "Lives in a flat downtown.";
+const DORM: &str = "Lived in the dorm.";
+const HOUSE: &str = "Lives in a house.";
+
+/// Mikhail Holm, who has a fact more than the addresses and so survives a merge, and Misha, with
+/// the three `addresses` between them.
+fn tenants(addresses: [Fact; 3]) -> Garden {
+    let mut facts = vec![fact("f-tea", "p-mikhail", "Drinks green tea.", T, T)];
+    facts.extend(addresses);
+    lexical_garden(
+        &[("p-mikhail", "Mikhail Holm"), ("p-misha", "Misha")],
+        &facts,
+    )
+}
+
+/// The addresses of [`tenants`] once merged, with the flat held from its start until `end`.
+fn flat_until(end: Option<i64>) -> [(Span, String); 3] {
+    [
+        stay(FLAT, (0, end)),
+        stay(DORM, (50, Some(100))),
+        stay(HOUSE, (100, None)),
+    ]
+}
+
+#[test]
+fn a_pair_an_earlier_night_cut_and_refused_merges_with_the_latest_address_current() {
+    let mut g = tenants([
+        address("f-flat", "p-mikhail", FLAT, (0, None)),
+        address("f-dorm", "p-misha", DORM, (50, Some(100))),
+        address("f-house", "p-misha", HOUSE, (100, None)),
+    ]);
+    g.store_mut()
+        .supersede_by(
+            &FactId("f-flat".into()),
+            NOW - 500,
+            &FactId("f-dorm".into()),
+            &[(T, Some(T + 50)), (T + 100, None)],
+        )
+        .unwrap();
+    g.store_mut()
+        .record_merge_verdict(&verdict("p-mikhail", "p-misha", Sameness::Same))
+        .unwrap();
+    assert_eq!(ids(&take(&g)), [offer("p-mikhail", "p-misha")]);
+
+    let answer = done(
+        &mut g,
+        vec![judged("p-misha", "p-mikhail", c7::MergeDecision::Same)],
+    );
+    assert_eq!(
+        answer[0].outcome,
+        c7::MergeOutcome::Merged,
+        "{:?}",
+        answer[0].why
+    );
+    assert_eq!(addresses(&g, "p-mikhail"), flat_until(Some(50)));
+}
+
+/// [`tenants`] merged in two rounds, the flat being of `tenant`: the house takes the flat from
+/// its own start on, then the dorm cuts the part kept until then. With the two changes in the
+/// order they were made.
+fn cut_twice(tenant: &str) -> (Garden, u64, u64) {
+    let other = if tenant == "p-misha" {
+        "p-mikhail"
+    } else {
+        "p-misha"
+    };
+    let mut g = tenants([
+        address("f-flat", tenant, FLAT, (0, None)),
+        address("f-house", other, HOUSE, (100, None)),
+        address("f-dorm", other, DORM, (50, Some(100))),
+    ]);
+    let answer = done(
+        &mut g,
+        vec![judged("p-misha", "p-mikhail", c7::MergeDecision::Same)],
+    );
+    assert_eq!(
+        answer[0].superseded,
+        ["f-flat".to_owned(), format!("f-flat~{NOW}")]
+    );
+    assert_eq!(addresses(&g, "p-mikhail"), flat_until(Some(50)));
+    let changes = changes(&g);
+    (g, changes[1].change_id, changes[0].change_id)
+}
+
+#[test]
+fn an_undo_closes_the_part_a_later_round_cut_again() {
+    for tenant in ["p-mikhail", "p-misha"] {
+        let (mut g, first, _) = cut_twice(tenant);
+        undone(&mut g, first);
+        assert_eq!(addresses(&g, "p-mikhail"), flat_until(None), "{tenant}");
+    }
+}
+
+#[test]
+fn both_cuts_of_a_fact_undone_newest_first_leave_it_whole_once() {
+    for tenant in ["p-mikhail", "p-misha"] {
+        let (mut g, first, second) = cut_twice(tenant);
+        undone(&mut g, second);
+        assert_eq!(
+            addresses(&g, "p-mikhail"),
+            flat_until(Some(100)),
+            "{tenant}"
+        );
+        undone(&mut g, first);
+        assert_eq!(addresses(&g, "p-mikhail"), flat_until(None), "{tenant}");
+    }
+}
+
+#[test]
+fn both_cuts_of_a_fact_undone_oldest_first_name_the_whole_fact_and_write_no_second() {
+    for tenant in ["p-mikhail", "p-misha"] {
+        let (mut g, first, second) = cut_twice(tenant);
+        let whole = undone(&mut g, first);
+        assert_eq!(undone(&mut g, second).id, whole.id, "{tenant}");
+        assert_eq!(addresses(&g, "p-mikhail"), flat_until(None), "{tenant}");
+    }
+}
+
+#[test]
+fn an_undo_of_a_part_is_refused_once_the_whole_fact_written_back_was_cut_again() {
+    let (mut g, first, second) = cut_twice("p-mikhail");
+    let whole = undone(&mut g, first);
+    g.store_mut()
+        .supersede_by(
+            &whole.id,
+            UNDO,
+            &FactId("f-tea".into()),
+            &[(T, Some(T + 20))],
+        )
+        .unwrap();
+    let request = c7::ReconcileUndoRequest { change_id: second };
+    let refused = g.garden_reconcile_undo(&request, UNDO).unwrap_err();
+    assert!(matches!(refused, ApiError::Invalid(_)), "{refused:?}");
+    assert_eq!(addresses(&g, "p-mikhail"), flat_until(Some(20)));
 }
 
 /// A valid interval in seconds after [`T`].

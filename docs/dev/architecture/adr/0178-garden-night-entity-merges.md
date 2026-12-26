@@ -72,9 +72,10 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
      lists it and `reconcile_undo` reverses it; an undo writes the fact back on the entity its
      own entity was merged into. The merge is then tried again. The kept part of a loser may
      clash with a third fact, so rounds of settling and merging follow each other, in the one unit
-     of work, until the merge goes through or a round retracts nothing; a kept part ranks by the
-     dates of the fact it was cut from. A merge the store still refuses is `refused` with its
-     message, the retractions stay, and the pair is a refused pair of section 1.
+     of work, until the merge goes through or a round retracts nothing; a copy, a kept part among
+     them, ranks by the dates of the statement it carries on (`Store::lineage`), whichever night
+     cut or moved it. A merge the store still refuses is `refused` with its message, the
+     retractions stay, and the pair is a refused pair of section 1.
    A `merge_done` that merged or retracted renders the core profile and wakes the worker. The
    daemon's binary budget is 5,242,880 B: the owner raised it for the split of an entity
    (section 10) and later garden work.

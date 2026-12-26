@@ -414,7 +414,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`judge::OpenConflicts`, read once per request, never per fact). `reconcile_review` only reads; `reconcile_undo` reverses one change
   in one unit of work (`Store::restore` writes the retracted fact back as a new current copy, on
   the entity its entity was merged into since, if any;
-  a merge's proof row becomes `undone`; a supersede's kept slices are closed; a contradiction's
+  a merge's proof row becomes `undone`; a supersede's kept slices are closed, also those
+  cut again or moved since, and no copy is written beside the whole fact an earlier undo wrote
+  back; a contradiction's
   open item is `withdrawn`) and keeps the pair in `reconcile_kept`. `health.reconcile` holds the
   anonymous counters of `reconcile_stats` (no text, no ids) and nothing leaves the host. A
   `reconcile_take` that hints, a `reconcile_done` with items and every undo render the core
@@ -462,10 +464,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   refused for clashing current facts (`merge::merge_settled`) first retracts each loser by
   `judge::outranks`, the rank order of stage d's rule, through `judge::supersede_for_merge` (a
   `reconcile_judgement` row that `reconcile_review` lists and `reconcile_undo` reverses), then
-  is tried again, round after round, until it goes through or a round retracts nothing. A part kept
-  of a loser ranks by the dates of the fact it was cut from. A merge refused even so is `refused`
-  and keeps the retractions. A call that merged or retracted renders the core profile and wakes the
-  worker.
+  is tried again, round after round, until it goes through or a round retracts nothing. A copy
+  ranks by the dates of the statement it carries on (`Store::lineage`, the one rule of which
+  version a copy was made of; `judge::undo` finds the parts to close by it). A merge refused even
+  so is `refused` and keeps the retractions. A call that merged or retracted renders the core
+  profile and wakes the worker.
 - `merge_review` and `merge_undo` (ADR-0178 section 5) are the owner's view of the merge
   journal: `merge::review` pages `Store::merges` newest first with both entities' stored names,
   and the survivor's kind when it differs, and only reads; `merge::undo` runs `Store::unmerge`

@@ -709,10 +709,9 @@ pub(crate) fn merge_settled(
     if let Err(refused) = store.check_kinds(from, into) {
         return Ok((Err(refused), Vec::new()));
     }
-    let mut cut_from = Vec::new();
     let mut superseded = Vec::new();
     while matches!(merged, Err(StoreError::Invalid(_))) {
-        let retracted = settle(store, config, (from, into), judge, now, &mut cut_from)?;
+        let retracted = settle(store, config, from, into, judge, now)?;
         if retracted.is_empty() {
             break;
         }
@@ -840,25 +839,26 @@ fn survivor_last(
 }
 
 /// Settles every clash of current facts of `from` and `into` ([`Store::merge_clashes`]) at
-/// `now`: the loser by [`judge::outranks`], the fact of `into` winning a full tie, is
-/// retracted as a supersede of `judge` ([`judge::supersede_for_merge`]); a pair with a fact an
-/// earlier one retracted is skipped. `cut_from` pairs each kept part of a loser with the fact it
-/// was cut from, by whose dates it ranks: its own would make an old statement the latest. Returns
-/// the retracted ids.
+/// `now`: the loser by [`judge::outranks`] of the statements the two carry on, the fact of `into`
+/// winning a full tie, is retracted as a supersede of `judge` ([`judge::supersede_for_merge`]); a
+/// pair with a fact an earlier one retracted is skipped. Returns the retracted ids.
 fn settle(
     store: &mut Store,
     config: EdgeConfig,
-    (from, into): (&EntityId, &EntityId),
+    from: &EntityId,
+    into: &EntityId,
     judge: &str,
     now: UnixTime,
-    cut_from: &mut Vec<(FactId, Fact)>,
 ) -> Result<Vec<String>, EdgeError> {
     let clashes = store.merge_clashes(from, into)?;
     let note = format!("merge of entity {} into {}", from.0, into.0);
     let mut edge = Edge::new(store, config);
     let mut retracted = Vec::new();
     for (moving, staying) in clashes {
-        let stays = judge::outranks(whole(cut_from, &staying), whole(cut_from, &moving));
+        let stays = judge::outranks(
+            &statement(edge.store(), &staying.id)?,
+            &statement(edge.store(), &moving.id)?,
+        );
         let (winner, loser) = if stays {
             (staying, moving)
         } else {
@@ -867,21 +867,19 @@ fn settle(
         if !current(&edge, &winner.id)? || !current(&edge, &loser.id)? {
             continue;
         }
-        let origin = whole(cut_from, &loser).clone();
-        for part in judge::supersede_for_merge(&mut edge, &winner, &loser, judge, &note, now)? {
-            cut_from.push((part, origin.clone()));
-        }
+        judge::supersede_for_merge(&mut edge, &winner, &loser, judge, &note, now)?;
         retracted.push(loser.id.0);
     }
     Ok(retracted)
 }
 
-/// The fact `f` was cut from by `cut_from`, else `f`.
-fn whole<'a>(cut_from: &'a [(FactId, Fact)], f: &'a Fact) -> &'a Fact {
-    cut_from
-        .iter()
-        .find(|(part, _)| *part == f.id)
-        .map_or(f, |(_, origin)| origin)
+/// The statement the version `id` carries on ([`Store::lineage`]). A copy's own dates are those of
+/// the cut or the move, which would make an old statement the latest.
+fn statement(store: &Store, id: &FactId) -> Result<Fact, StoreError> {
+    store
+        .lineage(id)?
+        .pop()
+        .ok_or_else(|| StoreError::NotFound(format!("fact {}", id.0)))
 }
 
 /// Whether the fact version `id` is current.

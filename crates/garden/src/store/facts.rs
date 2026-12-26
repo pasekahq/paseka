@@ -5,7 +5,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::entities::{Standing, standing};
 use super::lexical::{entity_names, index_row};
-use super::rows::{FACT_COLS, HOLDS, JUDGED, exists, load_fact, query_facts, source_kind_str};
+use super::rows::{
+    COPIED_FROM, FACT_COLS, HOLDS, JUDGED, exists, load_fact, query_facts, source_kind_str,
+};
 use super::unit::Unit;
 use super::{Store, StoreError, invalid};
 use crate::model::{EntityId, Fact, FactId, Sensitivity, Source, Ttl, UnixTime};
@@ -182,6 +184,38 @@ impl Store {
     /// SQLite errors or an undecodable row.
     pub fn fact(&self, id: &FactId) -> Result<Option<Fact>, StoreError> {
         load_fact(&self.conn, id)
+    }
+
+    /// The version `id` and those whose statement it carries on, each made as a copy of the next
+    /// ([`copy_id`]): the last is the statement as it was first recorded. Empty for an unknown id.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub(crate) fn lineage(&self, id: &FactId) -> Result<Vec<Fact>, StoreError> {
+        let sql = format!(
+            "WITH RECURSIVE line(id) AS (
+                SELECT ?1 UNION SELECT {COPIED_FROM} FROM line WHERE instr(id, '~')
+             )
+             SELECT {FACT_COLS} FROM line l CROSS JOIN facts f ON f.id = l.id
+             ORDER BY length(f.id) DESC"
+        );
+        query_facts(&self.conn, &sql, params![id.0])
+    }
+
+    /// The current copies that have `id` in their [`Store::lineage`], in the order they were
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub(crate) fn current_copies(&self, id: &FactId) -> Result<Vec<Fact>, StoreError> {
+        let sql = format!(
+            "SELECT {FACT_COLS} FROM facts f
+             WHERE f.superseded_at IS NULL AND f.id > ?1 || '~' AND f.id < ?1 || char(127)
+             ORDER BY f.seq"
+        );
+        query_facts(&self.conn, &sql, params![id.0])
     }
 
     /// Facts about `e` that hold at (`valid_at`, `known_at`), secrets and private ones
@@ -470,7 +504,7 @@ impl Store {
 }
 
 /// Whether the valid times of `a` and `b` overlap.
-pub(super) fn overlap(a: &Fact, b: &Fact) -> bool {
+pub(crate) fn overlap(a: &Fact, b: &Fact) -> bool {
     a.valid_to.is_none_or(|t| b.valid_from < t) && b.valid_to.is_none_or(|t| a.valid_from < t)
 }
 
