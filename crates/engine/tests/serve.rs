@@ -405,6 +405,48 @@ fn an_interrupt_answers_before_the_turn_unwinds_and_a_later_turn_runs_in_the_sam
     );
 }
 
+/// The model may draft a bug report for minutes: every other call is answered meanwhile, a turn
+/// runs to its end, and a second draft asks the model only after the first.
+#[test]
+fn a_bug_draft_that_hangs_holds_up_no_other_call_and_one_runs_at_a_time() {
+    let story = |title: &str| {
+        let story = json!({"title": title, "expected": "a list", "actual": "nothing",
+            "steps": ["asked"]});
+        held(&story.to_string())
+    };
+    let (fake, _dir, engine) = setup(vec![
+        text_step("Here is nothing."),
+        story("First"),
+        text_step("Still here."),
+        story("Second"),
+    ]);
+    let s = &engine.socket;
+    let turn = prompt(s, OWNER, "Show my reminders.");
+    ended(s, OWNER, &turn);
+    let body = json!({"session": 1, "description": "no list"}).to_string();
+    let draft = || connect(s, &request("draft_bug_report", body.as_bytes()));
+    let first = draft();
+    let deadline = Instant::now() + LIVENESS;
+    while turns(&fake).len() < 2 {
+        assert!(Instant::now() < deadline, "the drafter asked nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let second = draft();
+
+    assert!(status(s, OWNER, None).turn.is_none());
+    let turn = prompt(s, OWNER, "Are you there?");
+    assert_eq!(ended(s, OWNER, &turn).outcome, Some(TurnOutcome::Completed));
+    assert_eq!(turns(&fake).len(), 3, "the second draft waits");
+
+    for (stream, title) in [(first, "First"), (second, "Second")] {
+        fake.release();
+        let answer = parse(io::read_to_string(stream).unwrap().as_bytes());
+        assert_eq!(answer.status, 200);
+        let answer: Value = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(answer["story"]["title"], title, "{answer}");
+    }
+}
+
 #[test]
 fn an_interrupt_kills_the_process_group_of_a_running_shell_tool() {
     let command = "(sleep 30 & echo $! > child.pid; wait) & echo $$ > shell.pid; wait";

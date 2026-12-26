@@ -1,8 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The C6 server of `paseka-engine serve` (ADR-0008, ADR-0028): HTTP/1.1 JSON over a Unix
 //! socket, one request per connection, answered on the accepting thread except a held
-//! `turn_events` or `inbox_turns` and every `day_meetings`, which wait on a thread of their own
-//! (ADR-0031, ADR-0036, ADR-0194). A
+//! `turn_events` or `inbox_turns` and every `day_meetings` and `draft_bug_report`, which wait on a
+//! thread of their own (ADR-0031, ADR-0036, ADR-0194, ADR-0134). A
 //! session runs one turn at a time on a thread of its own and queues the turns submitted
 //! meanwhile; turns of different sessions run at the same time. `interrupt` stops the running
 //! turn at once; `inject` records an inbox event in the journal and starts its turn in the free
@@ -895,6 +895,8 @@ struct Shared {
     runner: Arc<dyn Runner>,
     writer: Writer,
     detaching: Option<Detaching>,
+    /// Held while the runner drafts a bug report.
+    drafting: Mutex<()>,
 }
 
 impl Shared {
@@ -920,6 +922,7 @@ impl Shared {
             runner,
             writer,
             detaching,
+            drafting: Mutex::new(()),
         }
     }
 }
@@ -1772,8 +1775,8 @@ impl Server {
     /// Serves one accepted connection: checks the peer uid before reading, then reads one
     /// request, answers it with `Connection: close` and closes. A connection that fails or
     /// times out is closed without an answer. A `turn_events` or `inbox_turns` that has to wait
-    /// and every `day_meetings` is answered from a thread of its own, which holds the connection
-    /// until then.
+    /// and every `day_meetings` and `draft_bug_report` is answered from a thread of its own, which
+    /// holds the connection until then.
     pub fn serve(&self, stream: &UnixStream) {
         let answer = match rustix::net::sockopt::socket_peercred(stream) {
             Ok(cred) if cred.uid.as_raw() == self.uid => self.answer(stream),
@@ -1932,8 +1935,8 @@ impl Server {
     }
 
     /// Runs `method` on its input `body` before `deadline`; `Err` is a C6 `Error` reply and
-    /// none is a `turn_events`, `inbox_turns` or `day_meetings` whose answer is written to `stream`
-    /// elsewhere.
+    /// none is a `turn_events`, `inbox_turns`, `day_meetings` or `draft_bug_report` whose answer is
+    /// written to `stream` elsewhere.
     fn dispatch(
         &self,
         method: Method,
@@ -1964,11 +1967,7 @@ impl Server {
             }
             Method::DayMeetings => return self.day_meetings(stream, input),
             Method::DaySummary => return self.day_summary(input).map(Some),
-            Method::DraftBugReport => {
-                let request: DraftBugReportRequest =
-                    serde_json::from_value(input).map_err(|_| invalid_body())?;
-                serde_json::to_vec(&self.shared.runner.draft_bug_report(&request))
-            }
+            Method::DraftBugReport => return self.draft_bug_report(stream, input),
             Method::IsIdle => {
                 let Empty {} = serde_json::from_value(input).map_err(|_| invalid_body())?;
                 serde_json::to_vec(&self.is_idle(deadline)?)
@@ -2058,6 +2057,31 @@ impl Server {
                     ),
                     Err((code, message)) => error(code, &message),
                 };
+                send(&held, &reply, timeout);
+            })
+            .map_err(failed)?;
+        Ok(None)
+    }
+
+    /// Has a thread of its own ask the runner for the draft of `input` and answer `stream`, as the
+    /// model may take minutes; one draft runs at a time and a later one waits for it.
+    fn draft_bug_report(&self, stream: &UnixStream, input: Value) -> Result<Option<Reply>, Reply> {
+        let request: DraftBugReportRequest =
+            serde_json::from_value(input).map_err(|_| invalid_body())?;
+        let failed = |_: io::Error| error(ErrorCode::Internal, "cannot hold the answer");
+        let held = stream.try_clone().map_err(failed)?;
+        let (shared, timeout) = (Arc::clone(&self.shared), self.timeout);
+        std::thread::Builder::new()
+            .name("bug-draft".to_owned())
+            .spawn(move || {
+                let draft = {
+                    let _one = shared.drafting.lock();
+                    shared.runner.draft_bug_report(&request)
+                };
+                let reply = serde_json::to_vec(&draft).map_or_else(
+                    |_| error(ErrorCode::Internal, "answer does not serialize"),
+                    |out| (200, out),
+                );
                 send(&held, &reply, timeout);
             })
             .map_err(failed)?;
