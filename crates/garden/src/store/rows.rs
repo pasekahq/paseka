@@ -15,6 +15,10 @@ pub(super) const FACT_COLS: &str = "f.id, f.entity, f.text, f.domain, f.attribut
     f.observed_at, f.expires_at, f.sensitivity, f.vault_ref, f.superseded_by, f.quote, \
     f.proof_count, f.confidence";
 
+/// SQL for the id of the version that the copy named by the column `id` was made of
+/// (`facts::copy_id`); an id without `~` names no copy.
+pub(crate) const COPIED_FROM: &str = "rtrim(rtrim(id, '0123456789.-'), '~')";
+
 /// The part of `holds!` without the end of the transaction axis: valid at `?1`, written by `?2`
 /// and not expired then.
 #[rustfmt::skip]

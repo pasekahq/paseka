@@ -184,12 +184,15 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   engine exposes it to agents as the tool `garden_review`, registered with `garden_search`.
 - `reconcile_undo {change_id}` (C7) reverses one: a merge writes the retracted new fact back as
   a current copy and withdraws its proof row; a supersede writes the retracted earlier fact back
-  as a current copy and closes the slices the retraction kept; a contradiction withdraws its
-  open digest item. The pair is then **kept** (`reconcile_kept`): it is never offered to the
-  judge again, so it is not re-judged into the same change. Facts stay append-only: the copy is
+  as a current copy and closes the slices the retraction kept, also those cut again or moved
+  since; a contradiction withdraws its open digest item. When an earlier undo already wrote back
+  the whole fact a retracted slice was cut from, no second copy is written and `restored` names
+  the version that stands. The pair is then **kept** (`reconcile_kept`): it is never offered to
+  the judge again, so it is not re-judged into the same change. Facts stay append-only: the copy is
   a new version, `as_of` before the undo answers as before it. An undo of a change already
   undone, or of a contradiction the owner resolved, or of a merge or supersede whose retracted
-  fact was closed again since by something else, is `invalid_request` and changes nothing.
+  fact, or the whole written back for it, was closed again since by something else, is
+  `invalid_request` and changes nothing.
 
 ### 5. Anonymous aggregate counters, local only
 

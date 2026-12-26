@@ -1124,6 +1124,12 @@ impl<C: Clock> Server<C> {
             passages_deferred: coverage.passages_deferred,
             model_check: coverage.model_check,
             reconcile: Some(crate::judge::stats(g.store()).map_err(|e| failure(&e.into()))?),
+            merges_refused: Some(
+                g.store()
+                    .refused_pairs()
+                    .map_err(|e| failure(&e.into()))?
+                    .len() as u64,
+            ),
         })
     }
 

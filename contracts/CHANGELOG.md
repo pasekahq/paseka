@@ -6,6 +6,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.32.0
+- `merge_take` offers a pair again when its newest verdict is `same` without a merge, after the pairs without a
+  verdict: `MergeSignal` gains `judged_same`, the only signal of such a pair (additive, ADR-0178). `Health` gains the
+  optional `merges_refused`, how many of these pairs stand now. `merge_done` settles clashing facts until the pair
+  merges, so `refused` names another reason. Fixtures `MergeTakeResponse.refused` and `Health.merges_refused`.
+
 ## C7 0.31.0
 - `PersonCard` and `CardDoneRequest` gain the optional `homes` (additive, ADR-0202 section 5): the ids of the
   facts that each tell where a person lives now, offered until they were compared with each other, also when an

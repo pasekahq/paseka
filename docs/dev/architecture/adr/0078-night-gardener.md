@@ -237,6 +237,7 @@ digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waitin
 tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
 `; <n> facts deferred to the next night` when stage d left any, or that their count could not be
 read (ADR-0186 section 8),
+`; <n> pairs judged same not merged` when the garden refused merges of stage e (ADR-0178 section 6),
 `; summaries written <n> refused <n> left <n> calls <n> usd <x>` when stage g ran,
 `; archive pull failed: <error>` when the pull before stage c failed (section 2),
 `; hint wait timed out after <s> s with <n> waiting` when the wait for hints before stage d ran
