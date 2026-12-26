@@ -7,8 +7,9 @@
 //! `garden_dated`, `garden_people`, `garden_people_named`, `garden_people_now`, `garden_person`,
 //! `garden_person_facts` and `garden_person_important`, the summaries of people
 //! `garden_summary_take` and `garden_summary_done`, the check of whole cards `garden_card_take`,
-//! `garden_card_done`, `garden_card_question` and `garden_card_answer`, the places bed's search `garden_places_search` and its writes
-//! `garden_places_write`, `garden_places_verdict` and `garden_places_profile`.
+//! `garden_card_done`, `garden_card_question` and `garden_card_answer`, the questions of who a person
+//! is `garden_who_question`, `garden_who_answer` and `garden_who_undo`, the places bed's search
+//! `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict` and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
 //! forgotten, marked `unprocessed`; search also with the processed records of curated documents
 //! not forgotten, marked `passage`. Made for a person's `view`, they answer only the facts that
@@ -46,6 +47,7 @@ use crate::store::{
     ForgetRef, Indexed, SeedRecord, SplitInto, SplitOrder, Store, StoreError, Writer,
 };
 use crate::summary;
+use crate::who;
 use crate::wire::c7;
 
 /// What a retriever found, and whether it comes from the lexical side alone because the dense
@@ -1565,6 +1567,49 @@ impl<R: Retriever> Garden<R> {
     ) -> Result<c7::CardAnswerResponse, ApiError> {
         let into = req.into.as_ref().map(split_into).transpose()?;
         card::answer(&mut self.conn.write(), self.config.edge, req, into, now)
+    }
+
+    /// The question of who a person is to ask the owner next at `now` (ADR-0202 section 4). Reads
+    /// only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_who_question(&self, now: UnixTime) -> Result<c7::WhoQuestionResponse, ApiError> {
+        who::question(self.conn.read(), now)
+    }
+
+    /// Applies the owner's answer of who a person is at `now` (ADR-0202 section 4).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for a question that is not open or an unknown person,
+    /// [`ApiError::Invalid`] for an answer the question does not take or a name of another live
+    /// person; failures of the store. Nothing changes then.
+    pub fn garden_who_answer(
+        &mut self,
+        req: &c7::WhoAnswerRequest,
+        now: UnixTime,
+    ) -> Result<c7::WhoAnswerResponse, ApiError> {
+        who::answer(&mut self.conn.write(), self.config.edge, req, now)
+    }
+
+    /// Reverses one answer of who a person is at `now` for the owner.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown answer, [`ApiError::Invalid`] for one already undone or
+    /// whose change cannot be reversed any more; failures of the store. Nothing changes then.
+    pub fn garden_who_undo(
+        &mut self,
+        req: &c7::WhoUndoRequest,
+        now: UnixTime,
+    ) -> Result<c7::WhoUndoResponse, ApiError> {
+        let id = i64::try_from(req.answer_id).unwrap_or(i64::MAX);
+        Ok(c7::WhoUndoResponse {
+            answer_id: req.answer_id,
+            people: who::take_back(&mut self.conn.write(), id, now)?,
+        })
     }
 
     /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).

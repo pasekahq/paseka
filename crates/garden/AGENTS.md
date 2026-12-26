@@ -45,11 +45,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `kind` check), `SCHEMA_23` (`edge_proposal.said_at`, ADR-0199), `SCHEMA_24` (the journal of
   splits, ADR-0178 section 10), `SCHEMA_25` (the summaries of people, ADR-0199 section 7),
   `SCHEMA_26` (the checked facts and the questions of whole cards, ADR-0202), `SCHEMA_27` (the
-  compared places of residence, ADR-0202 section 5) and `SCHEMA_28` (the identifiers of people and
-  those each split moved, ADR-0178 section 11),
+  compared places of residence, ADR-0202 section 5), `SCHEMA_28` (the identifiers of people and
+  those each split moved, ADR-0178 section 11) and `SCHEMA_29` (the answers of who a person is,
+  ADR-0202 section 4, with `merge_journal.into_name`),
   created whole in an empty database in one transaction;
-  `SCHEMA_VERSION` is 28. A store of version 17 to 27 is upgraded at open, in one immediate
-  transaction, by the same `SCHEMA_18` to `SCHEMA_28`, so it ends with the schema a fresh store gets; an
+  `SCHEMA_VERSION` is 29. A store of version 17 to 28 is upgraded at open, in one immediate
+  transaction, by the same `SCHEMA_18` to `SCHEMA_29`, so it ends with the schema a fresh store gets; an
   older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
@@ -58,8 +59,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   owner-judged only), `Store::merge_across_kinds` (every merge of two kinds, with its judge and
   reason, since no rebuild derives one again), `Store::unmerge`, `Store::split` and
   `Store::unsplit` (whoever judged), `places::Bed::verdict` (a new verdict only),
-  `Store::forget`, `Store::unforget` (`undo`) and `people::set_important` (a change of the mark
-  only). Its payload names entities by kind, name and
+  `Store::forget`, `Store::unforget` (`undo`), `people::set_important` (a change of the mark
+  only), `who::settle` and `who::take_back` (an answer and its undo, never the merge it made). Its payload names entities by kind, name and
   normalised aliases, places by that key with `osm_id` and `location`, and a `seed:` ref by its
   record's `source_ref` and text, never by a row or entity id, and a moved fact of a split by its
   text and the keys of its sources; a decision whose key cannot be
@@ -98,6 +99,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   The current facts of `paseka_lasting::residence` are offered as `homes` until `home_checked` holds
   each of them, whatever `card_checked` says: code that writes a fact under a new id needs nothing
   more, code that changes an interval in place would leave two open homes marked.
+- `who` answers C7 `who_question`, `who_answer` and `who_undo` (ADR-0202 section 4) over
+  `who_answers`. `who::questions` is the one rule of who is asked about, derived at each read from
+  `Store::unsettled_pairs`, the names (`who::names_someone` over `given_names.txt`, so a lone word the
+  list lacks is no name) and the standing answers. The merge of an answer has the origin
+  `decisions::ANSWERED` and `Store::unmerge_answered` reverses it without a verdict. A name changes
+  through `who::rename` alone, so a merge is found again by the names of `merge_journal`, not by those
+  of the entities now. `who::identifies` keeps phones, emails and account numbers out of a question.
 - `Store::merge_entities` never merges the owner's entity (`store::OWNER`) away: asked as
   `from`, the other entity merges into it, and the night's survivor choice keeps it too.
 - `Store::merge_across_kinds` is the one way to merge two entities of two kinds, used by
@@ -140,9 +148,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the attrs the merge rewrote at `from`, reindexes both, sets `undone_at` and records the
   verdict `different` of the judge `owner` on the pair. `merge_verdicts` keeps every verdict on
   a pair, never replaced; `Store::judged_pairs` gives `merge::candidates` its `exclude`: these
-  pairs and those of the splits not undone. `Store::refused_pairs` is the one definition of a
+  pairs, those of the splits not undone and those a standing `different` of `who_answers` keeps apart. `Store::refused_pairs` is the one definition of a
   refused pair, for `merge_take` and `health.merges_refused`: the newest verdict is `same` without a
-  merge, both entities are live and of one kind, and no split between them stands.
+  merge, both entities are live and of one kind, and neither a split between them nor such an answer
+  stands.
 - `Store::split` (C7 `split`, ADR-0178 section 10) moves listed facts of an entity to another and
   `Store::unsplit` (C7 `split_undo`) reverses it by the row of `split_journal`; both move facts by
   `store::merges::move_facts`, as merges and unmerges do, which refuses a clash naming every pair.
@@ -467,7 +476,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the page ends before the pair that would take it over `api::MAX_MERGE_TAKE_BYTES`. Each entity's
   side is read once per call. `merge_done` checks every pair
   before it applies any (`merge::check`), then runs `merge::apply` per pair, one unit of work
-  each: a pair with an entity merged away is `stale` and records nothing; every other verdict is
+  each: a pair with an entity merged away, or that the owner's answer keeps apart, is `stale` and
+  records nothing; every other verdict is
   a `merge_verdicts` row; `same` merges into the entity with more current facts, on a tie the
   smaller id, and a pair of two kinds into the entity of `into_kind`, without which it is
   `invalid_request`. A merge the kinds of the two refuse is `refused` with nothing retracted; one

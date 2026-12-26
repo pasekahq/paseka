@@ -19,6 +19,14 @@ use crate::decisions::{DecisionKind, merge_payload, owner_asked, record};
 use crate::model::{Attrs, Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
 use crate::summary;
 
+/// The pairs `a`, `b` of live entities the owner's standing `different` answers keep apart, the
+/// smaller id first: an entity merged away counts as the one it was merged into.
+const KEPT_APART: &str = "
+    SELECT min(coalesce(x.merged_into, x.id), coalesce(y.merged_into, y.id)) AS a,
+        max(coalesce(x.merged_into, x.id), coalesce(y.merged_into, y.id)) AS b
+    FROM who_answers w JOIN entities x ON x.id = w.entity JOIN entities y ON y.id = w.other
+    WHERE w.answer = 'different' AND w.undone_at IS NULL";
+
 /// Who asked for a merge and why, as its journal row records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeOrigin {
@@ -229,6 +237,7 @@ impl Store {
                     undone_at: None,
                 },
                 from_name: gone.name,
+                into_name: kept.name,
                 from_aliases: gone.aliases,
                 into_aliases: kept.aliases,
                 repointed,
@@ -280,56 +289,13 @@ impl Store {
     /// undone, one whose `into` was merged away since, or `at` before the merge.
     pub fn unmerge(&mut self, id: i64, by: &str, at: UnixTime) -> Result<(), StoreError> {
         let tx = Unit::begin(&self.conn)?;
-        let j = load_merge(&tx, id)?;
-        if let Some(t) = j.record.undone_at {
-            return invalid(format!("merge {id}: undone at {t}"));
-        }
-        let (from, into) = (&j.record.from, &j.record.into);
-        if let Standing::Merged(next) = standing(&tx, into)? {
-            return invalid(format!(
-                "merge {id}: entity {} was merged into {next} since; unmerge that first",
-                into.0
-            ));
-        }
-        if standing(&tx, from)? != Standing::Merged(into.0.clone()) {
-            return Err(StoreError::Corrupt(format!(
-                "merge {id}: entity {} is not merged into {}",
-                from.0, into.0
-            )));
-        }
-        if at < j.record.at {
-            return invalid(format!(
-                "merge {id}: transaction time {at} precedes the merge at {}",
-                j.record.at
-            ));
-        }
+        let j = reverse(&tx, id, at)?;
         let decision = journal_keys(&tx, &j)?;
-        tx.execute(
-            "UPDATE entities SET merged_into = NULL WHERE id = ?1",
-            [&from.0],
-        )?;
-        for e in &j.repointed {
-            tx.execute(
-                "UPDATE entities SET merged_into = ?2 WHERE id = ?1 AND merged_into = ?3",
-                params![e, from.0, into.0],
-            )?;
-        }
-        write_aliases(&tx, from, &j.from_aliases)?;
-        write_aliases(&tx, into, &unmerged_aliases(&tx, &j)?)?;
-        restore_refs(&tx, &j.rewritten, into, from)?;
-        let back = standing_copies(&tx, &j.copies, into)?;
-        move_facts(&tx, &back, into, from, at)?;
-        reindex_entity(&tx, from)?;
-        reindex_entity(&tx, into)?;
-        tx.execute(
-            "UPDATE merge_journal SET undone_at = ?2 WHERE id = ?1",
-            params![id, at],
-        )?;
         insert_verdict(
             &tx,
             &MergeVerdict {
-                a: from.clone(),
-                b: into.clone(),
+                a: j.record.from,
+                b: j.record.into,
                 verdict: Sameness::Different,
                 reason: None,
                 judge: "owner".into(),
@@ -340,6 +306,19 @@ impl Store {
             },
         )?;
         record(&tx, at, by, DecisionKind::Unmerge, &decision)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Reverses the merge `id` as [`Store::unmerge`] does, with no verdict on its pair and no entry
+    /// of the decision journal: the undo of the answer that made it records both.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Store::unmerge`].
+    pub(crate) fn unmerge_answered(&mut self, id: i64, at: UnixTime) -> Result<(), StoreError> {
+        let tx = Unit::begin(&self.conn)?;
+        reverse(&tx, id, at)?;
         tx.commit()?;
         Ok(())
     }
@@ -394,8 +373,9 @@ impl Store {
         Ok(id)
     }
 
-    /// Every pair of entities with a verdict or with a split between them that is not undone, the
-    /// smaller id first, as [`crate::merge::CandidateOptions::exclude`] takes them.
+    /// Every pair of entities with a verdict, with a split between them that is not undone or that
+    /// the owner's answer keeps apart, the smaller id first, as
+    /// [`crate::merge::CandidateOptions::exclude`] takes them.
     ///
     /// # Errors
     ///
@@ -403,12 +383,13 @@ impl Store {
     pub fn judged_pairs(&self) -> Result<HashSet<(EntityId, EntityId)>, StoreError> {
         let rows: Vec<(String, String)> = self
             .conn
-            .prepare(
+            .prepare(&format!(
                 "SELECT a, b FROM merge_verdicts
                  UNION
                  SELECT min(entity, into_entity), max(entity, into_entity) FROM split_journal
-                 WHERE undone_at IS NULL",
-            )?
+                 WHERE undone_at IS NULL
+                 UNION {KEPT_APART}"
+            ))?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         Ok(rows
@@ -418,20 +399,32 @@ impl Store {
     }
 
     /// The refused pairs, the smaller id first, each with the kind of both: the newest verdict on
-    /// the pair is `same` without a merge, both entities are live and of one kind, and no split
-    /// between them stands. The pair judged longest ago comes first.
+    /// the pair is `same` without a merge, both entities are live and of one kind, no split between
+    /// them stands and no answer of the owner keeps them apart. The pair judged longest ago comes
+    /// first.
     ///
     /// # Errors
     ///
     /// SQLite errors or an undecodable row.
     pub fn refused_pairs(&self) -> Result<Vec<(EntityId, EntityId, EntityKind)>, StoreError> {
-        let rows: Vec<(String, String, String)> = self
+        let pairs = self.unsettled_pairs(Sameness::Same)?.into_iter();
+        Ok(pairs.map(|p| (p.a, p.b, p.kind)).collect())
+    }
+
+    /// The pairs whose newest verdict is `newest` with no merge, under the other conditions of
+    /// [`Store::refused_pairs`] and in its order.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub(crate) fn unsettled_pairs(&self, newest: Sameness) -> Result<Vec<Unsettled>, StoreError> {
+        let rows: Vec<(String, String, String, Option<String>)> = self
             .conn
-            .prepare(
-                "SELECT v.a, v.b, a.kind FROM merge_verdicts v
+            .prepare(&format!(
+                "SELECT v.a, v.b, a.kind, v.reason FROM merge_verdicts v
                  JOIN entities a ON a.id = v.a
                  JOIN entities b ON b.id = v.b
-                 WHERE v.verdict = 'same' AND v.merge IS NULL
+                 WHERE v.verdict = ?1 AND v.merge IS NULL
                    AND a.merged_into IS NULL AND b.merged_into IS NULL AND a.kind = b.kind
                    AND NOT EXISTS (SELECT 1 FROM merge_verdicts n
                                    WHERE n.a = v.a AND n.b = v.b AND n.id > v.id)
@@ -439,18 +432,92 @@ impl Store {
                                    WHERE s.undone_at IS NULL
                                      AND min(s.entity, s.into_entity) = v.a
                                      AND max(s.entity, s.into_entity) = v.b)
-                 ORDER BY v.id",
-            )?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                   AND NOT EXISTS (SELECT 1 FROM ({KEPT_APART}) k WHERE k.a = v.a AND k.b = v.b)
+                 ORDER BY v.id"
+            ))?
+            .query_map([newest.as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
-            .map(|(a, b, kind)| {
+            .map(|(a, b, kind, reason)| {
                 let kind = EntityKind::parse(&kind)
                     .ok_or_else(|| StoreError::Corrupt(format!("entity {a}: kind")))?;
-                Ok((EntityId(a), EntityId(b), kind))
+                Ok(Unsettled {
+                    a: EntityId(a),
+                    b: EntityId(b),
+                    kind,
+                    reason,
+                })
             })
             .collect()
     }
+
+    /// Whether an answer of the owner keeps the live entities `one` and `other` apart.
+    pub(crate) fn kept_apart(&self, one: &EntityId, other: &EntityId) -> Result<bool, StoreError> {
+        let sql = format!("SELECT 1 FROM ({KEPT_APART}) k WHERE k.a = ?1 AND k.b = ?2");
+        let pair = [one.min(other), one.max(other)].map(|e| e.0.as_str());
+        Ok(self.conn.prepare(&sql)?.exists(pair)?)
+    }
+}
+
+/// A pair of live entities of one kind that no verdict settled, the smaller id first.
+pub(crate) struct Unsettled {
+    pub(crate) a: EntityId,
+    pub(crate) b: EntityId,
+    pub(crate) kind: EntityKind,
+    /// Why the judge gave the newest verdict.
+    pub(crate) reason: Option<String>,
+}
+
+/// Undoes the merge `id` at `at` but for its verdict and its decision; the row it had. Refuses as
+/// [`Store::unmerge`] states.
+fn reverse(tx: &Connection, id: i64, at: UnixTime) -> Result<Journal, StoreError> {
+    let j = load_merge(tx, id)?;
+    if let Some(t) = j.record.undone_at {
+        return invalid(format!("merge {id}: undone at {t}"));
+    }
+    let (from, into) = (&j.record.from, &j.record.into);
+    if let Standing::Merged(next) = standing(tx, into)? {
+        return invalid(format!(
+            "merge {id}: entity {} was merged into {next} since; unmerge that first",
+            into.0
+        ));
+    }
+    if standing(tx, from)? != Standing::Merged(into.0.clone()) {
+        return Err(StoreError::Corrupt(format!(
+            "merge {id}: entity {} is not merged into {}",
+            from.0, into.0
+        )));
+    }
+    if at < j.record.at {
+        return invalid(format!(
+            "merge {id}: transaction time {at} precedes the merge at {}",
+            j.record.at
+        ));
+    }
+    tx.execute(
+        "UPDATE entities SET merged_into = NULL WHERE id = ?1",
+        [&from.0],
+    )?;
+    for e in &j.repointed {
+        tx.execute(
+            "UPDATE entities SET merged_into = ?2 WHERE id = ?1 AND merged_into = ?3",
+            params![e, from.0, into.0],
+        )?;
+    }
+    write_aliases(tx, from, &j.from_aliases)?;
+    write_aliases(tx, into, &unmerged_aliases(tx, &j)?)?;
+    restore_refs(tx, &j.rewritten, into, from)?;
+    let back = standing_copies(tx, &j.copies, into)?;
+    move_facts(tx, &back, into, from, at)?;
+    reindex_entity(tx, from)?;
+    reindex_entity(tx, into)?;
+    tx.execute(
+        "UPDATE merge_journal SET undone_at = ?2 WHERE id = ?1",
+        params![id, at],
+    )?;
+    Ok(j)
 }
 
 /// Refuses the merge of `gone` into `kept` of another kind when it would end the owner's entity,
@@ -633,7 +700,8 @@ fn merged_aliases(kept: &Entity, gone: &Entity) -> Vec<String> {
 }
 
 /// The aliases of `into` after the merge `j` is reversed: those before the merge, then those
-/// added since that are not names of `from`.
+/// added since that are not names of `from`, the name it had at the merge among them when it got
+/// another since; never its name now.
 fn unmerged_aliases(c: &Connection, j: &Journal) -> Result<Vec<String>, StoreError> {
     let into = &j.record.into;
     let now =
@@ -643,8 +711,13 @@ fn unmerged_aliases(c: &Connection, j: &Journal) -> Result<Vec<String>, StoreErr
         .chain(&j.into_aliases)
         .map(|n| norm(n))
         .collect();
+    let (then, name) = (norm(&j.into_name), norm(&now.name));
     let mut aliases = j.into_aliases.clone();
-    aliases.extend(now.aliases.into_iter().filter(|a| !skip.contains(&norm(a))));
+    aliases.extend(now.aliases.into_iter().filter(|a| {
+        let alias = norm(a);
+        alias == then || !skip.contains(&alias)
+    }));
+    aliases.retain(|a| norm(a) != name);
     Ok(aliases)
 }
 
@@ -655,6 +728,8 @@ type Rewrite = (String, String, Option<String>);
 struct Journal {
     record: MergeRecord,
     from_name: String,
+    /// The name of `into` at the merge.
+    into_name: String,
     from_aliases: Vec<String>,
     into_aliases: Vec<String>,
     repointed: Vec<String>,
@@ -674,8 +749,8 @@ fn write_journal(tx: &Connection, j: &Journal) -> Result<i64, StoreError> {
         .collect();
     tx.execute(
         "INSERT INTO merge_journal (from_entity, into_entity, kind, at, asked_by, judge, reason,
-             from_name, from_aliases, into_aliases, repointed, rewritten, copies)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             from_name, from_aliases, into_aliases, repointed, rewritten, copies, into_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             r.from.0,
             r.into.0,
@@ -689,7 +764,8 @@ fn write_journal(tx: &Connection, j: &Journal) -> Result<i64, StoreError> {
             json!(j.into_aliases).to_string(),
             json!(j.repointed).to_string(),
             json!(j.rewritten).to_string(),
-            json!(copies).to_string()
+            json!(copies).to_string(),
+            j.into_name
         ],
     )?;
     Ok(tx.last_insert_rowid())
@@ -705,14 +781,14 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
         String,
         Option<String>,
         Option<String>,
-        String,
+        [String; 2],
         [String; 5],
         Option<UnixTime>,
     );
     let row: Option<Raw> = c
         .query_row(
             "SELECT from_entity, into_entity, kind, at, asked_by, judge, reason, from_name,
-                 from_aliases, into_aliases, repointed, rewritten, copies, undone_at
+                 from_aliases, into_aliases, repointed, rewritten, copies, undone_at, into_name
              FROM merge_journal WHERE id = ?1",
             [id],
             |r| {
@@ -724,17 +800,18 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
                     r.get(4)?,
                     r.get(5)?,
                     r.get(6)?,
-                    r.get(7)?,
+                    [r.get(7)?, r.get(14)?],
                     [r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?],
                     r.get(13)?,
                 ))
             },
         )
         .optional()?;
-    let Some((from, into, kind, at, by, judge, reason, from_name, lists, undone_at)) = row else {
+    let Some((from, into, kind, at, by, judge, reason, names, lists, undone_at)) = row else {
         return Err(StoreError::NotFound(format!("merge {id}")));
     };
     let bad = |what: &str| StoreError::Corrupt(format!("merge {id}: {what}"));
+    let [from_name, into_name] = names;
     let [from_aliases, into_aliases, repointed, rewritten, copies] = lists;
     let copies: Vec<(String, String)> =
         serde_json::from_slice(copies.as_bytes()).map_err(|_| bad("copies"))?;
@@ -749,6 +826,7 @@ fn load_merge(c: &Connection, id: i64) -> Result<Journal, StoreError> {
             undone_at,
         },
         from_name,
+        into_name,
         from_aliases: serde_json::from_slice(from_aliases.as_bytes())
             .map_err(|_| bad("from_aliases"))?,
         into_aliases: serde_json::from_slice(into_aliases.as_bytes())
@@ -774,7 +852,7 @@ fn journal_keys(c: &Connection, j: &Journal) -> Result<Value, StoreError> {
             j.from_name.as_str(),
             j.from_aliases.as_slice(),
         ),
-        (now.kind, now.name.as_str(), j.into_aliases.as_slice()),
+        (now.kind, j.into_name.as_str(), j.into_aliases.as_slice()),
     )
 }
 

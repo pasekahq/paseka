@@ -713,6 +713,7 @@ enum Method {
     People(PeopleMethod),
     Summary(SummaryMethod),
     Card(CardMethod),
+    Who(WhoMethod),
     Places(PlacesMethod),
 }
 
@@ -763,6 +764,14 @@ enum CardMethod {
     Answer,
 }
 
+/// A C7 method of the questions of who a person is (ADR-0202 section 4).
+#[derive(Clone, Copy, Debug)]
+enum WhoMethod {
+    Question,
+    Answer,
+    Undo,
+}
+
 /// A C7 method of the places bed.
 #[derive(Clone, Copy, Debug)]
 enum PlacesMethod {
@@ -809,6 +818,9 @@ impl Method {
             "card_done" => Self::Card(CardMethod::Done),
             "card_question" => Self::Card(CardMethod::Question),
             "card_answer" => Self::Card(CardMethod::Answer),
+            "who_question" => Self::Who(WhoMethod::Question),
+            "who_answer" => Self::Who(WhoMethod::Answer),
+            "who_undo" => Self::Who(WhoMethod::Undo),
             "places_search" => Self::Places(PlacesMethod::Search),
             "places_write" => Self::Places(PlacesMethod::Write),
             "places_verdict" => Self::Places(PlacesMethod::Verdict),
@@ -986,6 +998,7 @@ impl<C: Clock> Server<C> {
             Method::People(m) => people(g, m, body, now)?,
             Method::Summary(m) => summaries(g, m, body, now)?,
             Method::Card(m) => cards(g, m, body, now)?,
+            Method::Who(m) => return self.who(m, body, now),
             Method::Places(m) => places(g, m, body, now)?,
             Method::Dated => {
                 let req: c7::DatedRequest = serde_json::from_slice(body).map_err(invalid)?;
@@ -1049,6 +1062,33 @@ impl<C: Clock> Server<C> {
                 let answer = g
                     .garden_reconcile_undo(&req, now)
                     .map_err(|e| failure(&e))?;
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+        };
+        out.map(|body| (200, body))
+            .map_err(|_| error(ErrorCode::StoreFailed, "answer does not serialize"))
+    }
+
+    /// Runs a method of the questions of who a person is at `now`: an answer and an undo may move
+    /// facts and change a name, so they render the core profile and wake the worker.
+    fn who(&mut self, method: WhoMethod, body: &[u8], now: UnixTime) -> Result<Reply, Reply> {
+        let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
+        let g = &mut self.garden;
+        let out = match method {
+            WhoMethod::Question => {
+                let _: c7::WhoQuestionRequest = serde_json::from_slice(body).map_err(invalid)?;
+                serde_json::to_vec(&g.garden_who_question(now).map_err(|e| failure(&e))?)
+            }
+            WhoMethod::Answer => {
+                let req: c7::WhoAnswerRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_who_answer(&req, now).map_err(|e| failure(&e))?;
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+            WhoMethod::Undo => {
+                let req: c7::WhoUndoRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_who_undo(&req, now).map_err(|e| failure(&e))?;
                 self.changed(now);
                 serde_json::to_vec(&answer)
             }

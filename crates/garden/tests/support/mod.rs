@@ -9,8 +9,9 @@
 //! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
 //! the owner or a person, the pages of C7 `people`, `person` and `person_facts`, the summaries
 //! of people due, handed over and shown, the owner's forget and its clearing, every row of a store
-//! as text, and the gardens fed the same records that a rebuild from the archive compares,
-//! with the old one's decisions and their apply.
+//! as text, the pairs `merge_take` offers and a verdict of the merge judge, and the gardens fed the
+//! same records that a rebuild from the archive compares, with the old one's decisions, their apply
+//! and a second one.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -28,6 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use paseka_garden::api::{ApiConfig, ApiError, Garden, Hybrid, MAX_SEEDBED_BATCH};
 use paseka_garden::dated::parse_day;
+use paseka_garden::decisions::{Decision, DecisionKind};
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted};
 use paseka_garden::embed::HashEmbedder;
 use paseka_garden::judge;
@@ -44,10 +46,12 @@ use paseka_garden::search::{PointerGate, index_missing};
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings};
 use paseka_garden::store::{
-    ForgetRef, Link, LinkReason, MergeOrigin, Merged, Store, starting_domains,
+    ForgetRef, Link, LinkReason, MergeOrigin, MergeVerdict, Merged, Sameness, Store,
+    starting_domains,
 };
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule};
+use serde_json::Value;
 
 /// A clock the test sets, shared by every clone (the request path and the worker).
 #[derive(Clone, Default)]
@@ -1237,6 +1241,39 @@ pub(crate) fn merge(g: &mut Garden, from: &str, into: &str, at: i64) -> i64 {
         .id
 }
 
+/// The judge of [`merge_verdict`].
+pub(crate) const MERGE_JUDGE: &str = "scripted merge-v1";
+
+/// The verdict of the night's judge on the pair of `a` and `b` that no merge followed.
+pub(crate) fn merge_verdict(a: &str, b: &str, verdict: Sameness) -> MergeVerdict {
+    MergeVerdict {
+        a: entity_id(a),
+        b: entity_id(b),
+        verdict,
+        reason: Some("scripted reason".into()),
+        judge: MERGE_JUDGE.into(),
+        prompt_version: Some("merge-v1".into()),
+        by: "night".into(),
+        at: T0,
+        merge: None,
+    }
+}
+
+/// The pairs C7 `merge_take` offers at `now`.
+pub(crate) fn merge_take(g: &Garden, now: i64) -> Vec<c7::MergeItem> {
+    g.garden_merge_take(&c7::MergeTakeRequest { limit: None }, now)
+        .unwrap()
+        .items
+}
+
+/// The entities of each pair of `items`.
+pub(crate) fn pair_ids(items: &[c7::MergeItem]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|i| (i.a.entity.clone(), i.b.entity.clone()))
+        .collect()
+}
+
 /// A new entity `name`.
 pub(crate) fn new(name: &str) -> c7::SplitInto {
     c7::SplitInto {
@@ -1456,6 +1493,25 @@ pub(crate) fn apply(new: &mut Garden, old: &mut Garden, at: i64) -> Vec<String> 
         .apply_decisions(&mut old.store_mut(), at)
         .unwrap()
         .lines()
+}
+
+/// Applies the journal of `old`, `entries` long, once more at `at` to `rebuilt`, which holds the
+/// effect of each: every one is present and no row changes.
+pub(crate) fn takes_nothing_more(rebuilt: &mut Garden, old: &mut Garden, entries: usize, at: i64) {
+    let rows = all_rows(rebuilt.store());
+    assert_eq!(
+        apply(rebuilt, old, at),
+        [format!("applied 0 present {entries} pending 0 refused 0")]
+    );
+    assert_eq!(all_rows(rebuilt.store()), rows);
+}
+
+/// What each of `decisions` decided, by whom and with which payload.
+pub(crate) fn payloads(decisions: &[Decision]) -> Vec<(DecisionKind, &str, &Value)> {
+    decisions
+        .iter()
+        .map(|d| (d.kind, d.by.as_str(), &d.payload))
+        .collect()
 }
 
 /// When a garden of [`fed`] imports its records, before the decisions of [`DECIDED`].

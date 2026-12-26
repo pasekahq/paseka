@@ -415,6 +415,12 @@ fn given_keys(word: &str) -> Vec<String> {
     keys
 }
 
+/// Whether the lowercase `word` is a form of a given name of [`GIVEN_NAMES`].
+pub(crate) fn is_given_name(word: &str) -> bool {
+    let names = given_names();
+    given_keys(word).iter().any(|key| names.contains_key(key))
+}
+
 /// Each key of [`given_keys`] of a form in [`GIVEN_NAMES`] with the lines that hold it.
 fn given_names() -> &'static HashMap<String, Vec<usize>> {
     static NAMES: OnceLock<HashMap<String, Vec<usize>>> = OnceLock::new();
@@ -586,9 +592,9 @@ pub fn check(store: &Store, items: &[c7::MergeJudged]) -> Result<(), Refused> {
 }
 
 /// Applies the judge `judge`'s verdict on one pair at `now` in one unit of work, after
-/// [`check`] (ADR-0178 section 3). A pair with an entity merged away is `stale` and records
-/// nothing; every other verdict is a row of `merge_verdicts`. `same` merges a pair of two kinds
-/// into the entity of `into_kind`; one of one kind into the owner's entity when one side is it,
+/// [`check`] (ADR-0178 section 3). A pair with an entity merged away, or that an answer of the owner
+/// keeps apart, is `stale` and records nothing; every other verdict is a row of `merge_verdicts`.
+/// `same` merges a pair of two kinds into the entity of `into_kind`; one of one kind into the owner's entity when one side is it,
 /// else into the entity with more current facts, on a tie the smaller id. The merge settles
 /// clashes ([`Store::merge_clashes`]) by the supersede rule of stage d, the survivor's fact
 /// winning a full tie, until none is left; one the store refuses for another reason is `refused`
@@ -621,6 +627,9 @@ pub fn apply(
         else {
             return Ok(done);
         };
+        if store.kept_apart(&first, &second)? {
+            return Ok(done);
+        }
         let verdict = |answer: Sameness, merge: Option<i64>| MergeVerdict {
             a: first.clone(),
             b: second.clone(),
@@ -817,7 +826,7 @@ fn live_kind(store: &Store, id: &EntityId) -> Result<Option<EntityKind>, StoreEr
 
 /// The pair of one kind as `(from, into)`: `into` is the owner's entity ([`store::OWNER`]) when
 /// either is, else the one with more current facts at `now`, on a tie the smaller id.
-fn survivor_last(
+pub(crate) fn survivor_last(
     store: &Store,
     a: EntityId,
     b: EntityId,

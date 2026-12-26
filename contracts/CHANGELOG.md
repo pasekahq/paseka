@@ -6,6 +6,14 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.34.0
+- New methods `who_question`, `who_answer` and `who_undo` (additive, ADR-0202 section 4): the owner is asked who a
+  person is, one question at a time with the biggest card first, about two people the merge judge could not settle or
+  one without a name; the answer is applied at once and can be reversed. New definitions `WhoQuestionRequest`,
+  `WhoQuestionKind`, `WhoFact`, `WhoPerson`, `WhoQuestion`, `WhoQuestionResponse`, `WhoAnswerKind`, `WhoAnswerRequest`,
+  `WhoAnswerResponse`, `WhoUndoRequest` and `WhoUndoResponse`. `merge_done` answers `stale` for a pair the owner keeps
+  apart; the descriptions of `MergeOutcome`, `MergeChange.by` and `ErrorCode` say so. Fixtures of the same names.
+
 ## C7 0.33.0
 - `ProposeRequest` gains the optional `identifiers` (additive, ADR-0178 section 11, ADR-0046 section 2): up to 20
   `PersonIdentifier`s, each an `IdentifierType` (`telegram_user`, `phone`, `email`) with its value, of the person
