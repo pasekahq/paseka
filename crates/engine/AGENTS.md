@@ -102,7 +102,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0079; no tool writes it), and keeps its queue and run reports in `night.state`. Stage c runs one queue
   (ADR-0186, `night/stages/queue.rs`) over the sources
   `night.sources` lists or, for `*`, over every source of the archive; it reads the `cursor.json` of
-  an earlier release as a floor and never writes it. A record or unit is never marked done without
+  an earlier release as a floor and never writes it. `night/stages/counterpart.rs` tells whom a
+  private chat is with, and the facts about that person carry their Telegram user id
+  (ADR-0186 section 10); no report line or log holds an id. A record or unit is never marked done without
   an answer of the model or the edge; a malformed answer is asked once more (not in stage g), then
   left for the next night; a left unit of the history does not stop the run and stays in the queue,
   and the run then stops `done_with_failures`. An answer of the garden or the archive over the client's body limit

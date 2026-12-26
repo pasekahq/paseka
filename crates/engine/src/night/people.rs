@@ -3,8 +3,9 @@
 //! when enough facts about the person gathered; until then their facts wait here, in
 //! `people.json` of the state directory, without a card, and every run counts them again at its
 //! end. A person's held facts are kept once by their words, so a retelling of the same fact
-//! does not count twice. An old statement of a changing state is dated into the past here: a
-//! person's by [`age`], the owner's by [`age_owner`].
+//! does not count twice, unless their identifiers differ: one name may be two people. An old
+//! statement of a changing state is dated into the past here: a person's by [`age`], the owner's by
+//! [`age_owner`].
 
 use std::collections::BTreeMap;
 use std::io;
@@ -73,7 +74,8 @@ pub enum Admitted {
     Propose(Vec<ProposeRequest>),
     /// Held until the person gets a card.
     Held,
-    /// The person's held facts already state it in nearly the same words.
+    /// The person's held facts already state it in nearly the same words with the same
+    /// identifiers.
     Repeated,
 }
 
@@ -234,11 +236,10 @@ impl Ledger {
             return Admitted::Propose(vec![request]);
         }
         let said = stems(&request.fact);
-        if person
-            .held
-            .iter()
-            .any(|h| overlap(&stems(&h.request.fact), &said) >= SAME_STEMS)
-        {
+        if person.held.iter().any(|h| {
+            h.request.identifiers == request.identifiers
+                && overlap(&stems(&h.request.fact), &said) >= SAME_STEMS
+        }) {
             return Admitted::Repeated;
         }
         person.held.push(Held {

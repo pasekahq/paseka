@@ -9,6 +9,7 @@
 //! with a report of its own.
 
 mod card;
+mod counterpart;
 mod merge;
 mod queue;
 mod summary;
@@ -193,6 +194,8 @@ pub struct Totals {
     pub screened_undated: u64,
     /// Candidates of stage c their message told as over, ended at its time.
     pub ended: u64,
+    /// Proposals sent with an identifier of their person.
+    pub identified: u64,
     /// Proposals marked as retold, with the agent as their source kind.
     pub retold: u64,
     /// Facts about a person without a card yet, held in the night's ledger of people instead of
@@ -520,6 +523,7 @@ impl Totals {
         total["hint_wait_timed_out"] = self.hint_timeout.is_some().into();
         total["hint_waiting"] = self.hint_timeout.unwrap_or(0).into();
         total["screened_moment"] = self.screened_moment.into();
+        total["identified"] = self.identified.into();
         total["retold"] = self.retold.into();
         total["stock_entries"] = self.stock_entries.into();
         total["stock_groups"] = self.stock_groups.into();
@@ -1250,6 +1254,11 @@ impl Night<'_> {
                     items: chunk.to_vec(),
                 })
             })?;
+            self.totals.identified += chunk
+                .iter()
+                .flat_map(|item| item.candidates.iter().flatten())
+                .filter(|request| request.identifiers.is_some())
+                .count() as u64;
             for outcome in answer.items.iter().flat_map(|i| &i.outcomes) {
                 stats.proposed += 1;
                 stats.count(outcome);
@@ -1925,8 +1934,9 @@ fn proposal(
 /// The proposal of `candidate` from seedbed record `record`: the record's evidence, source kind,
 /// observation time and privacy, the model's typing. A record from a dated section
 /// ([`extract::section_date`]) was observed on that date at the latest, and a fact the model
-/// gave no start starts on it, not on the date the file was saved. `assistant` is the entity of
-/// [`Settings::assistant_entity`].
+/// gave no start starts on it, not on the date the file was saved. The record's identifiers go with a
+/// candidate about the person the record names, not with one about anybody else its text mentions.
+/// `assistant` is the entity of [`Settings::assistant_entity`].
 ///
 /// # Errors
 /// [`Screened`] when the screen drops the candidate.
@@ -1945,6 +1955,13 @@ pub fn seed_proposal(
         (at, section) => at.or(section),
     };
     request.private = own.private;
+    let named = |entity: Option<&str>| entity.map(people::key);
+    if candidate.about == About::Person
+        && request.kind == Some(EntityKind::Person)
+        && named(own.entity.as_deref()) == named(request.entity.as_deref())
+    {
+        request.identifiers.clone_from(&own.identifiers);
+    }
     Ok(request)
 }
 
