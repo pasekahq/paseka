@@ -7,6 +7,8 @@ Amended by: ADR-0040 (the config path order and the shared decoder of `ulei.toml
 (the one-shot `ulei-tg notify`), ADR-0088 (`SentTexts` keeps the owner's messages too).
 Amended by: ADR-0159 and ADR-0172 (section 5: the speech key is the stash's `GROQ_API_KEY`;
 `telegram.stt_env_file` is no key of C9).
+Amended by: the amendment of 2026-12-27 in sections 7 and 8 (a failed part of a long reply neither
+repeats the parts before it nor holds back those after it).
 
 ## Context
 
@@ -134,9 +136,10 @@ optional one, is a startup error naming the key. The token appears in no error, 
 nothing. Each chunk of the plan goes out as `MarkdownV2` through `Sender::send_message` (flood
 limits, attempts, a missing reply target dropped) and once more as
 `OutgoingText::plain_fallback` when `is_markup_rejection` holds. `Sender::send_with_retry`
-retries the whole reply and ends with its failure notice; any other failure except a first
-response timeout resends `(Response formatting failed, plain text:)` and the first 3500
-characters once. Every message the bot sends is recorded in `tg::SentTexts` with the plain text
+goes on from the chunk that failed and ends with its failure notice. A chunk whose answer timed out
+may have arrived: it is logged and not sent again, and the chunks after it go out. A chunk too long
+for Telegram is replaced once by `(Response formatting failed, plain text:)` and the first 3500
+characters of its plain text, and the chunks after it go out. Every message the bot sends is recorded in `tg::SentTexts` with the plain text
 it shows, which the ingress reads as its `MessageTexts`.
 
 ### 8. Differences from the reference
@@ -149,6 +152,7 @@ it shows, which the ingress reads as its `MessageTexts`.
 | A failed cold-start connect leaves the gateway running in a degraded mode and retries in the background (`run.py` adapter start) | `getMe` or the first `deleteWebhook` failing exits 1 | The supervisor restarts the process; no background retry task. |
 | A failed download is answered with `reply_text`: plain text, the notification on, no retry (`adapter.py` `_surface_media_cache_failure`) | The notice is a final reply through `Outbox::deliver`: `MarkdownV2` with the plain fallback, retries | One delivery path for every text the bot sends, so the notice is paced, retried and indexed like a reply. |
 | The adapter keeps no texts of the messages it sent (`adapter.py` `send` returns only their ids) | `tg::SentTexts` keeps the last 256 bot messages with their first 300 characters, in memory; owner messages are not recorded | A reaction to a bot reply shows its text to the agent (ADR-0018); 300 characters is what a reaction keeps, and the bound holds the daemon's RSS budget (ADR-0001). |
+| A retry sends the whole reply again, a response timeout drops the chunks after it, and the plain-text resend is the start of the reply (`_send_with_retry` around `send`) | A retry goes on from the chunk that failed, a timed-out chunk is skipped, and the plain-text resend is of the failed chunk (2026-12-27) | A failed chunk in the middle repeated the ones before it up to three times or lost the ones after it. |
 
 ## Consequences
 

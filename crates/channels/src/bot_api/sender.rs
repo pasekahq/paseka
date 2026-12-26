@@ -174,8 +174,7 @@ impl Sender {
 /// The reference marks every Telegram send failure retryable except a response timeout
 /// (it may have been delivered) and a too-long message.
 fn delivery_retryable(err: &Error) -> bool {
-    let timed_out = err.is_timeout() || err.description.to_lowercase().contains("timed out");
-    !err.is_message_too_long() && (err.is_connect_timeout() || !timed_out)
+    !err.is_message_too_long() && !err.may_have_arrived()
 }
 
 /// Telegram's broadcast limits as a deterministic sliding window over injected time.
