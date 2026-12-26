@@ -160,10 +160,23 @@ impl Coalescer {
         out
     }
 
-    /// Sends the chat's pending turn out now (a command keeps its place after it).
-    pub(crate) fn flush_turn_now(&mut self, chat_id: i64) -> Option<Event> {
-        let i = self.turns.iter().position(|t| t.chat_id == chat_id)?;
-        Some(merge_coalesced(self.turns.remove(i).parts))
+    /// Everything of the chat that still waits, as the turns to send now: its open text, photo
+    /// and album batches join the pending turn in the order they arrived (a command keeps its
+    /// place after them).
+    pub(crate) fn flush_chat(&mut self, chat_id: i64, now: Instant) -> Vec<Event> {
+        let mut open = Vec::new();
+        take_chat(&mut self.text, chat_id, &mut open);
+        take_chat(&mut self.photos, chat_id, &mut open);
+        take_chat(&mut self.groups, chat_id, &mut open);
+        open.sort_by_key(|event| event.update_id);
+        let mut out = Vec::new();
+        for event in open {
+            out.extend(self.dispatch(event, now));
+        }
+        if let Some(i) = self.turns.iter().position(|t| t.chat_id == chat_id) {
+            out.push(merge_coalesced(self.turns.remove(i).parts));
+        }
+        out
     }
 
     fn turn_deadline(&self, turn: &Turn) -> Instant {
@@ -227,6 +240,15 @@ impl Coalescer {
         }
         out
     }
+}
+
+/// Moves the events of the chat's batches out of `batches`.
+fn take_chat<K>(batches: &mut Vec<Pending<K>>, chat_id: i64, out: &mut Vec<Event>) {
+    out.extend(
+        batches
+            .extract_if(.., |p| p.event.chat_id == chat_id)
+            .map(|p| p.event),
+    );
 }
 
 fn push_media<K: PartialEq>(

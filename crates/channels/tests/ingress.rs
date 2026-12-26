@@ -630,6 +630,68 @@ fn a_command_sends_the_pending_turn_first_and_is_not_coalesced() {
 }
 
 #[test]
+fn a_command_at_the_same_instant_comes_after_the_message_sent_before_it() {
+    let album = |update_id: i64, id: i64| {
+        let patch = json!({"message_id": id, "media_group_id": "album-1", "caption": null});
+        with_message("photo", update_id, patch)
+    };
+    let photo = |update_id| with_message("photo", update_id, json!({"caption": null}));
+    let long = "я".repeat(4000);
+    let cases = [
+        (vec![text_update(1, 1, "A")], vec![0]),
+        (vec![text_update(1, 1, &long)], vec![0]),
+        (vec![photo(1)], vec![1]),
+        (vec![album(1, 39), album(2, 40)], vec![2]),
+        // Audio shares no turn with a photo; the photo came first and leaves first.
+        (vec![photo(1), fixture("audio")], vec![1, 1]),
+    ];
+    for (before, attachments) in cases {
+        for command in ["/new", "/stop", "/secrets", "/dashboard", "/some_skill"] {
+            let mut h = H::new();
+            let mut out = Vec::new();
+            for update in &before {
+                out.extend(h.send(update, ms(0)));
+            }
+            out.extend(h.send(&text_update(90, 90, command), ms(0)));
+            let last = out.pop().expect("the command");
+            match last {
+                Output::Turn(t) => assert_eq!(t.text, command),
+                Output::Command { message_id, .. }
+                | Output::Stash { message_id, .. }
+                | Output::Dashboard { message_id, .. } => assert_eq!(message_id, 90),
+                other => panic!("{other:?}"),
+            }
+            let turns: Vec<usize> = out
+                .iter()
+                .map(|o| match o {
+                    Output::Turn(t) => t.attachments.len(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(turns, attachments, "{command}: {out:?}");
+            assert_eq!(h.ingress.next_deadline(), None);
+        }
+    }
+}
+
+#[test]
+fn a_command_sends_open_batches_in_one_turn_in_their_order() {
+    let mut h = H::new();
+    h.send(
+        &with_message("photo", 1, json!({"caption": "первое"})),
+        ms(0),
+    );
+    h.send(&text_update(2, 2, "второе"), ms(0));
+    let out = h.send(&text_update(3, 3, "/new"), ms(0));
+    let [Output::Turn(turn), Output::Command { .. }] = &out[..] else {
+        panic!("{out:?}");
+    };
+    let (first, second) = (turn.text.find("первое"), turn.text.find("второе"));
+    assert!(first.is_some() && first < second, "{}", turn.text);
+    assert_eq!(turn.attachments.len(), 1);
+}
+
+#[test]
 fn the_dashboard_command_sends_the_pending_turn_first_and_never_becomes_a_turn() {
     let mut h = H::new();
     h.send(&text_update(1, 1, "draft the report"), ms(0));

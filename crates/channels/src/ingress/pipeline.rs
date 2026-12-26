@@ -354,7 +354,7 @@ impl Ingress {
                 .first()
                 .is_some_and(|e| e.kind == "bot_command" && e.offset == 0);
         if is_command {
-            self.on_command(msg, update_id, out);
+            self.on_command(msg, update_id, now, out);
         } else if has_text
             || (msg.text.is_none()
                 && msg
@@ -426,13 +426,13 @@ impl Ingress {
         }
     }
 
-    fn on_command(&mut self, msg: &Message, update_id: i64, out: &mut Vec<Output>) {
+    fn on_command(&mut self, msg: &Message, update_id: i64, now: Instant, out: &mut Vec<Output>) {
         let text = message_plain_text(msg);
+        // What the owner sent before the command goes out before it, keeping the order.
+        for pending in self.coalescer.flush_chat(msg.chat.id, now) {
+            out.push(Output::Turn(self.turn(pending)));
+        }
         if let Some(request) = StashRequest::parse(&text) {
-            // A pending coalesced turn goes out first, keeping the order.
-            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
-                out.push(Output::Turn(self.turn(pending)));
-            }
             out.push(Output::Stash {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,
@@ -442,9 +442,6 @@ impl Ingress {
             return;
         }
         if let Some(request) = FeedbackRequest::parse(&text) {
-            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
-                out.push(Output::Turn(self.turn(pending)));
-            }
             out.push(Output::Feedback {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,
@@ -453,9 +450,6 @@ impl Ingress {
             return;
         }
         if is_dashboard(&text) {
-            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
-                out.push(Output::Turn(self.turn(pending)));
-            }
             out.push(Output::Dashboard {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,
@@ -465,10 +459,6 @@ impl Ingress {
         let command = Command::parse(&text);
         let mut event = self.build(msg, MessageKind::Command, update_id);
         event.text = clean_command_text(&event.text, self.config.bot_username.as_deref());
-        // A pending coalesced turn goes out before the command, keeping the order.
-        if let Some(pending) = self.coalescer.flush_turn_now(event.chat_id) {
-            out.push(Output::Turn(self.turn(pending)));
-        }
         match command {
             Some(command) => out.push(Output::Command {
                 chat_id: event.chat_id,
