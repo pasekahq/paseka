@@ -1550,7 +1550,7 @@ impl<'a> Edge<'a> {
     }
 
     /// Marks row `id` a duplicate of `fact` that `source_ref` said at `said`, else at the time the
-    /// row holds. The source tells which facts a source gave ([`identifiers::follow_split`]).
+    /// row holds. The source tells whose identifiers the fact keeps ([`identifiers::follow_split`]).
     fn repeat(
         &mut self,
         id: i64,
@@ -1694,6 +1694,22 @@ pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestIte
     }))
 }
 
+/// SQL that starts a query with `said(id)`: the fact `?1` and every version it carries on, which are
+/// the one it is a copy of and each version `f` that gave way to a carried one `l` where `gave_way`
+/// holds.
+pub(crate) fn carried(gave_way: &str) -> String {
+    format!(
+        "WITH RECURSIVE said(id) AS (
+            SELECT ?1
+            UNION
+            SELECT f.id FROM said s JOIN facts l ON l.id = s.id
+            JOIN facts f ON f.superseded_by = l.id AND ({gave_way})
+            UNION
+            SELECT {COPIED_FROM} FROM said WHERE instr(id, '~')
+         )"
+    )
+}
+
 /// When a source last said what the fact `id` says: the newest `observed_at` of its sources and
 /// `said_at` of its duplicates, those of the versions it carries on included.
 ///
@@ -1701,22 +1717,14 @@ pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestIte
 ///
 /// SQLite errors, one for an unknown fact among them.
 pub fn stated_at(store: &Store, id: &FactId) -> Result<UnixTime, EdgeError> {
-    // `said` holds the fact and every version it carries on: the one it is a copy of, and each
-    // one that said the same text and gave way to it.
     let sql = format!(
-        "WITH RECURSIVE said(id) AS (
-            SELECT ?1
-            UNION
-            SELECT f.id FROM said s JOIN facts l ON l.id = s.id
-            JOIN facts f ON f.superseded_by = l.id AND f.text = l.text
-            UNION
-            SELECT {COPIED_FROM} FROM said WHERE instr(id, '~')
-         )
+        "{}
          SELECT max(at) FROM (
             SELECT o.observed_at AS at FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
             UNION ALL
             SELECT p.said_at FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id
-            WHERE p.status = 'duplicate')"
+            WHERE p.status = 'duplicate')",
+        carried("f.text = l.text")
     );
     Ok(store.conn().query_row(&sql, [&id.0], |r| r.get(0))?)
 }

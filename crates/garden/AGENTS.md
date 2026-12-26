@@ -81,7 +81,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `person` answers C7 `person` and `person_facts` (ADR-0199). The value of an attribute is chosen
   at the read and nothing is written. `edge::stated_at` is the one time a value was last said: the
   sources of the fact and `edge_proposal.said_at` of its duplicates, over the versions it carries
-  on. Whoever writes a `duplicate` row sets `said_at`. Which attributes last is `paseka-lasting`'s
+  on (`edge::carried`, the one walk back over them). Whoever writes a `duplicate` row sets `said_at`
+  and `source_ref`. Which attributes last is `paseka-lasting`'s
   alone, and so is which are rules of the assistant's work: the owner's card, parts, counts,
   contradictions and summary leave those out, and `search` does not.
 - `summary` answers C7 `summary_take` and `summary_done` and keeps `person_summaries` (ADR-0199
@@ -146,8 +147,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Store::unsplit` (C7 `split_undo`) reverses it by the row of `split_journal`; both move facts by
   `store::merges::move_facts`, as merges and unmerges do, which refuses a clash naming every pair.
   A split changes no names, no attributes and no mark; `identifiers::follow_split` moves the
-  identifiers whose source gave only moved facts, and `identifiers::give_back` returns them. A target a split created that is left with
-  nothing (`store::splits::left_empty`) is merged into the entity by the undo; a table that later
+  identifiers whose source gave only moved facts, asked from each fact back to its sources, and
+  `identifiers::give_back` returns them. A target a split created that is left with nothing (`store::splits::left_empty`) is merged into the entity by the undo; a table that later
   refers to an entity joins that check, unless the move empties it as it does `person_summaries`. Both methods render the core profile and wake the worker.
 - A seedbed record (ADR-0055 section 1) is never deleted; its only change is setting
   `processed_at` and `outcome` once. A non-secret record is the row `-seq` of `fact_fts`, so

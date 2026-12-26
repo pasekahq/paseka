@@ -247,7 +247,9 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       candidate that names no person, or about the owner, or with a refused value makes `propose`,
       `seedbed_done` or a `resolve` with it as the replacement `invalid_request` before anything is
       written. The unit of work that settles a candidate as `accepted` or `duplicate`, at night or in
-      the digest, writes each identifier its person does not hold yet; a rejected one writes none.
+      the digest, writes each identifier its person does not hold yet; a candidate rejected before
+      its fact is written writes none. An identifier learned with a written fact stays when the fact
+      is later rejected.
     - A `telegram_user` finds its live person whatever name the candidate uses (ADR-0046 section 2).
       The name becomes an alias of the person unless another live person bears it. One person may
       hold several Telegram ids; one id has one live holder, so an id another person holds is not
@@ -256,8 +258,14 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
     - A merge moves no identifier: the row stays on its entity and a reader looks through
       `merged_into`, so the survivor answers for both sides and an undo gives each side its own. What
       was learned after the merge, identifiers and aliases, stays with the survivor.
-    - A split moves an identifier when every fact the entity got from its source moves, repeated
-      statements and facts that an earlier standing split took included; otherwise it stays.
+    - A split moves an identifier when every fact the entity got from its source moves, facts that
+      an earlier standing split took included; otherwise it stays. A fact came from a source that
+      gave or repeated any statement it carries: its own, that of the version it is a copy of, that
+      of a version of the same text that gave way to it (`edge::carried`, as for `stated_at`), and
+      that of a fact the judge merged into it while the merge stands. A new value carries nothing of
+      the one it replaced. When the store leaves it open whether a fact came from the source, the
+      identifier stays: a repeat whose source was not kept, or a source that an undone merge of the
+      judge left on the other fact.
       `split_identifiers` keeps what moved and from which entity, and `split_undo` gives it back.
       A month of a chat may be one source, so a split of a part of it leaves the identifier on the
       entity even when it belongs to the new person.

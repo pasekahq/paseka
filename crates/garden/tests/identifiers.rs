@@ -11,8 +11,9 @@ use paseka_garden::model::{EntityKind, FactId};
 use paseka_garden::store::OWNER;
 use paseka_garden::wire::c7;
 use support::{
-    OWNER_NAME, accept, account, all_rows, bulk_import, cand_of, entity, entity_id, fact_saying,
-    identifier, identifiers, lexical_garden, merge, new, order, owner_garden, telling, undo,
+    OWNER_NAME, accept, account, all_rows, bulk_import, cand_of, done, entity, entity_id,
+    fact_saying, hint, identifier, identifiers, lexical_garden, merge, new, order, owner_garden,
+    repeat, telling, undo, verdict,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -22,6 +23,7 @@ const A: &str = "1000000001";
 const B: &str = "1000000002";
 const C: &str = "1000000003";
 const D: &str = "1000000004";
+const E: &str = "1000000005";
 
 /// Accepts `req` at `at`; the entity its fact is about.
 fn about(g: &mut Garden, req: &c7::ProposeRequest, at: i64) -> String {
@@ -469,6 +471,173 @@ fn an_account_of_a_repeat_the_owner_confirmed_moves_with_the_fact_it_repeats() {
     );
     let (_, moss) = split(&mut g, SASHA, &["Plays chess."], "Alexander Moss", NOW + 4);
     assert_eq!(reached(&mut g, &[A, D], NOW + 5), [SASHA, moss.as_str()]);
+}
+
+/// Sasha Reed of [`mixed`], whose city `msg:1` told and `msg:4` repeated with the account `D`,
+/// until `msg:5` told a new one.
+fn relocated() -> Garden {
+    let mut g = mixed();
+    let city = |says: &str, n: usize, ids: &[c7::PersonIdentifier]| c7::ProposeRequest {
+        attribute: Some("city".into()),
+        ..telling("Sasha Reed", says, n, ids)
+    };
+    let oslo = "Lives in Oslo.";
+    about(&mut g, &city(oslo, 1, &[account(A)]), NOW);
+    repeat(&mut g, &city(oslo, 4, &[account(A), account(D)]), NOW + 1);
+    about(
+        &mut g,
+        &city("Lives in Bergen.", 5, &[account(A)]),
+        NOW + 100,
+    );
+    g
+}
+
+#[test]
+fn an_account_stays_with_a_repeated_fact_that_a_new_value_cut() {
+    let mut g = relocated();
+    let climbs = telling("Sasha Reed", "Climbs rocks.", 4, &[account(A)]);
+    about(&mut g, &climbs, NOW + 101);
+    split(
+        &mut g,
+        SASHA,
+        &["Climbs rocks."],
+        "Alexander Moss",
+        NOW + 102,
+    );
+    assert_eq!(reached(&mut g, &[D], NOW + 103), [SASHA]);
+}
+
+#[test]
+fn an_account_moves_with_the_rest_of_a_repeated_fact_that_a_new_value_cut() {
+    let mut g = relocated();
+    let (id, moss) = split(
+        &mut g,
+        SASHA,
+        &["Lives in Oslo."],
+        "Alexander Moss",
+        NOW + 101,
+    );
+    assert_eq!(reached(&mut g, &[A, D], NOW + 102), [SASHA, moss.as_str()]);
+    undo(&mut g, id, NOW + 103).unwrap();
+    assert_eq!(reached(&mut g, &[A, D], NOW + 104), [SASHA; 2]);
+}
+
+/// Judges the waiting fact `id` as `relation` to `earlier`, one of its hints, at `at`; what it did.
+fn judged(
+    g: &mut Garden,
+    id: &str,
+    earlier: &str,
+    relation: c7::ReconcileRelation,
+    at: i64,
+) -> c7::ReconcileOutcome {
+    assert!(hint(g, id, at).iter().any(|h| h == earlier));
+    let verdicts = vec![verdict(earlier, relation, "one game")];
+    let mut items = done(g, vec![(id.to_owned(), verdicts)], at);
+    items.remove(0).outcomes.remove(0)
+}
+
+/// Sasha Reed of [`mixed`], who is fond of chess by `msg:6` and loves it by `msg:7` with the
+/// account `E`, which `msg:4` repeated with the account `D`; the judge merged the second wording
+/// into the first. The garden and the merge.
+fn reworded() -> (Garden, u64) {
+    let mut g = mixed();
+    let fond = telling("Sasha Reed", "Is fond of chess.", 6, &[account(A)]);
+    let fond = accept(&mut g, &fond, NOW + 1);
+    let loves =
+        |n: usize, id: &str| telling("Sasha Reed", "Loves chess.", n, &[account(A), account(id)]);
+    let merged = accept(&mut g, &loves(7, E), NOW + 2);
+    repeat(&mut g, &loves(4, D), NOW + 3);
+    let duplicate = c7::ReconcileRelation::Duplicate;
+    let outcome = judged(&mut g, &merged, &fond, duplicate, NOW + 5);
+    assert_eq!(outcome.applied, c7::ReconcileApplied::Merged);
+    (g, outcome.change_id.unwrap())
+}
+
+/// Undoes the judge's `change` at `at`; the fact it gave back.
+fn unjudged(g: &mut Garden, change: u64, at: i64) -> String {
+    let undo = c7::ReconcileUndoRequest { change_id: change };
+    let undone = g.garden_reconcile_undo(&undo, at).unwrap().change;
+    undone.restored.unwrap()
+}
+
+#[test]
+fn an_account_moves_with_the_wording_the_judge_merged_its_fact_into() {
+    let (mut g, _) = reworded();
+    let (id, moss) = split(
+        &mut g,
+        SASHA,
+        &["Is fond of chess."],
+        "Alexander Moss",
+        NOW + 6,
+    );
+    assert_eq!(
+        reached(&mut g, &[A, D, E], NOW + 7),
+        [SASHA, moss.as_str(), moss.as_str()]
+    );
+    undo(&mut g, id, NOW + 8).unwrap();
+    assert_eq!(reached(&mut g, &[A, D, E], NOW + 9), [SASHA; 3]);
+}
+
+#[test]
+fn an_account_stays_with_the_wording_the_judge_merged_its_fact_into() {
+    let (mut g, _) = reworded();
+    let climbs = telling("Sasha Reed", "Climbs rocks.", 4, &[account(A)]);
+    about(&mut g, &climbs, NOW + 6);
+    split(&mut g, SASHA, &["Climbs rocks."], "Alexander Moss", NOW + 7);
+    assert_eq!(reached(&mut g, &[D], NOW + 8), [SASHA]);
+}
+
+#[test]
+fn a_fact_an_undone_merge_gave_back_takes_its_account_by_itself() {
+    let (mut g, change) = reworded();
+    unjudged(&mut g, change, NOW + 6);
+    split(
+        &mut g,
+        SASHA,
+        &["Is fond of chess."],
+        "Alexander Moss",
+        NOW + 7,
+    );
+    assert_eq!(reached(&mut g, &[D], NOW + 8), [SASHA]);
+    let (_, robin) = split(&mut g, SASHA, &["Loves chess."], "Robin Hale", NOW + 9);
+    assert_eq!(reached(&mut g, &[D], NOW + 10), [robin]);
+}
+
+#[test]
+fn an_account_stays_when_only_an_undone_merge_ties_its_source_to_the_moved_fact() {
+    let (mut g, change) = reworded();
+    let restored = unjudged(&mut g, change, NOW + 6);
+    let quit = c7::ProposeRequest {
+        valid_from: Some(1_800_000_002.0),
+        ..telling("Sasha Reed", "Never played chess.", 8, &[account(A)])
+    };
+    let quit = accept(&mut g, &quit, NOW + 7);
+    let supersedes = c7::ReconcileRelation::Supersedes;
+    let outcome = judged(&mut g, &quit, &restored, supersedes, NOW + 8);
+    assert_eq!(outcome.applied, c7::ReconcileApplied::Superseded);
+    split(
+        &mut g,
+        SASHA,
+        &["Is fond of chess."],
+        "Alexander Moss",
+        NOW + 9,
+    );
+    assert_eq!(reached(&mut g, &[E], NOW + 10), [SASHA]);
+}
+
+/// Stores of earlier versions kept no source of a repeat the owner confirmed.
+#[test]
+fn an_account_stays_while_a_fact_left_behind_has_a_repeat_of_an_unknown_source() {
+    let mut g = mixed();
+    let again = telling("Sasha Reed", "Bakes bread.", 3, &[account(A)]);
+    repeat(&mut g, &again, NOW + 1);
+    g.store_mut()
+        .conn()
+        .execute("UPDATE edge_proposal SET source_ref = NULL", [])
+        .unwrap();
+    let texts = ["Sings bass.", "Rows daily."];
+    split(&mut g, SASHA, &texts, "Alexander Moss", NOW + 3);
+    assert_eq!(reached(&mut g, &[C], NOW + 4), [SASHA]);
 }
 
 #[test]

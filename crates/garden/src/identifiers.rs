@@ -3,13 +3,12 @@
 //! reader looks through `merged_into`, so a merge carries it and an undo gives it back; only a
 //! split moves rows. No error of this module names a value.
 
-use std::collections::HashSet;
 use std::slice;
 
 use rusqlite::{Connection, params};
 
 use crate::api::ApiError;
-use crate::edge::{Names, names_alike};
+use crate::edge::{Names, carried, names_alike};
 use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, UnixTime};
 use crate::store::{OWNER, Store, StoreError, norm};
 use crate::wire::c7;
@@ -29,17 +28,27 @@ const HOLDERS: &str = "SELECT DISTINCT p.id FROM person_identifiers i
     JOIN entities p ON p.id = coalesce(g.merged_into, g.id)
     WHERE i.type = 'telegram_user' AND i.value = ?1 AND p.kind = 'person' ORDER BY p.id";
 
-/// The fact versions that carry what the source `?1` said: those with it among their sources, those
-/// it only repeated, and each later version of the same text.
-const GIVEN: &str = "WITH RECURSIVE given(id) AS (
-        SELECT fact FROM fact_sources WHERE source_ref = ?1
-        UNION
-        SELECT fact_id FROM edge_proposal WHERE source_ref = ?1 AND status = 'duplicate'
-        UNION
-        SELECT g.id FROM given JOIN facts f ON f.id = given.id
-        JOIN facts g ON g.id = f.superseded_by AND g.text = f.text
-    )
-    SELECT id FROM given";
+/// The version `f` gave way to `l` as the same statement: with its text, or by a verdict of the
+/// judge that stands.
+const SAME_STATEMENT: &str = "f.text = l.text OR EXISTS (
+    SELECT 1 FROM reconcile_judgement j
+    WHERE j.fact = f.id AND j.hint = l.id AND j.applied = 'merged' AND j.undone_at IS NULL)";
+
+/// After [`carried`]: the sources that gave the fact, and whether each surely did. An undone merge
+/// leaves the sources of the fact it gave back on the other one, so there such a source is in doubt
+/// unless it wrote or repeated a carried version. A repeat without a source is in doubt.
+const SOURCES: &str = "
+    SELECT o.source_ref,
+        EXISTS (SELECT 1 FROM said s JOIN facts f ON f.id = s.id WHERE f.source_ref = o.source_ref)
+        OR NOT EXISTS (
+            SELECT 1 FROM said s JOIN facts f ON f.superseded_by = s.id
+            JOIN reconcile_judgement j ON j.fact = f.id AND j.hint = s.id
+            JOIN fact_sources u ON u.fact = f.id AND u.source_ref = o.source_ref
+            WHERE j.applied = 'merged' AND j.undone_at IS NOT NULL)
+    FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
+    UNION
+    SELECT p.source_ref, p.source_ref IS NOT NULL
+    FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id WHERE p.status = 'duplicate'";
 
 /// An identifier in the one form it is stored and compared in.
 #[derive(PartialEq, Eq)]
@@ -261,9 +270,9 @@ fn write(
 }
 
 /// Moves to `into` each identifier of `from`, or of an entity merged into it, whose source gave
-/// `from` some of `moved`, the facts the split `split` moved, and no other: a fact that stays, or
-/// that another standing split took, keeps it where it is. A moved one is recorded with the entity
-/// it was on, for [`give_back`].
+/// `from` some of `moved`, the facts the split `split` moved, and no other: a fact that stays or
+/// that another standing split took, and that may be from the source, keeps it where it is. A moved
+/// one is recorded with the entity it was on, for [`give_back`].
 pub(crate) fn follow_split(
     c: &Connection,
     split: i64,
@@ -281,15 +290,18 @@ pub(crate) fn follow_split(
     if rows.is_empty() {
         return Ok(());
     }
-    let left = not_moved(c, split, from)?;
+    let left = sources(c, &not_moved(c, split, from)?)?;
+    let moved: Vec<String> = moved.iter().map(|(_, f)| f.id.0.clone()).collect();
+    let gone = sources(c, &moved)?;
     for told in rows.chunk_by(|a, b| a.2 == b.2) {
-        let given: HashSet<String> = c
-            .prepare(GIVEN)?
-            .query_map([&told[0].2], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        if left.iter().any(|f| given.contains(f))
-            || !moved.iter().any(|(_, f)| given.contains(&f.id.0))
-        {
+        let source = &told[0].2;
+        let stays = left
+            .iter()
+            .any(|(by, _)| by.as_ref().is_none_or(|by| by == source));
+        let moves = gone
+            .iter()
+            .any(|(by, sure)| *sure && by.as_ref() == Some(source));
+        if stays || !moves {
             continue;
         }
         for (id, holder, _) in told {
@@ -304,6 +316,19 @@ pub(crate) fn follow_split(
         }
     }
     Ok(())
+}
+
+/// The sources that gave each of `facts` or a statement it carries, `None` for one not kept, and
+/// whether each surely did.
+fn sources(c: &Connection, facts: &[String]) -> Result<Vec<(Option<String>, bool)>, StoreError> {
+    let mut select = c.prepare(&format!("{}{SOURCES}", carried(SAME_STATEMENT)))?;
+    let mut out = Vec::new();
+    for fact in facts {
+        for told in select.query_map([fact], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            out.push(told?);
+        }
+    }
+    Ok(out)
 }
 
 /// The facts of `from` the split `split` did not move: its current ones and those that the other
