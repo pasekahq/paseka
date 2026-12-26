@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 
 use super::{Kind, Row};
 use crate::agent::think;
+use crate::images;
 use crate::tools::redact::{Flags, Redactor};
 use crate::tools::{
     char_byte, is_py_space, last_chars, py_str, py_strip, re, repr, squeeze, thousands, truthy,
@@ -73,7 +74,9 @@ const NARRATIVES_OMITTED: &str =
     "(older narratives omitted: session_search(query=...) finds their turns)";
 /// The line of a structured summary that says where everything else is.
 pub(super) const LOOKUP_LINE: &str = "Everything else from this conversation (full tool outputs, hive events, earlier details) is not in this summary. Look it up with session_search(query=\"...\", role_filter=\"user,assistant,tool\"); for an id [#N] above or in a stub, session_search(around_message_id=N).";
-/// Characters of one owner message a structured summary keeps.
+/// The text of an owner message that is only images.
+const IMAGE_ONLY: &str = "(image only)";
+/// Characters of one owner message a structured summary keeps, its image pointers not counted.
 const OWNER_MESSAGE_MAX_CHARS: usize = 1_200;
 /// Characters of all owner messages a structured summary keeps, the newest first.
 const OWNER_MESSAGES_MAX_CHARS: usize = 12_000;
@@ -936,7 +939,8 @@ pub(super) fn narrative_prompt(content: &str, has_user_turn: bool, today: &str) 
 /// What one compaction adds to a structured summary from the rows it summarizes.
 #[derive(Debug, Default)]
 pub(super) struct Added {
-    /// The owner's messages, each on one line, the oldest first.
+    /// The owner's messages, the oldest first: each on one line, then each pointer to an image of
+    /// it on a line of its own, as [`images::label`] finds it.
     pub(super) owner: Vec<String>,
     pub(super) files: Vec<String>,
     pub(super) blockers: Vec<String>,
@@ -964,22 +968,33 @@ pub(super) fn structured_additions(
         if is_hive_event(&text) {
             continue;
         }
-        let text = squeeze(&redact_compaction(redactor, py_strip(&text)));
-        if text.is_empty() {
-            continue;
-        }
+        let text = redact_compaction(redactor, py_strip(&text));
+        let (pointers, lines): (Vec<&str>, Vec<&str>) = text
+            .lines()
+            .map(py_strip)
+            .partition(|line| images::pointed(line).is_some());
+        let text = squeeze(&lines.join("\n"));
         let text = if chars(&text) > OWNER_MESSAGE_MAX_CHARS {
             format!(
                 "{} ...[truncated]",
                 rstrip(head(&text, OWNER_MESSAGE_MAX_CHARS - 15))
             )
-        } else {
+        } else if !text.is_empty() {
             text
+        } else if pointers.is_empty() {
+            continue;
+        } else {
+            IMAGE_ONLY.to_owned()
         };
-        added.owner.push(match message_id(row) {
+        let mut item = match message_id(row) {
             Some(n) => format!("[#{n}] {text}"),
             None => format!("- {text}"),
-        });
+        };
+        for pointer in pointers {
+            item.push('\n');
+            item.push_str(pointer);
+        }
+        added.owner.push(item);
     }
     let a = anchors(redactor, rows);
     added.files = a.relevant_files;
@@ -1068,7 +1083,13 @@ impl Structured {
                 NARRATIVE_HEADING => paragraph.push(item),
                 OWNER_HEADING if item == OWNER_OMITTED => parsed.owner_omitted = true,
                 OWNER_HEADING if !item.is_empty() && item != "None." => {
-                    parsed.owner.push(item.to_owned());
+                    match parsed.owner.last_mut() {
+                        Some(message) if images::pointed(item).is_some() => {
+                            message.push('\n');
+                            message.push_str(item);
+                        }
+                        _ => parsed.owner.push(item.to_owned()),
+                    }
                 }
                 ANCHORS_HEADING if [FILES_LABEL, BLOCKERS_LABEL, ACTIONS_LABEL].contains(&item) => {
                     label = if item == FILES_LABEL {

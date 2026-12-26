@@ -31,7 +31,10 @@ Relates to: ADR-0085 (the owner's images reach the model as image blocks)
    `[Image imgN: sent by the owner earlier; not shown here, view_image("imgN") shows it; saved at <path>]`.
    The label keeps the path, so tools that take a path still reach the file (ADR-0085 decision 2).
    The journal keeps the pointers: labels exist only in the requests, and a compaction summarises the
-   stored text, after which the ids are counted again over the compacted history.
+   stored text, after which the ids are counted again over the compacted history. The structured
+   summary (ADR-0179) therefore keeps each pointer of an owner message on a line of its own, past
+   the message's length limit too, and its pointers are labelled also when the summary stands in an
+   assistant message.
 2. A new tool `view_image(id)` for the owner's turns (registered with the built-in tools of
    `owner_turn::tools`), its description as in the eval. A C4G `tool_result` carries text only, so
    the tool answers `Image imgN is attached below.` and the agent puts the image block right after the

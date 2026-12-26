@@ -13,6 +13,7 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::agent::block;
+use crate::compress::text::SUMMARY_PREFIX;
 use crate::tools::VIEW_IMAGE;
 use crate::wire::c4g::{Block, BlockType, MediaType, Message, Role};
 
@@ -63,8 +64,9 @@ pub fn path_of<'a>(ids: &'a [(String, String)], id: &str) -> Option<&'a str> {
         .map(|(_, path)| path.as_str())
 }
 
-/// Labels the owner's images in `messages`: each pointer line of a user message's text block
-/// becomes `[Image imgN: …]`, one id per path in order of first appearance. The pointers of the
+/// Labels the owner's images in `messages`: each pointer line of a user message's text block, and
+/// of a compaction summary in an assistant's, which lists the owner's messages, becomes
+/// `[Image imgN: …]`, one id per path in order of first appearance. The pointers of the
 /// message at `current`, the turn's input whose images the request attaches, say the image is
 /// attached below; every other one says it is not shown and that `view_image` shows it. Each
 /// label keeps the path, so tools that take a path still reach the file. Gives the ids and the
@@ -73,9 +75,7 @@ pub fn label(messages: &mut [Message], current: Option<usize>) -> (Ids, Vec<Orig
     let mut ids = Ids::new();
     let mut originals = Vec::new();
     for (at, message) in messages.iter_mut().enumerate() {
-        if message.role != Role::User {
-            continue;
-        }
+        let user = message.role == Role::User;
         let attached = current == Some(at);
         for (index, block) in message.content.iter_mut().enumerate() {
             if block.r#type != BlockType::Text {
@@ -84,7 +84,17 @@ pub fn label(messages: &mut [Message], current: Option<usize>) -> (Ids, Vec<Orig
             let Some(text) = block.text.as_mut() else {
                 continue;
             };
-            if let Some(labelled) = label_text(text, attached, &mut ids) {
+            // The assistant's own words point to no image; the summary merged after them does.
+            let from = if user {
+                Some(0)
+            } else {
+                text.find(SUMMARY_PREFIX)
+            };
+            let Some((own, owners)) = from.map(|from| text.split_at(from)) else {
+                continue;
+            };
+            if let Some(labelled) = label_text(owners, attached, &mut ids) {
+                let labelled = format!("{own}{labelled}");
                 originals.push((at, index, std::mem::replace(text, labelled)));
             }
         }
@@ -129,7 +139,7 @@ fn label_text(text: &str, attached: bool, ids: &mut Ids) -> Option<String> {
 }
 
 /// The path of a pointer line.
-fn pointed(line: &str) -> Option<&str> {
+pub(crate) fn pointed(line: &str) -> Option<&str> {
     let path = line.trim().strip_prefix(POINTER)?.strip_suffix(']')?;
     (!path.is_empty()).then_some(path)
 }
@@ -367,6 +377,25 @@ mod tests {
             texts(&messages)[0].contains("not shown here, view_image(\"img1\")"),
             "{messages:?}"
         );
+    }
+
+    #[test]
+    fn a_summary_in_an_assistants_message_labels_its_pointers_and_not_the_assistants_own() {
+        let own = "Mine:\n[Image attached at: /tmp/z.png]\n\n";
+        let summary = |line: &str| format!("{own}{SUMMARY_PREFIX}\n[#1] Look\n{line}\n\nEnd");
+        let stored = vec![crate::agent::text_message(
+            Role::Assistant,
+            &summary("[Image attached at: /tmp/a.png]"),
+        )];
+        let mut messages = stored.clone();
+        let (ids, originals) = label(&mut messages, None);
+        assert_eq!(ids, [("img1".to_owned(), "/tmp/a.png".to_owned())]);
+        assert_eq!(
+            texts(&messages),
+            [summary(&label_line("img1", "/tmp/a.png", false))]
+        );
+        unlabel(&mut messages, &originals);
+        assert_eq!(messages, stored);
     }
 
     #[test]
