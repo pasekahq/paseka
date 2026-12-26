@@ -238,7 +238,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
       text: exit 0; a store failure exits 1, bad arguments or a missing store 2. Answers are not
       applied.
     - Not built: the `answer` entries, and a judge that proposes splits.
-11. **Identifiers of people** (built in the garden; no caller sends them yet).
+11. **Identifiers of people.** The night sends the `telegram_user` of the person a private chat is
+    with (ADR-0186 section 10). Nothing sends a phone or an email.
     - `person_identifiers` (schema 28) holds what proposals told of a person: a `telegram_user`, a
       `phone` or an `email`, its value, the `source_ref` it was learned from and when. A value has
       one form, made in one place (`identifiers::normalised`): a Telegram id its digits, a phone `+`

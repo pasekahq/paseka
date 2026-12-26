@@ -232,7 +232,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
      once when a first-hand fact of `matters` 3 marks them `close` (the model marked 97 of 98
      people close on any fact), else when `night.person_min_facts` facts about them gathered (C9 0.35.0,
      default 3); until then their facts wait in `people.json` of the state directory, a repeat
-     in nearly the same words once (60% of the word stems and at least four in common), and every run counts them again at its end. The ledger keeps each
+     in nearly the same words with the same identifiers once (60% of the word stems and at least four
+     in common), and every run counts them again at its end. The ledger keeps each
      person's proposed facts by type: the dossier's split. Duplicates and changes within a
      dossier then go to the judge like any other entity's.
    - *The owner's changing state.* A fact about the owner is lasting or a changing state by the
@@ -274,6 +275,33 @@ bounds what a night reads and changes nothing else. The template of a new instal
    are sent once more, and those that failed in a closed one are sent from that window. The C9 keys
    `night.separator` and `night.roles` have no effect: the key of an entry (section 1) and the
    screen (section 2) decide what is a session and who is kept.
+
+10. **Whom a private chat is with** (`night/stages/counterpart.rs`). The night sends the Telegram
+    user id of the person a private chat is with as an identifier (ADR-0178 section 11) of the facts
+    about that person, so the garden finds them under any name.
+    - A chat kept as monthly files, `<root>/telegram/chats/<chat id>/YYYY-MM.jsonl`, is told by the
+      index of the same source, `<root>/telegram/chats.jsonl`, in its newest version: that of the
+      latest `<at>` among `chats.jsonl#<at>`, else the bare file. A line of `type` `personal_chat`
+      names the person, and its `id` is their user id. Any other type gives nobody.
+    - A chat kept as messages, `<chat id>/<n>`, is private when a message in it has the `from_id`
+      `user<chat id>`: no group's id is a user's. The night reads one item per author name of the chat
+      once a run. The owner's saved messages have that form too: they give nobody when their
+      author has the owner's role, or is the only one there and writes in another person's private
+      chat.
+    - The line `Unit: ...` of such a unit names the person, and the prompt asks for `counterpart`,
+      true when the fact is about them. The id goes with a candidate `about` a person, of `kind`
+      `person`, marked so, whose message is in the unit of that chat. The garden takes no identifier
+      for a name of the owner; a proposal it refuses with one is sent again without it.
+    - A fact held in `people.json` keeps its identifiers. Stage a gives the identifiers of a seedbed
+      record to its candidates about the person the record names.
+    - The report counts the proposals sent with an identifier in `identified` and writes `<id>` for
+      the id in the `session` and `group` of a unit. The files of the queue and of the ledger hold
+      it.
+    - Limits: no index, or no line in it, no identifier. A group identifies nobody, whatever its
+      size: senders are never counted, and the sign or length of an id says nothing. An item the
+      archive cannot read tells nothing. The `from_id` of a bot is that of a person, so a chat with a
+      bot kept as messages is taken for a private one, and so are saved messages under the
+      owner's own name in a source without another private chat of theirs.
 
 ## Consequences
 
