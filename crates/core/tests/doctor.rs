@@ -235,6 +235,67 @@ fn the_sockets_check_passes_only_when_every_named_path_is_a_socket() {
     );
 }
 
+#[test]
+fn a_daemon_that_the_recorded_profile_leaves_off_does_not_fail_the_sockets_check() {
+    let dir = Scratch::new();
+    let sock = |name: &str| dir.0.join(name);
+    let mut held: Vec<UnixListener> = ["c1", "c6", "qb"]
+        .iter()
+        .map(|name| UnixListener::bind(sock(name)).expect("bind"))
+        .collect();
+    // The tables of profile full, which the move to profile minimal keeps.
+    let moved = config(
+        &dir.0,
+        &format!(
+            "[inbox]\nsocket = \"{}\"\n\n[engine]\nc6_socket = \"{}\"\n\n[qb]\nsocket = \"{}\"\n\n\
+             [garden]\nsocket = \"{}\"\n\n[memory]\nsocket = \"{}\"\n",
+            sock("c1").display(),
+            sock("c6").display(),
+            sock("qb").display(),
+            sock("garden").display(),
+            sock("mem").display()
+        ),
+    );
+    let record = |profile: &str| {
+        fs::write(
+            dir.0.join("bootstrap.record"),
+            format!("{profile}\nenabled paseka-engine.service\n"),
+        )
+        .expect("record");
+    };
+    let gone = format!(
+        "FAIL sockets: garden.socket {}: No such file or directory; memory.socket {}: No such file",
+        sock("garden").display(),
+        sock("mem").display()
+    );
+    let line = doctor::sockets(&moved);
+    assert!(line.text.starts_with(&gone), "no record: {}", line.text);
+    record("profile full");
+    let line = doctor::sockets(&moved);
+    assert!(line.text.starts_with(&gone), "profile full: {}", line.text);
+
+    record("profile minimal");
+    assert_eq!(
+        doctor::sockets(&moved),
+        ok(
+            "ok sockets: inbox.socket, engine.c6_socket, qb.socket are sockets with a listener; \
+            garden.socket, memory.socket off in profile minimal"
+        )
+    );
+    // The profile's own daemon still fails, alone.
+    held.remove(1);
+    let line = doctor::sockets(&moved);
+    assert_eq!(
+        line,
+        fail(&format!(
+            "FAIL sockets: engine.c6_socket {}: connect: Connection refused, \
+             start the daemon that binds each or fix the key in {}",
+            sock("c6").display(),
+            dir.0.join("paseka.toml").display()
+        ))
+    );
+}
+
 /// `paseka-inbox doctor --config config` under `dir` with a fake `systemctl` as the only command
 /// on `PATH` and the connectors' checks sent to `checks`: its exit status and stdout.
 fn doctor_on(dir: &Path, config: &Path, checks: Option<&Checks>) -> (Option<i32>, String) {

@@ -176,7 +176,8 @@ with the installer's modes, its user units without the engine's, the clients' dr
 drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``; none of the
 bootstrap's system unit files and drop-ins a link or naming an ``Alias=`` and no service of the
 system manager inactive or failed with a main process, which keeps its reloads safe under a live
-sshd; the system engine stopped giving ``paseka doctor``'s ``FAIL
+sshd; ``paseka doctor`` exiting 0, as it does after profile full moved to minimal, with the sockets
+of the garden and the archive named as off; the system engine stopped giving ``paseka doctor``'s ``FAIL
 units`` naming ``system paseka-engine.service`` and its ``journalctl -u``, and a socket file nobody
 listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``; an idempotent
 rerun naming profile ``system``; an uninstall removing the system units, qb, the
@@ -3557,13 +3558,44 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"{len(files)} system files of the bootstrap, no link or Alias= among them; "
                 f"{len(units)} services of the system manager, none inactive or failed with a main process")
 
+    def healthy_doctor(where: str) -> str:
+        """The sockets line of ``paseka doctor`` as the account once it exits 0, which names the
+        garden's and the archive's sockets as off; a Failure after 20 s."""
+        _, home = account()
+        lines: list[str] = []
+        for _ in range(40):
+            done = as_account(f"{home}/.local/bin/paseka", "doctor")
+            lines = done.stdout.splitlines()
+            if done.returncode == 0:
+                break
+            time.sleep(0.5)
+        else:
+            raise Failure(f"paseka doctor {where} does not exit 0: "
+                          f"{[x for x in lines if not x.startswith('ok ')]}")
+        sockets = [x for x in lines if x.startswith("ok sockets: ")]
+        if not sockets or not sockets[0].endswith("; garden.socket, memory.socket off in profile minimal"):
+            raise Failure(f"paseka doctor {where} does not name the daemons that are off: {sockets}")
+        return sockets[0]
+
+    def full_to_minimal() -> str:
+        """The install of profile full moved to minimal, whose paseka.toml keeps [garden] and
+        [memory]: paseka doctor exits 0."""
+        done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--profile", "minimal", "--tag", TAG, *github)
+        ok(done)
+        active = as_account("systemctl", "--user", "is-active", "paseka-garden.service",
+                            "paseka-memory.service").stdout.split()
+        if active != ["inactive", "inactive"]:
+            raise Failure(f"profile minimal left the garden and the archive {active}")
+        return f"exit 0 after profile full: {healthy_doctor('after the move to profile minimal')}"
+
     def system_doctor() -> str:
-        """The system engine stopped: doctor fails the units check naming it as a system unit
+        """The install healthy: doctor exits 0. The system engine stopped: doctor fails the units check naming it as a system unit
         with its system journal; a socket file at engine.c6_socket that nobody listens on fails
         the sockets check; the engine is started again after."""
         _, home = account()
         c6 = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml"))["engine"]["c6_socket"]
         paseka = f"{home}/.local/bin/paseka"
+        healthy = healthy_doctor("of profile system")
         if sudo("systemctl", "stop", "paseka-engine.service").returncode != 0:
             raise Failure("sudo systemctl stop paseka-engine.service failed")
         try:
@@ -3589,7 +3621,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         finally:
             as_account("rm", "-f", c6)
             sudo("systemctl", "start", "paseka-engine.service")
-        return (f"the system engine stopped: {units[0]}; a socket file left at {c6}: {sockets[0]}; "
+        return (f"exit 0: {healthy}; the system engine stopped: {units[0]}; a socket file left at {c6}: {sockets[0]}; "
                 "the engine started again")
 
     def again() -> str:
@@ -3919,6 +3951,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                                                  qb_models_kept))
             results += [
                 notices.check(qb_fold, "profile full installs the backup packages", backup_installed),
+                notices.check(qb_fold, "paseka doctor after profile full moved to minimal", full_to_minimal),
                 notices.check(qb_fold, "uninstall", qb_uninstall),
             ]
         else:

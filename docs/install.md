@@ -230,7 +230,8 @@ enabled paseka system unit of this install: `--profile system`'s engine and qb p
 whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead one is `system
 <unit> (inactive)` with its `systemctl status` and `journalctl -u`), every socket `paseka.toml`
 names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
-refused`), the qb gateway answers C4G `health` and the routes the turns run on
+refused`; after a move from profile full to `minimal` or `system` those of the garden and the
+archive, which that profile leaves off, are named as off), the qb gateway answers C4G `health` and the routes the turns run on
 (`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
 are `ready` or `degraded` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the
 login command below), and

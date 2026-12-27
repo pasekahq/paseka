@@ -64,6 +64,10 @@ const POLL: Duration = Duration::from_millis(10);
 
 /// The socket keys every deployment names: those `paseka status` probes.
 const REQUIRED_SOCKETS: [&str; 3] = ["inbox.socket", "engine.c6_socket", "qb.socket"];
+/// The socket keys of the daemons that profile minimal, which profile system runs too, leaves off.
+const FULL_SOCKETS: [&str; 2] = ["garden.socket", "memory.socket"];
+/// The file beside `paseka.toml` in which `deploy/bootstrap.sh` records the install's profile.
+const RECORD_FILE: &str = "bootstrap.record";
 const SYSTEMCTL: &str = "systemctl";
 /// Where systemd-logind puts each account's runtime directory, named by its uid.
 const USER_RUNTIME_BASE: &str = "/run/user";
@@ -1041,19 +1045,37 @@ fn systemctl(user: Option<&Path>, args: &[&str]) -> Result<Done, String> {
     command(Path::new(SYSTEMCTL), &all, user, None, COMMAND_TIMEOUT)
 }
 
+/// Whether the record of `deploy/bootstrap.sh` beside the config `path` names profile minimal, as
+/// it does for profile system.
+fn profile_minimal(path: &Path) -> bool {
+    path.parent()
+        .and_then(|dir| fs::read_to_string(dir.join(RECORD_FILE)).ok())
+        .is_some_and(|record| record.lines().any(|line| line.trim() == "profile minimal"))
+}
+
 /// The sockets check: each socket key of C9 the config names, and always those of
 /// `paseka status`, is a path to a socket a daemon listens on: a connect within
 /// [`c6::CONNECT_TIMEOUT`], closed at once without a byte sent, so a socket file left by a dead
-/// daemon fails.
+/// daemon fails. The tables of profile full stay in the config when the install moves to profile
+/// minimal, so there the socket of a daemon that profile leaves off is named as off and does not
+/// fail; an enabled unit that is down is the units check's.
 #[must_use]
 pub fn sockets(config: &Config) -> Line {
+    let minimal = profile_minimal(&config.path);
     let mut found = Vec::new();
+    let mut off = Vec::new();
     let mut wrong = Vec::new();
     for (key, _) in c9::KEYS.iter().filter(|(key, _)| key.ends_with("socket")) {
         if config.get(key).is_none() && !REQUIRED_SOCKETS.contains(key) {
             continue;
         }
         match string(config, key) {
+            Ok(path) if minimal && FULL_SOCKETS.contains(key) => {
+                match listening(Path::new(&path)) {
+                    Ok(()) => found.push(*key),
+                    Err(_) => off.push(*key),
+                }
+            }
             Ok(path) => match fs::metadata(&path) {
                 Ok(meta) if meta.file_type().is_socket() => match listening(Path::new(&path)) {
                     Ok(()) => found.push(*key),
@@ -1068,7 +1090,15 @@ pub fn sockets(config: &Config) -> Line {
     if wrong.is_empty() {
         Line::ok(
             "sockets",
-            &format!("{} are sockets with a listener", found.join(", ")),
+            &if off.is_empty() {
+                format!("{} are sockets with a listener", found.join(", "))
+            } else {
+                format!(
+                    "{} are sockets with a listener; {} off in profile minimal",
+                    found.join(", "),
+                    off.join(", ")
+                )
+            },
         )
     } else {
         Line::fail(
