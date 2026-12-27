@@ -87,7 +87,7 @@ def test_a_finished_run_is_journaled_whole_and_handled_once(world):
     assert [d.handle_run(run), d.handle_run(run)] == [1, 0]
     assert [e['data'] for e in events_of(conn, cid, 'run_finished')] == [
         {'run': rid, 'role': 'worker', 'status': 'exited', 'exit': 0, 'duration_s': 12.5, 'verdict': None,
-         'model': cfg['ladder'][1][run['vendor']]['model']}]
+         'model': heads.family_of(run['vendor'], cfg['ladder'][1][run['vendor']]['model'])}]
     assert api.card_row(conn, cid)['state'] == 'check'
 
 

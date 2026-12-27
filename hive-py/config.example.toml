@@ -147,7 +147,8 @@ max_s = 3600
 
 # Ladder: difficulty step -> per-vendor model + effort. `family` names a model family (claude: opus, sonnet, haiku; codex:
 # astra, sol, terra, luna), and its heads run the newest version the login serves. The hive passes the name on: behind qb's
-# gateway a route of that name (or a name [fronts].models maps) picks the version, without it the Claude CLI's alias does.
+# gateway a route of that name (or a name [fronts].models maps) picks the version. Without it the Claude CLI takes the name
+# as its alias, and the codex CLI, which has none, needs an id.
 # `model = "<id>"` instead pins that id; `model = "opus"` is the same as `family = "opus"`. A card shows the model that
 # answered, and the family until then.
 [ladder.5]

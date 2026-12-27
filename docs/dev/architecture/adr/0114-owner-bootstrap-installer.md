@@ -578,9 +578,11 @@ steps of a ChatGPT install and the ladder of `hive.toml`.
   its family, the file before kept as `hive.toml.bak.<UTC time>`. No sha256 of this file was ever
   recorded, so an owner's choice of one of these ids cannot be told from the installer's. Moving it
   loses no pin: behind the gateway's front these ids are names of a route, whose version `qbd.toml`
-  decides. A comment then marks the file, and an id written after that stays. Any other id stays anyway.
+  decides. So the ladder moves only while `[vendors.claude]` runs `claude-hive`; a CLI that goes to the
+  vendor itself keeps its ids. A comment then marks the file, and an id written after that stays. Any other id stays anyway.
   The names are written as `model = "opus"`, which the dispatcher of the release before, still running
-  during the upgrade, reads too.
+  during the upgrade, reads too. That one does not find a versioned key of a `[via.<name>]` `models` map
+  by the family; the new one does.
 - `claude-hive` keeps the versioned names it exports. They are the two names the front takes, and the
   Claude CLI needs a name it knows to choose its request options. What a head is told about its own
   model comes from them and may be behind the version that answers; what a card shows does not.

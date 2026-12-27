@@ -128,8 +128,7 @@ class Session:
 
     def answered(self, msg):
         model = heads.answered_model(self.job['vendor'], msg)
-        if model is not None and model != self.model:
-            heads.record_model(self.conn, self.row, model)
+        if model is not None and model != self.model and heads.record_model(self.conn, self.row, model):
             self.model = model
 
     def observe(self, msg):

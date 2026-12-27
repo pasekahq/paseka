@@ -162,9 +162,12 @@ def validate_external(cfg, executor, kind, assignee, model, effort, panel, task_
 
 
 def normalize_model_pin(cfg, model, effort, step, assignee):
-    """Resolve a model pin against the loaded ladder, including its vendor and step-specific effort."""
-    matches = [(s, vendor, head) for s, vendors in cfg['ladder'].items()
-               for vendor, head in vendors.items() if head['model'] == model]
+    """Resolve a model pin against the loaded ladder, including its vendor and step-specific effort. An id the ladder
+    does not name takes the heads of its family."""
+    from .heads import family_of
+    entries = [(s, vendor, head) for s, vendors in cfg['ladder'].items() for vendor, head in vendors.items()]
+    matches = ([e for e in entries if e[2]['model'] == model]
+               or [e for e in entries if e[2]['model'] == family_of(e[1], model)])
     if not matches:
         raise CardError(f'unknown model {model!r}; model must be present in the configured ladder')
     vendors = {vendor for _, vendor, _ in matches}

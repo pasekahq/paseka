@@ -360,14 +360,16 @@ class Watchdog:
         """A model family of the ladder whose newest run with an answer was answered by another version than the last one
         told: a new version, or the gateway's return to the one before. The mark of the last alert holds that version; the
         first one seen makes the mark and no alert. Heads still in a long tool call answer late with the old version and
-        are older runs, so they change nothing. A via card's heads run on another account and do not count."""
+        are older runs, so they change nothing. An answer of another family (the gateway takes a neighbouring step while
+        a model is not available) is no version of this one, and a via card's heads run on another account: neither counts."""
         out, seen = [], set()
         for r in self.conn.execute("""SELECT r.id, r.card_id, r.vendor, r.model, r.answered_model FROM runs r
                                        JOIN cards c ON c.id=r.card_id
                                        WHERE r.id > (SELECT max(id) FROM runs) - ? AND r.answered_model IS NOT NULL
                                        AND c.via IS NULL ORDER BY r.id DESC""", (AUTH_RUNS,)).fetchall():
             vendor, family, to = r['vendor'], r['model'], r['answered_model']
-            if family not in heads.FAMILIES.get(vendor, ()) or (vendor, family) in seen:
+            if (family not in heads.FAMILIES.get(vendor, ()) or (vendor, family) in seen
+                    or heads.family_of(vendor, to) != family):
                 continue
             seen.add((vendor, family))
             key = f'model_changed:{vendor}:{family}'

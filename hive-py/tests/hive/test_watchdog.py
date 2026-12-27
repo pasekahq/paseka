@@ -624,9 +624,11 @@ def test_a_return_to_the_version_before_is_told_after_the_cooldown(hive):
     assert hive.events('watchdog_alert')[-1][1]['facts']['to'] == 'claude-opus-5-6'
 
 
-def test_a_pinned_id_a_via_and_a_run_without_an_answer_tell_no_change(hive):
+def test_a_pinned_id_a_via_another_family_and_a_run_without_an_answer_tell_no_change(hive):
+    answered_run(hive, 'opus', 'claude-sonnet-5-6')
     answered_run(hive, 'opus', 'claude-opus-5-6')
     hive.run(START)
+    answered_run(hive, 'opus', 'claude-sonnet-5-6')  # the gateway took the neighbouring step
     answered_run(hive, 'claude-opus-5-5', 'claude-opus-5-5')
     answered_run(hive, 'opus', 'claude-opus-5-9', via='paid_key')
     answered_run(hive, 'opus', None)

@@ -246,8 +246,8 @@ while the gateway ran another version.
   `opus`, `sonnet` and `haiku`, codex `astra`, `sol`, `terra` and `luna`; another `family` is a config
   error. Any other `model` goes to the CLI as it is.
 - The hive never turns a family into a version. qb's gateway does (qb's ADR 0003), which knows what the
-  login serves, tries a new version first and goes back when it fails. A head without the gateway hands
-  the name to its CLI. A resolver of the hive's own, from the codex CLI's `models_cache.json`, was
+  login serves, tries a new version first and goes back when it fails. Without the gateway the Claude CLI
+  takes the name as its alias and the codex CLI refuses it, so such a codex head names an id. A resolver of the hive's own, from the codex CLI's `models_cache.json`, was
   considered and left out: it would be a second rule for the same choice, without the trial.
 - `runs.answered_model` (additive) holds the model that answered last: the `model` of the API answer in a
   Claude head's `assistant` messages, which qb 0.7.0 fills with the version that ran. The codex
@@ -256,4 +256,6 @@ while the gateway ran another version.
   event `run_model`. One-shot heads print the same stream (`--output-format stream-json`).
 - Readers get `model` as the answered one and, before there is one, the family of the configured model,
   never its version; `configured_model` has the ladder's name (`inspect.VERSION` 4).
-- One notice per change: the watchdog's condition `model_changed` (ADR-0101).
+- One notice per change: the watchdog's condition `model_changed` (ADR-0101). An answer of another family,
+  while the gateway runs a neighbouring step, is no change. With several logins on different versions the
+  notices may alternate, at most one per 6 hours and family.

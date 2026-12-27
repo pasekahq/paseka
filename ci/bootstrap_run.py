@@ -1887,7 +1887,8 @@ def run(release: Path, work: Path) -> bool:
     def hive_families(other: Path, config: Path) -> str:
         """A rerun over a hive.toml whose ladder has the ids earlier releases wrote: each names its
         family, in place and once, with a backup; an id no release wrote stays, every other byte
-        too, and an id the owner writes after that is theirs."""
+        too, and an id the owner writes after that is theirs. Nothing moves in a hive whose heads run
+        another Claude than claude-hive."""
         new = config.read_text(encoding="utf-8")
         heads = {step: re.search(rf"\[ladder\.{step}\]\nclaude = {{ (.*?), +effort", new) for step in range(1, 6)}
         if not all(heads.values()):
@@ -1908,6 +1909,14 @@ def run(release: Path, work: Path) -> bool:
         earlier = ladder({5: "claude-opus-4-8", 4: "claude-opus-5-5", 3: "claude-opus-5-6",
                           2: "claude-sonnet-5-5", 1: "claude-sonnet-5-6"})
         config.write_text(earlier, encoding="utf-8")
+        if "set the models of the ladder" in rerun() or config.read_text(encoding="utf-8") != earlier:
+            raise Failure("a rerun moved the ladder of a hive whose Claude goes to the vendor itself")
+        direct = 'binary = ["/srv/hive/bin/claude", "claude"]'
+        behind = f'binary = ["{other / ".local/bin/claude-hive"}"]'
+        if earlier.count(direct) != 1:
+            raise Failure(f"the release's example does not name the Claude binary as {direct}")
+        new, earlier = new.replace(direct, behind), earlier.replace(direct, behind)
+        config.write_text(earlier, encoding="utf-8")
         said = rerun()
         moved = config.read_text(encoding="utf-8")
         notes = [x for x in moved.splitlines(keepends=True) if x not in earlier.splitlines(keepends=True)
@@ -1925,7 +1934,7 @@ def run(release: Path, work: Path) -> bool:
             if "set the models of the ladder" in rerun() or config.read_text(encoding="utf-8") != text:
                 raise Failure(f"a later rerun changed the ladder: {config.read_text(encoding='utf-8')}")
         return ("a ladder on 5.5 and 5.6 moved to the families once, with a backup, an id no release wrote "
-                "and one written later kept")
+                "and one written later kept, and nothing moved in a hive without claude-hive")
 
     def hive_on() -> str:
         other = work / "home-hive"

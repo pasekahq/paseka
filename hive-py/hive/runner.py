@@ -162,8 +162,8 @@ def main(argv=None):
                 try:
                     with (run_dir / 'head.log').open(errors='replace') as f:
                         model = next(iter(heads.answered_models(job['vendor'], f.read(FIRST_ANSWER_CHARS))), None)
-                    if model is not None:
-                        heads.record_model(c, row, model)
+                    if model is not None and not heads.record_model(c, row, model):
+                        model = None
                 except Exception:
                     model = None
             try:

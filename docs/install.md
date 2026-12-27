@@ -463,8 +463,9 @@ of paseka nor an edit is needed.
 
 The ladder of the hive's `hive.toml` names families too, `opus` and `sonnet`, and its heads run what
 the gateway picks. A card shows the model that answered, also while its head works, and the family
-until the first answer. When the heads of a family move to another version, the owner gets one
-message, `Hive: the heads of model opus now run ...`.
+until the first answer. The answer names the version from qb 0.7.0 on, which the upgrade as root
+installs; an older qb repeats the name `claude-hive` asked for. When the heads of a family move to
+another version, the owner gets a message, `Hive: the heads of model opus now run ...`.
 
 To stay on one version, pin it (only in releases newer than v0.1.3, which refuses these
 flags): run the install again as root with
@@ -484,7 +485,8 @@ release wrote it, in a file nobody edited, moves to the latest too. The same hol
 one who never touched it, so it moves once; write it again after that upgrade and it stays. In
 `hive.toml` the upgrade puts `opus` and `sonnet` in the place of `claude-opus-5-5`, `claude-opus-5-6`,
 `claude-sonnet-5-5` and `claude-sonnet-5-6` in the ladder, once, and keeps the file before as
-`hive.toml.bak.<time>`.
+`hive.toml.bak.<time>`. It does so only while the hive's Claude heads run `~/.local/bin/claude-hive`:
+for a Claude Code that goes to the vendor itself such an id is a pin, and it stays.
 
 ### Channels
 

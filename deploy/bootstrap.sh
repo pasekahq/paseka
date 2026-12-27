@@ -108,8 +108,8 @@
 # units it enables. A run that finds a hive.toml writes none of these files and changes one thing of
 # it, once: a head of its ladder on claude-opus-5-5, claude-opus-5-6 or the same of sonnet, the
 # names earlier releases wrote, gets the family's name, opus or sonnet, the file before kept as
-# hive.toml.bak.<UTC time>. Behind the gateway these ids were names of its routes and never held a
-# version. A line in the file then says that a model id there is the owner's, and it stays.
+# hive.toml.bak.<UTC time>. It does so only while the Claude heads run claude-hive: behind the gateway
+# these ids were names of its routes and never held a version. A line in the file then says that a model id there is the owner's, and it stays.
 # With the hive set up and [hive_mcp] in paseka.toml, a run that gets past its units runs
 # `paseka-aims register`, which makes the goals' run's series or moves a kept one to the current
 # schedule (ADR-0189, amendment of 2026-12-19); a failure is one line saying how to make it later.
@@ -1568,14 +1568,20 @@ claude_step() {
 
 # Moves the ladder of the hive.toml this run keeps to model families, once and in place: each head on
 # an id that earlier releases wrote names its family, and a comment before the ladder says so. The
-# dispatcher reads the file on its next tick. The new file takes the place of the old one only when
-# the hive reads it.
+# dispatcher reads the file on its next tick. Only a hive whose Claude heads run through claude-hive,
+# that is behind the gateway: for a CLI that goes to the vendor itself such an id is a pin. The new file
+# takes the place of the old one only when the hive reads it.
 hive_models() {
   hconf=$confdir/hive.toml
   if [ "$provider" != claude ] || [ ! -f "$hconf" ] || [ -L "$hconf" ] || [ ! -L "$bindir/paseka-hive" ] ||
     grep -Fq -e "$hive_pins" "$hconf"; then
     return 0
   fi
+  WRAPPER="\"$bindir/claude-hive\"" awk '
+    /^[ \t]*\[/ { claude = ($0 ~ /^[ \t]*\[vendors\.claude\]/) }
+    claude && /^[ \t]*binary[ \t]*=/ && index($0, ENVIRON["WRAPPER"]) { found = 1 }
+    END { exit !found }
+  ' "$hconf" || return 0
   # shellcheck disable=SC2016 # an awk program
   PINS=$hive_pins awk '
     /^[ \t]*\[/ {

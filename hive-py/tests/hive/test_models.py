@@ -3,6 +3,7 @@ a family or pins an id, the head gets that name as it is, and a run is shown wit
 the model."""
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
@@ -122,3 +123,21 @@ def test_a_via_map_written_for_a_version_holds_for_its_family(env, tmp_path):
     for asked, sent in (('opus', 'key-large'), ('claude-opus-5-5', 'key-large'), ('sonnet', 'sonnet')):
         argv = heads.command(cfg, 'claude', asked, 'medium', tmp_path, tmp_path, [], via='paid')
         assert argv[argv.index('--model') + 1] == sent
+
+
+def test_a_pin_by_id_takes_the_heads_of_its_family(env, tmp_path):
+    cfg = store.load_config(ladder(tmp_path, 'family = "sonnet"'))
+    assert api.normalize_model_pin(cfg, 'claude-sonnet-5-6', None, 1, None) == ('claude', 'medium')
+    assert api.normalize_model_pin(cfg, 'claude-sonnet-5-5', None, 2, None) == ('claude', 'high'), 'the ladder names it'
+    with pytest.raises(api.CardError, match='unknown model'):
+        api.normalize_model_pin(cfg, 'claude-haiku-5-5', None, 1, None)
+
+
+def test_a_locked_store_costs_the_shown_model_and_not_the_head(env, monkeypatch, capsys):
+    _, conn, _ = env
+
+    def locked(*_):
+        raise sqlite3.OperationalError('database is locked')
+    monkeypatch.setattr(store, 'tx', locked)
+    assert heads.record_model(conn, {'id': 7, 'card_id': 'c', 'model': 'opus'}, 'claude-opus-5-6') is False
+    assert 'the model of run 7 is not recorded: database is locked' in capsys.readouterr().err

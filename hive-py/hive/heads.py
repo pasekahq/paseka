@@ -7,7 +7,9 @@ import pwd
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
+import sys
 import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -17,7 +19,8 @@ from . import api, store
 VENDORS = ('claude', 'codex')
 OTHER = {'claude': 'codex', 'codex': 'claude'}
 # The model families a ladder entry may name (ADR-0068, amendment of 2026-12-27). The hive passes the name on and never
-# turns it into a version: qb's gateway, or a CLI that goes to its vendor itself, runs the newest one the login serves.
+# turns it into a version: qb's gateway runs the newest one the login serves. Without the gateway the Claude CLI takes the
+# name as its alias; the codex CLI has none, so its heads name a family only behind the gateway.
 FAMILIES = {'claude': ('opus', 'sonnet', 'haiku'), 'codex': ('astra', 'sol', 'terra', 'luna')}
 VERSIONED = {'claude': re.compile(r'claude-([a-z]+)-\d[\d-]*'),
              'codex': re.compile(r'gpt-\d+(?:\.\d+)?-([a-z]+)(?:-\d{4}-\d\d-\d\d)?')}
@@ -328,13 +331,19 @@ def answered_models(vendor, log_text):
 
 
 def record_model(conn, run, model):
-    """Write the model that answers run `run` while it runs, and journal each change as `run_model`."""
-    with store.tx(conn):
-        changed = conn.execute("UPDATE runs SET answered_model=? WHERE id=? AND status='running' AND answered_model IS NOT ?",
-                               (model, run['id'], model)).rowcount
-        if changed:
-            store.event(conn, run['card_id'], 'run_model', {'run': run['id'], 'asked': run['model'], 'model': model},
-                        actor='runner')
+    """Write the model that answers run `run` while it runs, and journal each change as `run_model`. False when the store
+    stayed locked: a head never ends for a field that is only shown."""
+    try:
+        with store.tx(conn):
+            changed = conn.execute("""UPDATE runs SET answered_model=? WHERE id=? AND status='running'
+                                      AND answered_model IS NOT ?""", (model, run['id'], model)).rowcount
+            if changed:
+                store.event(conn, run['card_id'], 'run_model', {'run': run['id'], 'asked': run['model'], 'model': model},
+                            actor='runner')
+    except sqlite3.OperationalError as e:
+        print(f"hive: the model of run {run['id']} is not recorded: {e}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def storable(text):
