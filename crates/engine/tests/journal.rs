@@ -559,8 +559,19 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
     journal.store_route(KEY, "deep", SLOW).unwrap();
     append_text_turn(&mut journal, owner, "first", "one");
     let start = journal.next_turn(owner).unwrap();
+    let live = journal.messages(owner).unwrap();
+    let prompt = [user("Count the stars.")];
+    let hand_off = assistant("It goes on.");
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
 
-    let child = journal.background_session(start, "s1-t2").unwrap();
+    let child = journal
+        .detach(start, record, (&prompt, &hand_off), AT)
+        .unwrap();
 
     assert_eq!(
         child,
@@ -574,10 +585,7 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
         }
     );
     assert_eq!(journal.session(KEY).unwrap().id, owner);
-    assert_eq!(
-        journal.messages(child.id).unwrap(),
-        journal.messages(owner).unwrap()
-    );
+    assert_eq!(journal.messages(child.id).unwrap(), live);
     assert!(
         journal
             .records(child.id)
@@ -586,7 +594,10 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
             .all(|r| { (r.turn, r.origin) == (1, Some(MessageOrigin::Compaction)) })
     );
     assert_eq!(journal.next_turn(child.id).unwrap().number, 2);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    let mut owner_live = live;
+    owner_live.extend([prompt[0].clone(), hand_off.clone()]);
+    assert_eq!(journal.messages(owner).unwrap(), owner_live);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
     drop(journal);
 
     let mut journal = Journal::open(&path).unwrap();
@@ -595,12 +606,11 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
         journal.last_turn(KEY, SLOW).unwrap(),
         Some(Turn {
             session: owner,
-            number: 1
+            number: 2
         })
     );
-    append_text_turn(&mut journal, owner, "second", "two");
     assert!(matches!(
-        journal.background_session(start, "s1-t2"),
+        journal.detach(start, record, (&prompt, &hand_off), AT),
         Err(Error::StaleTurn { turn: 2, next: 3 })
     ));
 }
@@ -648,11 +658,25 @@ fn a_rehomed_append_signs_the_marks_of_its_turn_with_its_background_turn() {
         .mark(&[Target::Message(1)], "Withdrawn.", start, AT)
         .unwrap();
     let home = Home::new(start);
+    let input = [user("Forget the fence.")];
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
 
-    let child = home.rehome(&mut journal, "s1-t2").unwrap().id;
+    let child = home
+        .detach(
+            &mut journal,
+            record,
+            (&input, &assistant("It goes on.")),
+            AT,
+        )
+        .unwrap()
+        .id;
     let out = outcome(vec![assistant("Forgotten.")], vec![step("s1-t2-0")]);
-    home.append(&mut journal, &[user("Forget the fence.")], &out, AT + 1)
-        .unwrap();
+    home.append(&mut journal, &input, &out, AT + 1).unwrap();
 
     let prompt = journal
         .records(child)
@@ -665,7 +689,7 @@ fn a_rehomed_append_signs_the_marks_of_its_turn_with_its_background_turn() {
         journal.marks(1).unwrap()[0].provenance,
         format!("s{child}-t2-n{prompt}")
     );
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
 }
 
 /// A journal whose owner session had one turn when its second, "Count the stars.", was detached

@@ -471,14 +471,16 @@ The sections named below are those of the retired record, so an old reference st
 - Decision 2: a session with a `parent` is never the current session of its key. The current one
   has the highest id among the key's sessions without a parent, so the owner's next turn still
   resolves to the owner session, and the key's last stored turn is that session's.
-- Decision 3: `Journal::background_session` creates the child in one transaction, only while the
+- Decision 3: `Journal::detach` creates the child in one transaction, only while the
   turn is still the session's next one (else `StaleTurn`). The child has the owner's key, system
   prompt and route, and starts with a copy of the owner's live set as its turn 1 with origin
   `compaction`, outside the history index, so a search never finds a message twice.
 - Decision 4: a running turn writes through `journal::Home`, the turn it took at its start, until
-  `Home::rehome` moves it to the child session's next turn. The final append and a compaction go
+  `Home::detach` moves it to the child session's next turn. The final append and a compaction go
   through it; a write and a re-home never interleave. The re-homed append signs the marks of the
   turn's start with the child's turn, and its steps keep their request ids.
 - Decision 5: the detach of section 2 calls `Home::detach`: the re-home and, in the same
   transaction, the turn's request and hand-off appended to the owner session under the turn's start
-  number, without signing the turn's marks.
+  number, without signing the turn's marks. This is the only way to a child session (amendment of
+  2026-12-27): `Journal::background_session` and `Home::rehome`, a re-home without the append that
+  only tests called, are gone.

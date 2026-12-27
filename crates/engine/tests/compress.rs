@@ -1,7 +1,7 @@
 //! Compaction of a long session on the scripted fake gateway: the summary turn on its alias,
 //! the pruned, kept and stored messages, the request after a restart, the update of an earlier
 //! summary, the fallback summary with its cooldown, the threshold and the emergency limit, and
-//! the turns that compact before a step or after `context_too_long`, and a turn re-homed onto a
+//! the turns that compact before a step or after `context_too_long`, and a turn detached onto a
 //! background session.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -34,6 +34,7 @@ use paseka_engine::compress::{
     estimate_tokens_rough, idle_compaction_delay,
 };
 use paseka_engine::gateway::Client;
+use paseka_engine::journal::detached::Start;
 use paseka_engine::journal::{Home, Journal, Turn};
 use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::tools::redact::Redactor;
@@ -41,7 +42,7 @@ use paseka_engine::tools::{Context, Interrupt, Output, Registry, Tool};
 use paseka_engine::wire::c4g::{
     BlockType, CacheMode, ErrorClass, Message, Role, StopReason, StreamEvent, TurnRequest, Usage,
 };
-use paseka_engine::wire::c8::Session;
+use paseka_engine::wire::c8::{self, Session};
 use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
@@ -832,9 +833,17 @@ fn compacting_turn(
     )
 }
 
+/// The hand-off a detached turn leaves in its owner session.
+const HAND_OFF: &str = "It goes on.";
+
+/// The assistant message [`HAND_OFF`].
+fn hand_off() -> Message {
+    assistant(vec![text_block(HAND_OFF)])
+}
+
 /// [`compacting_turn`] of the turn `home` writes, journaled through `home`; with `detach`, the
-/// first interim text re-homes it onto a background session holding the turn of that id, as the
-/// server does.
+/// first interim text detaches it onto a background session holding the turn of that id, with
+/// its request and [`HAND_OFF`] journaled in the session it started in, as the server does.
 fn turn_at(
     (journal, home, mut detach): (&mut Journal, &Home, Option<&str>),
     compressor: &mut Compressor,
@@ -870,9 +879,18 @@ fn turn_at(
         cache: None,
     };
     let clock = || NOW;
-    let mut rehome = |_: &str| {
+    let input = [user(prompt)];
+    let answer = hand_off();
+    let mut detach_once = |_: &str| {
         if let Some(id) = detach.take() {
-            home.rehome(journal, id).unwrap();
+            let record = Start {
+                turn: id,
+                card: "h_0000002a",
+                since: 1.0,
+                event: None,
+            };
+            home.detach(journal, record, (&input, &answer), NOW)
+                .unwrap();
         }
     };
     let out = Agent {
@@ -881,11 +899,11 @@ fn turn_at(
             window,
             clock: &clock,
         }),
-        interim: Some(&mut rehome),
+        interim: Some(&mut detach_once),
         ..agent(&client, &tools, &mut chain, cwd, &template)
     }
     .run(history, &|n| ids.step(n), &Interrupt::new(), 16, sleeper);
-    home.append(journal, &[user(prompt)], &out, NOW).unwrap();
+    home.append(journal, &input, &out, NOW).unwrap();
     out
 }
 
@@ -1848,7 +1866,32 @@ fn streamed(events: &[StreamEvent]) -> Vec<u8> {
     out
 }
 
-/// The background session `home` writes, after a re-home.
+/// Asserts that the owner session `owner` holds `stored` and then the turn `start` as a detach
+/// journals it, the request `prompt` and [`HAND_OFF`], so that its next turn is the one after.
+fn assert_detached_from(
+    journal: &Journal,
+    owner: u64,
+    (stored, start): (&[c8::Message], Turn),
+    prompt: &str,
+) {
+    let records = journal.records(owner).unwrap();
+    let (before, detached) = records.split_at(stored.len());
+    assert_eq!(before, stored);
+    let said: Vec<(u64, Message)> = detached
+        .iter()
+        .map(|r| {
+            let message = serde_json::Value::Object(r.message.clone());
+            (r.turn, serde_json::from_value(message).unwrap())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [(start.number, user(prompt)), (start.number, hand_off())]
+    );
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+}
+
+/// The background session `home` writes, after a detach.
 fn background(journal: &Journal, home: &Home) -> Session {
     journal.session_by_id(home.turn().session).unwrap()
 }
@@ -1885,8 +1928,7 @@ fn a_turn_rehomed_before_its_compaction_writes_it_only_to_its_background_session
         (child.parent, child.detached_turn.as_deref()),
         (Some(owner), Some("s1-t16"))
     );
-    assert_eq!(journal.records(owner).unwrap(), stored);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_detached_from(&journal, owner, (&stored, start), "What next?");
     assert_eq!(journal.session(KEY).unwrap().id, owner);
     let compacted = out.compacted.clone().unwrap();
     let mut live = compacted.live.clone();
@@ -1899,8 +1941,8 @@ fn a_turn_rehomed_before_its_compaction_writes_it_only_to_its_background_session
             .all(|r| r.3)
     );
 
-    append_turn(&mut journal, owner, 16);
-    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+    append_turn(&mut journal, owner, 17);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 2);
 }
 
 #[test]
@@ -1941,8 +1983,7 @@ fn a_rehomed_turn_appends_its_whole_conversation_to_its_background_session() {
         .map(|s| untagged(&s.request_id).to_owned())
         .collect();
     assert_eq!(ids, ["s1-t3-0", "s1-t3-1"]);
-    assert_eq!(journal.records(owner).unwrap(), stored);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_detached_from(&journal, owner, (&stored, start), "List the files.");
 
     let next = compacting_turn(
         &mut journal,
@@ -1954,10 +1995,10 @@ fn a_rehomed_turn_appends_its_whole_conversation_to_its_background_session() {
         &mut Recorder::default(),
     );
     let mut owner_live = history;
-    owner_live.push(user("And now?"));
+    owner_live.extend([user("List the files."), hand_off(), user("And now?")]);
     owner_live.extend(next.messages);
     assert_eq!(journal.messages(owner).unwrap(), owner_live);
-    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 2);
 }
 
 #[test]
@@ -1990,8 +2031,7 @@ fn a_compaction_written_before_the_rehome_stays_in_the_owner_session() {
         &mut Recorder::default(),
     );
 
-    assert_eq!(journal.records(owner).unwrap(), stored);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_detached_from(&journal, owner, (&stored, start), "What next?");
     let mut live = compacted;
     live.push(user("What next?"));
     live.extend(out.messages);

@@ -532,30 +532,17 @@ impl Journal {
         insert_session(&self.conn, key)
     }
 
-    /// Starts the background session of `turn`, the detached turn `detached`, in one
+    /// Starts the background session of `turn`, the detached turn `detached.turn`, in one
     /// transaction: a child of the turn's session with its key, system prompt and route, never the
     /// key's current session, whose turn 1 is a copy of the parent's live set with origin
-    /// `compaction`.
+    /// `compaction`. In the same transaction, `turn` itself is appended to its session as `input`
+    /// and the assistant message `hand_off` at Unix time `at`, with no step, and the record of
+    /// `detached` (C8 `Detached`) is kept; the marks made under `turn` stay unsigned for the
+    /// background turn's append.
     ///
     /// # Errors
     /// [`Error::UnknownSession`], [`Error::StaleTurn`] when `turn` is no longer its session's
-    /// next turn, or [`Error::Sqlite`].
-    pub fn background_session(&mut self, turn: Turn, detached: &str) -> Result<Session, Error> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let child = background(&tx, turn, detached)?;
-        tx.commit()?;
-        self.session_by_id(child)
-    }
-
-    /// [`Journal::background_session`] of `turn` for `detached` and, in the same transaction,
-    /// `turn` itself appended to its session as `input` and the assistant message `hand_off` at
-    /// Unix time `at`, with no step, and the record of `detached` (C8 `Detached`); the marks made
-    /// under `turn` stay unsigned for the background turn's append.
-    ///
-    /// # Errors
-    /// Those of [`Journal::background_session`], [`Error::Json`] or [`Error::Sqlite`].
+    /// next turn, [`Error::Json`] or [`Error::Sqlite`].
     pub fn detach(
         &mut self,
         turn: Turn,
@@ -1123,7 +1110,7 @@ fn background(tx: &Connection, turn: Turn, detached: &str) -> Result<u64, Error>
 }
 
 /// Where a running turn writes in the journal: the turn it took at its start, until
-/// [`Home::rehome`] moves it to a background child session. A write and a re-home never
+/// [`Home::detach`] moves it to a background child session. A write and a re-home never
 /// interleave; clones share the target.
 #[derive(Debug, Clone)]
 pub struct Home(Arc<Mutex<Homes>>);
@@ -1149,22 +1136,10 @@ impl Home {
     }
 
     /// Moves every later write to a new background session of the target's session holding the
-    /// detached turn `detached` ([`Journal::background_session`]), under that session's next
-    /// turn; returns the new session.
-    ///
-    /// # Errors
-    /// Those of [`Journal::background_session`] and [`Journal::next_turn`]; the target is then
-    /// unchanged.
-    pub fn rehome(&self, journal: &mut Journal, detached: &str) -> Result<Session, Error> {
-        let mut homes = self.lock();
-        let child = journal.background_session(homes.target, detached)?;
-        homes.target = journal.next_turn(child.id)?;
-        Ok(child)
-    }
-
-    /// [`Home::rehome`] that also appends the turn's start, in the same transaction, as `input`
-    /// and the assistant message `hand_off` and records `detached` ([`Journal::detach`]): the
-    /// session the turn started in gets the request and its hand-off as one completed turn.
+    /// detached turn `detached`, under that session's next turn, and appends the turn's start, in
+    /// the same transaction, as `input` and the assistant message `hand_off` and records
+    /// `detached` ([`Journal::detach`]): the session the turn started in gets the request and its
+    /// hand-off as one completed turn. Returns the new session.
     ///
     /// # Errors
     /// Those of [`Journal::detach`] and [`Journal::next_turn`]; the target is then unchanged.
