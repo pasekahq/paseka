@@ -219,7 +219,7 @@ An item is:
 | `at` | `internalDate` in seconds |
 | `who` | the `From` header, its encoded words decoded |
 | `kind` | `message/rfc822` |
-| `text` | the subject, an empty line and the plain-text body: the first `text/plain` part that is not an attachment, quoted-printable or base64 decoded, UTF-8, US-ASCII or ISO-8859-1 to text; Gmail's `snippet` when the message has no such part |
+| `text` | the subject, an empty line and the plain-text body: the first `text/plain` part that is not an attachment, quoted-printable or base64 decoded, UTF-8, US-ASCII, ISO-8859-1, windows-1251 (`cp1251`), KOI8-R or KOI8-U to text and any other charset read as UTF-8 with replacement characters; Gmail's `snippet` when the message has no such part |
 | `bytes_b64` | the original message as Gmail's `raw` gives it |
 
 ### 7. C11 0.4.0
