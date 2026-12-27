@@ -7,8 +7,8 @@
 //!   reaches only that command's process, in its environment; in `write_file`'s `content` and
 //!   `patch`'s `old_string`, `new_string` and `patch` it becomes the raw value. The model's
 //!   arguments, the journal and the transcripts keep the reference.
-//! - Every stored value of at least four bytes in a tool result is replaced by its reference
-//!   before the model sees it.
+//! - Every stored value of at least four bytes in a tool result, and each secret field of one
+//!   that is a JSON object, is replaced by its reference before the model sees it.
 //!
 //! The engine only reads the store; `paseka-tg` is its one writer.
 
@@ -193,26 +193,29 @@ impl Stash {
 /// `text` with every value of `values` (`(name, value)`, at least [`MIN_REDACTED_BYTES`] long)
 /// replaced by `{{secret:NAME}}`: as it is, and as a JSON string body writes it, with and
 /// without its non-ASCII escaped; each line of a multi-line value of at least
-/// [`MIN_REDACTED_LINE_BYTES`] too. Longer forms go first, so a value holding another is masked
-/// whole.
+/// [`MIN_REDACTED_LINE_BYTES`] too, and the same of each [`secret_fields`] of a value that is a
+/// JSON object. Longer forms go first, so a value holding another is masked whole.
 pub(crate) fn mask<'a>(text: &'a str, values: &[(String, String)]) -> Cow<'a, str> {
     let mut forms: Vec<(String, &str)> = Vec::new();
     for (name, value) in values {
         if value.len() < MIN_REDACTED_BYTES {
             continue;
         }
-        let lines = value
-            .lines()
-            .filter(|line| value.contains('\n') && line.len() >= MIN_REDACTED_LINE_BYTES);
-        for part in std::iter::once(value.as_str()).chain(lines) {
-            let quoted = |s: String| s[1..s.len() - 1].to_owned();
-            for form in [
-                part.to_owned(),
-                quoted(json_str(part)),
-                quoted(json_ascii(part)),
-            ] {
-                if !forms.iter().any(|(f, _)| *f == form) {
-                    forms.push((form, name.as_str()));
+        let fields = secret_fields(value);
+        for whole in std::iter::once(value).chain(&fields) {
+            let lines = whole
+                .lines()
+                .filter(|line| whole.contains('\n') && line.len() >= MIN_REDACTED_LINE_BYTES);
+            for part in std::iter::once(whole.as_str()).chain(lines) {
+                let quoted = |s: String| s[1..s.len() - 1].to_owned();
+                for form in [
+                    part.to_owned(),
+                    quoted(json_str(part)),
+                    quoted(json_ascii(part)),
+                ] {
+                    if !forms.iter().any(|(f, _)| *f == form) {
+                        forms.push((form, name.as_str()));
+                    }
                 }
             }
         }
@@ -225,6 +228,50 @@ pub(crate) fn mask<'a>(text: &'a str, values: &[(String, String)]) -> Cow<'a, st
         }
     }
     out
+}
+
+/// The secrets inside a stored value that is a JSON object, such as the R2 target, an OAuth grant
+/// or an OAuth client: its strings of at least [`MIN_REDACTED_LINE_BYTES`], at any depth, whose
+/// key names a secret. None for any other value.
+fn secret_fields(value: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    if value.trim_start().starts_with('{')
+        && let Ok(json) = serde_json::from_slice::<Value>(value.as_bytes())
+    {
+        collect_secrets(&json, false, &mut found);
+    }
+    found
+}
+
+/// Adds the strings of `json` under a key [`names_secret`] holds for to `found`; `secret` says
+/// whether `json` itself stands under one.
+fn collect_secrets(json: &Value, secret: bool, found: &mut Vec<String>) {
+    match json {
+        Value::String(text) if secret && text.len() >= MIN_REDACTED_LINE_BYTES => {
+            found.push(text.clone());
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_secrets(item, secret, found);
+            }
+        }
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                collect_secrets(field, names_secret(key), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the field `key` holds a secret by its name. The address or the id of one, such as the
+/// `token_uri` of an OAuth client, is public and stays readable.
+fn names_secret(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    ["secret", "token", "password", "private_key"]
+        .iter()
+        .any(|word| key.contains(word))
+        && !["uri", "url", "_id"].iter().any(|end| key.ends_with(end))
 }
 
 /// The refusal of a call naming the unknown secret `name`.

@@ -12,6 +12,8 @@ use std::path::Path;
 use fake_gateway::Scratch;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, Stash, StashList};
+use paseka_stash::oauth::Grant;
+use paseka_stash::r2::Target;
 use paseka_stash::{Secret, Store};
 use serde_json::{Map, Value, json};
 
@@ -147,6 +149,66 @@ fn a_value_with_quotes_newlines_and_dollars_reaches_the_command_unchanged() {
         "{}",
         read.content
     );
+}
+
+#[test]
+fn a_secret_field_of_a_json_value_is_redacted_on_its_own_and_its_public_fields_are_not() {
+    let dir = Scratch::new();
+    let r2 = Target::derive(
+        "account0",
+        "token-id-0001",
+        "a synthetic token",
+        "backups-1",
+    );
+    let grant = Grant {
+        refresh_token: "1//synthetic-refresh-token".to_owned(),
+        scope: "https://www.example.test/auth/mail".to_owned(),
+    };
+    let client = json!({"web": {
+        "client_id": "synthetic-client.example.test",
+        "client_secret": "synthetic-client-secret",
+        "token_uri": "https://oauth2.example.test/token",
+    }});
+    put(&dir.0, "R2", "", &r2.to_json());
+    put(&dir.0, "GRANT", "", &grant.to_json());
+    put(&dir.0, "CLIENT", "", &client.to_string());
+    let tools = registry(&dir.0);
+    for (shown, want) in [
+        (r2.secret_access_key.as_str(), "{{secret:R2}}"),
+        (grant.refresh_token.as_str(), "{{secret:GRANT}}"),
+        ("synthetic-client-secret", "{{secret:CLIENT}}"),
+        (r2.to_json().as_str(), "{{secret:R2}}"),
+        (r2.endpoint.as_str(), r2.endpoint.as_str()),
+        (r2.bucket.as_str(), r2.bucket.as_str()),
+        (r2.access_key_id.as_str(), r2.access_key_id.as_str()),
+        (grant.scope.as_str(), grant.scope.as_str()),
+        (
+            "synthetic-client.example.test",
+            "synthetic-client.example.test",
+        ),
+        (
+            "https://oauth2.example.test/token",
+            "https://oauth2.example.test/token",
+        ),
+    ] {
+        fs::write(dir.0.join("shown.txt"), format!("<{shown}>\n")).unwrap();
+        let out = call(
+            &tools,
+            &dir.0,
+            "terminal",
+            json!({"command": "cat shown.txt"}),
+        );
+        assert_eq!(terminal_output(&out), format!("<{want}>"));
+    }
+
+    // The terminal's own output of a command that was given the whole value.
+    let out = call(
+        &tools,
+        &dir.0,
+        "terminal",
+        json!({"command": "printf %s \"{{secret:R2}}\" | sed 's/.*secret_access_key\":\"//; s/\".*//'"}),
+    );
+    assert_eq!(terminal_output(&out), "{{secret:R2}}");
 }
 
 #[test]

@@ -147,7 +147,11 @@ Replies are plain text without a parse mode. `paseka-tg` registers no bot comman
   values to the terminal is dropped when the model writes it.
 - Redaction at one point for every tool result, built-in, MCP or detached: each stored value of
   at least 4 bytes, as it is and as a JSON string writes it (with and without non-ASCII escapes),
-  and each line of at least 8 bytes of a multi-line value, becomes `{{secret:NAME}}`. The terminal
+  and each line of at least 8 bytes of a multi-line value, becomes `{{secret:NAME}}`. Of a value
+  that is a JSON object (the R2 target, an OAuth grant or client) the same goes for each string of
+  at least 8 bytes, at any depth, whose key contains `secret`, `token`, `password` or
+  `private_key` and does not end in `uri`, `url` or `_id`; its other fields, such as `endpoint`,
+  `bucket`, `scope` and `client_id`, stay readable on their own. The terminal
   also masks the values it was given in its output and its spill file.
 - The engine only reads the store. `ring` is now in the engine's normal dependency graph for
   AES-256-GCM; the TLS crates are not, and the CI check of ADR-0015 section 2 keeps refusing
