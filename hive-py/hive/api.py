@@ -1200,6 +1200,14 @@ def head_works(conn, card, alive):
     return any(alive(run) for run in runs)
 
 
+def run_open(conn, card):
+    """Whether a run of the card holds its slot or its result still waits for the dispatcher: a claimed one, one whose
+    process is gone before the hive recorded its end, or a recorded end not handled yet."""
+    ended = ','.join('?' * len(store.FINISHED_RUN))
+    return conn.execute(f"SELECT 1 FROM runs WHERE card_id=? AND (status IN ('starting','running') "
+                        f'OR (handled=0 AND status IN ({ended})))', (card['id'], *store.FINISHED_RUN)).fetchone() is not None
+
+
 def two_facts(conn, card, alive, cgroup_root):
     """`working` and `owner_question` of a card for `list` and `show`: independent, so both can hold. `working` is None
     on a host whose user manager cannot be read."""
@@ -1223,12 +1231,17 @@ def placement(conn, card, now, alive):
             return waiting('external', 'executor', card['executor'])
         if card['retry_at'] is not None and card['retry_at'] > now:
             return waiting('external', 'retry', until=card['retry_at'])
+        if run_open(conn, card):
+            return 'in_progress', None
         return waiting('slot', 'queue')
     if state == 'check':
         if conn.execute('SELECT 1 FROM gate_jobs WHERE card_id=?', (card['id'],)).fetchone():
             return 'in_progress', None
         if card['retry_at'] is not None and card['retry_at'] > now:
             return waiting('external', 'retry', f"tag {card['tag']}" if card['tag'] is not None else None, until=card['retry_at'])
+        # A passed gate leaves only the judge, also between the gate's claim and the judge's.
+        if conn.execute('SELECT 1 FROM gates WHERE card_id=? AND round=? AND passed=1', (card['id'], card['round'])).fetchone():
+            return 'in_progress', None
         return waiting('slot', 'queue')
     if state == 'done':
         return ('done' if finish_time(card) >= now - DONE_WINDOW_S else None), None
@@ -1313,10 +1326,13 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
     columns = {name: [] for name in BOARD_COLUMNS}
     archive = []
     for card in conn.execute(BOARD_CARDS).fetchall():
-        column, wait = placement(conn, card, now, lambda run: alive(run, cgroup_root))
+        def probe(run):
+            return alive(run, cgroup_root)
+        column, wait = placement(conn, card, now, probe)
         entry = {k: card[k] for k in BOARD_FIELDS}
         entry['finished_at'] = finish_time(card) if column in ('done', None) else None
-        entry['working'] = column == 'in_progress' and card['state'] != 'check'  # check: a gate or judge, no head
+        # In progress without a head: a gate or judge, or a head that exited and whose end is not handled yet.
+        entry['working'] = column == 'in_progress' and head_works(conn, card, probe)
         entry['owner_question'] = owner_question(conn, card)
         if wait is not None:
             entry.update(wait, waiting_since=waiting_since(conn, card, now))

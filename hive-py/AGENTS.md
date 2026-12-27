@@ -152,9 +152,11 @@ Every other card is placed by the first matching row:
 | `running`, `review` | a `starting` or `running` run with `vendor` the card's `executor` (an external executor job, not probed) | `waiting` | `external` | `executor` | `reason`: the executor |
 | `running`, `review`, or `blocked` with `wait_reason` `owner` (its head asked and goes on) | a `starting` or `running` run whose process the probe finds alive | `in_progress` | | | |
 | `running`, `review` | otherwise, `retry_at` after `now` (backoff) | `waiting` | `external` | `retry` | `until`: `retry_at` |
+| `running`, `review` | otherwise, a `starting` or `running` run whose process is gone, or an ended run not `handled` yet (`api.run_open`: the head exited and the dispatcher has not taken its end) | `in_progress` | | | |
 | `running`, `review` | otherwise (waiting for a worker, panel member or reviewer slot) | `waiting` | `slot` | `queue` | |
 | `check` | a `gate_jobs` row (its gate or judge runs) | `in_progress` | | | |
 | `check` | otherwise, `retry_at` after `now` (a judge turn failed with a retryable class) | `waiting` | `external` | `retry` | `until`: `retry_at`; `reason`: `tag <tag>` for a tagged card |
+| `check` | otherwise, a passed `gates` row of the card's round (only its judge is left) | `in_progress` | | | |
 | `check` | otherwise (waiting for gate room) | `waiting` | `slot` | `queue` | |
 | `done` | finished at or after `now - DONE_WINDOW_S` (2 days) | `done` | | | |
 | `done` | finished earlier | archive | | | |

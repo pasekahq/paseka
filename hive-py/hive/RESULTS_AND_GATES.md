@@ -135,8 +135,9 @@ Normal retry limits, recheck bounds, cancellation and timeouts still apply.
 
 A run is active while its process lives, whatever its heartbeat: `hive/liveness.py` reads
 `cgroup.events` of the run's unit under the user manager (systemd launcher) or checks the
-runner's pid (popen). The board shows a `running` or `review` card in progress only while
-such a run lives, and a `check` card only while its gate job runs.
+runner's pid (popen). The board shows a `running` or `review` card as working only while
+such a run lives, and a `check` card only while its gate job runs. A card between two steps, whose
+ended run or passed gates the dispatcher has yet to act on, stays in the in-progress column.
 A run whose process is gone before its runner wrote the exit record
 and report has no result; the reaper ends it at once (a `starting` run after
 `spawn_grace_s`). A head run has no timeout: neither the reaper nor the runner ends a head
