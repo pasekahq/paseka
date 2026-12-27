@@ -309,6 +309,9 @@ jobs:
       - name: Unit tests of the system units' run of the base revision
         timeout-minutes: 2
         run: python3 -m unittest ci.test_units_run
+      - name: Unit tests of the upgrade gate's checks
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_upgrade_run
       - name: Unit tests of the release pull request's checked head
         timeout-minutes: 2
         run: python3 -m unittest ci.test_checked_head

@@ -32,7 +32,8 @@ sends the vendor's hosts nowhere: no request reaches a paid API.
    and no answer, as the owner reruns the install command.
 4. One line per check after it: the token, the owner, the bot's name and the qb sign-in kept,
    every key of ``paseka.toml`` kept, each record of step 2 read through the new daemons, every
-   unit of the install active, ``paseka doctor`` and ``paseka status`` exit 0, doctor with no
+   unit of the install active, the installed ``paseka`` of the version of RELEASE_DIR's and every
+   enabled service started since the upgrade began, ``paseka doctor`` and ``paseka status`` exit 0, doctor with no
    ``ok rollout`` line (no hive service left on the release before), qb's config of
    ``TAG``, untouched but for the login's ``base_url``, replaced with this checkout's templates
    filled with the host's values and its sha256 recorded, the engine stopped before qb restarted
@@ -793,10 +794,10 @@ def doctor(timeout: float) -> str:
     return poll("paseka doctor exit 0", timeout, probe)
 
 
-def start_times() -> dict[str, int]:
-    """The monotonic start of the main process of qb's gateway and of the engine, by unit."""
+def start_times(units: list[str]) -> dict[str, int]:
+    """The monotonic start of the main process of qb's gateway and of each service of ``units``."""
     done = as_account("systemctl", "--user", "show", "--property=Id,ExecMainStartTimestampMonotonic",
-                      "qb-gateway.service", "paseka-engine.service")
+                      "qb-gateway.service", *(u for u in units if u.endswith(".service")))
     found: dict[str, int] = {}
     for block in done.stdout.strip().split("\n\n"):
         values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
@@ -842,9 +843,10 @@ def snapshot() -> dict:
              "qb credential": where["cred"], "qbd bearer": where["bearer"],
              QBD_TOML: QBD_TOML, "hive.toml": where["hive"], "paseka.toml": where["toml"]}
     qb = {path: root_read(path) for path in (where["gateway"], QBD_TOML)}
+    units = enabled()
     return {"config": cfg, "leaves": leaves(cfg), "sha": {k: root_sha(v) for k, v in files.items()},
-            "gateway": tomllib.loads(qb[where["gateway"]]), "qb": qb, "enabled": enabled(),
-            "versions": schema_versions(cfg), "started": start_times(),
+            "gateway": tomllib.loads(qb[where["gateway"]]), "qb": qb, "enabled": units,
+            "versions": schema_versions(cfg), "started": start_times(units),
             "version": paseka("--version").stdout.strip(), "at": time.monotonic_ns() // 1000}
 
 
@@ -1197,10 +1199,31 @@ def qb_upgrade_checks(before: dict, after: dict, run: subprocess.CompletedProces
             ("upgrade: the engine stopped while qb restarted", drained)]
 
 
-def upgrade_checks(before: dict, state: dict, api: BotApi,
-                   run: subprocess.CompletedProcess[str]) -> list[tuple[str, Callable[[], str]]]:
-    """The checks after the upgrade, against ``before``, the snapshot of TAG's install, and
-    ``state``, what was written while it ran."""
+def release_version(release: Path) -> str:
+    """What the ``paseka`` of the build in ``release`` answers to ``--version``."""
+    done = subprocess.run([str(release / "paseka"), "--version"], capture_output=True, text=True,
+                          check=False, timeout=30)
+    if done.returncode != 0 or not done.stdout.strip():
+        raise Failure(f"{release}/paseka --version: exit {done.returncode} {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
+def replaced(before: dict, after: dict, version: str) -> str:
+    """The upgrade changed the install: ``after`` holds the build of ``version``, and each of its
+    enabled services started after ``before``, the snapshot taken as the upgrade began."""
+    if after["version"] != version:
+        raise Failure(f"the install answers {after['version']!r}, not {version!r} of the new build")
+    services = [u for u in after["enabled"] if u.endswith(".service")]
+    old = [u for u in services if after["started"].get(u, 0) <= before["at"]]
+    if old or not services:
+        raise Failure(f"not started since the upgrade began: {old or 'the install enables no service'}")
+    return f"{before['version']} -> {version}; {len(services)} services started since the upgrade began"
+
+
+def upgrade_checks(before: dict, state: dict, api: BotApi, run: subprocess.CompletedProcess[str],
+                   release: Path) -> list[tuple[str, Callable[[], str]]]:
+    """The checks after the upgrade to the build in ``release``, against ``before``, the snapshot
+    of TAG's install, and ``state``, what was written while it ran."""
     after: dict = {}
 
     def ran() -> str:
@@ -1218,6 +1241,9 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
         after.update(snapshot())
         new = [u for u in now if u not in before["enabled"]]
         return f"{active}{'; newly enabled ' + ', '.join(new) if new else ''}"
+
+    def new_release() -> str:
+        return replaced(before, after or snapshot(), release_version(release))
 
     def doctor_after() -> str:
         return doctor(120)
@@ -1315,6 +1341,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
 
     checks = [("upgrade: bootstrap.sh of this checkout", ran),
               ("upgrade: every unit of the install active", units),
+              ("upgrade: the new build installed and every service started on it", new_release),
               ("upgrade: paseka doctor", doctor_after),
               ("upgrade: hive services on the new release", hive_rollout),
               ("upgrade: paseka status", status),
@@ -1379,7 +1406,7 @@ def run(cache: Path, release: Path, work: Path) -> int:
     show("bootstrap.sh of this checkout as root", upgraded)
     timings.append(f"upgrade {time.monotonic() - mark:.0f} s")
     mark = time.monotonic()
-    for title, probe in upgrade_checks(before, state, api, upgraded):
+    for title, probe in upgrade_checks(before, state, api, upgraded, release):
         checks.run(title, probe)
     timings.append(f"checks {time.monotonic() - mark:.0f} s")
 
