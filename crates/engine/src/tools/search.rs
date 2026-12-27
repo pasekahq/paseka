@@ -3,6 +3,7 @@
 //! in a file or under a directory, as a paged JSON result.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -44,6 +45,8 @@ const BLOCK: usize = 8 * 1024;
 const PIECE: usize = 32 * 1024;
 /// Bytes a piece of a line over [`PIECE`] shares with the one before it.
 const PIECE_OVERLAP: usize = 4 * 1024;
+/// Most bytes matched at once when a match runs from a piece to the end of the line.
+const REST: usize = 8 * PIECE;
 /// The `limit_reason` of a search stopped by the bytes or entries it may read.
 const SCAN_LIMIT: &str = "scan_limit";
 
@@ -327,6 +330,7 @@ impl<'a> Request<'a> {
             offset: self.offset,
             limit: self.limit,
             interrupt,
+            open_ended: OnceCell::new(),
             out: Found::default(),
             lines: 0,
             read: 0,
@@ -434,6 +438,16 @@ impl<'a> Request<'a> {
             );
             fields.push(("_omitted", json_str(&note)));
         }
+        if let Some((path, line)) = &found.first_partial {
+            let note = format!(
+                "{} long line(s) without a match were searched only in part, the first at \
+                 {path}:{line}: a match longer than {} KiB may be missing. Use a pattern that \
+                 matches less text, without `.*`.",
+                found.partial,
+                PIECE_OVERLAP / 1024
+            );
+            fields.push(("_partial", json_str(&note)));
+        }
         if let Some(warning) = warning {
             fields.push(("_warning", json_str(warning)));
         }
@@ -466,6 +480,9 @@ struct Found {
     counts: Vec<(String, usize)>,
     truncated: bool,
     limit_reason: Option<&'static str>,
+    /// Lines [`Matched::Unknown`] was the answer for, and the path and number of the first.
+    partial: usize,
+    first_partial: Option<(String, usize)>,
 }
 
 impl Found {
@@ -480,6 +497,15 @@ impl Found {
     }
 }
 
+/// Whether a line matches the pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Matched {
+    Yes,
+    No,
+    /// No match was found, and one that runs over more than [`REST`] was not followed to its end.
+    Unknown,
+}
+
 /// Why the search stopped before covering everything.
 #[derive(Debug, Clone, Copy)]
 enum Halt {
@@ -492,6 +518,8 @@ enum Halt {
 /// A content search in progress over the output line stream of the reference's search.
 struct Scan<'a> {
     regex: Regex,
+    /// The pattern with one more character after it, once [`Scan::matches`] needed it.
+    open_ended: OnceCell<Option<Regex>>,
     mode: Mode,
     context: usize,
     budget: usize,
@@ -549,7 +577,12 @@ impl Scan<'_> {
             let Some(hit) = self.matches(line) else {
                 return Ok(Some(Halt::Interrupted));
             };
-            if !hit {
+            if hit == Matched::Unknown {
+                self.out.partial += 1;
+                let first = &mut self.out.first_partial;
+                first.get_or_insert_with(|| (display.to_owned(), number));
+            }
+            if hit != Matched::Yes {
                 if after > 0 {
                     after -= 1;
                     if let Some(halt) = self.show(display, number, line, &mut last_shown) {
@@ -589,12 +622,15 @@ impl Scan<'_> {
 
     /// Whether the pattern matches in `line`; none when the interrupt fired first. A line over
     /// [`PIECE`] is matched piece by piece. A hit is always one of the whole line, since a piece
-    /// keeps the text before it for the assertions that look back, and a match that ends with the
-    /// piece does not count for a pattern that may look ahead; a match longer than
-    /// [`PIECE_OVERLAP`] that crosses the end of a piece can be missed.
-    fn matches(&self, line: &str) -> Option<bool> {
+    /// keeps the text before it for the assertions that look back, and for a pattern that may
+    /// look ahead a match that ends with the piece is a hit only when a shorter one ends before
+    /// it or the rest of the line, up to [`REST`], confirms it. A match longer than
+    /// [`PIECE_OVERLAP`] that crosses the end of a piece and has no beginning there that matches
+    /// can be missed.
+    fn matches(&self, line: &str) -> Option<Matched> {
+        let known = |hit| if hit { Matched::Yes } else { Matched::No };
         if line.len() <= PIECE {
-            return Some(self.regex.is_match(line));
+            return Some(known(self.regex.is_match(line)));
         }
         let boundary = |mut at: usize| {
             while !line.is_char_boundary(at) {
@@ -607,23 +643,45 @@ impl Scan<'_> {
             .iter()
             .any(|assertion| pattern.contains(assertion));
         let mut start = 0;
+        let mut missed = Matched::No;
         loop {
             if self.interrupt.is_interrupted() {
                 return None;
             }
             let end = boundary(line.len().min(start + PIECE));
-            let last = end == line.len();
-            let hit = if last || !looks_ahead {
-                self.regex.is_match_at(&line[..end], start)
-            } else {
-                let found = self.regex.find_at(&line[..end], start);
-                found.is_some_and(|m| m.end() < end)
-            };
-            if hit || last {
-                return Some(hit);
+            let piece = &line[..end];
+            if end == line.len() || !looks_ahead {
+                if self.regex.is_match_at(piece, start) {
+                    return Some(Matched::Yes);
+                }
+                if end == line.len() {
+                    return Some(missed);
+                }
             }
-            start = boundary(end - PIECE_OVERLAP);
+            let next = boundary(end - PIECE_OVERLAP);
+            if looks_ahead && let Some(found) = self.regex.find_at(piece, start) {
+                if found.end() < end || self.matches_before_the_end(piece, start) {
+                    return Some(Matched::Yes);
+                }
+                // The next piece sees a match that starts in it.
+                if found.start() < next {
+                    if line.len() - found.start() <= REST {
+                        return Some(known(self.regex.is_match_at(line, found.start())));
+                    }
+                    missed = Matched::Unknown;
+                }
+            }
+            start = next;
         }
+    }
+
+    /// Whether the pattern matches in `piece` from `start` on with text of the piece left after
+    /// the match, however far a longer match would go.
+    fn matches_before_the_end(&self, piece: &str, start: usize) -> bool {
+        self.open_ended
+            .get_or_init(|| Regex::new(&format!("(?:{})(?s:.)", self.regex.as_str())).ok())
+            .as_ref()
+            .is_some_and(|open_ended| open_ended.is_match_at(piece, start))
     }
 
     /// Shows one content line, after a `--` separator when it does not continue the group.
@@ -808,6 +866,7 @@ mod tests {
             offset: 0,
             limit: 50,
             interrupt: &interrupt,
+            open_ended: OnceCell::new(),
             out: Found::default(),
             lines: 0,
             read: 0,

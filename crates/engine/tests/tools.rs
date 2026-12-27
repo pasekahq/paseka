@@ -2804,6 +2804,14 @@ fn search_files_matches_a_long_line_as_a_whole() {
         ("needle", vec![1]),
         (r"\bneedle", vec![1]),
         ("needle.*", vec![1]),
+        // The longest match of an open-ended pattern runs to the end of the piece.
+        (r"\bneedlewide\b.*", vec![1]),
+        (r"\bneedle.*wide\b", vec![1]),
+        ("needle.*$", vec![1]),
+        ("needle.*e $", vec![1]),
+        ("needle.*absent$", vec![]),
+        (r"^x+$", vec![2]),
+        (r"^y+\b", vec![]),
         // Only the ends of the line match an anchor, never those of a piece.
         ("^x", vec![2]),
         (r"x\b", vec![2]),
@@ -2821,6 +2829,28 @@ fn search_files_matches_a_long_line_as_a_whole() {
             .map(|m| m["line"].as_u64().unwrap())
             .collect();
         assert_eq!(found, lines, "{pattern}");
+        assert_eq!(body.get("_partial"), None, "{pattern}");
+    }
+}
+
+#[test]
+fn search_files_says_when_a_match_was_too_long_to_follow() {
+    let dir = Scratch::new();
+    let long = |start: &str| format!("{start} {}", "wide ".repeat(100_000));
+    let text = ["short", &long("first"), &long("second")].join("\n");
+    fs::write(dir.path("long.txt"), text).unwrap();
+    let (body, _) = search(&dir.0, json!({"pattern": "(first|second).*$"}));
+    assert_eq!(body["total_count"], 0);
+    let note = body["_partial"].as_str().expect("a note");
+    assert!(
+        note.starts_with("2 long line(s)") && note.contains("./long.txt:2:"),
+        "{note}"
+    );
+    // A shorter match proves the line, and so does another match near its end.
+    for pattern in [r"\bfirst\b.*", "(first|wide).*$"] {
+        let (body, _) = search(&dir.0, json!({"pattern": pattern, "limit": 1}));
+        assert_eq!(body["matches"][0]["line"], 2, "{pattern}");
+        assert_eq!(body.get("_partial"), None, "{pattern}");
     }
 }
 
