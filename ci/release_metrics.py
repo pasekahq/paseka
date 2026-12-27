@@ -12,7 +12,10 @@ after ``publish``:
   profile ``long`` the artifact ``evals-long`` of the newest successful ``assurance.yml`` run,
   whose head is ``SHA`` or an ancestor of it: ``ci.yml`` runs on a push only to ``main``, so a tag
   on a ``release/*`` commit takes ``fast`` from the run of its release pull request or of the
-  ``main`` commit it was cut from; a profile without its artifact is carried by the runner;
+  ``main`` commit it was cut from; a profile without its artifact is carried by the runner, and so
+  is one whose newest run is of an ancestor and no newer than the entry of the previous release's
+  file: that run is not this release's own, and the table names it ``last run DATE``. A run of an
+  ancestor that is taken is named under the table with its date and commit;
 - ``DIR/paseka-evals table`` writes the release metrics file and the Markdown table; the file is
   uploaded as the asset and the table appended to the notes, replacing the table of an earlier
   attempt;
@@ -196,6 +199,16 @@ def profile_artifact(gh, source: tuple[str, str], commit: str) -> dict | None:
     return None
 
 
+def previous_run_at(previous: Path | None, profile: str) -> str | None:
+    """When the run of ``profile`` in the previous release's metrics file was made, if it has one."""
+    if previous is None:
+        return None
+    data = json.loads(previous.read_text("utf-8"))
+    profiles = data.get("profiles") if isinstance(data, dict) else None
+    entry = profiles.get(profile) if isinstance(profiles, dict) else None
+    return entry.get("run_at") if isinstance(entry, dict) else None
+
+
 def records_artifact(gh, name: str, commit: str) -> dict | None:
     """The newest live artifact ``name``, of any workflow and run, whose run's head is ``commit`` or
     an ancestor of it. The eval jobs are informational, so the run's conclusion does not count."""
@@ -261,7 +274,7 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
             gh.download_asset(asset, previous)
         print(f"previous release: {prev['tag_name'] if prev else 'none'}, "
               f"metrics file: {'yes' if previous else 'no'}")
-    reports = []
+    reports, older = [], []
     for step, source in (("fast report", FAST), ("long report", LONG)):
         with _step(step):
             artifact = profile_artifact(gh, source, commit)
@@ -273,6 +286,18 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
             if not (dest / REPORT).is_file():
                 raise Failed(step, f"artifact {source[1]} of run {artifact['workflow_run']['id']} "
                                    f"holds no {REPORT}")
+            profile = source[1].removeprefix("evals-")
+            head = artifact["workflow_run"]["head_sha"]
+            if head != commit:
+                last = previous_run_at(previous, profile)
+                if last is not None:
+                    run_at = json.loads((dest / REPORT).read_text("utf-8"))["run_at"]
+                    if run_at <= last:
+                        print(f"{step}: no run since the previous release's of {last}; "
+                              "the runner carries the profile")
+                        continue
+                older.append(f"Profile `{profile}` was measured on {artifact['created_at'][:10]} at the "
+                             f"earlier commit {head[:12]}.")
             print(f"{step}: {source[1]} of run {artifact['workflow_run']['id']}")
             reports.append(dest / REPORT)
     records = []
@@ -304,7 +329,8 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
         if done.returncode != 0:
             raise Failed("table", f"paseka-evals table exited {done.returncode}: "
                                   f"{done.stderr.strip()}")
-        notes = compose_notes(this["body"], out_md.read_text("utf-8"))
+        table = "\n\n".join([out_md.read_text("utf-8").rstrip(), *older])
+        notes = compose_notes(this["body"], table)
     if dry_run:
         upload = f"{out_metrics}" + (f" and {out_records}" if records else "")
         print(f"dry run: would upload {upload} and set the notes of {tag} to:\n{notes}")

@@ -305,6 +305,51 @@ class ProfileReports(Case):
         self.assertEqual([u[:2] for u in gh.uploads], [("v0.1.0", ASSET)])
         self.assertEqual(len(gh.notes), 1)
 
+    def second_release(self, runs, artifacts, ancestors=()):
+        """The driver's run for v0.1.1, whose previous release measured ``long`` on 2 January."""
+        previous = json.dumps({"profiles": {"long": {"run_at": "2026-01-02T00:00:00Z"}}})
+        gh = FakeGitHub([release("v0.1.1", 6), release("v0.1.0", 5, [(50, ASSET)])], runs=runs,
+                        artifacts=artifacts, ancestors=ancestors, assets={50: previous.encode()})
+        code, out = drive(gh, "v0.1.1", fake_evals(self.root), self.work)
+        self.assertEqual(code, 0, out)
+        return runner_inputs(self.root)["reports"], gh.notes[0][1], out
+
+    def long_run(self, head, day):
+        at = f"2026-01-{day:02}T00:00:00Z"
+        report = json.dumps({"run_at": at})
+        return ({"assurance.yml": [run_of(1, head, at, "workflow_dispatch")]},
+                [artifact(11, "evals-long", 1, {"report.json": report}, head=head, created=at)],
+                report)
+
+    def test_a_run_the_previous_release_had_already_is_carried(self):
+        runs, artifacts, _ = self.long_run(PARENT, 2)
+        reports, notes, out = self.second_release(runs, artifacts, {(PARENT, SHA)})
+        self.assertEqual(reports, [])
+        self.assertNotIn("earlier commit", notes)
+        self.assertIn("long report: no run since the previous release's of 2026-01-02T00:00:00Z",
+                      out)
+
+    def test_a_newer_run_of_an_ancestor_is_taken_and_named(self):
+        runs, artifacts, report = self.long_run(PARENT, 3)
+        reports, notes, _ = self.second_release(runs, artifacts, {(PARENT, SHA)})
+        self.assertEqual(reports, [report])
+        self.assertTrue(notes.endswith("Eval metrics of fake.\n\nProfile `long` was measured on "
+                                       "2026-01-03 at the earlier commit bbbbbbbbbbbb.\n"), notes)
+
+    def test_a_run_of_the_releases_own_commit_is_its_own_whatever_its_date(self):
+        runs, artifacts, report = self.long_run(SHA, 2)
+        reports, notes, _ = self.second_release(runs, artifacts)
+        self.assertEqual(reports, [report])
+        self.assertNotIn("earlier commit", notes)
+
+    def test_without_a_previous_file_an_ancestors_run_is_named_with_its_date_and_commit(self):
+        runs, artifacts, _ = self.long_run(PARENT, 1)
+        gh = FakeGitHub(self.RELEASES, runs=runs, artifacts=artifacts, ancestors={(PARENT, SHA)})
+        code, out = drive(gh, "v0.1.0", fake_evals(self.root), self.work)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Profile `long` was measured on 2026-01-01 at the earlier commit "
+                      "bbbbbbbbbbbb.", gh.notes[0][1])
+
     def test_an_artifact_without_its_report_fails(self):
         runs = {"ci.yml": [run_of(1, SHA, "2026-01-01T00:00:00Z")]}
         artifacts = [artifact(11, "evals-fast", 1, {"other.json": "{}"})]
@@ -489,6 +534,23 @@ class RealRunner(Case):
         carried = json.loads(second.uploads[0][2])
         self.assertEqual(carried["release"], "v0.1.1")
         self.assertEqual(carried["profiles"]["long"]["release"], "v0.1.0")
+
+    def test_two_releases_over_one_ancestor_run_show_it_as_the_last_run_in_the_second(self):
+        runs = {"assurance.yml": [run_of(1, PARENT, "2026-01-01T00:00:00Z", "pull_request")]}
+        artifacts = [artifact(11, "evals-long", 1, {
+            "report.json": profile_report("long", "2026-01-01T00:00:00Z", 0.75)}, head=PARENT)]
+        line = {"runs": runs, "artifacts": artifacts, "ancestors": {(PARENT, SHA), (PARENT, OTHER)}}
+        first = FakeGitHub([release("v0.1.0", 5)], **line)
+        code, out = drive(first, "v0.1.0", self.evals, self.work / "first")
+        self.assertEqual(code, 0, out)
+        [(_, _, metrics)] = first.uploads
+
+        second = FakeGitHub([release("v0.1.1", 6), release("v0.1.0", 5, [(50, ASSET)])],
+                            assets={50: metrics}, **line)
+        code, out = drive(second, "v0.1.1", self.evals, self.work / "second", commit=OTHER)
+        self.assertEqual(code, 0, out)
+        self.assertIn("| retrieval | recall@3 | synthetic | long | 0.750 | 0.750 | "
+                      "last run 2026-01-01 (v0.1.0) |", second.notes[0][1])
 
     def test_a_malformed_previous_file_is_exit_2_and_fails(self):
         gh = FakeGitHub([release("v0.1.1", 6), release("v0.1.0", 5, [(50, ASSET)])],
