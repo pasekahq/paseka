@@ -4,6 +4,7 @@
 //! through the engine's C6 socket, and the people, those of goals and summaries among them,
 //! through the garden's C7 socket.
 
+use std::fmt::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
@@ -1171,7 +1172,7 @@ fn bounce(request: &Request, name: &str) -> Response {
         if !safe {
             return consent_outcome(name, Some("session"));
         }
-        query.push_str(&format!("{param}={value}&amp;"));
+        let _ = write!(query, "{param}={value}&amp;");
     }
     let page = format!(
         "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" \

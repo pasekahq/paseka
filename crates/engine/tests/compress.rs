@@ -763,15 +763,9 @@ fn the_threshold_is_the_reference_share_of_the_input_budget_with_its_floors_and_
 
 #[test]
 fn an_idle_compaction_waits_for_the_end_of_the_cache_and_a_floor_without_one() {
-    let delay = |ttl: Duration| ttl - IDLE_COMPACTION_MARGIN;
-    assert_eq!(
-        idle_compaction_delay(Some(CacheMode::Auto)),
-        delay(CACHE_TTL_AUTO)
-    );
-    assert_eq!(
-        idle_compaction_delay(Some(CacheMode::Auto1h)),
-        delay(CACHE_TTL_AUTO_1H)
-    );
+    let ttl = |mode| idle_compaction_delay(Some(mode)) + IDLE_COMPACTION_MARGIN;
+    assert_eq!(ttl(CacheMode::Auto), CACHE_TTL_AUTO);
+    assert_eq!(ttl(CacheMode::Auto1h), CACHE_TTL_AUTO_1H);
     assert_eq!(idle_compaction_delay(None), IDLE_COMPACTION_FLOOR);
     assert_eq!(IDLE_COMPACTION_FLOOR, Duration::from_secs(30));
 }

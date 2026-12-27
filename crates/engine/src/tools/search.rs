@@ -845,6 +845,7 @@ fn modified(path: &Path) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::OnceCell;
     use std::fs;
 
     use regex_lite::Regex;
