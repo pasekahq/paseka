@@ -75,7 +75,11 @@ malformed answer, a C6 error answer, or a refused turn (a full queue) gives the 
 where the reference answers a failed agent run (`gateway/run.py` `_handle_message_with_agent`),
 as the final reply to the message, in the install language `engine.language` (C9, ADR-0114
 section 3): `` ⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor` `` for `en`
-or an unset key, and its Russian translation for `ru`.
+or an unset key, and its Russian translation for `ru`. An engine that answered gets a notice of its
+own (issue 911): after a C6 error answer or a refused turn `FailureReply::EngineRefused` says that
+it is running and to try again, without denying that the turn began, which after an error it may
+have; a turn over the size of a C6 request, which is never sent, gets
+`FailureReply::RequestTooLarge`.
 `paseka-tg` reads the key once at start through `Config::language`; another value stops the
 start with the decoder's line and exit 1. The cause goes to stderr. Nothing is retried; the
 process keeps running and the next message calls the engine again. The one exception is the C6
@@ -168,7 +172,7 @@ own process.
 - Tests: `crates/channels/tests/c6.rs` (an engine away and back gets the held turns and a command
   once each in order; the drain's refusal is submitted again; the wait and the cap give the
   restarting reply; a stop answers a held turn at once in the install language; a timeout, an
-  error answer and a full queue keep the engine-unreachable notice).
+  error answer, a full queue and a turn too large to send get section 5's notices).
 
 ## Amendment of 2026-12-06: the drain's code `stopping` next to its text, and the turns it hands back
 
