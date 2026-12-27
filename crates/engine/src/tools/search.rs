@@ -739,25 +739,34 @@ impl Scan<'_> {
     }
 }
 
-/// Whether a match of `pattern` may be longer than [`PIECE_OVERLAP`]: it repeats something without
-/// a bound, or its length times its counts, each character up to four bytes long, is over it. It
-/// takes an escaped or bracketed repetition sign for one that repeats, which costs time and may note
-/// a line for nothing.
+/// Whether a match of `pattern` may be longer than [`PIECE_OVERLAP`], each character up to four
+/// bytes long: it repeats something without a bound, or its length and its counts come to more.
+/// Counts multiply where one may stand over another, in a pattern with a group or stacked counts,
+/// and add up elsewhere. An escaped or bracketed repetition sign is taken for one that repeats,
+/// which costs time and may note a line for nothing.
 fn may_match_long(pattern: &str) -> bool {
     if pattern.contains(['*', '+']) {
         return true;
     }
-    let mut longest = pattern.len().saturating_mul(4);
+    let nested = ["(", "}{", "?{"].iter().any(|s| pattern.contains(s));
+    let mut longest = pattern.len();
     for counted in pattern.split('{').skip(1) {
-        let counts = counted.split('}').next().unwrap_or("");
-        let most = counts.rsplit(',').next().unwrap_or("").trim();
+        // Verbose mode reads a count without its white space.
+        let counts: String = counted.split_whitespace().collect();
+        let counts = counts.split('}').next().unwrap_or("");
+        let most = counts.rsplit(',').next().unwrap_or("");
         if most.is_empty() {
             return true;
         }
         // What is no number is the hexadecimal code of a character.
-        longest = longest.saturating_mul(most.parse::<usize>().unwrap_or(1).max(1));
+        let most = most.parse::<usize>().unwrap_or(1).max(1);
+        longest = if nested {
+            longest.saturating_mul(most)
+        } else {
+            longest.saturating_add(most)
+        };
     }
-    longest > PIECE_OVERLAP
+    longest.saturating_mul(4) > PIECE_OVERLAP
 }
 
 /// Content matches grouped under their path: the path on its own line, then `  <line>: <text>`.
@@ -878,7 +887,30 @@ mod tests {
 
     use super::{
         BLOCK, Found, Halt, Hit, Interrupt, MAX_SCAN_BYTES, Mode, Path, Request, Scan, Unreadable,
+        may_match_long,
     };
+
+    #[test]
+    fn a_pattern_may_match_long_when_its_repetitions_come_to_more_than_the_overlap() {
+        for (pattern, long) in [
+            ("needle", false),
+            (".{0,200}user.{0,200}zzz", false),
+            ("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", false),
+            ("(ab){20}", false),
+            (r"\x{263a}", false),
+            ("needle.*", true),
+            ("a+b", true),
+            ("a{3,}", true),
+            ("a{1100}", true),
+            ("a{600}b{600}", true),
+            ("(a{40}){40}", true),
+            ("a{40}{40}", true),
+            ("a{40}?{40}", true),
+            ("(?x)a{90 00}", true),
+        ] {
+            assert_eq!(may_match_long(pattern), long, "{pattern}");
+        }
+    }
 
     #[test]
     fn the_first_block_of_a_binary_file_counts_toward_the_byte_limit() {
