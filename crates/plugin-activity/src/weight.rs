@@ -252,7 +252,7 @@ fn when_of(ctx: &Ctx, args: &LogArgs) -> Result<time::When, Fail> {
 /// A weight that is not a body weight in kg, a time in the future, a duplicate within the hour,
 /// the refusal of `data_query`.
 pub fn log(
-    conn: &mut Connection,
+    conn: &Connection,
     ctx: &Ctx,
     host: &mut Calls<'_>,
     args: &LogArgs,
@@ -282,9 +282,8 @@ pub fn log(
             });
         }
     }
-    let id = layer::next_hand(conn)?;
     let mut record = json!({
-        "source_ref": format!("activity:{HAND}:{id}"),
+        "source_ref": layer::new_hand_ref(conn)?,
         "at": time::rfc3339(when.at, ctx.offset),
         "at_local": when.local,
         "day": when.local.get(..10).unwrap_or_default(),

@@ -66,6 +66,18 @@ impl Run {
     }
 }
 
+/// Takes the `source_ref` out of the hand record `sent`: `activity:hand:` and a random id.
+fn take_hand_ref(sent: &mut Value) -> String {
+    let taken = sent.as_object_mut().unwrap().remove("source_ref").unwrap();
+    let source_ref = taken.as_str().unwrap().to_owned();
+    let id = source_ref.strip_prefix("activity:hand:").unwrap();
+    assert!(
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{source_ref}"
+    );
+    source_ref
+}
+
 /// The host's answer to a call of `tool`: its result.
 fn answer(tool: &str, result: &Value) -> Value {
     json!({"type": "result", "tool": tool, "ok": true, "result": result})
@@ -264,10 +276,12 @@ fn a_weigh_in_by_hand_asks_for_a_duplicate_and_sends_one_record() {
                 "local_at": "2026-01-15 09:00", "words": "вешу 78,4"}])
     );
     assert_eq!(run.ok().get("joined"), None);
+    let mut sent = run.records_sent();
+    let first = take_hand_ref(&mut sent[0]);
     assert_eq!(
-        run.records_sent(),
+        sent,
         [json!({
-            "source_ref": "activity:hand:1", "at": "2026-01-15T09:00:00+00:00",
+            "at": "2026-01-15T09:00:00+00:00",
             "at_local": "2026-01-15 09:00", "day": "2026-01-15", "weight_g": 78_400,
             "source_type": "chat", "words": "вешу 78,4"
         })]
@@ -311,10 +325,7 @@ fn a_weigh_in_by_hand_asks_for_a_duplicate_and_sends_one_record() {
             None,
         )],
     );
-    assert_eq!(
-        other.records_sent()[0]["source_ref"],
-        json!("activity:hand:2")
-    );
+    let second = take_hand_ref(&mut other.records_sent()[0]);
     // force logs it without asking; every entry has its own id.
     let forced = s.call(
         "activity_weight_log",
@@ -322,11 +333,10 @@ fn a_weigh_in_by_hand_asks_for_a_duplicate_and_sends_one_record() {
         &[],
     );
     assert_eq!(forced.calls, Vec::<Value>::new());
-    let sent = forced.records_sent();
-    assert_eq!(
-        (&sent[0]["source_ref"], &sent[0]["source_type"]),
-        (&json!("activity:hand:3"), &json!("web"))
-    );
+    let mut sent = forced.records_sent();
+    let third = take_hand_ref(&mut sent[0]);
+    assert!(first != second && first != third && second != third);
+    assert_eq!(sent[0]["source_type"], json!("web"));
     assert_eq!(forced.ok()["logged"]["sources"][0]["origin"], json!("web"));
     // Not a body weight, or in the future: refused, nothing sent.
     for args in [

@@ -20,7 +20,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `src/sleep.rs`): a hand night or nap is a `data.sleep` record `activity:hand:<id>`, refused when
   a hand record of its kind overlaps it; whether it joins a watch's night is the layer's rule, never
   this crate's. `activity_sleep_correct` is `data_correct`, `activity_sleep` pages `data_query`.
-  The hand ids of every type come from one counter, `weight_hand` (`src/layer.rs`).
+  The hand ids of every type are random (`layer::new_hand_ref`), since the layer outlives this
+  store; the counter `weight_hand` of older versions is no longer read.
   The owner's words in Russian come from `plugins/activity/locale.json` or from
   `src/locale.ru.txt` (`src/russian.rs`), never from a `.rs`; a `.rs` holds only the Russian the
   owner may type.

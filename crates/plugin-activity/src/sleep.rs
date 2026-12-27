@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use paseka_contracts::generated::c12::{DataRecord, EventOut, RefusalCode};
 
-use crate::layer::{CORRECT, HAND, QUERY, given, source_label};
+use crate::layer::{CORRECT, HAND, HAND_REF, QUERY, given, source_label};
 use crate::tools::{Calls, Ctx, Done, Fail, internal, invalid, not_found};
 use crate::{amount, layer, time};
 
@@ -34,8 +34,6 @@ pub const MAX_DAYS: i64 = 60;
 const MAX_SECONDS: i64 = 86_400;
 /// The measures a record shows when a watch gave them.
 const MEASURES: [&str; 6] = ["asleep_s", "deep_s", "light_s", "rem_s", "awake_s", "score"];
-/// The `source_ref` prefix of this program's entries by hand.
-const HAND_REF: &str = "activity:hand:";
 
 /// The arguments of `activity_sleep_log`.
 #[derive(Debug, Clone, Deserialize)]
@@ -313,7 +311,7 @@ fn span_of(ctx: &Ctx, start: &str, end: &str, date: Option<&str>) -> Result<Span
 /// An unknown kind, a malformed time, an end in the future, not after the start or over 24 hours
 /// after it, a hand entry of the kind that overlaps it, the refusal of `data_query`.
 pub fn log(
-    conn: &mut Connection,
+    conn: &Connection,
     ctx: &Ctx,
     host: &mut Calls<'_>,
     args: &LogArgs,
@@ -340,8 +338,7 @@ pub fn log(
             ),
         });
     }
-    let id = layer::next_hand(conn)?;
-    let source_ref = format!("{HAND_REF}{id}");
+    let source_ref = layer::new_hand_ref(conn)?;
     let mut record = json!({
         "source_ref": source_ref,
         "kind": kind,

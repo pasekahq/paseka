@@ -7,6 +7,8 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::too_many_lines)]
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -66,6 +68,18 @@ impl Run {
             .flat_map(|e| e.payload["records"].as_array().unwrap().clone())
             .collect()
     }
+}
+
+/// Takes the `source_ref` out of the hand record `sent`: `activity:hand:` and a random id.
+fn take_hand_ref(sent: &mut Value) -> String {
+    let taken = sent.as_object_mut().unwrap().remove("source_ref").unwrap();
+    let source_ref = taken.as_str().unwrap().to_owned();
+    let id = source_ref.strip_prefix("activity:hand:").unwrap();
+    assert!(
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{source_ref}"
+    );
+    source_ref
 }
 
 /// The host's answer to a call of `tool`: its result.
@@ -216,10 +230,12 @@ fn a_night_across_midnight_is_sent_as_one_record_with_its_offsets_and_day() {
         args_of(&run.calls, "data_query"),
         [json!({"type": "sleep", "from": "2026-01-14", "to": "2026-01-16", "limit": 500})]
     );
+    let mut sent = run.records_sent();
+    take_hand_ref(&mut sent[0]);
     assert_eq!(
-        run.records_sent(),
+        sent,
         [json!({
-            "source_ref": "activity:hand:1", "kind": "night",
+            "kind": "night",
             "start": "2026-01-14T23:40:00+02:00", "start_local": "2026-01-14 23:40",
             "end": "2026-01-15T07:10:00+02:00", "end_local": "2026-01-15 07:10",
             "day": "2026-01-15", "words": "bed 23:40, up 7:10",
@@ -242,9 +258,11 @@ fn a_night_across_midnight_is_sent_as_one_record_with_its_offsets_and_day() {
 #[test]
 fn bed_and_waking_said_in_the_morning_are_this_morning_and_a_nap_is_its_own_kind() {
     let s = Store::new("morning");
+    let hand_refs = RefCell::new(BTreeSet::new());
     let sent = |args: Value| {
         let run = s.call("activity_sleep_log", args, &[page(&[], None)]);
-        let r = run.records_sent()[0].clone();
+        let mut r = run.records_sent()[0].clone();
+        hand_refs.borrow_mut().insert(take_hand_ref(&mut r));
         (
             r["kind"].clone(),
             r["start_local"].clone(),
@@ -282,19 +300,12 @@ fn bed_and_waking_said_in_the_morning_are_this_morning_and_a_nap_is_its_own_kind
         sent(json!({"kind": "nap", "start": "14:00", "end": "14:40"})),
         nap
     );
-    // Every hand entry has its own id.
-    let run = s.call(
-        "activity_sleep_log",
-        json!({"nap": false, "start": "22:00", "end": "06:00", "day": "2026-01-13"}),
-        &[page(&[], None)],
-    );
     assert_eq!(
-        (
-            &run.records_sent()[0]["source_ref"],
-            &run.records_sent()[0]["kind"]
-        ),
-        (&json!("activity:hand:5"), &json!("night"))
+        sent(json!({"nap": false, "start": "22:00", "end": "06:00", "day": "2026-01-13"})).0,
+        json!("night")
     );
+    // Every hand entry has its own id.
+    assert_eq!(hand_refs.borrow().len(), 5);
 }
 
 #[test]

@@ -83,18 +83,17 @@ pub fn words_of(text: Option<&String>) -> Option<String> {
     given(text).map(|w| w.chars().take(MAX_WORDS).collect())
 }
 
-/// The next id of the owner's entries by hand of any type; never one used before.
+/// The `source_ref` prefix of this program's entries by hand.
+pub const HAND_REF: &str = "activity:hand:";
+
+/// The `source_ref` of a new entry by hand of any type. Its id is random: a counter in this store
+/// starts over when the plugin is installed again, while the layer keeps the entries before that.
 ///
 /// # Errors
 /// A store error.
-pub fn next_hand(conn: &mut Connection) -> Result<i64, Fail> {
-    let tx = conn.transaction()?;
-    tx.execute("UPDATE weight_hand SET last = last + 1 WHERE id = 1", [])?;
-    let id = tx.query_row("SELECT last FROM weight_hand WHERE id = 1", [], |r| {
-        r.get(0)
-    })?;
-    tx.commit()?;
-    Ok(id)
+pub fn new_hand_ref(conn: &Connection) -> Result<String, Fail> {
+    let id: String = conn.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+    Ok(format!("{HAND_REF}{id}"))
 }
 
 /// A path as the owner reads it: `Garmin, scale`, `Garmin`, `by hand`.
