@@ -168,6 +168,14 @@ agent and the owner to one each a day.
   starts. It names nothing the failed unit read, so no secret and no path of its config.
   `unit-failed`'s own stderr line, the reason the inbox did not take it, stays in the template's
   journal.
+- The inbox delivers an event only to a running engine, so an event about an engine that stays
+  down would wait for the unit that died. When the failed unit is `paseka-engine.service` and the
+  inbox took its event, the template therefore waits 30 s, longer than the restart after a single
+  crash takes, and asks `paseka status`. An `engine: up` line ends it with exit 0; otherwise it
+  sends the direct notice too, with the second line `The engine is still down, so the owner inbox
+  cannot deliver its event.` This covers a refused config (exit 2, never restarted) and a crash
+  loop. Failures during the wait start nothing, as the template already runs; the bound below
+  holds for this notice and the one above together, so a crash loop sends one a day per result.
 - The notice goes out at most once per unit, result and UTC day: after a notice notify sent, the
   file `<unit>.<result>` of the state directory holds the day (`date -u +%F`), and a run that finds
   today's day there sends nothing, prints one line saying the notice went out that day and ends
@@ -188,7 +196,8 @@ directory in `OnFailure=paseka-system-alert@%N.service`, on the same failures. A
 cannot start a unit of a user manager, so this template is a system unit that runs as
 `<PASEKA_USER>` with the account's `PASEKA_CONFIG` and `XDG_RUNTIME_DIR=/run/user/<PASEKA_UID>`:
 it runs the account's `paseka inbox unit-failed <unit> --system`, which reads the unit's tail
-from the system journal, and only when that exits non-zero sends the account's `paseka-tg notify`
+from the system journal, and only when that exits non-zero, or the engine is the failed unit and
+not up 30 s later, sends the account's `paseka-tg notify`
 the same three lines with `Its journal: journalctl -u <unit> -n 50 --no-pager`, with the same
 bound in its state directory `/var/lib/paseka-system-alert`. It runs with an empty capability
 bounding set and the kernel, clock, device and process protections of `paseka-qb-proxy.service`,

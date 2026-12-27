@@ -1317,7 +1317,7 @@ jobs:
           systemctl --user daemon-reload
       - name: Start test with unprivileged user namespaces allowed
         if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'sandbox' }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           python3 ci/units_run.py sandbox \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug

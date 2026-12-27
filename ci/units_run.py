@@ -87,7 +87,9 @@ pid and no restart; then SIGABRT, what a panic raises under ``panic = "abort"``,
 ``paseka-engine`` restarted with the owner session's turn in flight and the session idle in
 ``paseka status``, and ``paseka-alert@paseka-engine.service``, which each crash of a unit with
 ``RestartMode=normal`` starts, must succeed and leave one ``unit_failed`` event of the engine with
-a signal's ``Result`` (delivery stays off); a second SIGABRT must start it again and add none; then
+a signal's ``Result`` (delivery stays off); a second SIGABRT must start it again and add none; an
+engine that a drop-in makes exit 2 at start, then exit 1 in a loop, must get the owner exactly one
+direct notice, since the inbox delivers only to a running engine (ADR-0097 section 6); then
 ``paseka-tg`` must be restarted after its SIGABRT.
 
 MODE ``system`` installs with ``sudo`` the system units of ``deploy/systemd/system`` with their
@@ -271,10 +273,14 @@ ITEMS = 100
 RUN_TIMEOUT = 60.0
 JOURNAL_TIMEOUT = 10.0
 ALERT_TIMEOUT = 30.0
+# The engine's alert first gives the engine 30 s to come back (ADR-0097 section 6).
+ENGINE_ALERT_TIMEOUT = 75.0
 # How long a failed alert must stay as it ended: no second run within it.
 ALERT_HOLD_SECONDS = 2.0
 # The direct notice's line saying the owner inbox did not take the event (ADR-0097 section 6).
 INBOX_DOWN_LINE = "The owner inbox could not take its event."
+# Its line when the inbox took the event of an engine that did not come back.
+ENGINE_DOWN_LINE = "The engine is still down, so the owner inbox cannot deliver its event."
 # The manager's `Result` of a service whose main process died of a signal, with or without a core.
 SIGNAL_RESULTS = ("signal", "core-dump")
 
@@ -786,7 +792,8 @@ def engine_abort(
     """Starts a turn of the owner session that the fake qb holds, aborts `paseka-engine` and checks
     that `paseka status` exits 0 with the session idle after the restart, that the failure alert
     the crash started stored one `unit_failed` event of the engine with a signal's `Result`, and
-    that a second crash the same day starts the alert again and adds none."""
+    that a second crash the same day starts the alert again and adds none. The engine is back
+    when each alert looks, so the owner gets no direct notice."""
     socket_path = str(values["engine.c6_socket"])
     session = str(values["engine.owner_session"])
     submitted, _ = call(socket_path, "submit_turn", {"session": session, "prompt": "abort probe"})
@@ -802,6 +809,7 @@ def engine_abort(
     if not before["running"]:
         raise Failure(f"the session does not run turn {turn}: {before}")
     alert = f"paseka-alert@{ENGINE}"
+    told = len(engine_notices(api))
     cursor = journal_cursor()
     restart_line = aborted(ENGINE)
     lines = status_up(paseka, config).splitlines()
@@ -809,19 +817,62 @@ def engine_abort(
     if not session_line.startswith(f"session: {session} idle "):
         raise Failure(f"{restart_line}; paseka status shows {session_line!r}")
     last = next((line for line in lines if line.startswith("last turn: ")), "")
-    alert_ended(ENGINE, alert, True, api, cursor, ALERT_TIMEOUT)
+    alert_ended(ENGINE, alert, True, api, cursor, ENGINE_ALERT_TIMEOUT)
     first = crash_event(values, ENGINE)
     cursor = journal_cursor()
     again = aborted(ENGINE)
-    alert_ended(ENGINE, alert, True, api, cursor, ALERT_TIMEOUT)
+    alert_ended(ENGINE, alert, True, api, cursor, ENGINE_ALERT_TIMEOUT)
     second = crash_event(values, ENGINE)
     if second != first:
         raise Failure(f"{again}; the second crash's alert left {second}, not {first}")
+    if engine_notices(api)[told:]:
+        raise Failure(f"{alert} of an engine that is back sent {engine_notices(api)[told:]}")
     return (
         f"turn {turn} reached the fake qb and runs; {restart_line}; paseka status exit 0, "
         f"{session_line}; {last}; {alert} succeeded, one event {first}; {again}, {alert} "
-        "succeeded again, no second event"
+        "succeeded again, no second event, no direct notice"
     )
+
+
+def engine_notices(api: FakeBotApi) -> list[dict]:
+    """The direct notices about the engine that the fake Bot API got."""
+    return [m for m in api.sent if f"paseka: {ENGINE} failed on " in str(m.get("text"))]
+
+
+def engine_down(api: FakeBotApi, values: dict[str, str | int | bool], dirs: dict[str, Path]) -> str:
+    """An engine that exits 2 at start, which `RestartPreventExitStatus=` leaves down, while the
+    inbox runs: its alert sends the owner one direct notice. Then one that exits 1 at each start,
+    a crash loop of the same day and `Result`: its alert sends no other. The engine of the release
+    runs again at the end."""
+    alert = f"paseka-alert@{ENGINE}"
+    dropin = dirs["config"].parent / "systemd/user" / f"{ENGINE}.d" / "90-fails.conf"
+    before = len(engine_notices(api))
+    systemctl("stop", ENGINE)
+    dropin.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        for status in (2, 1):
+            dropin.write_text(f"[Service]\nExecStart=\nExecStart=/bin/sh -c 'exit {status}'\n",
+                              encoding="utf-8")
+            systemctl("daemon-reload")
+            systemctl("reset-failed", ENGINE, alert)
+            cursor = journal_cursor()
+            systemctl("start", "--no-block", ENGINE)
+            alert_ended(ENGINE, alert, True, api, cursor, ENGINE_ALERT_TIMEOUT)
+            sent = engine_notices(api)[before:]
+            if len(sent) != 1 or sent[0]["chat_id"] != values["telegram.owner_ids"] \
+                    or ENGINE_DOWN_LINE not in sent[0]["text"]:
+                raise Failure(f"{ENGINE} exiting {status}: {alert} sent {sent}, want one notice in "
+                              f"all with {ENGINE_DOWN_LINE!r}")
+        restarts = show(ENGINE, "NRestarts")["NRestarts"]
+    finally:
+        systemctl("stop", ENGINE, alert)
+        dropin.unlink()
+        systemctl("daemon-reload")
+        systemctl("reset-failed", ENGINE, alert)
+        systemctl("start", ENGINE)
+    running(ENGINE, START_TIMEOUT)
+    return (f"exit 2 at start, then a loop of exit 1 with {restarts} restarts: one notice "
+            f"{sent[0]['text']!r}; the engine runs again")
 
 
 def crash_event(values: dict[str, str | int | bool], unit: str) -> tuple[str, str, str]:
@@ -1447,7 +1498,7 @@ def system_alert(values: dict[str, str | int | bool]) -> str:
         root(["kill", "-ABRT", pid])
         end = f"{alert}: Deactivated successfully"
         try:
-            poll(f"{end!r} in the journal", ALERT_TIMEOUT,
+            poll(f"{end!r} in the journal", ENGINE_ALERT_TIMEOUT,
                  lambda: [x for x in system_lines_after(cursor, alert) if end in x])
         except Failure as e:
             raise Failure(f"{e}: {show(alert, 'ActiveState', 'Result', system=True)}; journal: "
@@ -2585,6 +2636,10 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
             passed &= notices.check(
                 ends, "SIGABRT of paseka-engine.service",
                 lambda: engine_abort(fake_qb, api, values, paseka, config),
+            )
+            passed &= notices.check(
+                ends, "paseka-engine.service that stays down: one notice",
+                lambda: engine_down(api, values, dirs),
             )
             passed &= notices.check(
                 ends, "SIGABRT of paseka-tg.service", lambda: tg_abort(paseka, config),

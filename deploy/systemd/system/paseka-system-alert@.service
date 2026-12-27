@@ -3,7 +3,8 @@
 # OnFailure=paseka-system-alert@%N.service, which starts it as paseka-system-alert@<name>.service.
 # A system unit cannot start a unit of the user manager, so this one runs the account's
 # `paseka inbox unit-failed --system`, which puts the failure of <name>.service with the tail of
-# the system journal into the owner inbox for the agent; only when that exits non-zero does it
+# the system journal into the owner inbox for the agent; only when that exits non-zero, or when
+# the engine it delivers to is the failed unit and is not up 30 s later, does it
 # send the owner a direct notice through the account's `paseka-tg notify`, at most once per unit,
 # Result and UTC day, as the user unit paseka-alert@.service does. A failed notice fails this
 # unit with notify's stderr line and writes no day. It has no [Install], no Restart= and no
@@ -23,8 +24,8 @@ Environment=PASEKA_CONFIG=<PASEKA_HOME>/.config/paseka/paseka.toml XDG_RUNTIME_D
 StateDirectory=paseka-system-alert
 StateDirectoryMode=0700
 # The manager sets MONITOR_SERVICE_RESULT for a unit OnFailure= starts; a start by hand has none.
-ExecStart=/bin/sh -c 'result=$${MONITOR_SERVICE_RESULT:?not started by the OnFailure= of a unit}; "$$4" inbox unit-failed "$$1" --system && exit 0; day=$$(date -u +%%F); sent="$$STATE_DIRECTORY/$$1.$$result"; if [ "$$(cat "$$sent" 2>/dev/null)" = "$$day" ]; then echo "paseka: the notice of $$1, Result $$result, went out on $$day already"; exit 0; fi; { echo "paseka: $$1 failed on $$2, Result $$result."; echo "The owner inbox could not take its event."; echo "Its journal: journalctl -u $$1 -n 50 --no-pager"; } | "$$3" notify && echo "$$day" > "$$sent"' paseka-system-alert %i.service %H <PASEKA_HOME>/.local/bin/paseka-tg <PASEKA_HOME>/.local/bin/paseka
-# The journal's tail and one C1 call, or a notice of three lines per owner chat with its retries.
+ExecStart=/bin/sh -c 'result=$${MONITOR_SERVICE_RESULT:?not started by the OnFailure= of a unit}; why="The owner inbox could not take its event."; if "$$4" inbox unit-failed "$$1" --system; then [ "$$1" = paseka-engine.service ] || exit 0; sleep 30; if "$$4" status | grep -q "^engine: up "; then exit 0; fi; why="The engine is still down, so the owner inbox cannot deliver its event."; fi; day=$$(date -u +%%F); sent="$$STATE_DIRECTORY/$$1.$$result"; if [ "$$(cat "$$sent" 2>/dev/null)" = "$$day" ]; then echo "paseka: the notice of $$1, Result $$result, went out on $$day already"; exit 0; fi; { echo "paseka: $$1 failed on $$2, Result $$result."; echo "$$why"; echo "Its journal: journalctl -u $$1 -n 50 --no-pager"; } | "$$3" notify && echo "$$day" > "$$sent"' paseka-system-alert %i.service %H <PASEKA_HOME>/.local/bin/paseka-tg <PASEKA_HOME>/.local/bin/paseka
+# The journal's tail, one C1 call and the engine's 30 s, or a notice of three lines per owner chat with its retries.
 TimeoutStartSec=5min
 
 NoNewPrivileges=yes

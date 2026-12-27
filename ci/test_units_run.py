@@ -2,9 +2,15 @@
 
 A base revision without deploy/systemd/system/paseka-engine.service was once only noted on the
 base line and the mode went on with the candidate, a silent skip of the base's run; it must fail
-the mode before anything is installed."""
+the mode before anything is installed. The failure alerts tell the owner of a dead engine, which
+the inbox cannot (#1258)."""
 
+import re
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +18,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import units_run  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def installed(*_args, **_kwargs):
@@ -28,6 +36,86 @@ class BaseAndCandidate(unittest.TestCase):
             units_run.base_and_candidate(None, {}, Path("/nonexistent"))
         self.assertEqual(str(raised.exception),
                          "base 0123456789ab has no deploy/systemd/system/paseka-engine.service")
+
+
+class FailureAlert(unittest.TestCase):
+    """The command of the two failure alerts (ADR-0097 section 6), run on stand-ins of `paseka`,
+    `paseka-tg` and `sleep`."""
+
+    UNITS = {"paseka-alert@.service": "journalctl --user -u",
+             "system/paseka-system-alert@.service": "journalctl -u"}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def stand_in(self, name, body):
+        path = self.root / name
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def alert(self, template, unit, result="exit-code", inbox=0, engine="up"):
+        """Runs the alert of ``unit`` once: ``inbox`` is the exit of `unit-failed`, ``engine`` what
+        `paseka status` says of the engine after the wait. Answers its exit status."""
+        text = (ROOT / "deploy/systemd" / template).read_text(encoding="utf-8")
+        [command] = re.findall(r"^ExecStart=(.*)$", text, re.M)
+        argv = shlex.split(command.replace("$$", "$").replace("%%", "%"))
+        self.assertEqual(argv[:2], ["/bin/sh", "-c"])
+        self.stand_in("paseka", f"""case "$1" in
+            inbox) echo event >> {self.root}/events; exit {inbox} ;;
+            status) echo "engine: {engine} /run/engine.sock"; echo "channel: x"; exit 1 ;; esac""")
+        self.stand_in("paseka-tg", f"cat >> {self.root}/sent")
+        self.stand_in("sleep", f'echo "$1" >> {self.root}/slept')
+        state = self.root / "state"
+        state.mkdir(exist_ok=True)
+        return subprocess.run(
+            [*argv[:4], unit, "bee-host", str(self.root / "paseka-tg"), str(self.root / "paseka")],
+            env={"PATH": f"{self.root}:/usr/bin:/bin", "STATE_DIRECTORY": str(state),
+                 "MONITOR_SERVICE_RESULT": result},
+            capture_output=True, text=True, check=False, timeout=30).returncode
+
+    def read(self, name):
+        path = self.root / name
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.unlink(missing_ok=True)
+        return text
+
+    def test_an_engine_that_stays_down_is_told_to_the_owner_once(self):
+        for template, journal in self.UNITS.items():
+            with self.subTest(template):
+                shutil.rmtree(self.root / "state", ignore_errors=True)
+                self.assertEqual(self.alert(template, "paseka-engine.service", engine="down"), 0)
+                self.assertEqual(self.read("sent"), (
+                    "paseka: paseka-engine.service failed on bee-host, Result exit-code.\n"
+                    "The engine is still down, so the owner inbox cannot deliver its event.\n"
+                    f"Its journal: {journal} paseka-engine.service -n 50 --no-pager\n"))
+                # A crash loop starts the alert again and again; the inbox may be down for a while.
+                for inbox in (0, 1, 0):
+                    self.assertEqual(
+                        self.alert(template, "paseka-engine.service", inbox=inbox, engine="down"), 0)
+                self.assertEqual(self.read("sent"), "")
+                self.assertEqual(self.read("slept"), "30\n" * 3)
+
+    def test_an_engine_that_is_back_leaves_the_event_to_the_inbox(self):
+        for template in self.UNITS:
+            with self.subTest(template):
+                self.assertEqual(self.alert(template, "paseka-engine.service"), 0)
+                self.assertEqual((self.read("sent"), self.read("events")), ("", "event\n"))
+
+    def test_another_unit_is_left_to_the_inbox_without_a_wait(self):
+        for template in self.UNITS:
+            with self.subTest(template):
+                self.assertEqual(self.alert(template, "paseka-memory.service", engine="down"), 0)
+                self.assertEqual((self.read("sent"), self.read("slept")), ("", ""))
+
+    def test_an_inbox_that_refuses_is_named_at_once(self):
+        for template in self.UNITS:
+            with self.subTest(template):
+                shutil.rmtree(self.root / "state", ignore_errors=True)
+                self.assertEqual(self.alert(template, "paseka-engine.service", inbox=1), 0)
+                self.assertIn(units_run.INBOX_DOWN_LINE, self.read("sent"))
+                self.assertEqual(self.read("slept"), "")
 
 
 class ShippedUnits(unittest.TestCase):

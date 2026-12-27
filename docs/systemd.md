@@ -194,7 +194,10 @@ with `StartLimitIntervalSec=0` keep the default `RestartMode=normal`, which pass
 state before each automatic restart, so each crash starts the alert;
 `paseka-backup-replicate.service`, with a start limit, sets `RestartMode=direct` and alerts only
 when the manager gives up. The inbox keeps one event per unit, `Result` and UTC day, so a crash
-loop reaches the agent once a day. Only when `unit-failed` exits non-zero, the inbox down or
+loop reaches the agent once a day. The inbox delivers only to a running engine, so when the engine
+itself failed and `paseka status` does not find it up 30 s later, the alert also tells the owner
+directly, its second line then saying `The engine is still down, so the owner inbox cannot deliver
+its event.` Otherwise only when `unit-failed` exits non-zero, the inbox down or
 refusing, does the alert pipe three lines into `paseka-tg notify`: `paseka: <unit> failed on
 <host>, Result <result>.`, `The owner inbox could not take its event.` and the `journalctl --user
 -u <unit> -n 50 --no-pager` that shows the failure; it sends that notice at most once per unit,
