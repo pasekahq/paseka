@@ -347,12 +347,13 @@ def parse_usage(vendor, log_text, run_dir):
     tin = tout = None
     detail, text = None, None
     if vendor == 'claude':
+        models = answered_models(vendor, log_text)
         for d in root_events(vendor, log_text):
             if d.get('type') == 'result':
                 u = d.get('usage') or {}
                 tin = (u.get('input_tokens') or 0) + (u.get('cache_read_input_tokens') or 0) + (u.get('cache_creation_input_tokens') or 0)
                 tout = u.get('output_tokens')
-                detail = {'usage': u, 'models': answered_models(vendor, log_text), 'is_error': d.get('is_error'),
+                detail = {'usage': u, 'models': models, 'is_error': d.get('is_error'),
                           'num_turns': d.get('num_turns')}
                 text = d.get('result')
     else:
