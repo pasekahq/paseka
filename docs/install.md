@@ -447,7 +447,8 @@ An install of v0.1.0-alpha.9 has no such file yet; its qb files count as untouch
 have the bytes alpha.9's script wrote. When qbd, the gateway or the account's user manager has to
 restart, the upgrade first waits for the owner's running turn as before, then stops the engine,
 which finishes or hands back its turns (ADR-0170), restarts qb, and starts the engine again,
-also when the run fails after the stop.
+also when the run fails after the stop. The run also starts an enabled `qbd.socket` or
+`qb-gateway.service` that is stopped or failed, and its last line names the start.
 
 ### Claude models
 

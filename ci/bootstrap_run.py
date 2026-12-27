@@ -3144,6 +3144,52 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return ("a rerun without a terminal: qb kept, the login skipped, no file written, no "
                 "systemctl call, which its Russian summary line says")
 
+    def qb_down() -> str:
+        """The install run again starts what is enabled but down, and its summary line names each
+        start: qbd.socket and the gateway stopped by hand, then a qbd.socket that failed with the
+        start limit of a qbd that did not start. Route main is ready after both runs."""
+        rerun = ("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
+
+        def socket_state() -> str:
+            return sudo("systemctl", "is-active", "qbd.socket").stdout.strip()
+
+        def started(done: subprocess.CompletedProcess[str], *calls: str) -> None:
+            ok(done)
+            last = done.stdout.splitlines()[-1]
+            missing = [x for x in calls if x not in last]
+            gateway = as_account("systemctl", "--user", "is-active", "qb-gateway.service").stdout.strip()
+            if missing or socket_state() != "active" or gateway != "active":
+                raise Failure(f"qbd.socket is {socket_state()}, the gateway {gateway}, and the "
+                              f"summary line lacks {missing}: {last}")
+            signed_in()
+
+        if sudo("systemctl", "stop", "qbd.socket").returncode != 0 or \
+                as_account("systemctl", "--user", "stop", "qb-gateway.service").returncode != 0:
+            raise Failure("cannot stop qbd.socket and the gateway")
+        started(sudo(*rerun), "started qbd.socket", f"started qb-gateway.service of {ACCOUNT}")
+
+        broken = "/run/systemd/system/qbd.service.d"
+        try:
+            made = [sudo("systemctl", "stop", "qbd.service"), sudo("mkdir", "-p", broken),
+                    sudo("tee", f"{broken}/99-broken.conf", stdin=b"[Service]\nExecStart=\nExecStart=/bin/false\n"),
+                    sudo("systemctl", "daemon-reload")]
+            if any(x.returncode != 0 for x in made):
+                raise Failure(f"cannot break qbd.service: {[x.stderr.strip() for x in made]}")
+            for _ in range(40):
+                if socket_state() == "failed":
+                    break
+                # A connection starts qbd, which fails and is restarted up to its start limit.
+                sudo("curl", "--silent", "--max-time", "1", "--unix-socket", "/run/qb/qb.sock", "http://qb/v1/state")
+                time.sleep(0.5)
+            else:
+                raise Failure(f"qbd.socket is {socket_state()}, not failed, with a qbd that does not start")
+        finally:
+            sudo("rm", "-rf", broken)
+            sudo("systemctl", "daemon-reload")
+        started(sudo(*rerun), "started qbd.socket")
+        return ("qbd.socket and qb-gateway.service stopped, then qbd.socket failed by qbd's start "
+                "limit: each rerun started them, named that in its summary line, and route main is ready")
+
     def root_provider() -> str:
         """The root record of the claude install names no provider and reads as claude: a rerun
         with --provider chatgpt fails naming both before any write, and --provider claude, which
@@ -3963,6 +4009,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 notices.check(qb_fold, "paseka doctor", doctor),
                 notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),
+                notices.check(qb_fold, "a stopped or failed qb started again", qb_down),
                 notices.check(qb_fold, "the recorded provider", root_provider),
             ]
             upgraded = notices.check(upgrade_fold, "qb's config of the baseline upgraded around a drained engine",

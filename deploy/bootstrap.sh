@@ -2674,7 +2674,8 @@ engine_start() {
 }
 
 # qb's qbd units of the pin, then qbd.socket enabled, or qbd restarted when they, qb or qbd.toml
-# changed, after engine_stop; adds the systemctl calls to $calls.
+# changed, after engine_stop; an enabled qbd.socket that is stopped or failed is started. Adds the
+# systemctl calls to $calls.
 qbd_step() {
   qbd_changed=$qb_changed
   if [ "$conf_changed" -eq 1 ]; then qbd_changed=1; fi
@@ -2715,10 +2716,18 @@ qbd_step() {
     reason=$(systemctl try-restart qbd.service 2>&1 < /dev/null) || fail qbd "systemctl try-restart qbd.service: $reason"
     calls="$calls${calls:+; }restarted qbd.service"
   fi
+  case $(systemctl is-active qbd.socket 2> /dev/null < /dev/null || true) in
+    inactive | failed)
+      # The start limit of qbd.service fails its socket too, and would fail it again.
+      systemctl reset-failed qbd.socket qbd.service > /dev/null 2>&1 < /dev/null || true
+      reason=$(systemctl start qbd.socket 2>&1 < /dev/null) || fail qbd "systemctl start qbd.socket: $reason"
+      calls="$calls${calls:+; }started qbd.socket"
+      ;;
+  esac
 }
 
-# Enables and starts qb's gateway unit as $user, or restarts it on a change after engine_stop; adds
-# the calls to $calls. After a restart of $user's manager in this run ($qb_regroup) the gateway
+# Enables and starts qb's gateway unit as $user, or after engine_stop restarts it on a change and
+# starts it when it is stopped or failed; adds the calls to $calls. After a restart of $user's manager in this run ($qb_regroup) the gateway
 # runs from the files of this run already.
 qb_gateway_step() {
   [ "$qb_unit_ours" -eq 1 ] || return 0
@@ -2734,6 +2743,16 @@ qb_gateway_step() {
     reason=$(as_account systemctl --user restart qb-gateway.service 2>&1) ||
       fail qb "systemctl --user restart qb-gateway.service as $user: $reason"
     calls="$calls${calls:+; }restarted qb-gateway.service of $user"
+  elif [ "$qb_regroup" -eq 0 ]; then
+    case $(as_account systemctl --user is-active qb-gateway.service 2> /dev/null || true) in
+      inactive | failed)
+        engine_stop
+        as_account systemctl --user reset-failed qb-gateway.service > /dev/null 2>&1 || true
+        reason=$(as_account systemctl --user start qb-gateway.service 2>&1) ||
+          fail qb "systemctl --user start qb-gateway.service as $user: $reason"
+        calls="$calls${calls:+; }started qb-gateway.service of $user"
+        ;;
+    esac
   fi
 }
 

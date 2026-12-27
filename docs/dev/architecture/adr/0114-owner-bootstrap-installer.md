@@ -160,7 +160,9 @@ nothing installs into root's home.
     `qbd.service` runs with `PrivateUsers=yes`. A rerun keeps that file unless it does not admit
     the gateway's bearer (amended 2026-12-07: a rerun replaces it with the release's while it is
     as the script wrote it, see the amendment below). Then `systemctl enable --now qbd.socket`, or
-    `try-restart qbd.service` on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
+    `try-restart qbd.service` on a change; an enabled `qbd.socket` or `qb-gateway.service` that is
+    stopped or failed is started, after `reset-failed`, and the summary line names the start.
+    Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
     difficulty 0 and `claude-opus-5-5` at difficulty 1, and no route runs below Sonnet (owner
     decision 2026-12-06); a step whose model is unavailable on the login falls to the other.
     Amended 2026-12-24: the two steps run the latest Sonnet and Opus (the amendment of that date
