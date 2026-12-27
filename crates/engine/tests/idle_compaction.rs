@@ -31,7 +31,8 @@ const FULL: u64 = 120_000;
 const STDERR: &str = "paseka-engine: idle compaction of session owner";
 
 /// An engine on a gateway with `script` whose owner session holds 14 earlier turns, its route
-/// `main` with a window, and no prompt cache, so an idle session compacts at once.
+/// `main` with a window, and no prompt cache, so an idle session compacts after
+/// `compress::IDLE_COMPACTION_FLOOR` and not only near the end of a cache's lifetime.
 fn engine(script: Vec<Answer>) -> (FakeGateway, Scratch, Engine) {
     let fake = FakeGateway::start(script);
     let dir = Scratch::new();

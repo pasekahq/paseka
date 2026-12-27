@@ -28,8 +28,9 @@ use paseka_engine::agent::{
 };
 use paseka_engine::compress::text::{SUMMARY_END_MARKER, SUMMARY_PREFIX};
 use paseka_engine::compress::{
-    Compaction, Compression, Compressor, Error, Settings, Skip, Summary, Window,
-    estimate_tokens_rough,
+    CACHE_TTL_AUTO, CACHE_TTL_AUTO_1H, Compaction, Compression, Compressor, Error,
+    IDLE_COMPACTION_FLOOR, IDLE_COMPACTION_MARGIN, Settings, Skip, Summary, Window,
+    estimate_tokens_rough, idle_compaction_delay,
 };
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::{Home, Journal, Turn};
@@ -37,7 +38,7 @@ use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
-    BlockType, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
+    BlockType, CacheMode, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
 };
 use paseka_engine::wire::c8::Session;
 use serde_json::json;
@@ -758,6 +759,21 @@ fn the_threshold_is_the_reference_share_of_the_input_budget_with_its_floors_and_
             "{context_length} {max_tokens} {threshold} {cap:?}"
         );
     }
+}
+
+#[test]
+fn an_idle_compaction_waits_for_the_end_of_the_cache_and_a_floor_without_one() {
+    let delay = |ttl: Duration| ttl - IDLE_COMPACTION_MARGIN;
+    assert_eq!(
+        idle_compaction_delay(Some(CacheMode::Auto)),
+        delay(CACHE_TTL_AUTO)
+    );
+    assert_eq!(
+        idle_compaction_delay(Some(CacheMode::Auto1h)),
+        delay(CACHE_TTL_AUTO_1H)
+    );
+    assert_eq!(idle_compaction_delay(None), IDLE_COMPACTION_FLOOR);
+    assert_eq!(IDLE_COMPACTION_FLOOR, Duration::from_secs(30));
 }
 
 /// A window whose threshold no rough count of these sessions reaches.

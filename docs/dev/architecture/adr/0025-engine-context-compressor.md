@@ -146,7 +146,8 @@ In `paseka-engine serve` an owner's answer never waits for a threshold compactio
   5 minutes, `auto_1h` 1 hour) less `compress::IDLE_COMPACTION_MARGIN`, 90 s, longer than the
   summary turn of a long session takes, so the summary finishes while the cache still holds the
   session and the owner's next turn starts on the short history; with `off` there is no cache to
-  wait for and the compaction starts as the session goes idle.
+  wait for and the delay is `compress::IDLE_COMPACTION_FLOOR`, 30 s, so that a quick follow-up
+  message does not cancel a summary turn that has just started.
 - A turn that starts in the session meanwhile, an owner turn or an inbox turn alike, fires the
   compaction's interrupt and starts at once on the history as it was: the summary turn is
   cancelled at qb, and the compacted set is stored only under the lanes lock while the lane still

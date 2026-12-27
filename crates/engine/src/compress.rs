@@ -79,6 +79,9 @@ pub const CACHE_TTL_AUTO_1H: Duration = Duration::from_secs(3600);
 /// How long before the prompt-cache TTL of an idle session's last request its compaction
 /// starts: longer than the summary turn of a long session takes.
 pub const IDLE_COMPACTION_MARGIN: Duration = Duration::from_secs(90);
+/// How long an idle session waits for its compaction without a prompt cache: a quick follow-up
+/// message starts its turn before the summary turn does, which it would otherwise cancel.
+pub const IDLE_COMPACTION_FLOOR: Duration = Duration::from_secs(30);
 
 /// Lowest threshold in tokens, unless it would not fit the window.
 const MINIMUM_CONTEXT_LENGTH: u64 = 64_000;
@@ -289,12 +292,12 @@ impl Window {
 
 /// How long a session whose live set reached the threshold stays idle before its compaction
 /// starts, for requests of prompt cache mode `cache`: [`IDLE_COMPACTION_MARGIN`] before the
-/// cache's TTL ends, at once without a cache.
+/// cache's TTL ends, [`IDLE_COMPACTION_FLOOR`] without a cache, which has no end to be ready for.
 pub fn idle_compaction_delay(cache: Option<CacheMode>) -> Duration {
     let ttl = match cache {
         Some(CacheMode::Auto) => CACHE_TTL_AUTO,
         Some(CacheMode::Auto1h) => CACHE_TTL_AUTO_1H,
-        None => Duration::ZERO,
+        None => return IDLE_COMPACTION_FLOOR,
     };
     ttl.saturating_sub(IDLE_COMPACTION_MARGIN)
 }
