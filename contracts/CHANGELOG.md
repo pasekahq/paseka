@@ -6,6 +6,12 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C10 0.8.1
+- The descriptions of `forest_put` and `forest_forget` follow ADR-0079 section 2: a record replaces every current
+  record of its source that shares an entry, whatever its `session`, a live forget mark also passes from the last
+  record of an entry when that one is superseded already, and an `undo` reaches every part of a record split since.
+  No field, value or method changes.
+
 ## C7 0.36.0
 - New method `person_identifier` (additive, ADR-0178 section 11): writes the `telegram_user` of a person the garden
   knows, who holds none, when a current fact of theirs has the given `source_ref`; `PersonIdentifierStatus` says

@@ -1,8 +1,8 @@
 //! The forest (ADR-0079): the compressed records the night stage makes from the archive's
 //! sessions, in the archive's file beside the items they compress. A record holds the summary of
 //! one session, or of one part of a session, of one source, its time span, its producer and links
-//! to the archive entries it compresses. A newer record of the same session that links any of the
-//! same entries supersedes the older one, which is kept; a forget mark keeps a record out of
+//! to the archive entries it compresses. A newer record of the source that links any of the same
+//! entries supersedes the older one, which is kept; a forget mark keeps a record out of
 //! search until it is lifted. Rows are only added: triggers refuse every update but the lift of a
 //! mark and every delete.
 
@@ -36,7 +36,7 @@ const MAX_LABEL: usize = 128;
 const MAX_PROVENANCE: usize = 64;
 
 /// The forest's tables, created with the archive's: the records, their links to archive entries,
-/// the supersession of a record by a newer one of its session, its FTS5 text and its forget marks.
+/// the supersession of a record by a newer one of its entries, its FTS5 text and its forget marks.
 /// `forest.row` aliases the rowid, given once by `AUTOINCREMENT`, so `VACUUM` cannot renumber it
 /// under the `forest_fts` rowids.
 pub(super) const FOREST: &str = "
@@ -100,10 +100,12 @@ const FORGOTTEN: &str =
     "EXISTS (SELECT 1 FROM forest_marks m WHERE m.record = f.row AND m.lifted_at IS NULL)";
 
 impl Archive {
-    /// Stores the forest record of `request`, superseding every current record of its source and
-    /// session that links any of its entries; a live mark of a superseded record passes to the
-    /// new one. A request equal in text, span and links to the one current record it would
-    /// replace stores nothing and answers that record `duplicate`. One transaction.
+    /// Stores the forest record of `request`, superseding every current record of its source that
+    /// links any of its entries, whatever its session: another split of a session names its parts
+    /// otherwise. A live mark of a superseded record passes to the new one, and so does that of
+    /// the last record of any of its entries, which another part may have superseded already. A
+    /// request equal in text, span and links to the one current record it would replace stores
+    /// nothing and answers that record `duplicate`. One transaction.
     ///
     /// # Errors
     /// [`Error::Invalid`] for a field out of its bounds or a link whose `id` is not its entry's
@@ -115,7 +117,11 @@ impl Archive {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (links, replaced) = resolve(&tx, request)?;
+        let Resolved {
+            links,
+            replaced,
+            last,
+        } = resolve(&tx, request)?;
         if let [only] = replaced.iter().copied().collect::<Vec<_>>()[..]
             && same_record(&tx, only, request)?
         {
@@ -153,6 +159,7 @@ impl Archive {
             params![row, &request.text],
         )?;
         supersede(&tx, &replaced, row, put_at)?;
+        carry_mark(&tx, &(&replaced | &last), row, put_at)?;
         tx.commit()?;
         Ok(ForestPutResponse {
             id: to_id(row)?,
@@ -262,7 +269,9 @@ impl Archive {
     }
 
     /// Marks the records `request.ids` name, each resolved to its current version, or with
-    /// `undo` lifts their live marks, in one transaction; one item per id, in order.
+    /// `undo` lifts their live marks, in one transaction; one item per id, in order. An undo also
+    /// lifts the mark that a named record, split since, passed to the other current records of
+    /// its entries.
     ///
     /// # Errors
     /// [`Error::Invalid`], [`Error::NotFound`] for an unknown id before any change,
@@ -292,9 +301,17 @@ impl Archive {
             let record = current(&tx, id)?;
             let marks = if undo {
                 tx.execute(
-                    "UPDATE forest_marks SET lifted_at = ?2, lifted_provenance = ?3 \
-                     WHERE record = ?1 AND lifted_at IS NULL",
-                    params![record, at, &request.provenance],
+                    &format!(
+                        "UPDATE forest_marks SET lifted_at = ?2, lifted_provenance = ?3 \
+                         WHERE lifted_at IS NULL AND (record = ?1 OR ( \
+                           record IN (SELECT f.row FROM forest_links own \
+                             JOIN forest_links l ON l.seq = own.seq \
+                             JOIN forest f ON f.row = l.record \
+                             WHERE own.record = ?4 AND {CURRENT}) \
+                           AND (reason, provenance) IN (SELECT m.reason, m.provenance \
+                             FROM forest_marks m WHERE m.record = ?4 AND m.lifted_at IS NULL)))"
+                    ),
+                    params![record, at, &request.provenance, int(id)?],
                 )?
             } else {
                 tx.execute(
@@ -334,14 +351,23 @@ impl Archive {
 /// A link checked against the archive: its `seq`, its item id and the entry's `external_id`.
 type Linked<'a> = (u64, &'a str, String);
 
-/// Each link of `request` as its `seq`, item id and the entry's `external_id`, checked against
-/// the archive, and the current records of its session that share one of its entries.
+/// What a request links and the records that hold its entries.
+struct Resolved<'a> {
+    links: Vec<Linked<'a>>,
+    /// The current records that share one of the entries.
+    replaced: BTreeSet<i64>,
+    /// The last record of each entry, superseded or not.
+    last: BTreeSet<i64>,
+}
+
+/// The links of `request`, checked against the archive, and the records of their entries.
 fn resolve<'a>(
     tx: &rusqlite::Connection,
     request: &'a ForestPutRequest,
-) -> Result<(Vec<Linked<'a>>, BTreeSet<i64>), Error> {
+) -> Result<Resolved<'a>, Error> {
     let mut links: Vec<Linked<'_>> = Vec::with_capacity(request.links.len());
     let mut replaced: BTreeSet<i64> = BTreeSet::new();
+    let mut last: BTreeSet<i64> = BTreeSet::new();
     let mut entry = tx.prepare(
         "SELECT e.id, e.external_id FROM entry_seq s \
          JOIN entries e ON e.source = s.source AND e.external_id = s.external_id \
@@ -349,8 +375,9 @@ fn resolve<'a>(
     )?;
     let mut sharing = tx.prepare(&format!(
         "SELECT f.row FROM forest_links l JOIN forest f ON f.row = l.record \
-         WHERE l.seq = ?1 AND f.source = ?2 AND f.session = ?3 AND {CURRENT}"
+         WHERE l.seq = ?1 AND f.source = ?2 AND {CURRENT}"
     ))?;
+    let mut newest = tx.prepare("SELECT max(record) FROM forest_links WHERE seq = ?1")?;
     for link in &request.links {
         let seq = int(link.seq)?;
         let stored: Option<(String, String)> = entry
@@ -371,33 +398,43 @@ fn resolve<'a>(
             )));
         }
         let rows = sharing
-            .query_map(params![seq, &request.source, &request.session], |r| {
-                r.get::<_, i64>(0)
-            })?
+            .query_map(params![seq, &request.source], |r| r.get::<_, i64>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         replaced.extend(rows);
+        last.extend(newest.query_row([seq], |r| r.get::<_, Option<i64>>(0))?);
         links.push((link.seq, link.id.as_str(), external_id));
     }
-    Ok((links, replaced))
+    Ok(Resolved {
+        links,
+        replaced,
+        last,
+    })
 }
 
-/// Marks each of `replaced` superseded by `row` at `put_at`, and passes the first live forget mark
-/// among them to `row`.
+/// Marks each of `replaced` superseded by `row` at `put_at`.
 fn supersede(
     tx: &rusqlite::Connection,
     replaced: &BTreeSet<i64>,
     row: i64,
     put_at: f64,
 ) -> Result<(), Error> {
-    let mut carried = false;
     for old in replaced {
         tx.execute(
             "INSERT INTO forest_superseded (record, by_record, at) VALUES (?1, ?2, ?3)",
             params![old, row, put_at],
         )?;
-        if carried {
-            continue;
-        }
+    }
+    Ok(())
+}
+
+/// Passes the first live forget mark among the records `from` to `row`.
+fn carry_mark(
+    tx: &rusqlite::Connection,
+    from: &BTreeSet<i64>,
+    row: i64,
+    put_at: f64,
+) -> Result<(), Error> {
+    for old in from {
         let mark: Option<(String, String)> = tx
             .query_row(
                 "SELECT reason, provenance FROM forest_marks \
@@ -412,7 +449,7 @@ fn supersede(
                  VALUES (?1, ?2, ?3, ?4)",
                 params![row, put_at, reason, provenance],
             )?;
-            carried = true;
+            break;
         }
     }
     Ok(())

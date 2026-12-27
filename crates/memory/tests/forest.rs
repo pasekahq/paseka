@@ -380,6 +380,72 @@ fn a_forgotten_record_leaves_search_until_its_mark_is_lifted_and_a_replace_keeps
 }
 
 #[test]
+fn a_forgotten_part_stays_forgotten_when_the_session_is_split_differently() {
+    let dir = Scratch::new("resplit-whole");
+    let (mut archive, entries) = archive(&dir);
+    let all = ["s-1/m-1", "s-1/m-2", "s-1/m-3", "s-1/m-4"];
+    let put = |archive: &mut Archive, session: &str, text: &str, messages: &[&str]| {
+        archive
+            .forest_put(&record(&entries, session, text, messages))
+            .unwrap()
+    };
+    // One night stores the session in two parts and the owner forgets the second.
+    put(&mut archive, "s-1", "The shed.", &all[..2]);
+    let second = put(&mut archive, "s-1#2", "The key of the shed.", &all[2..]);
+    archive.forest_forget(&forget(&[second.id], false)).unwrap();
+    // Sent again as one part, which holds the forgotten part's messages.
+    let whole = put(&mut archive, "s-1", "The shed and its key.", &all);
+    assert_eq!(whole.replaced, Some(vec![1, 2]));
+    assert_eq!(found(&archive, "key"), Vec::<u64>::new());
+    assert_eq!(found(&archive, "shed"), Vec::<u64>::new());
+    assert_eq!(archive.forest_records().unwrap(), 1);
+
+    // The owner takes the forget back: no later rerun forgets it again.
+    archive.forest_forget(&forget(&[second.id], true)).unwrap();
+    assert_eq!(found(&archive, "key"), [whole.id]);
+    let rerun = put(&mut archive, "s-1", "The key and the shed.", &all);
+    assert_eq!(found(&archive, "key"), [rerun.id]);
+}
+
+#[test]
+fn every_part_of_a_forgotten_record_split_in_two_is_forgotten() {
+    let dir = Scratch::new("resplit-parts");
+    let (mut archive, entries) = archive(&dir);
+    let all = ["s-1/m-1", "s-1/m-2", "s-1/m-3", "s-1/m-4"];
+    let put = |archive: &mut Archive, text: &str, messages: &[&str]| {
+        archive
+            .forest_put(&record(&entries, "s-1", text, messages))
+            .unwrap()
+    };
+    let whole = put(&mut archive, "The shed and its key.", &all[..3]);
+    archive.forest_forget(&forget(&[whole.id], false)).unwrap();
+    let first = put(&mut archive, "The shed.", &all[..2]);
+    // The whole is superseded by now, and its mark still counts for the messages of this part.
+    let second = put(&mut archive, "The key of the shed.", &all[2..3]);
+    assert_eq!((first.replaced, second.replaced), (Some(vec![1]), None));
+    assert_eq!(found(&archive, "shed"), Vec::<u64>::new());
+    // New messages were never forgotten.
+    let later = put(&mut archive, "The shed is painted.", &all[3..]);
+    assert_eq!(found(&archive, "shed"), [later.id]);
+
+    // An undo of the part alone holds over its rerun, and leaves the other part forgotten.
+    archive.forest_forget(&forget(&[second.id], true)).unwrap();
+    let again = put(&mut archive, "The key of the old shed.", &all[2..3]);
+    assert_eq!(found(&archive, "key"), [again.id]);
+    archive.forest_forget(&forget(&[again.id], false)).unwrap();
+
+    // An undo by the id the owner forgot reaches both parts.
+    let undone = archive.forest_forget(&forget(&[whole.id], true)).unwrap();
+    assert_eq!(
+        (undone.items[0].record, undone.items[0].marks),
+        (first.id, 2)
+    );
+    let mut ids = found(&archive, "shed");
+    ids.sort_unstable();
+    assert_eq!(ids, [first.id, later.id, again.id]);
+}
+
+#[test]
 fn a_deleted_archive_item_leaves_the_links_of_a_hit() {
     let dir = Scratch::new("deleted");
     let (mut archive, entries) = archive(&dir);
