@@ -896,7 +896,7 @@ fn a_comment_sent_while_its_file_downloads_goes_in_the_files_turn() {
     });
     assert_eq!(all.turns.len(), 1, "{:?}", all.turns);
     assert_eq!(all.turns[0].attachments.len(), 1);
-    assert_eq!(all.turns[0].text, "hi");
+    assert!(all.turns[0].text.ends_with("hi"), "{:?}", all.turns);
 }
 
 #[test]

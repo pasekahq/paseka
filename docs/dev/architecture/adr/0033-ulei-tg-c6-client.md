@@ -70,8 +70,8 @@ Every reply goes out through `Outbox::deliver` as the final reply to the command
 
 ### 5. Failures
 
-An engine that cannot be reached (no socket, connection refused, timeout, wrong peer uid), a
-malformed answer, a C6 error answer, or a refused turn (a full queue) gives the owner one notice
+An engine that cannot be reached (no socket, connection refused, timeout, wrong peer uid) or a
+malformed answer gives the owner one notice
 where the reference answers a failed agent run (`gateway/run.py` `_handle_message_with_agent`),
 as the final reply to the message, in the install language `engine.language` (C9, ADR-0114
 section 3): `` ⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor` `` for `en`

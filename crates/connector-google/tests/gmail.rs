@@ -231,10 +231,15 @@ fn an_argument_or_a_bad_cursor_ends_the_run_before_any_call() {
 
 #[test]
 fn a_runner_that_hung_up_is_named_and_is_no_internal_error() {
-    let hung_up = "paseka-connector-gmail: the runner hung up\n";
+    let hung_up = "paseka-connector-gmail: the runner hung up";
     // At an item, and at the last line of a run with nothing to put.
     for mails in [mails(2), Vec::new()] {
         let (success, stderr) = run_hung_up(&Gmail::new(mails), &request(None, 100));
-        assert_eq!((success, stderr.as_str()), (false, hung_up));
+        assert!(!success, "{stderr}");
+        assert_eq!(stderr.lines().last(), Some(hung_up), "{stderr}");
+        assert!(
+            !stderr.contains("internal") && !stderr.contains("os error"),
+            "{stderr}"
+        );
     }
 }

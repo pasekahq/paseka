@@ -2808,8 +2808,11 @@ fn search_files_matches_a_long_line_as_a_whole() {
         (r"\bneedlewide\b.*", vec![1]),
         (r"\bneedle.*wide\b", vec![1]),
         ("needle.*$", vec![1]),
+        // One whose end depends on text far after its start.
         ("needle.*e $", vec![1]),
         ("needle.*absent$", vec![]),
+        ("needle.{9000}", vec![1]),
+        (r"\bneedle.{9000,}e", vec![1]),
         (r"^x+$", vec![2]),
         (r"^y+\b", vec![]),
         // Only the ends of the line match an anchor, never those of a piece.
@@ -2839,13 +2842,22 @@ fn search_files_says_when_a_match_was_too_long_to_follow() {
     let long = |start: &str| format!("{start} {}", "wide ".repeat(100_000));
     let text = ["short", &long("first"), &long("second")].join("\n");
     fs::write(dir.path("long.txt"), text).unwrap();
-    let (body, _) = search(&dir.0, json!({"pattern": "(first|second).*$"}));
-    assert_eq!(body["total_count"], 0);
-    let note = body["_partial"].as_str().expect("a note");
-    assert!(
-        note.starts_with("2 long line(s)") && note.contains("./long.txt:2:"),
-        "{note}"
-    );
+    for pattern in [
+        "(first|second).*$",
+        "(first|second).*e $",
+        "(first|second)[^!]*!",
+    ] {
+        let (body, _) = search(&dir.0, json!({"pattern": pattern}));
+        assert_eq!(body["total_count"], 0, "{pattern}");
+        let note = body["_partial"].as_str().expect("a note");
+        assert!(
+            note.starts_with("2 long line(s)") && note.contains("./long.txt:2:"),
+            "{pattern}: {note}"
+        );
+    }
+    // A pattern without a long match misses nothing.
+    let (body, _) = search(&dir.0, json!({"pattern": "absent[0-9]{4}"}));
+    assert_eq!(body, json!({"total_count": 0}));
     // A shorter match proves the line, and so does another match near its end.
     for pattern in [r"\bfirst\b.*", "(first|wide).*$"] {
         let (body, _) = search(&dir.0, json!({"pattern": pattern, "limit": 1}));

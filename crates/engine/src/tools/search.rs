@@ -40,13 +40,15 @@ const CONTEXT_EXTRA: usize = 200;
 const DENSIFY_MIN_MATCHES: usize = 5;
 /// A NUL byte in a file's first block marks it binary.
 const BLOCK: usize = 8 * 1024;
-/// Bytes read between two looks at the interrupt handle, and most bytes of a line matched at once:
-/// the time of a match grows with the length and with the pattern.
+/// Bytes read between two looks at the interrupt handle, and most bytes of a line matched at once
+/// for a pattern whose matches are short: the time of a match grows with the length and with the
+/// pattern.
 const PIECE: usize = 32 * 1024;
 /// Bytes a piece of a line over [`PIECE`] shares with the one before it.
 const PIECE_OVERLAP: usize = 4 * 1024;
-/// Most bytes matched at once when a match runs from a piece to the end of the line.
-const REST: usize = 8 * PIECE;
+/// Most bytes of a line matched at once for a pattern whose match may be longer than
+/// [`PIECE_OVERLAP`].
+const LONG_PIECE: usize = 8 * PIECE;
 /// The `limit_reason` of a search stopped by the bytes or entries it may read.
 const SCAN_LIMIT: &str = "scan_limit";
 
@@ -502,7 +504,7 @@ impl Found {
 enum Matched {
     Yes,
     No,
-    /// No match was found, and one that runs over more than [`REST`] was not followed to its end.
+    /// No match was found, and one longer than [`PIECE_OVERLAP`] may have been missed.
     Unknown,
 }
 
@@ -623,10 +625,9 @@ impl Scan<'_> {
     /// Whether the pattern matches in `line`; none when the interrupt fired first. A line over
     /// [`PIECE`] is matched piece by piece. A hit is always one of the whole line, since a piece
     /// keeps the text before it for the assertions that look back, and for a pattern that may
-    /// look ahead a match that ends with the piece is a hit only when a shorter one ends before
-    /// it or the rest of the line, up to [`REST`], confirms it. A match longer than
-    /// [`PIECE_OVERLAP`] that crosses the end of a piece and has no beginning there that matches
-    /// can be missed.
+    /// look ahead a match that ends with the piece is no hit unless a shorter one ends before it.
+    /// For a pattern with long matches ([`may_match_long`]) the last [`LONG_PIECE`] of the line,
+    /// often all of it, is matched as a whole; a longer line without a hit is `Unknown`.
     fn matches(&self, line: &str) -> Option<Matched> {
         let known = |hit| if hit { Matched::Yes } else { Matched::No };
         if line.len() <= PIECE {
@@ -639,39 +640,43 @@ impl Scan<'_> {
             at
         };
         let pattern = self.regex.as_str();
+        let long = may_match_long(pattern);
+        if long {
+            if self.interrupt.is_interrupted() {
+                return None;
+            }
+            let tail = boundary(line.len().saturating_sub(LONG_PIECE));
+            let hit = self.regex.is_match_at(line, tail);
+            if hit || tail == 0 {
+                return Some(known(hit));
+            }
+        }
         let looks_ahead = ["$", "\\b", "\\B", "\\z", "\\>", "\\<"]
             .iter()
             .any(|assertion| pattern.contains(assertion));
         let mut start = 0;
-        let mut missed = Matched::No;
         loop {
             if self.interrupt.is_interrupted() {
                 return None;
             }
             let end = boundary(line.len().min(start + PIECE));
             let piece = &line[..end];
-            if end == line.len() || !looks_ahead {
-                if self.regex.is_match_at(piece, start) {
-                    return Some(Matched::Yes);
-                }
-                if end == line.len() {
-                    return Some(missed);
-                }
+            let last = end == line.len();
+            let hit = if last || !looks_ahead {
+                self.regex.is_match_at(piece, start)
+            } else {
+                let found = self.regex.find_at(piece, start);
+                found.is_some_and(|m| {
+                    m.end() < end || (long && self.matches_before_the_end(piece, start))
+                })
+            };
+            if hit {
+                return Some(Matched::Yes);
             }
-            let next = boundary(end - PIECE_OVERLAP);
-            if looks_ahead && let Some(found) = self.regex.find_at(piece, start) {
-                if found.end() < end || self.matches_before_the_end(piece, start) {
-                    return Some(Matched::Yes);
-                }
-                // The next piece sees a match that starts in it.
-                if found.start() < next {
-                    if line.len() - found.start() <= REST {
-                        return Some(known(self.regex.is_match_at(line, found.start())));
-                    }
-                    missed = Matched::Unknown;
-                }
+            if last {
+                return Some(if long { Matched::Unknown } else { Matched::No });
             }
-            start = next;
+            start = boundary(end - PIECE_OVERLAP);
         }
     }
 
@@ -732,6 +737,27 @@ impl Scan<'_> {
         self.lines += 1;
         (self.lines >= self.budget).then_some(Halt::Fetched)
     }
+}
+
+/// Whether a match of `pattern` may be longer than [`PIECE_OVERLAP`]: it repeats something without
+/// a bound, or its length times its counts, each character up to four bytes long, is over it. It
+/// takes an escaped or bracketed repetition sign for one that repeats, which costs time and may note
+/// a line for nothing.
+fn may_match_long(pattern: &str) -> bool {
+    if pattern.contains(['*', '+']) {
+        return true;
+    }
+    let mut longest = pattern.len().saturating_mul(4);
+    for counted in pattern.split('{').skip(1) {
+        let counts = counted.split('}').next().unwrap_or("");
+        let most = counts.rsplit(',').next().unwrap_or("").trim();
+        if most.is_empty() {
+            return true;
+        }
+        // What is no number is the hexadecimal code of a character.
+        longest = longest.saturating_mul(most.parse::<usize>().unwrap_or(1).max(1));
+    }
+    longest > PIECE_OVERLAP
 }
 
 /// Content matches grouped under their path: the path on its own line, then `  <line>: <text>`.
