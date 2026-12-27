@@ -93,16 +93,16 @@ mismatched download is refused before any write), the group `qb-clients` with th
 qbd's units `qbd.socket` and `qbd.service` from qb's source archive at the pin with a minimal
 `/etc/qb/qbd.toml` (one vendor, one Claude subscription login, the role `paseka` with a ladder of
 two steps, the latest Sonnet and the latest Opus the login serves, today `claude-sonnet-5-6` and
-`claude-opus-5-6` ([models](#claude-models)), the gateway as a client by
+`claude-opus-5-6` ([models](#models)), the gateway as a client by
 `bearer_sha256`), and, as the account, `~/.config/qb/gateway.toml` with the routes `paseka.toml`
 names, `main` on the Opus step and `compact` and `small` on the Sonnet one, and with the usage
 ledger, one line per model call in `~/.config/qb/usage` (0700); the qbd bearer and the credential
 directory (0600 and 0700); and qb's user unit `qb-gateway.service`, enabled. With
 `--provider chatgpt` the pair comes from `deploy/qb/chatgpt/`: `qbd.toml` with the vendor
-`openai`, one ChatGPT subscription login `chatgpt-1` and the role `paseka` with the steps
-`gpt-6-luna` (effort medium) and `gpt-6-sol` (effort low), and `gateway.toml` with that login of
-kind `chatgpt_oauth`, `main` on the `gpt-6-sol` step and `compact` and `small` on the
-`gpt-6-luna` one and the same usage ledger, without the hive's routes and front. The account
+`openai`, one ChatGPT subscription login `chatgpt-1` and the role `paseka` with two steps, the
+latest Luna (effort medium) and the latest Sol (effort low) the login serves, and `gateway.toml`
+with that login of kind `chatgpt_oauth`, `main` on the Sol step and `compact` and `small` on the
+Luna one and the same usage ledger, without the hive's routes and front. The account
 install then sets `api.qbd_bearer_file` in `paseka.toml` to the qbd bearer
 `~/.config/qb/credentials/qbd-bearer`, with which the dashboard shows the logins' state and
 limits. A rerun replaces qb's two files with the release's while they are as the script wrote them and
@@ -450,27 +450,41 @@ which finishes or hands back its turns (ADR-0170), restarts qb, and starts the e
 also when the run fails after the stop. The run also starts an enabled `qbd.socket` or
 `qb-gateway.service` that is stopped or failed, and its last line names the start.
 
-### Claude models
+### Models
 
 The two steps of `/etc/qb/qbd.toml` name a family and not a version:
-`family = "opus", version = "latest"` and `family = "sonnet", version = "latest"`. qb's gateway runs
+`family = "opus", version = "latest"` and `family = "sonnet", version = "latest"`, with
+`--provider chatgpt` `sol` and `luna`. qb's gateway runs
 the newest version of the family the login serves. When a new one comes out, it tries it with one
 small request, switches when that answers, and goes back to the version before when the new one
-refuses turns; each of these is a line of `journalctl --user -u qb-gateway`. Neither a new release
+refuses turns; each of these is a line of `journalctl --user -u qb-gateway`. A version the
+subscription does not have is skipped, and a family never becomes another one. Neither a new release
 of paseka nor an edit is needed.
+
+The ladder of the hive's `hive.toml` names families too, `opus` and `sonnet`, and its heads run what
+the gateway picks. A card shows the model that answered, also while its head works, and the family
+until the first answer. When the heads of a family move to another version, the owner gets one
+message, `Hive: the heads of model opus now run ...`.
 
 To stay on one version, pin it (only in releases newer than v0.1.3, which refuses these
 flags): run the install again as root with
 `--claude-opus claude-opus-5-5` (or `--claude-sonnet <id>`), or write `model = "<id>"` on the step in
 `/etc/qb/qbd.toml` yourself and restart `qbd`. Every later run keeps the pin and says so, and
-`--claude-opus latest` undoes it.
+`--claude-opus latest` undoes it. With `--provider chatgpt` the pin is that line in the file. The
+hive's heads follow the same pin. An id in the ladder of `hive.toml` pins nothing behind the gateway:
+there it is only a name of a route.
 
 An install of a release before this one gets the latest models with its next upgrade. In a
 `qbd.toml` you edited, the upgrade changes only the two model ids that release wrote by default,
 `claude-opus-5-5` and `claude-sonnet-5-5`, right in the file, and keeps the file before as
 `qbd.toml.bak.<time>`; `FILE.new` need not be merged for that. Any other model id there counts as
 your pin and stays, also `claude-opus-5-6` in a file you edited; an install that has 5.6 because a
-release wrote it, in a file nobody edited, moves to the latest too.
+release wrote it, in a file nobody edited, moves to the latest too. The same holds for `gpt-6-sol` and
+`gpt-6-luna` of a ChatGPT install. An owner who chose one of these ids on purpose cannot be told from
+one who never touched it, so it moves once; write it again after that upgrade and it stays. In
+`hive.toml` the upgrade puts `opus` and `sonnet` in the place of `claude-opus-5-5`, `claude-opus-5-6`,
+`claude-sonnet-5-5` and `claude-sonnet-5-6` in the ladder, once, and keeps the file before as
+`hive.toml.bak.<time>`.
 
 ### Channels
 
@@ -500,7 +514,7 @@ without a suitable `python3` it skips the hive with one line and installs the re
 | `~/.local/share/paseka/hive/releases/<identity>/` | One release's hive: `hive/`, `scripts/`, `texts/`, `config.example.toml`, `bin/paseka-hive` and its own `venv/` |
 | `~/.local/share/paseka/hive/current`, `previous` | Links to the release in use and to the one before it; other releases are removed |
 | `~/.local/bin/paseka-hive` | Link to `current/bin/paseka-hive`: `paseka-hive <hive.py command>`, `paseka-hive steward ...`, `paseka-hive rotation ...`, `paseka-hive --version`; without `HIVE_CONFIG` it reads `~/.config/paseka/hive.toml` |
-| `~/.config/paseka/hive.toml` | The hive's config. Profile `full` writes it once when there is none (below); no install changes it after that. Its `db` key places the store |
+| `~/.config/paseka/hive.toml` | The hive's config. Profile `full` writes it once when there is none (below); after that an install changes only the ladder's model ids of earlier releases, once ([models](#models)). Its `db` key places the store |
 
 (`~/.local/share` is `$XDG_DATA_HOME` and `~/.config` is `$XDG_CONFIG_HOME` when they are set.)
 

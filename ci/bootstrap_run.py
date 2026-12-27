@@ -92,7 +92,8 @@ owner's beside them, the
 configuration, the token file, the state, paseka-backup's repository and cache directories, named,
 and a slice that was there before, with a ``hive.toml``
 and ``--profile minimal`` a ``paseka.toml`` without the tables of profile full and the hive's units
-enabled after its store is migrated and an uninstall removing the hive's releases
+enabled after its store is migrated, a rerun moving the model ids of an earlier release in its ladder to
+their families once and keeping any other, and an uninstall removing the hive's releases
 and keeping ``hive.toml`` (ADR-0158), and a second uninstall
 doing nothing.
 
@@ -187,8 +188,8 @@ account, its home, ``paseka.toml``, the token, the state and the qb credentials;
 uninstall doing nothing. Then, on a second
 throwaway account with a ``paseka.toml`` naming the fake Bot API, a fresh install with
 ``--provider chatgpt``, ``--profile minimal`` and ``--qb-token-url``: ``qbd.toml`` of vendor
-``openai`` with the claude vendor's windows, login ``chatgpt-1``, the role's steps ``gpt-6-luna``
-with effort medium and ``gpt-6-sol`` with effort low and the gateway as client by bearer,
+``openai`` with the claude vendor's windows, login ``chatgpt-1``, the role's steps the latest Luna
+with effort medium and the latest Sol with effort low and the gateway as client by bearer,
 ``gateway.toml`` with the ``chatgpt_oauth`` login, its credential and token_url, the routes
 ``main``, ``compact`` and ``small`` only and the usage ledger in a 0700 directory of the account,
 no front or its token, ``paseka.toml`` with the window 128000 and the bearer's path, both
@@ -1883,6 +1884,49 @@ def run(release: Path, work: Path) -> bool:
                           f"{done.stdout[-800:]}")
         return f"{len(files)} connector files and their directories removed and named"
 
+    def hive_families(other: Path, config: Path) -> str:
+        """A rerun over a hive.toml whose ladder has the ids earlier releases wrote: each names its
+        family, in place and once, with a backup; an id no release wrote stays, every other byte
+        too, and an id the owner writes after that is theirs."""
+        new = config.read_text(encoding="utf-8")
+        heads = {step: re.search(rf"\[ladder\.{step}\]\nclaude = {{ (.*?), +effort", new) for step in range(1, 6)}
+        if not all(heads.values()):
+            raise Failure(f"the release's example has no ladder of five Claude heads: {heads}")
+
+        def ladder(models: dict[int, str]) -> str:
+            text = new
+            for step, model in models.items():
+                head = heads[step][0]
+                text = text.replace(head, head.replace(heads[step][1], f'model = "{model}"'))
+            return text
+
+        def rerun() -> str:
+            done = bootstrap(other, ("--release-dir", str(release), "--profile", "minimal", *answers))
+            ok(done)
+            return done.stdout
+
+        earlier = ladder({5: "claude-opus-4-8", 4: "claude-opus-5-5", 3: "claude-opus-5-6",
+                          2: "claude-sonnet-5-5", 1: "claude-sonnet-5-6"})
+        config.write_text(earlier, encoding="utf-8")
+        said = rerun()
+        moved = config.read_text(encoding="utf-8")
+        notes = [x for x in moved.splitlines(keepends=True) if x not in earlier.splitlines(keepends=True)
+                 and x.startswith("#")]
+        want = ladder({5: "claude-opus-4-8", 4: "opus", 3: "opus", 2: "sonnet", 1: "sonnet"})
+        backups = list(config.parent.glob("hive.toml.bak.*"))
+        if "".join(x for x in moved.splitlines(keepends=True) if x not in notes) != want or len(notes) != 2 \
+                or mode(config) != 0o600 or f"set the models of the ladder in {config} " not in said \
+                or [p.read_text(encoding="utf-8") for p in backups] != [earlier]:
+            raise Failure(f"the ladder of an earlier release became\n{moved}\nnot\n{want}\nwith the notes "
+                          f"{notes}, the backups {backups} and: {said[-1500:]}")
+        pinned = moved.replace('claude = { model = "opus"', 'claude = { model = "claude-opus-5-5"', 1)
+        for text in (moved, pinned):
+            config.write_text(text, encoding="utf-8")
+            if "set the models of the ladder" in rerun() or config.read_text(encoding="utf-8") != text:
+                raise Failure(f"a later rerun changed the ladder: {config.read_text(encoding='utf-8')}")
+        return ("a ladder on 5.5 and 5.6 moved to the families once, with a backup, an id no release wrote "
+                "and one written later kept")
+
     def hive_on() -> str:
         other = work / "home-hive"
         (other / ".config/paseka").mkdir(parents=True)
@@ -1898,6 +1942,7 @@ def run(release: Path, work: Path) -> bool:
         migrated = [line for line in done.stdout.splitlines() if line.startswith("migrated ")]
         if len(migrated) != 1 or not (other / ".config/paseka/data/hive.db").is_file():
             raise Failure(f"with hive.toml not one migrate line and its store: {done.stdout[-800:]}")
+        families = hive_families(other, config)
         calls = len(bootstrap.calls())
         done = bootstrap(other, ("--uninstall",))
         ok(done)
@@ -1907,7 +1952,7 @@ def run(release: Path, work: Path) -> bool:
         left = [str(p) for p in (other / HIVE_LINK, other / HIVE) if p.exists() or p.is_symlink()]
         if left or not config.is_file() or f"kept {config}" not in done.stdout:
             raise Failure(f"the uninstall left {left} or did not keep and name {config}")
-        return (f"--profile minimal with hive.toml: {minimal}; {enable!r} and {migrated[0]!r}; "
+        return (f"--profile minimal with hive.toml: {minimal}; {enable!r} and {migrated[0]!r}; {families}; "
                 "--uninstall disables them, removes the hive's releases and paseka-hive and keeps "
                 "hive.toml and its store")
 
@@ -3789,9 +3834,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if len(bearer) != 64 or bearer in done.stdout:
             raise Failure("the bearer is not 64 hex digits or the output holds it")
         SECRETS["chatgpt qbd bearer"] = bearer
-        cheap = [{"vendor": CHATGPT_VENDOR, "model": CHATGPT_MODELS["compact"], "effort": "medium",
+        cheap = [{"vendor": CHATGPT_VENDOR, "family": "luna", "version": "latest", "effort": "medium",
                   "tier": 1}]
-        top = [{"vendor": CHATGPT_VENDOR, "model": CHATGPT_MODELS["main"], "effort": "low", "tier": 1}]
+        top = [{"vendor": CHATGPT_VENDOR, "family": "sol", "version": "latest", "effort": "low", "tier": 1}]
         want_qbd = {"journal": {"mode": "off"},
                     "vendors": [{"name": CHATGPT_VENDOR, "windows": QB_WINDOWS}],
                     "logins": [{"name": CHATGPT_LOGIN, "vendor": CHATGPT_VENDOR}],
@@ -3808,7 +3853,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                         "token_url": token_url}],
             "routes": [{"alias": alias, "role": QB_ROLE, "difficulty": int(alias == "main")}
                        for alias in ROUTES],
-            "usage": {"file": f"{paths['usage']}/usage.jsonl", "keep_days": 90}}
+            "usage": {"file": f"{paths['usage']}/usage.jsonl", "keep_days": 90},
+            "families": {"file": f"{paths['usage']}/families.json"}}
         gateway = tomllib.loads(root_read(paths["gateway"]))
         if gateway != want_gateway:
             raise Failure(f"gateway.toml holds {gateway}, not {want_gateway}")
@@ -3891,6 +3937,39 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"a rerun: unchanged {conf}, {gw} and {toml}, the records and {paths['usage']} as "
                 f"they were; an owner's edit of {gw} kept with its line; a base_url line after the "
                 "chatgpt_oauth kind taken as merged and the gateway active on it")
+
+    def chatgpt_models_kept() -> str:
+        """A qbd.toml an earlier release wrote for provider chatgpt and the owner edited: a rerun
+        moves its gpt-6-luna and gpt-6-sol to the latest of their families in place, keeps every
+        other byte and a backup, and keeps an id the owner writes there from then on."""
+        conf = f"{QB_ETC}/qbd.toml"
+        current = root_read(conf)
+        earlier = "".join(x for x in current.splitlines(keepends=True)
+                          if not x.startswith(("# `family` with version", '# A model = "<id>"')))
+        for family in ("luna", "sol"):
+            earlier = earlier.replace(f'family = "{family}", version = "latest"', f'model = "gpt-6-{family}"')
+        edit = "# an edit of the owner\n"
+        rerun = ("sh", str(SCRIPT), "--user", CHATGPT_ACCOUNT, "--release-dir", str(release))
+        put_as(conf, earlier + edit, "root", "0644")
+        ok(sudo(*rerun))
+        if root_read(conf) != current + edit:
+            raise Failure(f"the edited {conf} of an earlier release became\n{root_read(conf)}\nnot\n{current + edit}")
+        backups = [p for p in entries(str(QB_ETC)) if p.startswith(f"{conf}.bak.")]
+        if not any(root_read(p) == earlier + edit for p in backups):
+            raise Failure(f"no backup of the edited file among {backups}")
+        pinned = current.replace('family = "sol", version = "latest"', 'model = "gpt-6-sol"')
+        put_as(conf, pinned, "root", "0644")
+        done = sudo(*rerun)
+        ok(done)
+        lines_of(done, f"{conf} pins gpt-6-sol; a pinned model does not follow new versions")
+        if root_read(conf) != pinned:
+            raise Failure(f"the rerun changed the pin: {root_read(conf)}")
+        put_as(conf, current, "root", "0644")
+        ok(sudo(*rerun))
+        if sudo("rm", "-f", *backups).returncode != 0:
+            raise Failure("cannot remove the backups")
+        return ("gpt-6-luna and gpt-6-sol of an earlier release's edited qbd.toml moved to the latest in "
+                "place with a backup; a pinned gpt-6-sol kept and named")
 
     def chatgpt_signin() -> str:
         """Provider chatgpt's sign-in in Russian, without the credential: a run without a terminal
@@ -4041,6 +4120,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if notices.check(chatgpt_fold, "a fresh install of provider chatgpt", chatgpt_root):
             results += [
                 notices.check(chatgpt_fold, "a rerun of provider chatgpt", chatgpt_again),
+                notices.check(chatgpt_fold, "the model families of provider chatgpt", chatgpt_models_kept),
                 notices.check(chatgpt_fold, "the sign-in of provider chatgpt", chatgpt_signin),
                 notices.check(chatgpt_fold, "uninstall of provider chatgpt", chatgpt_uninstall),
             ]

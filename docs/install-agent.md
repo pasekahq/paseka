@@ -67,7 +67,7 @@ Rules for the whole run:
    (step 3.4). With Claude the bot's turns run on Claude Opus and its background work
    (compaction, the night gardener) on Claude Sonnet, within that subscription's limits. For
    ChatGPT pass `--provider chatgpt` to the install of step 3.3: the bot's turns then run on
-   gpt-6-sol (effort low) and its background work on gpt-6-luna (effort medium), and profile
+   the latest GPT Sol (effort low) and its background work on the latest Luna (effort medium), and profile
    `full` leaves the hive out, since its agents need a Claude account. Before you rent anything,
    tell a ChatGPT owner this: qb, the model gateway, signs in as OpenAI's own CLI client (the
    Codex CLI), which OpenAI's terms may not allow for other software; OpenAI's documented route

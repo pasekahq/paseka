@@ -23,20 +23,22 @@ vendor = "openai"
 
 # One step per model, the cheaper at difficulty 0: the gateway's routes compact and small
 # (compaction's summary, a bug report's draft, the night gardener, a card's title) on step 0, the
-# owner's conversation on route main on step 1. These are the two models of the subscription the
-# owner chose, gpt-6-luna with effort medium and gpt-6-sol with effort low; gpt-6-luna on step 0
-# is not field-tested yet. When a step's model is unavailable on the login, qbd picks the
-# neighbouring step.
+# owner's conversation on route main on step 1. These are the two model families of the subscription
+# the owner chose, Luna with effort medium and Sol with effort low; Luna on step 0 is not
+# field-tested yet. When a step's model is unavailable on the login, qbd picks the neighbouring
+# step.
+# `family` with version "latest" follows the newest version the login serves (qb's ADR 0003).
+# A model = "<id>" here is a pin: bootstrap.sh keeps it.
 [[roles]]
 name = "paseka"
 
 [[roles.ladder]]
 difficulty = 0
-candidates = [{ vendor = "openai", model = "gpt-6-luna", effort = "medium", tier = 1 }]
+candidates = [{ vendor = "openai", @SMALL_MODEL@, effort = "medium", tier = 1 }]
 
 [[roles.ladder]]
 difficulty = 1
-candidates = [{ vendor = "openai", model = "gpt-6-sol", effort = "low", tier = 1 }]
+candidates = [{ vendor = "openai", @MAIN_MODEL@, effort = "low", tier = 1 }]
 
 [[clients]]
 name = "gateway"

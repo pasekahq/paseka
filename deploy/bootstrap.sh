@@ -105,8 +105,11 @@
 # with the client token root mode keeps in ~/.config/qb/credentials/hive-front.token; then
 # hive.toml from hive.toml.in, put in place only once the hive's migrate accepts it and has made its
 # store. paseka-hive-mcp.service, paseka-hive-watchdog.timer and the hive's units are then among the
-# units it enables. A hive.toml there is never rewritten, and a run that finds one writes none of
-# these files.
+# units it enables. A run that finds a hive.toml writes none of these files and changes one thing of
+# it, once: a head of its ladder on claude-opus-5-5, claude-opus-5-6 or the same of sonnet, the
+# names earlier releases wrote, gets the family's name, opus or sonnet, the file before kept as
+# hive.toml.bak.<UTC time>. Behind the gateway these ids were names of its routes and never held a
+# version. A line in the file then says that a model id there is the owner's, and it stays.
 # With the hive set up and [hive_mcp] in paseka.toml, a run that gets past its units runs
 # `paseka-aims register`, which makes the goals' run's series or moves a kept one to the current
 # schedule (ADR-0189, amendment of 2026-12-19); a failure is one line saying how to make it later.
@@ -153,10 +156,11 @@
 # this release changes stays, with one line naming FILE.new, this release's file to merge by
 # hand, and keeps the other one as it is until the owner removes FILE.new, which marks it merged;
 # an edited file this release does not change just stays. The two steps of qbd.toml's role run the
-# latest Opus and Sonnet the login serves (family = "opus", version = "latest"); --claude-opus and
+# latest Opus and Sonnet the login serves (family = "opus", version = "latest"), of provider chatgpt
+# the latest Sol and Luna; --claude-opus and
 # --claude-sonnet pin a model id instead, latest undoes that, and without them a rerun keeps the
 # pin the file has. The models an earlier release wrote by default (claude-opus-5-5 and
-# claude-sonnet-5-5) are no pins: a rerun moves them to the latest once, in an edited file in
+# claude-sonnet-5-5, gpt-6-sol and gpt-6-luna) are no pins: a rerun moves them to the latest once, in an edited file in
 # place, touching nothing else of it, the file before kept as qbd.toml.bak.<UTC time>. A qbd.toml that does not admit the
 # gateway's bearer is replaced all the same, an edited one kept as qbd.toml.bak.<UTC time>. Before
 # it restarts qbd.service, NAME's qb-gateway.service or NAME's manager it stops the running
@@ -239,6 +243,8 @@ qb_group=qb-clients
 # The words by which qbd.toml says that its model ids are pins; a file without them is of a release
 # before `latest`, whose default ids are moved to it.
 qb_pins='here is a pin: bootstrap.sh keeps it'
+# The same of hive.toml's ladder.
+hive_pins='A model id here is yours: bootstrap.sh keeps it'
 # How long, in seconds, a qb login started without a terminal waits for its code.
 qb_wait=1800
 # The sign-in on a host without a browser of each provider, which the output without a terminal
@@ -1560,13 +1566,54 @@ claude_step() {
   echo "installed Claude Code into $claude for the hive's heads with $claude_installer"
 }
 
+# Moves the ladder of the hive.toml this run keeps to model families, once and in place: each head on
+# an id that earlier releases wrote names its family, and a comment before the ladder says so. The
+# dispatcher reads the file on its next tick. The new file takes the place of the old one only when
+# the hive reads it.
+hive_models() {
+  hconf=$confdir/hive.toml
+  if [ "$provider" != claude ] || [ ! -f "$hconf" ] || [ -L "$hconf" ] || [ ! -L "$bindir/paseka-hive" ] ||
+    grep -Fq -e "$hive_pins" "$hconf"; then
+    return 0
+  fi
+  # shellcheck disable=SC2016 # an awk program
+  PINS=$hive_pins awk '
+    /^[ \t]*\[/ {
+      ladder = ($0 ~ /^[ \t]*\[ladder\.[0-9]+\]/)
+      if (ladder && !noted) {
+        print "# opus and sonnet are model families: qb\047s gateway runs the newest version the login serves, and"
+        print "# a card shows the one that answered. " ENVIRON["PINS"] "."
+        noted = 1
+      }
+    }
+    ladder && /^[ \t]*claude[ \t]*=/ && match($0, /model[ \t]*=[ \t]*"claude-(opus|sonnet)-5-[56]"/) {
+      family = substr($0, RSTART, RLENGTH) ~ /opus/ ? "opus" : "sonnet"
+      $0 = substr($0, 1, RSTART - 1) "model = \"" family "\"" substr($0, RSTART + RLENGTH)
+      moved = 1
+    }
+    { print }
+    END { print moved + 0 > "/dev/stderr" }
+  ' "$hconf" > "$work/hive.models" 2> "$work/hive.moved" || fail hive "cannot read $hconf"
+  if [ "$(cat "$work/hive.moved")" != 1 ]; then return 0; fi
+  staged=$confdir/.hive.toml.$$
+  reason=$( { cp "$work/hive.models" "$staged" && chmod 0600 "$staged"; } 2>&1 ) || { rm -f "$staged"; fail hive "$reason"; }
+  if ! said=$(HIVE_CONFIG=$staged "$bindir/paseka-hive" ladder 2>&1 < /dev/null); then
+    rm -f "$staged"
+    echo "kept the models of $hconf: the hive does not read it with model families: $(printf '%s' "$said" | tail -n 1)"
+    return 0
+  fi
+  stamp=$(date -u +%Y%m%dT%H%M%SZ) || fail hive "date failed"
+  reason=$( { cp -p "$hconf" "$hconf.bak.$stamp" && mv -f "$staged" "$hconf"; } 2>&1 ) || { rm -f "$staged"; fail hive "$reason"; }
+  echo "set the models of the ladder in $hconf to the families opus and sonnet, the rest of it as it was; the file before is $hconf.bak.$stamp"
+}
+
 # Profile full on the run hive_plan chose: the hive's state directories, the owner inbox's producer
 # key, the hive's texts (the release's samples without their SAMPLE line) in hive-texts/, the tokens of paseka-hive-mcp and the env file
 # the engine sends it, the hive's script env file, the watchdog's hive-watchdog.env, Claude Code and
 # the heads' $bindir/claude-hive (recorded like the unit files), each kept when it exists; then
 # hive.toml from hive.toml.in, put in place only once the hive's migrate accepts it and made its
 # store. A rerun finds hive.toml and writes none of them again, but Claude Code while the recorded
-# claude-hive finds none.
+# claude-hive finds none, and hive.toml's ladder once (hive_models).
 hive_step() {
   wrapper=$bindir/claude-hive
   if [ -z "$hive" ]; then
@@ -1574,6 +1621,7 @@ hive_step() {
       ! command -v claude > /dev/null 2>&1; then
       claude_step
     fi
+    hive_models
     return 0
   fi
   if [ ! -L "$bindir/paseka-hive" ]; then
@@ -2319,7 +2367,9 @@ with_base() {
 # two lines on families and pins put before the first [[roles]] unless the file has them.
 qb_models() {
   # shellcheck disable=SC2016 # an awk program
-  MODE=$2 ONE=$3 TWO=${4:-} PINS=$qb_pins awk '
+  flags=""
+  if [ "$provider" = claude ]; then flags=" (--claude-opus, --claude-sonnet set one)"; fi
+  MODE=$2 ONE=$3 TWO=${4:-} PINS=$qb_pins FLAGS=$flags awk '
     BEGIN { model = "(model = \"[^\"]*\"|family = \"[^\"]*\", version = \"latest\")" }
     FNR == 1 { pass++ }
     pass == 1 { if (index($0, ENVIRON["PINS"])) noted = 1; next }
@@ -2328,7 +2378,7 @@ qb_models() {
     table == "[[roles.ladder]]" && $1 == "difficulty" { step = $3 }
     ENVIRON["MODE"] == "set" && table == "[[roles]]" && !noted && /^\[/ {
       print "# `family` with version \"latest\" follows the newest version the login serves (qb\047s ADR 0003)."
-      print "# A model = \"<id>\" " ENVIRON["PINS"] " (--claude-opus, --claude-sonnet set one)."
+      print "# A model = \"<id>\" " ENVIRON["PINS"] ENVIRON["FLAGS"] "."
       noted = 1
     }
     table == "[[roles.ladder]]" && role == "\"paseka\"" && (step == "0" || step == "1") && !done[step] &&
@@ -2362,7 +2412,8 @@ qb_model_line() {
 # the model qbd.toml has there, else the latest; and $small_set and $main_set, the same where an
 # edited file must change in place for it and empty where it stays: a flag was given, or the file
 # says nothing of pins and has the model an earlier release wrote by default: 5.5, or 5.6 while the
-# file has the sha256 $rsums holds for it, since no release wrote 5.6 when owners set it by hand.
+# file has the sha256 $rsums holds for it, since no release wrote 5.6 when owners set it by hand;
+# of provider chatgpt gpt-6-luna and gpt-6-sol, which take no flag.
 qb_models_step() {
   noted=0 written=0
   if [ -n "$conf_old" ]; then
@@ -2370,20 +2421,24 @@ qb_models_step() {
     if [ "$(sum_file "$conf_old")" = "$(sum_of "$rsums" "$conf")" ]; then written=1; fi
   fi
   for step in 0 1; do
-    family=sonnet flag=$qb_sonnet
-    if [ "$step" -eq 1 ]; then family=opus flag=$qb_opus; fi
+    case "$provider$step" in
+      claude0) family=sonnet flag=$qb_sonnet ;;
+      claude1) family=opus flag=$qb_opus ;;
+      chatgpt0) family=luna flag="" ;;
+      *) family=sol flag="" ;;
+    esac
     model=$flag moved=$flag
     if [ -z "$model" ]; then
       if [ -n "$conf_old" ]; then
         model=$(qb_models "$conf_old" get "$step") || fail qbd "cannot read $conf_old"
       fi
       case "$noted$written$model" in
-        0?"claude-$family-5-5" | 01"claude-$family-5-6") model=latest moved=latest ;;
+        0?"claude-$family-5-5" | 01"claude-$family-5-6" | 0?"gpt-6-$family") model=latest moved=latest ;;
       esac
-      case "$model" in
-        latest) ;;
-        *[!A-Za-z0-9._-]*) model=latest ;;
-        claude-*) ;;
+      case "$provider $model" in
+        *" latest") ;;
+        *" "*[!A-Za-z0-9._-]*) model=latest ;;
+        "claude claude-"* | "chatgpt gpt-"*) ;;
         *) model=latest ;;
       esac
     fi
@@ -2428,7 +2483,10 @@ qb_models_said() {
     fi
     case "$model" in
       "" | latest) ;;
-      *) pinned="$pinned${pinned:+, }$model ($want latest undoes it)" ;;
+      *)
+        undo=""
+        if [ "$provider" = claude ]; then undo=" ($want latest undoes it)"; fi
+        pinned="$pinned${pinned:+, }$model$undo" ;;
     esac
   done
   if [ -n "$pinned" ]; then echo "$conf pins $pinned; a pinned model does not follow new versions"; fi
@@ -2442,7 +2500,7 @@ qb_models_said() {
 # script wrote it when it has the bytes whose sha256 $rsums holds for it or, with none, those of
 # the template of $qb_baseline in qb/$qb_baseline filled the same way (the bearer's sha256 taken
 # from that qbd.toml); that release installed only claude, so a chatgpt file never matches it. The
-# claude template's two models are this host's values too (qb_models_step), and a qbd.toml that
+# template's two models are this host's values too (qb_models_step), and a qbd.toml that
 # stays gets a moved one in place (qb_models_in_place).
 # Such files are replaced, both or neither: an edited file this release changes stays, with one
 # line naming FILE.new, this release's file to merge by hand, and holds the other one as it is too
@@ -2498,7 +2556,7 @@ qb_config_step() {
   fi
   if [ -e "$confnew" ]; then conf_there=1; fi
   small_model="" main_model="" small_set="" main_set=""
-  if [ "$provider" = claude ]; then qb_models_step; fi
+  qb_models_step
   fill "$templates/qbd.toml.in" "" LOGIN="$qb_login" BEARER_SHA256="$bearer_sha" SMALL_MODEL="$small_model" \
     MAIN_MODEL="$main_model" > "$work/qbd.toml" ||
     fail qbd "cannot fill $templates/qbd.toml.in"
@@ -2554,13 +2612,11 @@ qb_config_step() {
       qb_kept "$conf" "$conf_state" "$conf_changed" ;;
   esac
 
-  if [ "$provider" = claude ]; then
-    case "$conf_state" in
-      new | replaced) ;;
-      *) qb_models_in_place ;;
-    esac
-    qb_models_said
-  fi
+  case "$conf_state" in
+    new | replaced) ;;
+    *) qb_models_in_place ;;
+  esac
+  qb_models_said
 
   wanted=$(sum_file "$work/gateway.toml")
   gwnew_sum=""

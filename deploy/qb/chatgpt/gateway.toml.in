@@ -38,3 +38,7 @@ difficulty = 0
 [usage]
 file = "@USAGE@/usage.jsonl"
 keep_days = 90
+
+# The version of each model family the login runs, so a restart keeps it (qb's ADR 0003).
+[families]
+file = "@USAGE@/families.json"

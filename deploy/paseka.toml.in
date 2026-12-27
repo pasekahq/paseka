@@ -54,8 +54,8 @@ route = "compact"
 # gateway's routes name a step of a role, not a model, so the engine cannot take the window from
 #claude # the gateway. 1000000 is the window of claude-opus-5-6, which the role of /etc/qb/qbd.toml runs
 #claude # on route main, and of claude-sonnet-5-6, which it runs on routes compact and small.
-#chatgpt # the gateway. 128000 is the window it takes for gpt-6-sol, which the role of /etc/qb/qbd.toml
-#chatgpt # runs on route main, and for gpt-6-luna, which it runs on routes compact and small.
+#chatgpt # the gateway. 128000 is the window it takes for gpt-6-sol and newer versions of Sol, which the
+#chatgpt # role of /etc/qb/qbd.toml runs on route main, and for gpt-6-luna and newer ones on compact and small.
 [engine.routes.main]
 #claude context_length = 1000000
 #chatgpt context_length = 128000

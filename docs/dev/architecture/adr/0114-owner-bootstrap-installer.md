@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-29
 Affects: deploy/bootstrap.sh, deploy/bootstrap.ru.txt, deploy/paseka.toml.in, deploy/hive.toml.in, deploy/claude-hive.in, deploy/qb, ci/bootstrap_run.py, .github/workflows/ci.yml, README.md, crates/engine, crates/contracts, contract:C9
-Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release); the amendment of 2026-12-17 below (the sign-in's lines in Russian, `--qb-code-file` warns and exits 0); the amendment of 2026-12-24 below (the steps run the latest version of a model family, a model id is a pin).
+Amended by: the amendment of 2026-12-06 below (outside a checkout the script runs the `bootstrap.sh` of the release it installs); the amendment of 2026-12-07 below (a rerun replaces qb's config while it is as the script wrote it, and restarts qb around a drained engine); the amendment of 2026-12-08 below (profile full sets the hive up, its heads on Claude Code through the gateway's loopback front); the second amendment of 2026-12-08 below (the release channels stable and nightly, `--print-tag`, no install below the installed release); the amendment of 2026-12-17 below (the sign-in's lines in Russian, `--qb-code-file` warns and exits 0); the amendment of 2026-12-24 below (the steps run the latest version of a model family, a model id is a pin); the amendment of 2026-12-27 below (provider chatgpt and the hive's ladder follow the latest too).
 Amended by: ADR-0171 (sections 1 and 2: profile full installs the garden's model and turns the
 embedder on), ADR-0117 (`--profile system` installs no sandbox without `--sandbox`), ADR-0153 (the
 release channels), ADR-0173 (the compatibility baseline and no downgrades).
@@ -560,3 +560,30 @@ by hand.
 Tests: `ci/bootstrap_run.py root` moves the defaults of an edited alpha.9 `qbd.toml` in place, keeps
 5.6 in an edited file and moves it in one the script recorded, pins a model in it, reruns over the pin, asks the gateway's ladder for it, and sets and undoes a pin in
 an untouched file; job `upgrade` checks that an untouched older install gets the new template.
+
+## Amendment 2026-12-27: provider chatgpt and the hive's ladder follow the latest too
+
+The owner's order: every install always runs the latest model. Two places still held versions: the
+steps of a ChatGPT install and the ladder of `hive.toml`.
+
+- **Provider chatgpt.** qb 0.7.0 follows families of `openai` logins as well (qb's ADR 0003, amendment
+  of 2026-12-27). The template's steps are `family = "luna"` and `family = "sol"`, and its
+  `gateway.toml` gets `[families]`. `gpt-6-luna` and `gpt-6-sol`, which earlier releases wrote, move
+  once by the rules of the amendment of 2026-12-24, in an edited file in place with a backup. A pin is
+  `model = "<id>"` in the file; there is no flag for it. This replaces the last point of that amendment.
+- **The hive's ladder** names `opus` and `sonnet` (ADR-0068, amendment of 2026-12-27). The version is
+  picked in one place, qb, so the pin of `/etc/qb/qbd.toml` holds for the heads too.
+- **An existing `hive.toml`** is changed after all, in one thing and once: a Claude head of the ladder
+  on `claude-opus-5-5`, `claude-opus-5-6`, `claude-sonnet-5-5` or `claude-sonnet-5-6` gets the name of
+  its family, the file before kept as `hive.toml.bak.<UTC time>`. No sha256 of this file was ever
+  recorded, so an owner's choice of one of these ids cannot be told from the installer's. Moving it
+  loses no pin: behind the gateway's front these ids are names of a route, whose version `qbd.toml`
+  decides. A comment then marks the file, and an id written after that stays. Any other id stays anyway.
+  The names are written as `model = "opus"`, which the dispatcher of the release before, still running
+  during the upgrade, reads too.
+- `claude-hive` keeps the versioned names it exports. They are the two names the front takes, and the
+  Claude CLI needs a name it knows to choose its request options. What a head is told about its own
+  model comes from them and may be behind the version that answers; what a card shows does not.
+
+Tests: `ci/bootstrap_run.py` moves a ladder of 5.5 and 5.6 once with a backup and keeps other and later
+ids; its mode root checks the ChatGPT templates, the move of an edited file and a pin in it.
