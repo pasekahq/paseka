@@ -105,6 +105,21 @@ impl Coalescer {
         }
     }
 
+    /// Moves every pending timer on by `by`, the time a download kept the caller from taking the
+    /// updates that came meanwhile: they are to find the batches and turns as open as it did.
+    pub(crate) fn postpone(&mut self, by: Duration) {
+        for p in self.text.iter_mut().chain(&mut self.photos) {
+            p.deadline += by;
+        }
+        for p in &mut self.groups {
+            p.deadline += by;
+        }
+        for turn in &mut self.turns {
+            turn.first += by;
+            turn.last += by;
+        }
+    }
+
     /// Text batcher: joins the event into the chat's pending text and restarts its timer.
     pub(crate) fn push_text(&mut self, mut event: Event, now: Instant) {
         let chat = event.chat_id;

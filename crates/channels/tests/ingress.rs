@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -173,6 +174,8 @@ struct Setup {
     zone: Zone,
     max_file_bytes: u64,
     language: Language,
+    /// The clock [`SlowFiles`] move on, instead of files that take no time.
+    slow: Option<Arc<AtomicU32>>,
 }
 
 impl Default for Setup {
@@ -182,6 +185,7 @@ impl Default for Setup {
             zone: Zone::utc(),
             max_file_bytes: 2 * 1024 * 1024,
             language: Language::Ru,
+            slow: None,
         }
     }
 }
@@ -211,7 +215,10 @@ impl H {
             language: setup.language,
         };
         let ports = Ports {
-            files: Box::new(FakeFiles::standard()),
+            files: match setup.slow {
+                Some(clock) => Box::new(SlowFiles(FakeFiles::standard(), clock)),
+                None => Box::new(FakeFiles::standard()) as Box<dyn FileSource>,
+            },
             stt: match setup.stt {
                 Stt::Says(t) => Some(Box::new(FakeStt(Some(t))) as Box<dyn Transcriber>),
                 Stt::Sequence(t) => {
@@ -565,6 +572,61 @@ fn messages_within_two_seconds_become_one_turn() {
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].text, "первое\n\nвторое");
     assert_eq!(turns[0].message_id, Some(2));
+}
+
+/// The files of [`FakeFiles`], each download of which takes five seconds of a clock that counts
+/// milliseconds.
+struct SlowFiles(FakeFiles, Arc<AtomicU32>);
+
+impl FileSource for SlowFiles {
+    fn locate(&self, file_id: &str) -> io::Result<RemoteFile> {
+        self.0.locate(file_id)
+    }
+
+    fn download(&self, file: &RemoteFile, max_bytes: u64, out: &mut dyn Write) -> io::Result<u64> {
+        self.1.fetch_add(5_000, Ordering::Relaxed);
+        self.0.download(file, max_bytes, out)
+    }
+}
+
+#[test]
+fn a_slow_download_parts_no_file_from_its_comment_or_the_files_before_it() {
+    let document = |id: i64| {
+        with_message(
+            "document_pdf",
+            id,
+            json!({"message_id": id, "caption": null}),
+        )
+    };
+    let photo = |id: i64| {
+        let patch = json!({"message_id": id, "media_group_id": "album-1", "caption": null});
+        with_message("photo", id, patch)
+    };
+    let comment = |id: i64| text_update(id, id, "это к файлам");
+    // A file and its comment; more files than the seven seconds a turn collects for take to
+    // download; an album. What comes while a file downloads is taken right after it.
+    for updates in [
+        vec![document(1), comment(2)],
+        vec![document(1), document(2), document(3), comment(4)],
+        vec![photo(1), photo(2), photo(3), comment(4)],
+        vec![comment(1), document(2), document(3)],
+    ] {
+        let passed = Arc::new(AtomicU32::new(0));
+        let mut h = H::with(Setup {
+            slow: Some(Arc::clone(&passed)),
+            ..Setup::default()
+        });
+        let t0 = h.t0;
+        let clock = || t0 + ms(u64::from(passed.load(Ordering::Relaxed)));
+        for update in &updates {
+            empty(&h.ingress.accept_by(update, &clock));
+            empty(&h.ingress.poll(clock()));
+        }
+        let turns = h.drain();
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert_eq!(turns[0].attachments.len(), updates.len() - 1);
+        assert!(turns[0].text.contains("это к файлам"), "{turns:?}");
+    }
 }
 
 #[test]

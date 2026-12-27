@@ -151,6 +151,13 @@ pub struct Stats {
     pub unhandled: u64,
 }
 
+/// When the handling of an update began and the clock that tells how long it took.
+#[derive(Clone, Copy)]
+struct Taken<'a> {
+    at: Instant,
+    clock: &'a dyn Fn() -> Instant,
+}
+
 /// The inbound half of the Telegram channel.
 pub struct Ingress {
     config: IngressConfig,
@@ -190,8 +197,17 @@ impl Ingress {
         }
     }
 
-    /// Takes one update received at `now`; returns work that is due at once.
+    /// [`Ingress::accept_by`] with an update whose handling takes no time after `now`.
     pub fn accept(&mut self, update: &Update, now: Instant) -> Vec<Output> {
+        self.accept_by(update, &|| now)
+    }
+
+    /// Takes one update received now by `clock`; returns work that is due at once. A download
+    /// runs inside: the message counts from its end, and what was pending waits on for as long as
+    /// it had left before it, so neither goes before the updates that came meanwhile.
+    pub fn accept_by(&mut self, update: &Update, clock: &dyn Fn() -> Instant) -> Vec<Output> {
+        let now = clock();
+        let taken = Taken { at: now, clock };
         let mut out = Vec::new();
         match update.kind() {
             Some(UpdateKind::Message { message, edited }) => {
@@ -204,7 +220,7 @@ impl Ingress {
                 {
                     self.stats.strangers += 1;
                 } else {
-                    self.on_message(message, update.update_id, edited, now, &mut out);
+                    self.on_message(message, update.update_id, edited, taken, &mut out);
                 }
             }
             Some(UpdateKind::Reaction(reaction)) => self.on_reaction(reaction, now, &mut out),
@@ -321,7 +337,7 @@ impl Ingress {
         msg: &Message,
         update_id: i64,
         edited: bool,
-        now: Instant,
+        taken: Taken<'_>,
         out: &mut Vec<Output>,
     ) {
         if let Some(field) = msg.other.get("web_app_data") {
@@ -354,7 +370,7 @@ impl Ingress {
                 .first()
                 .is_some_and(|e| e.kind == "bot_command" && e.offset == 0);
         if is_command {
-            self.on_command(msg, update_id, now, out);
+            self.on_command(msg, update_id, taken.at, out);
         } else if has_text
             || (msg.text.is_none()
                 && msg
@@ -366,14 +382,24 @@ impl Ingress {
             event.text = clean_bot_trigger_text(&event.text, self.config.bot_username.as_deref());
             self.apply_forward_label(msg, &mut event);
             self.cache_replied_media(msg, &mut event);
+            let now = self.resume(taken);
             self.coalescer.push_text(event, now);
         } else if msg.location.is_some() || msg.venue.is_some() {
-            self.on_location(msg, update_id, now, out);
+            self.on_location(msg, update_id, taken.at, out);
         } else if !edited && has_media(msg) {
-            self.on_media(msg, update_id, now, out);
+            self.on_media(msg, update_id, taken, out);
         } else {
-            self.on_unhandled(msg, update_id, now);
+            self.on_unhandled(msg, update_id, taken.at);
         }
+    }
+
+    /// The time now, after the download the handling of an update may have waited for: the
+    /// pending timers stood still meanwhile.
+    fn resume(&mut self, taken: Taken<'_>) -> Instant {
+        let now = (taken.clock)();
+        self.coalescer
+            .postpone(now.saturating_duration_since(taken.at));
+        now
     }
 
     fn build(&self, msg: &Message, kind: MessageKind, update_id: i64) -> Event {
@@ -559,7 +585,7 @@ impl Ingress {
             .fetch(self.ports.files.as_ref(), file_id, max_bytes)
     }
 
-    fn on_media(&mut self, msg: &Message, update_id: i64, now: Instant, out: &mut Vec<Output>) {
+    fn on_media(&mut self, msg: &Message, update_id: i64, taken: Taken<'_>, out: &mut Vec<Output>) {
         let kind = if msg.sticker.is_some() {
             MessageKind::Sticker
         } else if !msg.photo.is_empty() {
@@ -584,7 +610,7 @@ impl Ingress {
                 sticker.is_animated || sticker.is_video,
             );
             self.apply_forward_label(msg, &mut event);
-            self.dispatch(event, now, out);
+            self.dispatch(event, taken.at, out);
             return;
         }
         self.apply_forward_label(msg, &mut event);
@@ -593,6 +619,7 @@ impl Ingress {
             match self.store_photo(&photo.file_id) {
                 Ok(attachment) => {
                     event.attachments.push(attachment);
+                    let now = self.resume(taken);
                     match group {
                         Some(g) => self.coalescer.push_group(g, event, now),
                         None => self.coalescer.push_photo(event, now),
@@ -607,7 +634,7 @@ impl Ingress {
                     &mut event.text,
                     &media::too_large_note(label, size, self.config.max_file_bytes),
                 );
-                self.dispatch(event, now, out);
+                self.dispatch(event, taken.at, out);
                 return;
             }
             match self.store_av(&file.file_id, prefix, fallback, mime) {
@@ -618,10 +645,11 @@ impl Ingress {
                 Err(e) => Self::surface_failure(&mut event, label, None, &e, out),
             }
         } else if let Some(doc) = &msg.document
-            && !self.on_document(doc, &mut event, group.as_ref(), now, out)
+            && !self.on_document(doc, &mut event, group.as_ref(), taken, out)
         {
             return;
         }
+        let now = self.resume(taken);
         match group {
             Some(g) => self.coalescer.push_group(g, event, now),
             None => self.dispatch(event, now, out),
@@ -688,7 +716,7 @@ impl Ingress {
         doc: &FileRef,
         event: &mut Event,
         group: Option<&String>,
-        now: Instant,
+        taken: Taken<'_>,
         out: &mut Vec<Output>,
     ) -> bool {
         let name = doc.file_name.clone().unwrap_or_default();
@@ -708,11 +736,11 @@ impl Ingress {
             event.text = format!(
                 "The document is too large or its size could not be verified. Maximum: {limit_mb} MB."
             );
-            self.dispatch(event.clone(), now, out);
+            self.dispatch(event.clone(), taken.at, out);
             return false;
         }
         if IMAGE_EXTENSIONS.contains(&ext.as_str()) || mime.starts_with("image/") {
-            return self.on_image_document(doc, event, (&ext, &mime), group, now, out);
+            return self.on_image_document(doc, event, (&ext, &mime), group, taken, out);
         }
         if ext.is_empty() && !mime.is_empty() {
             media::reverse_lookup(VIDEO_TYPES, &mime)
@@ -735,6 +763,7 @@ impl Ingress {
                         size,
                         duration_secs: None,
                     });
+                    let now = self.resume(taken);
                     self.dispatch(event.clone(), now, out);
                     return false;
                 }
@@ -779,7 +808,7 @@ impl Ingress {
         event: &mut Event,
         (ext, mime): (&str, &str),
         group: Option<&String>,
-        now: Instant,
+        taken: Taken<'_>,
         out: &mut Vec<Output>,
     ) -> bool {
         let image_ext = if IMAGE_EXTENSIONS.contains(&ext) {
@@ -801,6 +830,7 @@ impl Ingress {
                 .find(|s| !s.is_empty())
                 .unwrap_or("unknown");
             event.text = format!("Image document '{shown}' could not be read as an image.");
+            let now = self.resume(taken);
             self.dispatch(event.clone(), now, out);
             return false;
         }
@@ -831,6 +861,7 @@ impl Ingress {
             size,
             duration_secs: None,
         });
+        let now = self.resume(taken);
         match group {
             Some(g) => self.coalescer.push_group(g.clone(), event.clone(), now),
             None => self.coalescer.push_photo(event.clone(), now),

@@ -850,6 +850,56 @@ fn a_reaction_to_a_sent_reply_shows_its_text_to_the_agent() {
 }
 
 #[test]
+fn a_comment_sent_while_its_file_downloads_goes_in_the_files_turn() {
+    let fake = FakeBotApi::start();
+    let dir = Scratch::new("slow-file");
+    let config = write_config(&dir, &fake, 0o600, true, "coalesce_quiet = \"0.5\"\n");
+    bot_user(&fake);
+    fake.script(
+        "getFile",
+        ok(json!({ "file_id": "doc", "file_size": 8, "file_path": "documents/plan.pdf" })),
+    );
+    // Twice the quiet window.
+    let download = Reply::Bytes(b"%PDF-1.4".to_vec());
+    fake.script(
+        "plan.pdf",
+        Reply::Delayed(Duration::from_secs(1), Box::new(download)),
+    );
+    let mut file = text_update(20);
+    let message = file["message"].as_object_mut().expect("message");
+    message.remove("text");
+    message.insert(
+        "document".into(),
+        json!({ "file_id": "doc", "file_unique_id": "d", "file_name": "plan.pdf",
+                "mime_type": "application/pdf", "file_size": 8 }),
+    );
+    fake.queue_updates(&[file]);
+    let settings = Settings::load(Some(&config)).expect("settings");
+    let stop = Stop::new();
+    let channel =
+        Channel::start(settings, stop.clone(), Box::new(SentTexts::new())).expect("start");
+    let mut all = Everything {
+        turns: Vec::new(),
+        others: 0,
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            fake.wait_until("the download", |r| {
+                r.iter().any(|r| r.method() == "plan.pdf")
+            });
+            fake.queue_updates(&[text_update(21)]);
+            // The download, then the quiet window from its end and from the comment.
+            std::thread::sleep(Duration::from_secs(3));
+            stop.request();
+        });
+        channel.run(&mut all).expect("run");
+    });
+    assert_eq!(all.turns.len(), 1, "{:?}", all.turns);
+    assert_eq!(all.turns[0].attachments.len(), 1);
+    assert_eq!(all.turns[0].text, "hi");
+}
+
+#[test]
 fn configured_reaction_wording_reaches_the_wake_turn() {
     let fake = FakeBotApi::start();
     let dir = Scratch::new("wording");

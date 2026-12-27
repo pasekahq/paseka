@@ -216,17 +216,17 @@ fn feed(
                         _ => Some(Box::new(parsed)),
                     };
                     if let Some(update) = usual {
-                        hand(ingress.accept(&update, Instant::now()), dispatch);
+                        hand(ingress.accept_by(&update, &Instant::now), dispatch);
                     }
                 }
             }
-            Ok(Input::Back(update)) => hand(ingress.accept(&update, Instant::now()), dispatch),
+            Ok(Input::Back(update)) => hand(ingress.accept_by(&update, &Instant::now), dispatch),
             Err(RecvTimeoutError::Timeout) => {}
             Ok(Input::Closed) | Err(RecvTimeoutError::Disconnected) => {
                 // What the gate already gave back still goes; a call in flight is not waited for.
                 while let Ok(input) = inbox.try_recv() {
                     if let Input::Back(update) = input {
-                        hand(ingress.accept(&update, Instant::now()), dispatch);
+                        hand(ingress.accept_by(&update, &Instant::now), dispatch);
                     }
                 }
                 return;
