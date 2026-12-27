@@ -3,7 +3,7 @@
 //! nothing and writes nothing.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -28,10 +28,11 @@ pub const REPLICATE_DROPIN: &str = "paseka-backup-replicate.service.d/20-paths.c
 pub struct Plan {
     /// The stdout lines.
     pub lines: Vec<String>,
-    /// One failure line per required state that is missing, per file or directory the scan of a
+    /// One failure line per required state that is missing, per state that is there and cannot be
+    /// used, per file or directory the scan of a
     /// tree cannot read and for an R2 entry that cannot be read; the run would exit 1.
     pub failures: Vec<String>,
-    /// One line per optional state that is skipped and per command skipped by its `requires`,
+    /// One line per optional state that is absent and per command skipped by its `requires`,
     /// also in `lines`.
     pub skipped: Vec<String>,
     /// The spool name a database found at each file or directory the scan of a tree cannot read
@@ -78,35 +79,95 @@ pub struct Database {
     pub required: bool,
 }
 
-/// Where a `dir` state's tree is, or why it is not there.
-fn resolve_dir(path: &Path, follow: bool) -> Result<PathBuf, &'static str> {
-    let meta = path.symlink_metadata().map_err(|_| "it does not exist")?;
+/// Why a declared state cannot be backed up.
+enum Unusable {
+    /// Nothing is at its path, which an optional state may leave so.
+    Absent,
+    /// Something is there, or may be, and cannot be used: a failure, optional or not.
+    Present(String),
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Absent => f.write_str("it does not exist"),
+            Self::Present(reason) => f.write_str(reason),
+        }
+    }
+}
+
+/// What is at `path` itself; only "not found" is an absent one.
+fn at(path: &Path) -> Result<fs::Metadata, Unusable> {
+    path.symlink_metadata().map_err(|e| {
+        if e.kind() == ErrorKind::NotFound {
+            Unusable::Absent
+        } else {
+            Unusable::Present(format!("it cannot be read: {e}"))
+        }
+    })
+}
+
+/// Where a `dir` state's tree is, or why it cannot be used.
+fn resolve_dir(path: &Path, follow: bool) -> Result<PathBuf, Unusable> {
+    let meta = at(path)?;
     if meta.is_dir() {
         return Ok(path.to_owned());
     }
-    if follow
-        && meta.file_type().is_symlink()
-        && let Ok(resolved) = path.canonicalize()
-        && resolved.is_dir()
-    {
-        return Ok(resolved);
+    if follow && meta.file_type().is_symlink() {
+        let resolved = path.canonicalize().map_err(|e| {
+            Unusable::Present(format!("the target of its link cannot be read: {e}"))
+        })?;
+        if resolved.is_dir() {
+            return Ok(resolved);
+        }
     }
-    Err("not a directory")
+    Err(Unusable::Present("not a directory".to_owned()))
 }
 
-/// Whether a `file` or `sqlite` state is there, or why not.
-fn present(state: &State) -> Result<(), &'static str> {
+/// Moves the root of each `dir` state inside a followed link under the link's target, where the
+/// tree that holds it is walked and given to restic, so that its excludes match there.
+fn follow_holders(states: &[&State], roots: &mut [Option<Result<PathBuf, Unusable>>]) {
+    let links: Vec<(&Path, PathBuf)> = states
+        .iter()
+        .zip(roots.iter())
+        .filter_map(|(state, root)| match root {
+            Some(Ok(root)) if *root != state.path => Some((state.path.as_path(), root.clone())),
+            _ => None,
+        })
+        .collect();
+    for (state, root) in states.iter().zip(roots) {
+        if let Some(Ok(root)) = root
+            && *root == state.path
+            && let Some(moved) = links.iter().find_map(|(link, target)| {
+                let rel = state.path.strip_prefix(link).ok()?;
+                Some(target.join(rel))
+            })
+        {
+            *root = moved;
+        }
+    }
+}
+
+/// Whether a `file` or `sqlite` state can be used, or why not.
+fn present(state: &State) -> Result<(), Unusable> {
+    let unusable = |reason: &str| Err(Unusable::Present(reason.to_owned()));
     match &state.kind {
-        Kind::File => match state.path.symlink_metadata() {
-            Err(_) => Err("it does not exist"),
-            Ok(m) if m.is_file() || m.file_type().is_symlink() => Ok(()),
-            Ok(_) => Err("not a file"),
-        },
-        Kind::Sqlite { .. } => match (state.path.symlink_metadata(), state.path.is_file()) {
-            (Err(_), _) => Err("it does not exist"),
-            (Ok(_), true) => Ok(()),
-            (Ok(_), false) => Err("not a regular file"),
-        },
+        Kind::File => {
+            let meta = at(&state.path)?;
+            if meta.is_file() || meta.file_type().is_symlink() {
+                Ok(())
+            } else {
+                unusable("not a file")
+            }
+        }
+        Kind::Sqlite { .. } => {
+            at(&state.path)?;
+            if state.path.is_file() {
+                Ok(())
+            } else {
+                unusable("not a regular file")
+            }
+        }
         Kind::Dir { .. } | Kind::Command { .. } => Ok(()),
     }
 }
@@ -142,13 +203,14 @@ pub fn plan(config: &Config, dirs: &Dirs) -> Plan {
         .iter()
         .flat_map(|m| m.states.iter().map(|_| m.file == CORE_MANIFEST))
         .collect();
-    let roots: Vec<Option<Result<PathBuf, &str>>> = states
+    let mut roots: Vec<Option<Result<PathBuf, Unusable>>> = states
         .iter()
         .map(|s| match &s.kind {
             Kind::Dir { follow, .. } => Some(resolve_dir(&s.path, *follow)),
             _ => None,
         })
         .collect();
+    follow_holders(&states, &mut roots);
     for (state, root) in states.iter().zip(&roots) {
         if let (Kind::Dir { exclude, .. }, Some(Ok(root))) = (&state.kind, root) {
             let prefix = escape(root);
@@ -195,7 +257,7 @@ impl Planner<'_> {
     fn unscanned(
         &mut self,
         states: &[&State],
-        roots: &[Option<Result<PathBuf, &str>>],
+        roots: &[Option<Result<PathBuf, Unusable>>],
         core: &[bool],
     ) {
         let scanned: Vec<&PathBuf> = states
@@ -329,7 +391,7 @@ impl Planner<'_> {
     }
 
     /// One state; `root` is the resolved tree of a `dir` state.
-    fn state(&mut self, state: &State, root: Option<Result<PathBuf, &str>>) {
+    fn state(&mut self, state: &State, root: Option<Result<PathBuf, Unusable>>) {
         let what = format!(
             "{} {} {}",
             state.kind.name(),
@@ -342,7 +404,7 @@ impl Planner<'_> {
         };
         let root = match status {
             Ok(root) => root,
-            Err(reason) if state.optional => {
+            Err(reason @ Unusable::Absent) if state.optional => {
                 let line = format!("skipped {what}: {reason}");
                 self.plan.lines.push(line.clone());
                 self.plan.skipped.push(line);

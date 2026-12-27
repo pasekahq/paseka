@@ -42,7 +42,7 @@ ADR-0057's own commands (its section 1 names `init` and `restore`) are named apa
 | Command | What it does |
 |---|---|
 | `paseka-backup backup` | The nightly run of section 6. The unit's `ExecStart`. |
-| `paseka-backup plan` | The plan of section 6 step 5 without running anything: every state with its kind, the path restic gets and its excludes, each optional state skipped and each required one missing, the preparation commands, the repositories, the retention and the `ReadWritePaths=` lines of section 12 the unit lacks. Reads metadata and, under `scan_sqlite`, the first 16 bytes of files; opens no database, runs no restic, writes nothing. Exit 1 when a required state is missing. |
+| `paseka-backup plan` | The plan of section 6 step 5 without running anything: every state with its kind, the path restic gets and its excludes, each optional state skipped and each required one missing, the preparation commands, the repositories, the retention and the `ReadWritePaths=` lines of section 12 the unit lacks. Reads metadata and, under `scan_sqlite`, the first 16 bytes of files; opens no database, runs no restic, writes nothing. Exit 1 when a required state is missing or any state is there and cannot be used. |
 | `paseka-backup init` | Writes the password file and the age key of section 16 when they are absent (section 8), then for each repository runs `restic cat config` and, unless it answers 0, `restic init`, with `--copy-chunker-params` from its `copy_from` repository; restic refuses an existing one (restic 0.16 has no exit 10). One line per repository. Run by hand, outside the unit, it also records an sftp host's key. |
 | `paseka-backup snapshots [REPO]` | `restic snapshots` of one repository, by default the first. |
 | `paseka-backup restore REPO TARGET [SNAPSHOT]` | Section 10. |
@@ -171,7 +171,7 @@ the manifest of the module whose state it prepares.
 | `module` | string | required | `[a-z][a-z0-9-]{0,31}`; `paseka` and `qb` belong to the built-in manifest and are refused under `backup.d` while `core = true` |
 | `path` | path | required | absolute or `~/...` (`~` is `$HOME`), no newline or NUL, normalised; for `command` it is the state's label. A `dir` of `/` or of a path holding the home is refused. The same path twice across all manifests is refused naming both files |
 | `kind` | string | required | `dir`, `file`, `sqlite` or `command`; else `kind must be one of dir, file, sqlite, command` |
-| `optional` | bool | `false` | `false`: a missing path is a failure of the run, the rest is still backed up; `true`: one line and the state is skipped |
+| `optional` | bool | `false` | `false`: a missing path is a failure of the run, the rest is still backed up; `true`: one line and the state is skipped. Only a path that is not found is missing: one that is there and cannot be used (another file type, a link nothing follows, a link to nothing), or whose metadata cannot be read, is a failure either way |
 
 Keys of one kind; a key of another kind, or any other key, is refused with `unknown keys for
 kind=<kind>: <keys>; the keys are <the keys of that kind>`:
@@ -206,7 +206,8 @@ No placeholder is expanded in an `argv`; a manifest on the host names its progra
 
 #### 4.4 The core's manifest
 
-Built into the binary, shown by `plan`, every state `optional = true` and `scan_sqlite = true`:
+Built into the binary, shown by `plan`, every state `optional = true`, `follow = true` (a directory
+moved to another disk and linked is backed up at its target) and `scan_sqlite = true`:
 module `paseka` with the `dir` states `$XDG_STATE_HOME/paseka`, `$XDG_CONFIG_HOME/paseka` and
 `~/.local/share/paseka`; module `qb` with the `dir` state `~/.config/qb` and one `dir` state for
 the directory of each file its `gateway.toml` names under the keys of ADR-0115 section 4
@@ -234,7 +235,8 @@ may not be pushed). `inbox` and the hive's texts are under `$XDG_CONFIG_HOME/pas
   inside another hive directory gives it its excludes under its path; one inside or around a
   directory of `paseka` or `qb` stays a state of its own (restic takes nested paths once). A
   `scan_sqlite` walk does not enter a hive directory unless a scanned tree lies inside it, so card
-  workspaces' databases are not copied. A manifest under `backup.d` naming the path or spool name
+  workspaces' databases are not copied. A `dir` state inside a linked state is taken under the
+  link's target, its excludes too. A manifest under `backup.d` naming the path or spool name
   of a hive state keeps it, and the core's manifest leaves it out.
 
 ### 5. Example
@@ -322,8 +324,8 @@ follow, scan_sqlite`.
    is one line before any restic call.
 4. Run every `[[pre]]` with its timeout, stdin `/dev/null`, its output into the run's; a non-zero
    exit, timeout, exec error or unreadable output is a warning line, a failure when `fatal`.
-5. Plan from metadata: each `dir`, `file` and `sqlite` state present, skipped (optional) or
-   missing (a failure); each `command` due or skipped by `requires`; the excludes: each state's
+5. Plan from metadata: each `dir`, `file` and `sqlite` state present, skipped (optional and absent)
+   or a failure (4.3); each `command` due or skipped by `requires`; the excludes: each state's
    patterns prefixed with its resolved path, and each database's path with `-wal`, `-shm` and
    `-journal`, escaped for restic. `scan_sqlite` trees are walked here; an unreadable file or
    directory is a failure (7.3) and the walk goes on. A replicated database (section 16) is neither
