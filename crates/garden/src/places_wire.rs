@@ -165,6 +165,17 @@ impl Rehearsal {
     }
 }
 
+impl Rehearsal {
+    /// Checks `key` against the keys of a place without writing a value.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`].
+    pub(crate) fn place_key(&self, key: &str) -> Result<(), CallError> {
+        rehearsed(self.garden.place_key(key))
+    }
+}
+
 fn rehearsed<T>(r: Result<T, ApiError>) -> Result<T, CallError> {
     r.map_err(|e| match e {
         ApiError::Refused(r) => {

@@ -38,7 +38,7 @@ use crate::people;
 use crate::person;
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
-    Status, VerdictWrite,
+    Status, VerdictWrite, known_key,
 };
 use crate::places_search::{self, FindError};
 use crate::rerank::Reranker;
@@ -1817,6 +1817,15 @@ impl<R: Retriever> Garden<R> {
             Ok(out)
         })?;
         Ok(c7::PlacesWriteResponse { places })
+    }
+
+    /// Checks that the places bed has the key `key` of a place, its `verdict` among them.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Refused`] with [`Refusal::UnknownKey`]; failures of the store.
+    pub(crate) fn place_key(&self, key: &str) -> Result<(), ApiError> {
+        Ok(known_key(self.conn.read(), key)?)
     }
 
     /// Appends the owner's verdict of `req` about its place at `now` in one unit of work; a

@@ -230,8 +230,8 @@ use limit, and a stale status only demotes and marks a place, never hides it.
 checks the whole file first: every line by the format below, then the writes of the whole file
 rehearsed through the same C7 methods on a scratch in-memory garden, so the bed's own rules
 (keys, value forms) check every value. When any line is refused it writes
-nothing and prints one JSON error listing every refused line with its number and rule, in one
-run, with and without `--dry-run`, and exits 1. `--dry-run` otherwise prints the counts of the
+nothing and prints one JSON error listing every refused line with its number and rule, the lines
+under a heading refused for its name (empty or repeated) among them, in one run, with and without `--dry-run`, and exits 1. `--dry-run` otherwise prints the counts of the
 file (places by status, attribute observations, unconfirmed values, verdicts, profile rows)
 without connecting. Otherwise it reads `garden.socket` from `ulei.toml`, sends the places in C7
 `places_write` batches (section 7), one unit of work per batch, each place's verdicts through
@@ -256,7 +256,7 @@ Accepted format, Markdown in UTF-8:
   read as 00:00 UTC. The earliest reading is taken so a value never looks fresher than it was. A
   date after `as_of` is refused.
 - The value `n/a`, the file's mark of an unconfirmed value, writes no row: the key stays unknown
-  and is counted as unconfirmed. Any other line without the bracket, or with a source or a date
+  and is counted as unconfirmed. Its key is checked like any other. Any other line without the bracket, or with a source or a date
   missing, is refused, so every stored value has a non-empty `checked_at` and `source`.
 - A key given twice in one place keeps the line with the later date as the value and the other in
   the history; two lines of one key and one date are refused, as are two verdicts of one

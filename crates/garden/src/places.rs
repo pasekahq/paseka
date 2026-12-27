@@ -1178,6 +1178,11 @@ fn bed_type(c: &Connection, place: &EntityId) -> Result<String, BedError> {
     .ok_or_else(|| Refusal::UnknownPlace(place.clone()).into())
 }
 
+/// Checks that `key` is a key of type [`PLACE`].
+pub(crate) fn known_key(s: &Store, key: &str) -> Result<(), BedError> {
+    policy(s.conn(), PLACE, key).map(|_| ())
+}
+
 /// The form and `ttl_days` of `key` of type `ty`.
 fn policy(c: &Connection, ty: &str, key: &str) -> Result<(Form, Option<i64>), BedError> {
     let row: Option<(String, Option<i64>)> = c
