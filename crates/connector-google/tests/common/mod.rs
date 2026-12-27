@@ -709,6 +709,29 @@ pub(crate) fn run_with<A: Api>(api: &A, request: &Value, args: &[&str]) -> Run {
     }
 }
 
+/// Runs the connector of `api` with `request` like [`run`] with a stdout nobody reads any more:
+/// whether it exited 0, and its stderr.
+pub(crate) fn run_hung_up<A: Api>(api: &A, request: &Value) -> (bool, String) {
+    let request_file = scratch().join("request.json");
+    std::fs::write(&request_file, format!("{request}\n")).expect("request");
+    let (runner, connector) = UnixStream::pair().expect("pair");
+    let broker = fake_broker(runner, api.clone());
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let out = Command::new("/bin/sh")
+        .args(["-c", SHELL, A::PROGRAM])
+        .env("REQUEST", &request_file)
+        .stdin(Stdio::from(OwnedFd::from(connector)))
+        .stdout(Stdio::from(writer))
+        .output()
+        .expect("connector runs");
+    broker.join().expect("broker");
+    (
+        out.status.success(),
+        String::from_utf8(out.stderr).expect("stderr is UTF-8"),
+    )
+}
+
 /// Runs the connector of `api` with `request` on stdin and the fake broker of `api` on fd 3.
 pub(crate) fn run<A: Api>(api: &A, request: &Value) -> Run {
     run_with(api, request, &[])

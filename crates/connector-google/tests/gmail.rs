@@ -5,7 +5,9 @@
 
 mod common;
 
-use common::{Gmail, LIST, base64, mail, mails, multipart_mail, request, run, run_with};
+use common::{
+    Gmail, LIST, base64, mail, mails, multipart_mail, request, run, run_hung_up, run_with,
+};
 use paseka_contracts::generated::c11::{BrokerCallError, ErrorCode};
 use serde_json::json;
 
@@ -225,4 +227,14 @@ fn an_argument_or_a_bad_cursor_ends_the_run_before_any_call() {
     );
     assert_eq!(argued.calls, [] as [String; 0]);
     assert_eq!(cursor.calls, [] as [String; 0]);
+}
+
+#[test]
+fn a_runner_that_hung_up_is_named_and_is_no_internal_error() {
+    let hung_up = "paseka-connector-gmail: the runner hung up\n";
+    // At an item, and at the last line of a run with nothing to put.
+    for mails in [mails(2), Vec::new()] {
+        let (success, stderr) = run_hung_up(&Gmail::new(mails), &request(None, 100));
+        assert_eq!((success, stderr.as_str()), (false, hung_up));
+    }
 }

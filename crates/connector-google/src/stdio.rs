@@ -11,7 +11,8 @@ const MAX_LINE: usize = 1_052_672;
 
 /// One run of `program` with `args`, the arguments after the program, on `input` and `output`:
 /// `run` puts the lines of the request and gives the cursor `done` carries. The run's last line
-/// is `done`, exit 0, or `error`, exit 1, which stderr repeats.
+/// is `done`, exit 0, or `error`, exit 1, which stderr repeats. A runner that gave up on the run
+/// and closed the pipe gets no last line: stderr says that it hung up, exit 1.
 pub fn main<W: Write>(
     program: &str,
     args: &[String],
@@ -32,13 +33,19 @@ pub fn main<W: Write>(
     });
     let written = match outcome {
         Ok(cursor) => out.done(cursor).map(|()| ExitCode::SUCCESS),
+        // The error is the failed write itself.
+        Err(_) if out.hung_up => Err(io::ErrorKind::BrokenPipe.into()),
         Err(error) => {
             eprintln!("{program}: {}: {}", error.code.as_str(), error.message);
             out.error(error).map(|()| ExitCode::FAILURE)
         }
     };
     written.unwrap_or_else(|e| {
-        eprintln!("{program}: stdout: {e}");
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            eprintln!("{program}: the runner hung up");
+        } else {
+            eprintln!("{program}: stdout: {e}");
+        }
         ExitCode::FAILURE
     })
 }
@@ -81,12 +88,17 @@ fn request(input: &mut impl BufRead) -> Result<Request, Error> {
 /// The run's stdout: one JSON `Line` per line, flushed after each checkpoint.
 pub struct Out<W: Write> {
     writer: W,
+    /// Whether a write failed because the runner closed the pipe.
+    hung_up: bool,
 }
 
 impl<W: Write> Out<W> {
     /// The lines of a run written to `writer`.
     pub fn new(writer: W) -> Self {
-        Self { writer }
+        Self {
+            writer,
+            hung_up: false,
+        }
     }
 
     /// Writes `item`, or its `too_large` line when the item's line is over C11's
@@ -113,7 +125,7 @@ impl<W: Write> Out<W> {
             .and_then(|()| self.writer.write_all(b"\n"))
             .and_then(|()| self.write(&checkpoint))
             .and_then(|()| self.writer.flush())
-            .map_err(|e| fail(ErrorCode::Internal, format!("stdout: {e}")))
+            .map_err(|e| self.failed(&e))
     }
 
     /// Writes a `too_large` line for `external_id`, an item the run cannot deliver whole, then
@@ -129,7 +141,13 @@ impl<W: Write> Out<W> {
         self.write(&skipped)
             .and_then(|()| self.write(&checkpoint))
             .and_then(|()| self.writer.flush())
-            .map_err(|e| fail(ErrorCode::Internal, format!("stdout: {e}")))
+            .map_err(|e| self.failed(&e))
+    }
+
+    /// The error that ends the run after the failed write `e`.
+    fn failed(&mut self, e: &io::Error) -> Error {
+        self.hung_up = e.kind() == io::ErrorKind::BrokenPipe;
+        fail(ErrorCode::Internal, format!("stdout: {e}"))
     }
 
     /// Writes the run's last line, `done` with `cursor` when it moved.
