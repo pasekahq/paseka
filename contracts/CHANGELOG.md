@@ -6,6 +6,10 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C4 0.4.2
+- Transcribed again at the qb release pin pasekahq/quota-balancer@541e0e6 (qb 0.7.0). The types and
+  descriptions are the same; only the commit named changes. C4G 1.5.0 is the same bytes.
+
 ## C10 0.8.1
 - The descriptions of `forest_put` and `forest_forget` follow ADR-0079 section 2: a record replaces every current
   record of its source that shares an entry, whatever its `session`, a live forget mark also passes from the last
