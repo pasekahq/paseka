@@ -19,7 +19,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   request a known `Host`, every change `application/json` and, with an `Origin`, a known one.
   A consent callback without the session cookie, which a `SameSite=Strict` cookie never brings
   on the consent page's cross-site redirect, gets one page that reloads it from this origin
-  (`paseka_bounced=1`); the host gets the session's sha256 id, never the token.
+  with only its `state`, `code` and `error` (`paseka_bounced=1`); the host gets the session's sha256 id, never the token.
   Never log a token, a cookie, a request body or a host answer.
 - **The web client** lives in `crates/dashboard/src/web/`, embedded deflated (ADR-0196): vanilla JS and
   CSS, no build step, no npm, no CDN, no web font, no inline script or style (the CSP is

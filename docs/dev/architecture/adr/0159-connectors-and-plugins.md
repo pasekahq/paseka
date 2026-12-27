@@ -186,8 +186,9 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   `POST /api/connectors/<name>/authorize` and `GET /api/connectors/<name>/callback`, both with a
   session. Google's redirect to the callback is a cross-site navigation, which carries no
   `SameSite=Strict` cookie, so a callback without the cookie answers one page that reloads the
-  same URL from the dashboard's origin with `paseka_bounced=1`; without the cookie then, the
-  outcome is `session`. Google's `error` gives `denied` without asking the host. Every outcome is a
+  same path from the dashboard's origin with `paseka_bounced=1` and, of Google's parameters, only
+  `state`, `code` and `error`: the others may hold characters that page would have to refuse. Without
+  the cookie then, the outcome is `session`. Google's `error` gives `denied` without asking the host. Every outcome is a
   303 to `/#/settings/connectors?connector=<name>&outcome=granted`, or `outcome=refused&reason=`
   with `denied`, `state`, `client`, `exchange`, `session` or `unavailable` (the host did not
   answer). No code, token or secret is in a URL paseka builds after the exchange, a log line

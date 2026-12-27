@@ -1151,30 +1151,32 @@ fn refusal(status: u16, code: &str, message: &str) -> Response {
 /// The query parameter of a callback that came through [`bounce`] once.
 const BOUNCED: &str = "paseka_bounced";
 
-/// A page that loads the callback of the connector `name` again from this origin with the
-/// request's query and [`BOUNCED`]; a query outside the characters a consent page sends gets the
-/// `session` outcome instead.
+/// The query parameters of a consent page's redirect that [`Server::consent_callback`] reads.
+const CALLBACK_PARAMS: [&str; 3] = ["state", "code", "error"];
+
+/// A page that loads the callback of the connector `name` again from this origin with
+/// [`BOUNCED`] and the [`CALLBACK_PARAMS`] of the request; what else a consent page sends, such as
+/// `scope` and `iss`, is left out. One of the three with a character outside those of a
+/// percent-encoded value gets the `session` outcome instead.
 fn bounce(request: &Request, name: &str) -> Response {
-    let safe = request.query.bytes().all(|b| {
-        b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'%' | b'&' | b'=' | b'+' | b'.' | b'_' | b'~' | b'-' | b'/'
-            )
-    });
-    if !safe {
-        return consent_outcome(name, Some("session"));
+    let mut query = String::new();
+    for param in CALLBACK_PARAMS {
+        let Some(value) = request.param(param) else {
+            continue;
+        };
+        let safe = value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'%' | b'=' | b'+' | b'.' | b'_' | b'~' | b'-' | b'/')
+        });
+        if !safe {
+            return consent_outcome(name, Some("session"));
+        }
+        query.push_str(&format!("{param}={value}&amp;"));
     }
-    let separator = if request.query.is_empty() {
-        ""
-    } else {
-        "&amp;"
-    };
     let page = format!(
         "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" \
-         content=\"0;url={}?{}{separator}{BOUNCED}=1\"><title>paseka</title>",
+         content=\"0;url={}?{query}{BOUNCED}=1\"><title>paseka</title>",
         request.path,
-        request.query.replace('&', "&amp;"),
     );
     Response {
         status: 200,

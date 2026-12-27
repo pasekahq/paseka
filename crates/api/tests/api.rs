@@ -459,6 +459,29 @@ fn a_callback_without_the_session_cookie_reloads_once_from_this_origin_then_refu
         "{page}"
     );
 
+    // Google's own parameters, whose values it may send with a raw `:`, stay behind.
+    let literal = bed.server.handle(&request(
+        "GET",
+        "/api/connectors/google/callback?iss=https://accounts.google.com&state=state-good-0000\
+         &code=4%2Fcode-code-0000&scope=https://www.googleapis.com/auth/calendar.events\
+         %20https://www.googleapis.com/auth/gmail.modify&authuser=0&prompt=consent",
+        &[],
+        "",
+    ));
+    assert_eq!(literal.status, 200, "{:?}", outcome(&literal));
+    assert_eq!(literal.body, bounce.body);
+    let denied = bed.server.handle(&request(
+        "GET",
+        "/api/connectors/google/callback?error=access_denied&iss=https://accounts.google.com",
+        &[],
+        "",
+    ));
+    let page = String::from_utf8(denied.body.clone()).unwrap();
+    assert!(
+        page.contains("callback?error=access_denied&amp;paseka_bounced=1\""),
+        "{page}"
+    );
+
     let refused = bed.server.handle(&request(
         "GET",
         &format!("/api/connectors/google/callback?{query}&paseka_bounced=1"),
