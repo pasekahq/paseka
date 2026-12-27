@@ -201,7 +201,7 @@
 # as --model FILE.
 # --uninstall stops and disables the units of bootstrap.record, removes its unit files,
 # drop-ins, litestream and garden model, the binaries the install record names and that record, the
-# plugin files install.sh's manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
+# plugin and connector files install.sh's manifest ${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest
 # names while they have its bytes, the directories that leaves empty and the manifest (an install
 # of v0.1.0-alpha.9 has none), the hive's releases under that paseka/hive and its link paseka-hive,
 # and keeps hive.toml, paseka.toml, the token file, the state directory and paseka-backup's
@@ -1088,9 +1088,10 @@ uninstall() {
     rm -f "$record" || fail record "cannot remove $record"
     echo "removed $record"
   fi
-  # The plugin files of install.sh's manifest (ADR-0042 section 12) that still have its bytes, the
-  # directories that leaves empty, then the manifest; it is read whole before anything goes. An
-  # install of v0.1.0-alpha.9 that no later release upgraded has no manifest: its plugin files stay.
+  # The plugin and connector files of install.sh's manifest (ADR-0042 section 12) that still have
+  # its bytes, the directories that leaves empty, then the manifest; it is read whole before
+  # anything goes. An install of v0.1.0-alpha.9 that no later release upgraded has no manifest: its
+  # plugin files stay.
   if [ -e "$manifest" ] || [ -L "$manifest" ]; then
     { [ -f "$manifest" ] && [ ! -L "$manifest" ] && [ -r "$manifest" ]; } ||
       fail plugins "cannot read $manifest"
@@ -1110,7 +1111,7 @@ uninstall() {
       { [ "${#sha}" -eq 64 ] && [ "$rel" != "$line" ]; } ||
         fail plugins "$manifest has a malformed line: $line"
       case "$rel" in
-        plugins/?*/?*) echo "$sha $rel" >> "$work/plugin-files" ;;
+        plugins/?*/?* | connectors/?*/?*) echo "$sha $rel" >> "$work/plugin-files" ;;
       esac
     done < "$manifest"
     while read -r sha rel; do

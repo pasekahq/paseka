@@ -73,8 +73,8 @@ named and `LANG` gives the default), rewrites only the
 keys of the answers, adds the template's keys it lacks (`api.qbd_bearer_file` only once root mode
 below made the qbd bearer),
 and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
-units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
-files its list `install.manifest` names with the bytes it names, that list and the garden's model,
+units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin and
+connector files its list `install.manifest` names with the bytes it names, that list and the garden's model,
 and keeps
 `paseka.toml`, the token file, the state directory and the directories of `paseka-backup`,
 `~/.local/share/paseka-backup` and `~/.cache/paseka-backup`, naming each: the local backup

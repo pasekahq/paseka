@@ -85,8 +85,9 @@ the enabled services, ``paseka-hive.service`` and ``paseka-hive-mcp.service`` am
 ``install.sh`` pointed ``hive/current`` at it, and a rerun of that release restarting none, a
 corrupted archive refused before any write, a repository without a release
 refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
-``paseka-backup`` among them, through the install record, the units, and the plugin files of
-``install.manifest`` with the manifest, and keeping an edited plugin file, named, a file of the
+``paseka-backup`` among them, through the install record, the units, and the plugin and
+connector files of ``install.manifest`` with the manifest and, untouched, the connectors'
+directory, and keeping an edited file of each, named, a file of the
 owner's beside them, the
 configuration, the token file, the state, paseka-backup's repository and cache directories, named,
 and a slice that was there before, with a ``hive.toml``
@@ -287,6 +288,7 @@ MODEL = ".local/share/paseka/garden/e5-small/model.paseka-infer"
 PARTS = ".local/share/paseka"
 MANIFEST = f"{PARTS}/install.manifest"
 PLUGINS = f"{PARTS}/plugins"
+CONNECTOR_DIR = f"{PARTS}/connectors"
 TOKEN = "123456789:SyntheticTokenForTheBootstrapTest_x-1"
 OWNER = "4242"
 MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service", "paseka-api.service")
@@ -1864,6 +1866,23 @@ def run(release: Path, work: Path) -> bool:
             raise Failure(f"without a manifest the uninstall named a plugin file: {done.stdout[-800:]}")
         return f"profile full without restic, then --uninstall without install.manifest: {want}"
 
+    def connectors_uninstalled() -> str:
+        """An untouched install of profile full leaves no connector after --uninstall."""
+        other = work / "home-connectors"
+        other.mkdir()
+        ok(bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers)))
+        files = sorted(p for p in (other / CONNECTOR_DIR).rglob("*") if p.is_file())
+        if not files:
+            raise Failure(f"the install put no file into {other / CONNECTOR_DIR}")
+        done = bootstrap(other, ("--uninstall",))
+        ok(done)
+        lines = done.stdout.splitlines()
+        unnamed = [str(p) for p in (*files, other / CONNECTOR_DIR) if f"removed {p}" not in lines]
+        if (other / CONNECTOR_DIR).exists() or unnamed:
+            raise Failure(f"the uninstall left files under {other / CONNECTOR_DIR} or did not name {unnamed}: "
+                          f"{done.stdout[-800:]}")
+        return f"{len(files)} connector files and their directories removed and named"
+
     def hive_on() -> str:
         other = work / "home-hive"
         (other / ".config/paseka").mkdir(parents=True)
@@ -2055,8 +2074,11 @@ def run(release: Path, work: Path) -> bool:
                   (home / MANIFEST).read_text(encoding="utf-8").splitlines()
                   if line and not line.startswith("#")]
         plugin_files = [home / PARTS / rel for rel in listed if rel.startswith("plugins/")]
+        plugin_files += [home / PARTS / rel for rel in listed if rel.startswith("connectors/")]
         edited, own = plugin_files[0], home / PLUGINS / "owners" / "notes.md"
-        edited.write_bytes(edited.read_bytes() + b"\n")
+        connector = next(p for p in plugin_files if p.name == "connector.json")
+        for path in (edited, connector):
+            path.write_bytes(path.read_bytes() + b"\n")
         own.parent.mkdir()
         own.write_text("the owner's own\n", encoding="utf-8")
         backups = (home / ".local/share/paseka-backup", home / ".cache/paseka-backup")
@@ -2069,12 +2091,14 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         lines = done.stdout.splitlines()
-        gone = [p for p in plugin_files[1:] if p.exists() or f"removed {p}" not in lines]
+        gone = [p for p in plugin_files if p not in (edited, connector)
+                and (p.exists() or f"removed {p}" not in lines)]
         if (gone or (home / MANIFEST).exists() or f"removed {home / MANIFEST}" not in lines
-                or not own.is_file() or not edited.is_file()
-                or not any(x.startswith(f"kept {edited}: ") for x in lines)):
+                or not own.is_file()
+                or not all(p.is_file() and any(x.startswith(f"kept {p}: ") for x in lines)
+                           for p in (edited, connector))):
             raise Failure(f"the uninstall left or did not name {gone}, or the manifest, or did not "
-                          f"keep {edited} (edited, named) and {own}: {done.stdout[-800:]}")
+                          f"keep {edited} and {connector} (edited, named) and {own}: {done.stdout[-800:]}")
         left = [b for b in BINS if (bindir / b).exists()]
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
         if sandbox_dir.exists():
@@ -2096,8 +2120,8 @@ def run(release: Path, work: Path) -> bool:
         return (f"{want}; binaries, units, the sandbox drop-in, the garden's model and both records removed; {PRESENT_SLICE} of before, "
                 "paseka.toml, the token file, the state directory and paseka-backup's repository "
                 "and cache kept and named; "
-                f"{len(plugin_files) - 1} plugin files of install.manifest and the manifest removed, "
-                "an edited one kept and named, the owner's file beside them kept")
+                f"{len(plugin_files) - 2} plugin and connector files of install.manifest and the "
+                "manifest removed, an edited one of each kept and named, the owner's file beside them kept")
 
     def uninstall_again() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
@@ -2129,6 +2153,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap --profile minimal kept by a rerun", minimal_kept),
             check("bootstrap full profile leaves out a unit until it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
+            check("bootstrap uninstall removes the connectors", connectors_uninstalled),
             check("bootstrap backup timer once its tools are there", backup_tools),
             check("bootstrap replication", replication),
             check("bootstrap garden model sources", model_sources),

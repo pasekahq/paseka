@@ -252,8 +252,8 @@ mode never removes, and the directory of `--connector` stay as they were.
 
 - **The manifest.** A user install keeps `${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest`,
   one line `<sha256>  <path>` per file it put in place, by path: `bin/<name>` in
-  `$HOME/.local/bin`, `plugins/<name>/...` in `${XDG_DATA_HOME:-$HOME/.local/share}/paseka` and
-  `units/<name>`, units and class slices, in the user unit directory. A path is read against these
+  `$HOME/.local/bin`, `plugins/<name>/...` and `connectors/<name>/...` (ADR-0191) in
+  `${XDG_DATA_HOME:-$HOME/.local/share}/paseka` and `units/<name>`, units and class slices, in the user unit directory. A path is read against these
   three directories only, and one of another form, with an empty component or one that starts with
   a dot fails the install with one `manifest` line before anything is written, as it fails
   `--verify`. The drop-ins, which the owner adds or keeps (ADR-0117), the install record, the hive
@@ -264,7 +264,7 @@ mode never removes, and the directory of `--connector` stay as they were.
   manifest, the install record (the binaries), and `deploy/install-alpha9.manifest` beside the
   script, the files v0.1.0-alpha.9's install put in place with that release's sha256, for an install
   without a manifest (ADR-0173). It names each removed file in one line `removed <path>`, and each
-  directory under the plugins' directory it leaves empty. A listed file with other bytes is the
+  directory under the plugins' and the connectors' directory it leaves empty. A listed file with other bytes is the
   owner's now and stays, named once when the manifest or the record lists it; a file no list names
   is never touched. A unit that a link of a `*.wants`, `*.requires` or `*.upholds` directory there
   still enables, itself, an instance of it or a timer, socket or path unit of its name, stays,
@@ -288,8 +288,9 @@ mode never removes, and the directory of `--connector` stay as they were.
 - **The bootstrap.** `deploy/bootstrap.sh` takes each `removed` line of the install as a change, as
   it takes `installed` and `replaced`, and one under the user unit directory as a change of a unit,
   after which it reloads the account's user manager; it never reloads the system manager for it.
-  Its `--uninstall` also removes the plugin files the manifest names while they have the listed
-  bytes, naming an edited one it keeps, the plugin directories that leaves empty and the manifest.
+  Its `--uninstall` also removes the plugin and connector files the manifest names while they have
+  the listed bytes, naming an edited one it keeps, the directories that leaves empty and the
+  manifest.
   An install of alpha.9 that no release has upgraded has no manifest, and its plugin files stay
   as before. `ci/bootstrap_run.py` checks both.
 
