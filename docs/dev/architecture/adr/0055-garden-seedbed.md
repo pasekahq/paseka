@@ -279,7 +279,9 @@ records again. `seedbed_done` processes each item in its own unit of work of the
 placement gives an entity-less record its facts); then `processed_at` and `outcome` are set. The
 edge decides as ADR-0046 section 2 says, with two inputs from the record: an absent `valid_from`
 defaults to the candidate's `observed_at`, else the record's `written_at` (when the fact was said,
-not the night), while what it writes is recorded at the processing time; each `edge_proposal` row it writes names the record in
+not the night; the owner's accept of a queued item keeps that start, unless the same statement is
+valid at the decision, which it then repeats), while what it writes is
+recorded at the processing time; each `edge_proposal` row it writes names the record in
 a new column `seed`. A record already processed answers its stored `outcome` and writes nothing,
 so a retried call is idempotent. An unknown ref fails the call with `404 not_found` before any
 item is processed. After `seedbed_done` the daemon renders the core profile and wakes the worker,

@@ -533,6 +533,95 @@ fn resolve_accept_writes_the_candidate_and_closes_the_conflict() {
     assert_eq!(store.fact(&old).unwrap().unwrap().superseded_at, Some(900));
 }
 
+/// Ada's address without a date, unsure enough to wait for the owner.
+fn unsure_address(fact: &str) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        valid_from: None,
+        confidence: Some(0.1),
+        ..address(fact, c7::SourceKind::Owner, 0.0)
+    }
+}
+
+/// Where Ada lives as known at 2000: each version's text, start and end.
+fn homes(store: &Store) -> Vec<(String, i64, Option<i64>)> {
+    let mut v: Vec<_> = store
+        .history(&EntityId("ada-example".into()))
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.superseded_at.is_none())
+        .map(|f| (f.text, f.valid_from, f.valid_to))
+        .collect();
+    v.sort_by_key(|(_, from, _)| *from);
+    v
+}
+
+#[test]
+fn an_accepted_item_starts_when_it_was_said_and_not_at_the_decision() {
+    let (first, second) = ("Ada lives at 3 Old Road.", "Ada lives at 7 Sample Lane.");
+    let moved = [
+        (first.to_owned(), 100, Some(500)),
+        (second.to_owned(), 500, None),
+    ];
+    let new_home = c7::ProposeRequest {
+        valid_from: None,
+        ..address(second, c7::SourceKind::Owner, 0.0)
+    };
+
+    // Said at 100, decided at 1000. An item queued before `said_at` existed has only its row.
+    for old_row in [false, true] {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        let (pid, ..) = queued(&edge.propose(&unsure_address(first), 100).unwrap());
+        accepted(&edge.propose(&new_home, 500).unwrap());
+        if old_row {
+            clear_said_at(&store);
+        }
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        let accept = c7::ResolveAction::Accept;
+        accepted(&edge.resolve(&pid, accept, None, None, 1000).unwrap());
+        assert_eq!(homes(&store), moved, "old_row: {old_row}");
+    }
+
+    // An item the night queued at 300 from the record of 100.
+    let mut store = Store::open_in_memory().unwrap();
+    let seq = seed_record(&mut store, &unsure_address(first), 100);
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    edge.process_seed(seq, None, 300).unwrap();
+    accepted(&edge.propose(&new_home, 500).unwrap());
+    let pid = edge.digest(10).unwrap()[0].proposal_id.clone();
+    clear_said_at(&store);
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let accept = c7::ResolveAction::Accept;
+    accepted(&edge.resolve(&pid, accept, None, None, 1000).unwrap());
+    assert_eq!(homes(&store), moved);
+}
+
+/// Leaves every proposal as a garden before schema 23 wrote it.
+fn clear_said_at(store: &Store) {
+    store
+        .conn()
+        .execute("UPDATE edge_proposal SET said_at = NULL", [])
+        .unwrap();
+}
+
+#[test]
+fn an_undated_replacement_starts_at_the_decision() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let item = unsure_address("Ada lives at 3 Old Road.");
+    let (pid, ..) = queued(&edge.propose(&item, 100).unwrap());
+    let fix = c7::ProposeRequest {
+        valid_from: None,
+        ..address("Ada lives at 8 Sample Lane.", c7::SourceKind::Owner, 0.0)
+    };
+    let replace = c7::ResolveAction::Replace;
+    accepted(&edge.resolve(&pid, replace, Some(&fix), None, 1000).unwrap());
+    assert_eq!(
+        homes(&store),
+        [("Ada lives at 8 Sample Lane.".to_owned(), 1000, None)]
+    );
+}
+
 #[test]
 fn resolve_reject_drops_the_candidate() {
     let (mut store, pid, _) = with_contradiction();

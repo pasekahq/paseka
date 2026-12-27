@@ -690,7 +690,8 @@ impl<'a> Edge<'a> {
             Named::New => None,
             Named::Ambiguous(found) => return self.queue_ambiguous(candidate, &found, now),
         };
-        let (verdict, span) = self.reconcile(entity.as_ref(), candidate, now, false)?;
+        let said = self.said(candidate, now);
+        let (verdict, span) = self.reconcile(entity.as_ref(), candidate, said, now, false)?;
         if let Some(reason) = self.preflight(candidate, entity.as_ref(), span, now) {
             return self.reject(reason, now);
         }
@@ -1018,7 +1019,7 @@ impl<'a> Edge<'a> {
         found: &[Entity],
         now: UnixTime,
     ) -> Result<Outcome, EdgeError> {
-        let (_, span) = self.reconcile(None, c, now, false)?;
+        let (_, span) = self.reconcile(None, c, self.said(c, now), now, false)?;
         if let Some(reason) = self.preflight(c, found.first(), span, now) {
             return self.reject(reason, now);
         }
@@ -1047,7 +1048,8 @@ impl<'a> Edge<'a> {
     /// `reject` drops it, `replace` writes `replacement` instead. On an item of a fact already
     /// written and judged a contradiction (ADR-0096) `reject` retracts that fact in favour of its rival,
     /// `accept` the rival in favour of it outside its interval, and `replace` retracts it in
-    /// favour of the replacement. A replacement passes the same refusal checks as a proposal; a
+    /// favour of the replacement. An accepted candidate without `valid_from` starts when it was
+    /// said, not at the decision. A replacement passes the same refusal checks as a proposal; a
     /// refused one leaves the item open. Like a propose, it commits whole or not at all.
     ///
     /// # Errors
@@ -1149,13 +1151,18 @@ impl<'a> Edge<'a> {
                 }
             },
         };
-        let (verdict, span) = self.reconcile(entity.as_ref(), &chosen, now, true)?;
+        // A replacement is a statement of its own, made now.
+        let said = match action {
+            c7::ResolveAction::Replace => self.said(&chosen, now),
+            _ => self.said(&chosen, self.queued_said(id)?),
+        };
+        let (verdict, span) = self.reconcile(entity.as_ref(), &chosen, said, now, true)?;
         if let Some(reason) = self.preflight(&chosen, entity.as_ref(), span, now) {
             return Err(EdgeError::ReplacementRefused(reason));
         }
         let outcome = match verdict {
             Verdict::Duplicate(fact) => {
-                let said = (action == c7::ResolveAction::Replace).then(|| self.said(&chosen, now));
+                let said = (action == c7::ResolveAction::Replace).then_some(said);
                 self.repeat(id, &fact, &chosen.source_ref, said, now)?;
                 Outcome::Duplicate {
                     proposal: proposal_id.to_owned(),
@@ -1311,21 +1318,33 @@ impl<'a> Edge<'a> {
             .unwrap_or(now)
     }
 
+    /// When the statement of proposal row `id` was said: the time the row holds, else the time its
+    /// seedbed record was written, else when it was queued.
+    fn queued_said(&self, id: i64) -> Result<UnixTime, EdgeError> {
+        Ok(self.store.conn().query_row(
+            "SELECT coalesce(said_at, (SELECT s.written_at FROM seedbed s WHERE s.seq = seed),
+                             created_at)
+             FROM edge_proposal WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Places `c` on the valid-time axis and weighs it against every version the garden holds
     /// now that it would overlap: versions of the same single-valued attribute (the ones the
     /// store closes) and earlier statements of the same text. It ends no later than the next
     /// version of its attribute begins, unless it is the owner's with an end of its own. The
     /// candidate loses to a version of a higher-ranked source, and to one of an equal source that
     /// starts later; without `owner_decided` the first loss is the conflict.
-    /// Without `valid_from` it starts at `observed_at`, else the record's `written_at`, else `now`.
+    /// Without `valid_from` it starts at `said`, when it was said ([`Edge::said`]).
     fn reconcile(
         &self,
         entity: Option<&Entity>,
         c: &c7::ProposeRequest,
+        said: UnixTime,
         now: UnixTime,
         owner_decided: bool,
     ) -> Result<(Verdict, Span), EdgeError> {
-        let said = self.said(c, now);
         let given = Span {
             from: c.valid_from.map_or(said, secs),
             to: c.valid_to.map(secs),
@@ -1343,14 +1362,19 @@ impl<'a> Edge<'a> {
         let same_text = |f: &Fact| normalise(&f.text) == norm;
         let same_attribute = |f: &Fact| c.attribute.is_some() && f.attribute == c.attribute;
         // A restatement without its own start continues the statement it repeats: the one
-        // valid when it was said, else the latest one that starts before the restated end.
+        // valid when it was said, else the latest one that starts before the restated end. What the
+        // owner decides also repeats the one valid at the decision, though it was said later.
+        let valid_at = |f: &Fact, at: UnixTime| {
+            Span {
+                from: at,
+                to: Some(at + 1),
+            }
+            .overlaps(f)
+        };
         let repeats = |f: &&Fact| {
             same_text(f)
-                && (Span {
-                    from: said,
-                    to: Some(said + 1),
-                }
-                .overlaps(f)
+                && (valid_at(f, said)
+                    || (owner_decided && valid_at(f, now))
                     || given.to.is_some_and(|t| f.valid_from < t))
         };
         let from = c
