@@ -119,6 +119,7 @@ qb_limit = 21600
 series_superseded = 86400
 escalation_unread = 86400
 bridge_token_refused = 3600
+model_changed = 21600
 vendor_auth = 3600
 wait_on_finished = 3600
 
@@ -144,22 +145,26 @@ max_s = 3600
 4 = 7200
 5 = 10800
 
-# Ladder: difficulty step -> per-vendor model + effort.
+# Ladder: difficulty step -> per-vendor model + effort. `family` names a model family (claude: opus, sonnet, haiku; codex:
+# astra, sol, terra, luna), and its heads run the newest version the login serves. The hive passes the name on: behind qb's
+# gateway a route of that name (or a name [fronts].models maps) picks the version, without it the Claude CLI's alias does.
+# `model = "<id>"` instead pins that id; `model = "opus"` is the same as `family = "opus"`. A card shows the model that
+# answered, and the family until then.
 [ladder.5]
-claude = { model = "claude-large", effort = "high" }
-codex  = { model = "codex-large",  effort = "high" }
+claude = { family = "opus",   effort = "high" }
+codex  = { family = "sol",    effort = "high" }
 [ladder.4]
-claude = { model = "claude-large", effort = "high" }
-codex  = { model = "codex-large",  effort = "high" }
+claude = { family = "opus",   effort = "high" }
+codex  = { family = "sol",    effort = "high" }
 [ladder.3]
-claude = { model = "claude-large", effort = "medium" }
-codex  = { model = "codex-large",  effort = "medium" }
+claude = { family = "opus",   effort = "medium" }
+codex  = { family = "sol",    effort = "medium" }
 [ladder.2]
-claude = { model = "claude-small", effort = "high" }
-codex  = { model = "codex-large",  effort = "medium" }
+claude = { family = "sonnet", effort = "high" }
+codex  = { family = "sol",    effort = "medium" }
 [ladder.1]
-claude = { model = "claude-small", effort = "medium" }
-codex  = { model = "codex-small",  effort = "medium" }
+claude = { family = "sonnet", effort = "medium" }
+codex  = { family = "luna",   effort = "medium" }
 
 # First existing binary wins; "npx" style entries last. tag_launcher (required): the binary is the tag-aware launcher
 # that hands HIVE_TAG to qb; a tagged card's heads run only on such a vendor.

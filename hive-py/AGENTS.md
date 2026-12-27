@@ -70,6 +70,14 @@ step, which `hive.py observe` reads for its `stuck` anomaly and a watch lease mu
 default true) is optional and checked at load (Head isolation, below). `HIVE_DB` overrides `db`.
 The live config and texts are the deployment's and are never in the tree; `config.example.toml` lists every key.
 
+## Models (ADR-0068, amendment of 2026-12-27)
+
+A ladder head names a family (`heads.FAMILIES`; `family = "opus"` or `model = "opus"`) or a model id, and the head's CLI
+gets that name. No hive code picks a version or lists one: qb's gateway does. `runs.model` is the name asked for and
+`runs.answered_model` the model that answered (`heads.answered_model`, written by `heads.record_model` while the run is
+running, with an event `run_model` per change). Show a run's model only through `heads.shown_model`: the answered one,
+else the family, never a version nobody answered with.
+
 ## Via: a card's own access path of its heads (ADR-0157)
 
 `create --via NAME` (C2 `hive_create` `via`) names a `[via.<name>]` of the config, checked at load by `store.check_via`
@@ -310,7 +318,9 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
    vendor's newest decisive run is a handled one with provider failure `http_401`, a refused or expired login, and
    not one that exited 0; the text quotes the failure, redacted and cut to 300
    characters: a Claude head's last `result` text in its `head.log`, else the last log line matching
-   `heads.HTTP_401`; it fires at the first run after the first such failure), `qb_limit:<provider>` (`qb_usage_pct`, 90, of the weekly
+   `heads.HTTP_401`; it fires at the first run after the first such failure), `model_changed:<vendor>:<family>` (among the
+   same newest runs, the family's newest answered run has another `answered_model` than the last one told; the first one
+   seen is only marked), `qb_limit:<provider>` (`qb_usage_pct`, 90, of the weekly
    limit by `heads.weekly_left`, of `qb_providers` or all), `series_superseded:<series>` (the last `superseded_runs`,
    3, ended instances cancelled as superseded), `escalation_unread:<id>` (`escalations_command`'s JSON list of
    `{"id", "created_at", "read"}`, unread `escalation_age_s`, 1800), `bridge_token_refused` (a line of

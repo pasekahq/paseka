@@ -33,6 +33,7 @@ if __package__ in (None, ''):
 from hive import heads, isolate, liveness, store  # noqa: E402
 
 HEARTBEAT_S = 15
+FIRST_ANSWER_CHARS = 1 << 20  # of a head's log, read for the model of its first answer while it runs
 REPORT_LIMIT = 60000
 REPORT_TAIL_LIMIT = 2500
 # Heads run pytest/sqlite with many small fsyncs; on a single virtual disk those stall the gateway.
@@ -155,8 +156,16 @@ def main(argv=None):
     stop = threading.Event()
 
     def beat():
-        c = store.connect(a.db)
+        c, model = store.connect(a.db), None
         while not stop.wait(HEARTBEAT_S):
+            if model is None and not is_script and not job.get('live_input'):  # a live session records it itself
+                try:
+                    with (run_dir / 'head.log').open(errors='replace') as f:
+                        model = next(iter(heads.answered_models(job['vendor'], f.read(FIRST_ANSWER_CHARS))), None)
+                    if model is not None:
+                        heads.record_model(c, row, model)
+                except Exception:
+                    model = None
             try:
                 with store.writer_io_priority():  # the autocommit UPDATE holds the write lock too
                     c.execute("UPDATE runs SET heartbeat_at=? WHERE id=? AND status='running'", (time.time(), a.run_id))
@@ -237,6 +246,9 @@ def main(argv=None):
         ended = time.time()
         text = (run_dir / ('stdout.log' if is_script else 'head.log')).read_text(errors='replace')
         tin, tout, detail, last = (None, None, None, text) if is_script else heads.parse_usage(job['vendor'], text, run_dir)
+        models = [] if is_script else heads.answered_models(job['vendor'], text)
+        if models:
+            heads.record_model(conn, row, models[-1])
         # A live session reports its own code; the launcher's refusal is the process's exit code.
         refusal = (heads.tag_refusal(proc.returncode, text, job['env'][heads.TAG_ENV])
                    if status == 'exited' and not is_script and heads.TAG_ENV in job['env'] and not stopping.is_set()

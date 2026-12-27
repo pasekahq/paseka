@@ -18,11 +18,11 @@ ACTOR = 'watchdog'
 # The conditions in the order a run checks them; a wait_nudge_repeat alert is made once per card and pid.
 # wait_on_finished comes before wait_nudge_repeat, which reuses its lookups.
 CONDITIONS = ('queue_stalled', 'vendor_cooldown', 'vendor_auth', 'qb_limit', 'series_superseded', 'escalation_unread',
-              'bridge_token_refused', 'wait_on_finished', 'wait_nudge_repeat')
+              'bridge_token_refused', 'model_changed', 'wait_on_finished', 'wait_nudge_repeat')
 ONCE = 'wait_nudge_repeat'
 COOLDOWNS = {'queue_stalled': 3600, 'vendor_cooldown': 3600, 'vendor_auth': 3600, 'qb_limit': 21600,
              'series_superseded': 86400, 'escalation_unread': 86400, 'bridge_token_refused': 3600,
-             'wait_on_finished': 3600}
+             'model_changed': 21600, 'wait_on_finished': 3600}
 DEFAULTS = {'stall_s': 900, 'qb_usage_pct': 90, 'superseded_runs': 3, 'escalation_age_s': 1800,
             'bridge_pattern': 'token refresh refused', 'bridge_window_s': 600, 'journal_command': ['journalctl', '--user'],
             'nudge_repeats': 3, 'command_timeout_s': 30, 'lock_wait_s': 150, 'finished_wait_s': 600,
@@ -33,7 +33,7 @@ OPTIONAL = ('qb_providers', 'escalations_command', 'bridge_unit')
 NUMBERS = ('stall_s', 'escalation_age_s', 'bridge_window_s', 'command_timeout_s', 'lock_wait_s', 'finished_wait_s')
 EXCERPT_CHARS = 300   # the failure a vendor_auth alert quotes
 COMMAND_CHARS = 200   # the waiting command a wait_on_finished alert quotes
-AUTH_RUNS = 200       # vendor_auth reads only this many newest runs, by primary key
+AUTH_RUNS = 200       # vendor_auth and model_changed read only this many newest runs, by primary key
 AUTH_COLUMNS = 'id, vendor, card_id, status, exit_code, provider_failure, handled, ended_at, run_dir, error'
 COUNTS = ('superseded_runs', 'nudge_repeats')
 ALERT_NOTE = ('A hive watchdog alert: the hive looks stalled, and `text` tells the owner how (`condition` and `facts` '
@@ -41,6 +41,8 @@ ALERT_NOTE = ('A hive watchdog alert: the hive looks stalled, and `text` tells t
               'reminder send CARD`) or edited (`--text TEXT`), or withdraw it with `hive.py reminder withdraw CARD '
               '--reason TEXT`. Unclaimed after `unclaimed_s`, or claimed and silent for `claim_silence_s`, the hive '
               'sends `text` to the owner itself.')
+MODEL_NOTE = ('A notice of the hive, not a stall: the heads of a model family now run another version (`facts`: from, to), '
+              'and nothing has to be done. ' + ALERT_NOTE[ALERT_NOTE.index('First claim it'):])
 
 
 class SourceError(Exception):
@@ -174,10 +176,11 @@ class Watchdog:
         c = api.card_row(self.conn, cid)
         if c['state'] == 'created':
             reminder.make_due(self.d, c, 'watchdog_alert',
-                              {'condition': condition, 'key': key, 'facts': facts, 'note': ALERT_NOTE}, not_before=now)
+                              {'condition': condition, 'key': key, 'facts': facts,
+                               'note': MODEL_NOTE if condition == 'model_changed' else ALERT_NOTE}, not_before=now)
         with store.tx(self.conn):
             store.meta_set(self.conn, f'watchdog:{key}', {'at': now, 'fired': fired, 'card': cid,
-                                                          'condition': condition})
+                                                          'condition': condition, 'facts': facts})
         return cid
 
     def command(self, argv, what):
@@ -352,6 +355,33 @@ class Watchdog:
         return [('bridge_token_refused', facts,
                  f'Hive watchdog: the MCP bridge refused a token refresh {len(times)} time(s) in the last '
                  f'{minutes(window)} min.')]
+
+    def model_changed(self, now):
+        """A model family of the ladder whose newest run with an answer was answered by another version than the last one
+        told: a new version, or the gateway's return to the one before. The mark of the last alert holds that version; the
+        first one seen makes the mark and no alert. Heads still in a long tool call answer late with the old version and
+        are older runs, so they change nothing. A via card's heads run on another account and do not count."""
+        out, seen = [], set()
+        for r in self.conn.execute("""SELECT r.id, r.card_id, r.vendor, r.model, r.answered_model FROM runs r
+                                       JOIN cards c ON c.id=r.card_id
+                                       WHERE r.id > (SELECT max(id) FROM runs) - ? AND r.answered_model IS NOT NULL
+                                       AND c.via IS NULL ORDER BY r.id DESC""", (AUTH_RUNS,)).fetchall():
+            vendor, family, to = r['vendor'], r['model'], r['answered_model']
+            if family not in heads.FAMILIES.get(vendor, ()) or (vendor, family) in seen:
+                continue
+            seen.add((vendor, family))
+            key = f'model_changed:{vendor}:{family}'
+            mark, _ = store.meta_get(self.conn, f'watchdog:{key}')
+            if mark is None:
+                with store.tx(self.conn):
+                    store.meta_set(self.conn, f'watchdog:{key}', {'at': 0, 'fired': 0, 'condition': 'model_changed',
+                                                                  'facts': {'to': to}})
+                continue
+            before = mark['facts']['to']
+            if to != before:
+                facts = {'vendor': vendor, 'family': family, 'from': before, 'to': to, 'run': r['id'], 'card': r['card_id']}
+                out.append((key, facts, f'Hive: the heads of model {family} now run {to}, before {before}.'))
+        return sorted(out)
 
     def waits(self, now):
         """({card: [wait]}, [error]) of the pull requests and workflow runs the heads of `wait_nudge.NUDGE_RUNS` (or the

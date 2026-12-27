@@ -564,7 +564,7 @@ class Dispatcher:
                 return 0
             store.event(self.conn, c['id'], 'run_finished', {
                 'run': r['id'], 'role': r['role'], 'status': r['status'], 'exit': r['exit_code'],
-                'duration_s': r['duration_s'], 'verdict': r['verdict'], 'model': r['model']})
+                'duration_s': r['duration_s'], 'verdict': r['verdict'], 'model': heads.shown_model(r)})
             expected = 'running' if r['role'] == 'worker' else 'review'
             if c['state'] != expected or c['round'] != r['round']:
                 store.event(self.conn, c['id'], 'run_ignored', {'run': r['id'], 'card_state': c['state']})
@@ -661,12 +661,12 @@ class Dispatcher:
                 return 1
             if r['status'] == 'exited' and r['verdict'] == 'PASS':  # an external executor's round: the review decides
                 if not self.reopen_for_steer(c):
-                    self.finish(c, 'done', f"review PASS by {r['model']}")
+                    self.finish(c, 'done', f"review PASS by {heads.shown_model(r)}")
                 return 1
             if self.no_result(c, r):
                 self.fail_broken(c, r)
                 return 1
-            why = f"review {r['verdict'] or 'no verdict'} by {r['model']}" if r['status'] == 'exited' else f"reviewer {r['status']}"
+            why = f"review {r['verdict'] or 'no verdict'} by {heads.shown_model(r)}" if r['status'] == 'exited' else f"reviewer {r['status']}"
             todo = judge.split_notes(r['report'])[0]  # the review's Notes are for the author, not the next round
             self.fail(c, why, feedback=(todo or r['report'] or '')[:4000])
             return 1
@@ -1860,7 +1860,7 @@ class Dispatcher:
             'source': 'hive', 'card_id': card_id, 'state': state, 'reason': reason, 'title': c['title'],
             'goal': c['goal'], 'acceptance': c['acceptance'], 'created_by': c['created_by'], 'card_source': c['source'],
             'step': c['step'], 'rounds': c['round'], 'review': bool(c['review']),
-            'heads': [f"{r['member'] or r['role']}:{r['model']}/{r['effort']}:{r['status']}" + (f":{r['verdict']}" if r['verdict'] else '') for r in runs],
+            'heads': [f"{r['member'] or r['role']}:{heads.shown_model(r)}/{r['effort']}:{r['status']}" + (f":{r['verdict']}" if r['verdict'] else '') for r in runs],
             'duration_s': round(sum(r['duration_s'] or 0 for r in runs), 1),
             'gate': {'exit': gate['exit_code'], 'passed': bool(gate['passed'])} if gate else None,
             'report_excerpt': report if len(report) <= EXCERPT else result_line + '\n' + (last['report_tail'] if last['report_tail'] is not None else report)[-EXCERPT:],

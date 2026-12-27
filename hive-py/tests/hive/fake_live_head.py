@@ -10,7 +10,7 @@ import threading
 import time
 
 codex = 'app-server' in sys.argv
-if not codex and 'stream-json' not in sys.argv:
+if not codex and '--input-format' not in sys.argv:
     runpy.run_path(str(Path(__file__).with_name('fake_head.py')), run_name='__main__')
     sys.exit()
 
@@ -21,7 +21,16 @@ secret = str(uuid.uuid4())
 thread, turn = 'thread-' + secret, 'turn-' + secret
 prompt = ''
 
+def answer(model):
+    # A subagent's answer and a message the CLI made itself name other models; neither is the head's.
+    emit({'type': 'assistant', 'session_id': thread, 'parent_tool_use_id': 'task',
+          'message': {'role': 'assistant', 'model': 'claude-haiku-5-5', 'content': []}})
+    emit({'type': 'assistant', 'session_id': thread, 'message': {'role': 'assistant', 'model': model, 'content': []}})
+    emit({'type': 'assistant', 'session_id': thread, 'message': {'role': 'assistant', 'model': '<synthetic>', 'content': []}})
+
 def finish(text):
+    if '[models]' in prompt and not codex:
+        answer('claude-sonnet-5-7')
     Path('REPORT.md').write_text(f'pid={os.getpid()} memory={secret}\n' + ('' if '[noquote-live]' in prompt else text))
     Path('out.txt').write_text('42\n')
     if codex:
@@ -36,7 +45,7 @@ for line in sys.stdin:
     if method == 'initialize':
         emit({'id': msg['id'], 'result': {}})
     elif method == 'thread/start':
-        emit({'id': msg['id'], 'result': {'thread': {'id': thread}}})
+        emit({'id': msg['id'], 'result': {'thread': {'id': thread}, 'model': params['model']}})
     elif method == 'turn/start' or msg.get('type') == 'user' and not prompt:
         prompt = params['input'][0]['text'] if codex else msg['message']['content']
         # The test polls for existence, so the file must appear complete.
@@ -46,7 +55,9 @@ for line in sys.stdin:
             emit({'method': 'turn/started', 'params': {'threadId': thread, 'turn': {'id': turn}}})
             emit({'id': msg['id'], 'result': {'turn': {'id': turn}}})
         else:
-            emit({'type': 'system', 'subtype': 'init', 'session_id': thread})
+            emit({'type': 'system', 'subtype': 'init', 'session_id': thread, 'model': sys.argv[sys.argv.index('--model') + 1]})
+            if '[models]' in prompt:
+                answer('claude-sonnet-5-6')
         # A child finishes while the head remains alive awaiting a steer.
         if codex:
             emit({'method': 'turn/started', 'params': {'threadId': 'child', 'turn': {'id': 'child-turn'}}})

@@ -3694,7 +3694,7 @@ def test_panel_real_runner_synthesis_delivers_to_gate_workspace(env):
     assert len(events_of(conn, cid, 'claimed')) == 3
     payload = json.loads(card['outbox'][0]['payload'])
     assert payload['report_excerpt'] == card['runs'][-1]['report']
-    assert all(any(r['member'] in h and r['model'] in h and r['status'] in h for h in payload['heads'])
+    assert all(any(r['member'] in h and heads.shown_model(r) in h and r['status'] in h for h in payload['heads'])
                for r in card['runs'])
 
 

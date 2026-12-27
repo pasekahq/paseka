@@ -585,6 +585,54 @@ def test_one_cards_failed_lookup_does_not_fail_the_run_and_the_other_card_still_
     assert [f['key'] for f in summary['fired']] == [f'wait_on_finished:{other}:pr:421']
 
 
+# ── another version of a model family ────────────────────────────────────────
+
+def answered_run(h, model, answered, via=None, vendor='claude'):
+    cid = running(h.conn, f'synthetic card of {model}')
+    h.conn.execute('UPDATE cards SET via=?, version=version+1 WHERE id=?', (via, cid))
+    rid = finished_run(h, cid, vendor, h.tmp, 0, None, START)
+    h.conn.execute('UPDATE runs SET model=?, answered_model=? WHERE id=?', (model, answered, rid))
+    return cid, rid
+
+
+def test_a_new_version_of_a_family_is_told_once_and_not_per_run(hive):
+    _, old = answered_run(hive, 'opus', 'claude-opus-5-6')
+    answered_run(hive, 'sonnet', 'claude-sonnet-5-6')
+    assert hive.run(START)['fired'] == [], 'the first version seen is no change'
+    cid, rid = answered_run(hive, 'opus', 'claude-opus-5-7')
+    [fired] = hive.run(START + 300)['fired']
+    assert fired['key'] == 'model_changed:claude:opus'
+    [(_, payload)] = hive.events('watchdog_alert')
+    assert payload['facts'] == {'vendor': 'claude', 'family': 'opus', 'from': 'claude-opus-5-6', 'to': 'claude-opus-5-7',
+                                'run': rid, 'card': cid}
+    assert payload['text'] == 'Hive: the heads of model opus now run claude-opus-5-7, before claude-opus-5-6.'
+    assert payload['note'].startswith('A notice of the hive, not a stall')
+    answered_run(hive, 'opus', 'claude-opus-5-7')
+    # An older head that was in a long tool call meanwhile answers with the new version only now.
+    hive.conn.execute("UPDATE runs SET answered_model='claude-opus-5-7' WHERE id=?", (old,))
+    assert hive.run(START + 86400)['fired'] == []
+
+
+def test_a_return_to_the_version_before_is_told_after_the_cooldown(hive):
+    answered_run(hive, 'opus', 'claude-opus-5-6')
+    hive.run(START)
+    answered_run(hive, 'opus', 'claude-opus-5-7')
+    assert len(hive.run(START + 60)['fired']) == 1
+    answered_run(hive, 'opus', 'claude-opus-5-6')
+    assert hive.run(START + 120)['fired'] == []
+    assert [f['key'] for f in hive.run(START + 60 + 21600)['fired']] == ['model_changed:claude:opus']
+    assert hive.events('watchdog_alert')[-1][1]['facts']['to'] == 'claude-opus-5-6'
+
+
+def test_a_pinned_id_a_via_and_a_run_without_an_answer_tell_no_change(hive):
+    answered_run(hive, 'opus', 'claude-opus-5-6')
+    hive.run(START)
+    answered_run(hive, 'claude-opus-5-5', 'claude-opus-5-5')
+    answered_run(hive, 'opus', 'claude-opus-5-9', via='paid_key')
+    answered_run(hive, 'opus', None)
+    assert hive.run(START + 60)['fired'] == []
+
+
 # ── an expired or refused login ──────────────────────────────────────────────
 
 AUTH_LINE = ('Failed to authenticate: this login reached its time limit and cannot be renewed; '

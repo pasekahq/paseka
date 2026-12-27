@@ -85,6 +85,7 @@ last alert.
 | `series_superseded` | the last `superseded_runs` ended instances of an active series were each cancelled by the actor `superseded` | `superseded_runs` (3) | `series_superseded:<series>` | 86400 s |
 | `escalation_unread` | an escalation that `escalations_command` lists unread is `escalation_age_s` old | `escalations_command` (none), `escalation_age_s` (1800) | `escalation_unread:<id>` | 86400 s |
 | `bridge_token_refused` | a line of the unit `bridge_unit`'s journal within `bridge_window_s` matches `bridge_pattern` | `bridge_unit` (none), `bridge_pattern` (`token refresh refused`), `bridge_window_s` (600), `journal_command` (`journalctl --user`) | `bridge_token_refused` | 3600 s |
+| `model_changed` (2026-12-27) | the newest run of a model family of the ladder that has an answer was answered by another version than the last one told; the first version seen is only noted. No stall: the notice says from which version to which | | `model_changed:<vendor>:<family>` | 21600 s |
 | `wait_nudge_repeat` | a running card has `nudge_repeats` or more `wait_nudge` events in a row on one pid; one or two, or nudges alternating between pids, are no streak | `nudge_repeats` (3) | `wait_nudge_repeat:<card>:<pid>` | none: once per card and pid |
 
 The outside sources are commands the config names, so no host, unit or path is in code:

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import api, heads as heads_mod, liveness, store
 
-VERSION = 3
+VERSION = 4
 REPORT_CHARS = 6000       # a run's report and a judge's reason in the snapshot; the whole file through read_file
 OUTPUT_CHARS = 2000       # a gate's output
 GOAL_CHARS = 4000
@@ -421,7 +421,8 @@ def pulse(conn, card, probe, now, workspace_state=True):
                         (card['id'],)).fetchall()
     heads, looked = [], 0
     for r in runs:
-        entry = {'run_id': r['id'], 'role': r['role'], 'round': r['round'], 'vendor': r['vendor'], 'model': r['model'],
+        entry = {'run_id': r['id'], 'role': r['role'], 'round': r['round'], 'vendor': r['vendor'],
+                 'model': heads_mod.shown_model(r), 'configured_model': r['model'],
                  'effort': r['effort'], 'status': r['status'], 'unit': r['unit'], 'pid': r['pid'],
                  'started_at': r['started_at'], 'running_s': round(now - r['started_at'], 1),
                  'heartbeat_age_s': round(now - r['heartbeat_at'], 1) if r['heartbeat_at'] else None}
@@ -646,7 +647,8 @@ def rounds(conn, card_id):
         return by_round.setdefault(n, {'round': n, 'runs': [], 'gate': None, 'judge': None, 'events': []})
     for r in conn.execute('SELECT * FROM runs WHERE card_id=? ORDER BY id', (card_id,)):
         slot(r['round'])['runs'].append({
-            'run_id': r['id'], 'role': r['role'], 'member': r['member'], 'vendor': r['vendor'], 'model': r['model'],
+            'run_id': r['id'], 'role': r['role'], 'member': r['member'], 'vendor': r['vendor'],
+            'model': heads_mod.shown_model(r), 'configured_model': r['model'],
             'effort': r['effort'], 'step': r['step'], 'status': r['status'], 'unit': r['unit'], 'run_dir': r['run_dir'],
             'started_at': r['started_at'], 'ended_at': r['ended_at'], 'duration_s': r['duration_s'],
             'exit_code': r['exit_code'], 'outcome': r['outcome'], 'verdict': r['verdict'], 'error': r['error'],
@@ -775,19 +777,20 @@ def queue_order(conn, cfg, now):
 def slot_holders(conn):
     """The active head runs (any card, board or not: series runs, reviewers, synthesis, a turn card's engine run), the
     scripts and the other external jobs, each marked `urgent` when claimed on the urgent lane."""
-    rows = conn.execute(f"""SELECT r.id AS run_id, r.card_id, r.role, r.vendor, r.model, r.effort, r.unit, r.started_at,
+    rows = conn.execute(f"""SELECT r.id AS run_id, r.card_id, r.role, r.vendor, r.model, r.answered_model, r.effort, r.unit, r.started_at,
                                   c.title, c.card_class, c.kind, c.executor, c.script, {api.URGENT_RUN} AS urgent,
                                   {api.HEAD_SLOT} AS head_slot
                            FROM runs r JOIN cards c ON c.id=r.card_id
                            WHERE r.status IN ('starting','running') ORDER BY r.started_at""").fetchall()
-    heads = [dict(r) for r in rows if r['head_slot']]
+    rows = [dict(r, model=heads_mod.shown_model(r)) for r in rows]
+    running = [dict(r) for r in rows if r['head_slot']]
     scripts = [dict(r) for r in rows if r['script'] is not None]
     external = [dict(r) for r in rows if r['script'] is None and not r['head_slot']]
-    for group in (heads, scripts, external):
+    for group in (running, scripts, external):
         for r in group:
-            r.pop('script', None)
-            r.pop('head_slot', None)
-    return heads, scripts, external
+            for key in ('script', 'head_slot', 'answered_model'):
+                r.pop(key, None)
+    return running, scripts, external
 
 
 def queue(conn, cfg, card, now, cgroup_root=liveness.CGROUP_ROOT):

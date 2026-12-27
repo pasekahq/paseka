@@ -42,6 +42,7 @@ class Session:
         self.messages = queue.Queue()
         self.seq, self.thread, self.turn = 0, None, None
         self.done, self.error, self.disabled = False, False, False
+        self.model = None  # the model that answered last (heads.answered_model)
         self.pending, self.sent = {}, set()
         # A Claude head's unacknowledged wait nudges, and the journal mark after which this run's nudges are read
         # (none is older than the session: a nudge needs the run to have waited an interval).
@@ -125,6 +126,12 @@ class Session:
                     'run': self.row['id'], 'steer': steer, 'vendor': self.job['vendor'], 'session': self.thread},
                     actor='runner')
 
+    def answered(self, msg):
+        model = heads.answered_model(self.job['vendor'], msg)
+        if model is not None and model != self.model:
+            heads.record_model(self.conn, self.row, model)
+            self.model = model
+
     def observe(self, msg):
         if self.job['vendor'] == 'claude':
             # Task/subagent events can share the stream (and even session_id).
@@ -145,6 +152,7 @@ class Session:
                 return
             if msg.get('type') == 'assistant':
                 self.woken = None
+                self.answered(msg)
             if msg.get('type') == 'user' and msg.get('uuid') in self.pending:
                 self.acknowledge(self.pending.pop(msg['uuid']), msg['uuid'])
                 self.done = False
@@ -161,6 +169,7 @@ class Session:
             self.send({'id': msg['id'], 'error': {'code': -32601, 'message': 'Hive cannot answer interactive requests'}})
         if p.get('threadId') != self.thread or self.thread is None:
             return
+        self.answered(msg)
         if method == 'turn/started' and self.turn is None:
             self.turn = p['turn']['id']
         elif method == 'turn/completed' and p['turn']['id'] == self.turn:
@@ -190,6 +199,7 @@ class Session:
         result = self.rpc('thread/start', {'model': self.job['model'], 'cwd': self.job['cwd'],
                                          'approvalPolicy': 'never', 'sandbox': sandbox, 'config': config}, timeout=30)
         self.thread = result['thread']['id']
+        self.answered({'result': result})
         result = self.rpc('turn/start', {'threadId': self.thread, 'effort': self.job['effort'],
                                        'input': [{'type': 'text', 'text': self.job['prompt']}]})
         self.turn = result['turn']['id']

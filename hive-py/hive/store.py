@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS runs(
   exit_code INTEGER, outcome TEXT, verdict TEXT,
   tokens_in INTEGER, tokens_out INTEGER, tokens_json TEXT,
   report TEXT, report_sha256 TEXT, report_tail TEXT, error TEXT, provider_failure TEXT, member TEXT, report_file TEXT, job TEXT,
-  end_notice INTEGER, replaced INTEGER);
+  end_notice INTEGER, replaced INTEGER, answered_model TEXT);
 """
 
 # One active claim per card, round, role and panel member; one reviewer run per card and round, not counting those the
@@ -184,7 +184,7 @@ CREATE INDEX IF NOT EXISTS reminders_open ON reminders(state) WHERE state IN ('d
 SCHEMA = TABLES + CLAIM_INDEXES + TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + OUTBOX_INDEXES + REMINDERS
 # The columns of SCHEMA a store of OLDEST_STORE_RELEASE lacks, as (table, column, definition): connect adds them.
 ADDED_COLUMNS = (('cards', 'privileged', 'INTEGER NOT NULL DEFAULT 0'), ('runs', 'end_notice', 'INTEGER'),
-                 ('runs', 'replaced', 'INTEGER'))
+                 ('runs', 'replaced', 'INTEGER'), ('runs', 'answered_model', 'TEXT'))
 
 
 def load_config(path=None):
@@ -203,6 +203,7 @@ def load_config(path=None):
     if os.environ.get('HIVE_DB'):
         cfg['db'] = os.environ['HIVE_DB']
     cfg['ladder'] = {int(k): v for k, v in cfg['ladder'].items()}
+    name_families(cfg['ladder'])
     cfg['timeouts'] = {int(k): v for k, v in cfg.get('timeouts', {}).items()}
     for name, ec in cfg.get('executors', {}).items():
         check_executor(name, ec)
@@ -306,6 +307,22 @@ def check_deployment(cfg):
     check_steward(cfg['steward'])
     from . import reminder
     cfg['reminders'] = reminder.config(cfg['reminders'])
+
+
+def name_families(ladder):
+    """Read a head `{ family = "opus", effort = ... }` as one of model `opus`; refuses a family its vendor does not have
+    and a head that names a `model` too."""
+    from .heads import FAMILIES
+    for step, vendors in ladder.items():
+        for vendor, head in vendors.items():
+            if not isinstance(head, dict) or 'family' not in head:
+                continue
+            known, family = FAMILIES.get(vendor, ()), head.pop('family')
+            if 'model' in head:
+                raise ValueError(f'config: ladder.{step}.{vendor} needs exactly one of model and family')
+            if family not in known:
+                raise ValueError(f'config: ladder.{step}.{vendor}.family must be one of {", ".join(known)}, got {family!r}')
+            head['model'] = family
 
 
 VIA_NAME = re.compile(r'^[a-z][a-z0-9_]{0,31}$')

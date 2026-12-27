@@ -704,7 +704,7 @@ def main(argv=None):
         for reason in card['block_reasons']:
             print(f"  block reason: {json.dumps(reason, ensure_ascii=False)}")
         for r in card['runs']:
-            print(f"  run {r['id']} r{r['round']} {r['member'] or r['role']:<8} {r['vendor']}:{r['model']}/{r['effort']} {r['status']} "
+            print(f"  run {r['id']} r{r['round']} {r['member'] or r['role']:<8} {r['vendor']}:{heads.shown_model(r)}/{r['effort']} {r['status']} "
                   f"exit={r['exit_code']} {r['duration_s']}s tok={r['tokens_in']}/{r['tokens_out']} {r['verdict'] or ''}"
                   + (f" job={r['job']}" if r['job'] else ''))
             if a.prompts:

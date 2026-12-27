@@ -16,6 +16,11 @@ from . import api, store
 
 VENDORS = ('claude', 'codex')
 OTHER = {'claude': 'codex', 'codex': 'claude'}
+# The model families a ladder entry may name (ADR-0068, amendment of 2026-12-27). The hive passes the name on and never
+# turns it into a version: qb's gateway, or a CLI that goes to its vendor itself, runs the newest one the login serves.
+FAMILIES = {'claude': ('opus', 'sonnet', 'haiku'), 'codex': ('astra', 'sol', 'terra', 'luna')}
+VERSIONED = {'claude': re.compile(r'claude-([a-z]+)-\d[\d-]*'),
+             'codex': re.compile(r'gpt-\d+(?:\.\d+)?-([a-z]+)(?:-\d{4}-\d\d-\d\d)?')}
 # The launcher contract of ADR-0068 section 2.6 item 4.
 TAG_ENV = 'HIVE_TAG'
 TAG_REFUSAL_EXIT = 77
@@ -36,6 +41,20 @@ def executors(cfg):
 def head_for(cfg, step, vendor):
     h = cfg['ladder'][int(step)][vendor]
     return {'vendor': vendor, 'model': h['model'], 'effort': h['effort']}
+
+
+def family_of(vendor, model):
+    """The family of a versioned model id or of a family's own name, else None."""
+    if model in FAMILIES.get(vendor, ()):
+        return model
+    found = VERSIONED[vendor].fullmatch(model) if vendor in VERSIONED and model else None
+    return found[1] if found else None
+
+
+def shown_model(run):
+    """The model a reader is shown for a run: the one that answered, and before that is known the family of the
+    configured one, since the version of a configured id is only what the head asked for."""
+    return run['answered_model'] or family_of(run['vendor'], run['model']) or run['model']
 
 
 def worker_head(cfg, card, vendor):
@@ -211,15 +230,16 @@ def command(cfg, vendor, model, effort, workdir, run_dir, deny_tools, live=False
     vc = cfg['vendors'][vendor]
     base = resolve_binary(vc['binary'], path_env=head_env(cfg, vendor, None)['PATH'])
     if via is not None:
-        model = cfg['via'][via]['models'].get(model, model)
+        models = cfg['via'][via]['models']
+        # A map written for a versioned id of the ladder still holds once the ladder names its family.
+        model = models.get(model) or next((to for name, to in models.items() if family_of(vendor, name) == model), model)
     if live and vendor == 'codex':
         search = 'disabled' if set(deny_tools) & {'browser', 'network'} else 'live'
         return base + ['-c', f'web_search="{search}"', 'app-server', '--listen', 'stdio://']
     if vendor == 'claude':
-        argv = base + ['-p', '--model', model, '--effort', effort, '--output-format', 'json']
+        argv = base + ['-p', '--model', model, '--effort', effort, '--output-format', 'stream-json', '--verbose']
         if live:
-            argv[-1] = 'stream-json'
-            argv += ['--input-format', 'stream-json', '--verbose', '--replay-user-messages']
+            argv += ['--input-format', 'stream-json', '--replay-user-messages']
         if not deny_tools:
             return argv + ['--dangerously-skip-permissions']
         denied = tuple(dict.fromkeys(tool for policy in deny_tools for tool in CLAUDE_DENIED_TOOLS[policy]))
@@ -281,6 +301,42 @@ def root_events(vendor, log_text):
         yield d
 
 
+def answered_model(vendor, event):
+    """The model an event of a head's root session says answered: the `model` of a Claude `assistant` message, which is
+    the API answer's own (`<synthetic>` marks a message the CLI made); for codex app-server, whose events carry none of
+    the answer, the versioned id its `thread/start` result or a `model/rerouted` names. None for any other event."""
+    if vendor == 'claude':
+        message = event.get('message') if event.get('type') == 'assistant' else None
+        model = message.get('model') if isinstance(message, dict) else None
+        return model if isinstance(model, str) and model and not model.startswith('<') else None
+    params, result = event.get('params'), event.get('result')
+    if event.get('method') == 'model/rerouted' and isinstance(params, dict):
+        model = params.get('toModel')
+    else:
+        model = result.get('model') if isinstance(result, dict) and 'thread' in result else None
+    return model if isinstance(model, str) and VERSIONED['codex'].fullmatch(model) else None
+
+
+def answered_models(vendor, log_text):
+    """The models that answered in a head's root session, each once, the latest last."""
+    models = []
+    for event in root_events(vendor, log_text):
+        model = answered_model(vendor, event)
+        if model is not None and models[-1:] != [model]:
+            models = [m for m in models if m != model] + [model]
+    return models
+
+
+def record_model(conn, run, model):
+    """Write the model that answers run `run` while it runs, and journal each change as `run_model`."""
+    with store.tx(conn):
+        changed = conn.execute("UPDATE runs SET answered_model=? WHERE id=? AND status='running' AND answered_model IS NOT ?",
+                               (model, run['id'], model)).rowcount
+        if changed:
+            store.event(conn, run['card_id'], 'run_model', {'run': run['id'], 'asked': run['model'], 'model': model},
+                        actor='runner')
+
+
 def storable(text):
     """`text` with each half of a surrogate pair, which JSON can spell and UTF-8 cannot, as U+FFFD."""
     return re.sub('[\ud800-\udfff]', '\ufffd', text)
@@ -296,7 +352,7 @@ def parse_usage(vendor, log_text, run_dir):
                 u = d.get('usage') or {}
                 tin = (u.get('input_tokens') or 0) + (u.get('cache_read_input_tokens') or 0) + (u.get('cache_creation_input_tokens') or 0)
                 tout = u.get('output_tokens')
-                detail = {'usage': u, 'models': list((d.get('modelUsage') or {}).keys()), 'is_error': d.get('is_error'),
+                detail = {'usage': u, 'models': answered_models(vendor, log_text), 'is_error': d.get('is_error'),
                           'num_turns': d.get('num_turns')}
                 text = d.get('result')
     else:
