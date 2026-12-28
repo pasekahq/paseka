@@ -1260,3 +1260,166 @@ fn insights_name_no_more_days_than_the_turns_are_kept() {
     drop(store);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// With `feedback.collect = false` a `/bug` records nothing and drafts nothing: the newest mark of
+/// the store is an old one, of another turn than the owner means now.
+#[test]
+fn with_collection_off_a_bug_is_refused_and_no_old_turn_is_drafted() {
+    let (dir, mut s, mut store) = store_with_cases("collect-off");
+    collect::collect(&mut store, &s, NOON).unwrap();
+    s.collect = false;
+    let input = report::Input::default();
+    let err = report::draft(&mut store, &s, "latest", &input, NOON + 1_000).unwrap_err();
+    assert!(err.contains("feedback.collect is off"), "{err}");
+    // A case the owner names is drafted as before.
+    report::draft(&mut store, &s, "mark:bug1", &input, NOON + 1_000).unwrap();
+    drop(store);
+
+    let config = dir.join("paseka.toml");
+    fs::write(&config, "[feedback]\ncollect = false\n").unwrap();
+    let mark = |words: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_paseka-feedback"))
+            .arg("mark")
+            .args(words)
+            .arg("--config")
+            .arg(&config)
+            .env("XDG_STATE_HOME", &dir)
+            .output()
+            .unwrap()
+    };
+    let bug = mark(&["--kind", "bug", "--comment", "new words"]);
+    let err = String::from_utf8(bug.stderr).unwrap();
+    assert!(!bug.status.success(), "a refused /bug drafts nothing");
+    assert!(err.contains("feedback.collect is off"), "{err}");
+    assert!(mark(&["--reaction", "👎"]).status.success());
+    let spool = Settings::defaults(dir.join("paseka/feedback")).spool();
+    assert!(spool::list(&spool).is_empty(), "a mark nothing reads");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The guard removes the names the owner chose, not those of paseka's own MCP servers, which are
+/// parts of ordinary words.
+#[test]
+fn the_names_of_pasekas_own_servers_are_no_names_of_the_owner() {
+    let (dir, own, mut store) = store_with_cases("own-servers");
+    let config = dir.join("paseka.toml");
+    fs::write(
+        &config,
+        "[engine.mcp.hive]\nurl = \"http://127.0.0.1:1/mcp\"\n[engine.mcp.plugins]\nurl = \"http://127.0.0.1:1/mcp\"\n\
+         [engine.mcp.canary-bank]\nurl = \"http://127.0.0.1:1/mcp\"\n",
+    )
+    .unwrap();
+    let mut s = Settings::load(Some(&config), |n| {
+        (n == "XDG_STATE_HOME").then(|| dir.clone().into_os_string())
+    })
+    .unwrap();
+    s.events = own.events;
+    s.dir = own.dir;
+    let input = report::Input {
+        words: Some("The archive and the plugins lost canary-bank.".to_owned()),
+        ..Default::default()
+    };
+    let (_, r) = report::draft(&mut store, &s, "latest", &input, NOON).unwrap();
+    assert_eq!(
+        r.story.owner_words,
+        "The archive and the plugins lost [removed: name]."
+    );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The reports of failed services are no drafts: they leave the day's drafts of `/bug` whole.
+#[test]
+fn a_service_report_takes_no_draft_of_the_day() {
+    let (dir, mut s, mut store) = store_with_cases("drafts-of-the-day");
+    let root = dir.join("inbox");
+    unit_failed(
+        &root,
+        "e1",
+        &json!({"unit": "paseka-tg.service", "host": "h", "result": "signal", "journal": ""}),
+        seconds(NOON),
+    );
+    s.inbox = Some(root);
+    s.endpoint = intake_on();
+    s.bug_drafts_per_day = 1;
+    let offered = paseka_feedback::unit::offer(&mut store, &s, "v0.1.0-test", NOON).unwrap();
+    assert_eq!(offered.len(), 1);
+    let input = report::Input {
+        story: Some(json!({"title": "T", "expected": "E", "actual": "A", "steps": []})),
+        ..Default::default()
+    };
+    let (_, first) = report::draft(&mut store, &s, "latest", &input, NOON + 1_000).unwrap();
+    assert_eq!(first.story.title, "T");
+    let (_, second) = report::draft(&mut store, &s, "latest", &input, NOON + 2_000).unwrap();
+    assert_eq!(second.story.title, "", "the day's one draft is used");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A no after a yes that could not be delivered: a later `upload` sends nothing. What was sent
+/// cannot be taken back.
+#[test]
+fn an_approved_document_can_be_withdrawn_until_it_is_sent() {
+    use paseka_feedback::upload;
+    let (dir, mut s, mut store, _, sha) = approved_batch("withdraw");
+    s.endpoint = intake_on();
+    let doc = batch::answer(&mut store, &sha[..8], Answer::Reject, NOON + 140_000).unwrap();
+    assert_eq!(doc.state, "rejected");
+    let (done, failed) = upload::upload(&mut store, &s, None, NOON + 150_000, helper()).unwrap();
+    assert!(done.is_empty() && failed.is_none());
+    let err = batch::answer(&mut store, &sha, Answer::Approve, NOON + 160_000).unwrap_err();
+    assert!(err.contains("already rejected"), "{err}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+
+    let (dir, s, mut store, _, sha) = approved_batch("withdraw-sent");
+    batch::export(&mut store, &s, Some(&sha), None, NOON + 140_000).unwrap();
+    let err = batch::answer(&mut store, &sha, Answer::Reject, NOON + 150_000).unwrap_err();
+    assert!(err.contains("already sent"), "{err}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A no to an older report of a turn leaves the case at its newer one, which still waits.
+#[test]
+fn a_no_to_an_older_report_leaves_the_newer_one_pending_in_its_case() {
+    let (dir, s, mut store) = store_with_cases("older-report");
+    let input = report::Input::default();
+    let (first, _) = report::draft(&mut store, &s, "latest", &input, NOON).unwrap();
+    batch::answer(&mut store, &first.sha256, Answer::Approve, NOON + 1_000).unwrap();
+    let (second, _) = report::draft(&mut store, &s, "latest", &input, NOON + 2_000).unwrap();
+    let case = |store: &Store| -> String {
+        store
+            .conn
+            .query_row(
+                "SELECT report FROM \"case\" WHERE report IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    batch::answer(&mut store, &first.sha256, Answer::Reject, NOON + 3_000).unwrap();
+    assert_eq!(case(&store), "pending");
+    batch::answer(&mut store, &second.sha256, Answer::Reject, NOON + 4_000).unwrap();
+    assert_eq!(case(&store), "rejected");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A report carries the install id a batch made and renews one older than 90 days; it makes none.
+#[test]
+fn a_report_renews_an_old_install_id_and_makes_no_first_one() {
+    let (dir, s, mut store) = store_with_cases("install-id");
+    let input = report::Input::default();
+    let id = |store: &mut Store, at_ms: i64| {
+        let (_, r) = report::draft(store, &s, "latest", &input, at_ms).unwrap();
+        r.header.install_id
+    };
+    assert_eq!(id(&mut store, NOON), None);
+    let old = batch::install_id(&store, NOON - 200 * time::DAY_MS).unwrap();
+    let new = id(&mut store, NOON).unwrap();
+    assert_ne!(new, old);
+    assert_eq!(id(&mut store, NOON + time::DAY_MS), Some(new));
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}

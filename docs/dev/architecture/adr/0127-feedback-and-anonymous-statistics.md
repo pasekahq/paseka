@@ -673,7 +673,8 @@ The whole record is in `archive/`; what holds of it:
   file `feedback.lock`, which every writer holds; the spool of marks; `out/` with exported
   documents. Turns are kept 90 days, the projected days and what left the host 400 days.
 - Decision 3: `mark` writes one file and opens no database. `approve` and `reject` act only on a
-  `pending` document whose sha256 starts with the given prefix of at least 8 hex digits. `approve`
+  `pending` document whose sha256 starts with the given prefix of at least 8 hex digits; `reject`
+  also takes back an `approved` one that is not sent yet (2026-12-29, #1214). `approve`
   first parses the stored bytes into the closed C13 or C14 type and rebuilds them: other bytes are
   refused, as are an expired (7 days) or replaced document. What leaves is the approved bytes.
 - Decision 4: a mark names the C6 turn of its message. One without a turn attaches to the newest

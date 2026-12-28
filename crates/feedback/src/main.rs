@@ -33,7 +33,8 @@ paseka-feedback: feedback and anonymous statistics; nothing leaves without your 
   preview [--json] [SHA]  the pending batch (or the document SHA): summary or exact bytes
   approve SHA | reject SHA
                           your answer for the batch or report with exactly this hash
-                          (8 or more hex digits)
+                          (8 or more hex digits); reject also takes back an approval
+                          until the document is sent
   upload [SHA]            send the approved document (or every approved one) to the
                           developers' intake, feedback.endpoint; a failed one stays approved
   export [--out FILE] [SHA]
@@ -152,6 +153,13 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             if !rest.is_empty() {
                 return Ok(None);
             }
+            if !settings.collect {
+                // A reaction stands for itself; a mark the owner asked for says why there is none.
+                return match reaction {
+                    Some(_) => Ok(Some(format!("ignored: {}\n", collect::OFF))),
+                    None => Err(format!("{}: nothing was recorded", collect::OFF)),
+                };
+            }
             let kind = match (kind, reaction) {
                 (Some(k), None) => k,
                 (None, Some(emoji)) => {
@@ -241,6 +249,9 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             } else {
                 Answer::Reject
             };
+            // A yes whose upload got no answer may have arrived all the same.
+            let tried = settings.endpoint.is_some()
+                && batch::find(&store.conn, rest[0])?.is_some_and(|d| d.state == "approved");
             let doc = batch::answer(&mut store, rest[0], answer, now)?;
             let next = match (answer, settings.intake_host()) {
                 (Answer::Approve, Some(host)) => format!(
@@ -250,6 +261,9 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 (Answer::Approve, None) => {
                     "run `paseka feedback export` to write it to a file".to_owned()
                 }
+                (Answer::Reject, Some(host)) if tried => format!(
+                    "it will not be sent again; if an earlier upload got no answer, {host} may have it"
+                ),
                 (Answer::Reject, _) => "it will not be offered again".to_owned(),
             };
             format!("{} {} {}: {next}\n", doc.state, doc.kind, doc.sha256)

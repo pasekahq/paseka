@@ -13,7 +13,7 @@ use paseka_contracts::generated::{c13, c14};
 use rusqlite::{OptionalExtension as _, params};
 use serde_json::{Map, Value};
 
-use crate::batch::{Doc, MAX_BYTES};
+use crate::batch::{self, Doc, MAX_BYTES};
 use crate::collect;
 use crate::config::{Language, Settings, Share};
 use crate::guard::{self, Draft, Exact};
@@ -160,7 +160,8 @@ fn journal_lines(
 }
 
 /// Drafts the report of the case `case` and stores it as pending, replacing an older pending
-/// report of the same turn. Runs `collect` first.
+/// report of the same turn. Runs `collect` first; with it off `latest` is refused, since the newest
+/// mark of the store is an old one.
 pub fn draft(
     store: &mut Store,
     settings: &Settings,
@@ -168,6 +169,9 @@ pub fn draft(
     input: &Input,
     now_ms: i64,
 ) -> Result<(Doc, c14::Report), String> {
+    if !settings.collect && case == "latest" {
+        return Err(format!("{}: no new report is recorded", collect::OFF));
+    }
     collect::collect(store, settings, now_ms)?;
     let turn_id = resolve(&store.conn, case)?;
     let turn = collect::load_turn(&store.conn, turn_id)?;
@@ -248,10 +252,11 @@ pub fn draft(
         errors.clear();
     }
     errors.truncate(32);
+    // The report of a failed unit is of no turn, and no model drafts it.
     let drafts_today: i64 = store
         .conn
         .query_row(
-            "SELECT count(*) FROM doc WHERE kind = 'report' AND created_ms >= ?1",
+            "SELECT count(*) FROM doc WHERE kind = 'report' AND turns <> '[]' AND created_ms >= ?1",
             [time::day_of(now_ms) * time::DAY_MS],
             |r| r.get(0),
         )
@@ -352,10 +357,11 @@ pub fn draft(
     if raw.is_none() {
         warnings.push(c14::Warning::NotDrafted);
     }
-    let install_id = if settings.share == Share::Off {
+    // A report makes no first id, but it renews an old one as a batch does.
+    let install_id = if settings.share == Share::Off || store.meta("install_id")?.is_none() {
         None
     } else {
-        store.meta("install_id")?
+        Some(batch::install_id(store, now_ms)?)
     };
     let report = c14::Report {
         contract: c14::ReportContract::C14,

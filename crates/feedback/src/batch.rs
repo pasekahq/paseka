@@ -373,9 +373,11 @@ fn settle(
             )
             .map_err(sql)?;
         } else {
+            // The case shows its newest report; the answer may be about an older one.
             tx.execute(
-                "UPDATE \"case\" SET report = ?2 WHERE turn = ?1",
-                params![turn, state],
+                "UPDATE \"case\" SET report = ?2 WHERE turn = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM doc WHERE kind = 'report' AND turns = ?3 AND id > ?4)",
+                params![turn, state, format!("[{turn}]"), id],
             )
             .map_err(sql)?;
         }
@@ -392,7 +394,8 @@ pub enum Answer {
     Reject,
 }
 
-/// The owner's answer for the pending document whose sha256 starts with `prefix`; returns it.
+/// The owner's answer for the pending document whose sha256 starts with `prefix`; returns it. A no
+/// also takes back the yes of a document that is not sent yet.
 pub fn answer(store: &mut Store, prefix: &str, answer: Answer, now_ms: i64) -> Result<Doc, String> {
     {
         let tx = store.conn.transaction().map_err(sql)?;
@@ -411,6 +414,7 @@ pub fn answer(store: &mut Store, prefix: &str, answer: Answer, now_ms: i64) -> R
     }
     match doc.state.as_str() {
         "pending" => {}
+        "approved" if answer == Answer::Reject => {}
         "replaced" => {
             return Err(
                 "that version was replaced by a newer one; nothing was approved: look at the new one first"

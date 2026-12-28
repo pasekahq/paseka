@@ -72,6 +72,9 @@ pub fn turn_signals(turn: &Turn, settings: &Settings) -> Vec<&'static str> {
     out
 }
 
+/// What the commands that need new marks say when nothing is collected.
+pub const OFF: &str = "feedback.collect is off";
+
 /// Runs `collect` at `now_ms`.
 pub fn collect(store: &mut Store, settings: &Settings, now_ms: i64) -> Result<Outcome, String> {
     let mut outcome = Outcome::default();

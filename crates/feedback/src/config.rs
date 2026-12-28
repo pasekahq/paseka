@@ -138,10 +138,14 @@ pub struct Settings {
     pub endpoint: Option<Endpoint>,
     /// `feedback.issue_link`.
     pub issue_link: bool,
-    /// The names the owner chose: the MCP servers of `engine.mcp.<name>` and the route aliases of
-    /// `engine.routes.<alias>` but paseka's own; the guard removes them by exact match.
+    /// The names the owner chose: the MCP servers of `engine.mcp.<name>` but paseka's own two and the
+    /// route aliases of `engine.routes.<alias>` but paseka's own; the guard removes them by exact
+    /// match.
     pub owner_names: Vec<String>,
 }
+
+/// The names under which paseka's installer puts its own servers in `engine.mcp.<name>`.
+const OWN_SERVERS: [&str; 2] = ["hive", "plugins"];
 
 /// The default `feedback.negative_reactions`.
 pub const NEGATIVE: &str = "👎 💩 🤬 😡 🤮 🙈";
@@ -222,12 +226,15 @@ impl Settings {
             s.c6_socket = Some(PathBuf::from(v));
         }
         for entry in &config.entries {
-            let name = ["engine.mcp.", "engine.routes."]
-                .iter()
-                .find_map(|p| entry.key.strip_prefix(p))
-                .and_then(|rest| rest.split('.').next());
-            if let Some(name) = name
-                && !routes::ALL.contains(&name)
+            let (rest, own) = if let Some(rest) = entry.key.strip_prefix("engine.mcp.") {
+                (rest, OWN_SERVERS.as_slice())
+            } else if let Some(rest) = entry.key.strip_prefix("engine.routes.") {
+                (rest, routes::ALL.as_slice())
+            } else {
+                continue;
+            };
+            if let Some(name) = rest.split('.').next()
+                && !own.contains(&name)
                 && !s.owner_names.iter().any(|n| n == name)
             {
                 s.owner_names.push(name.to_owned());

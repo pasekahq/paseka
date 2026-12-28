@@ -13,7 +13,7 @@ the exact bytes.** The model cannot approve or send anything. It is on by defaul
 | a 👎 reaction on a bot message | marks that answer as bad; 👍 marks a good one |
 | `/feedback` | shows the statistics waiting for your answer and the reports of failed paseka services |
 | `/feedback send <hash>` | approves exactly the document with that hash and sends it to the developers' intake; repeat it after a failure |
-| `/feedback no <hash>` | rejects it |
+| `/feedback no <hash>` | rejects it, also after a `/feedback send` that could not deliver it; a send that got no answer may have arrived all the same |
 | `/insights [days]` | a local report: answers, slow turns, errors; it is not sent anywhere |
 
 ## The summary and the approval
@@ -41,5 +41,5 @@ bot gives you the file to forward by hand.
 ## Turning it down
 
 - `feedback.share = "off"`: nothing is offered or sent; local insights still work.
-- `feedback.collect = false`: nothing is collected either.
+- `feedback.collect = false`: nothing is collected either, and `/bug` only says that collection is off.
 - `feedback.endpoint = "off"`: no upload; you get files to forward yourself.
