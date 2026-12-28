@@ -196,7 +196,13 @@
   }
 
   function refreshSettings() {
-    return api('GET', '/api/settings').then(function (settings) { state.settings = settings; }, function () {});
+    return api('GET', '/api/settings').then(takeSettings, function () {});
+  }
+
+  // A plugin's page on today goes on with the new day; another day stays, the owner picked it.
+  function takeSettings(settings) {
+    if (state.day && state.day === logicalToday()) state.day = settings.today || null;
+    state.settings = settings;
   }
 
   // Settings and plugins do not depend on each other: ask for both at once, so a tab change costs
@@ -2988,10 +2994,37 @@
     if (skip) skip.textContent = t('skip');
   }
 
+  // The pages drawn from the logical today that are drawn again when it has changed; a plugin's settings are not, they
+  // would drop what is being edited.
+  function showsToday(parts) {
+    return ['', 'functions', 'calendar', 'day', 'goals', 'tab'].indexOf(parts[0] || '') >= 0 || (parts[0] === 'people' && Boolean(parts[1]));
+  }
+
+  // The fields of the page the owner has typed in.
+  let typed = [];
+  function holdsText() {
+    typed = typed.filter(function (field) { return field.isConnected; });
+    return typed.some(function (field) { return Boolean(field.value); });
+  }
+
+  let drawnDay = '';
+  let askingDay = false;
+  // A page left open past the end of the logical day still shows the old one: when it comes back to the front, the
+  // settings say which day it is. A page with a text not sent yet stays, with its day, until it comes back without one.
+  function followDay() {
+    if (document.hidden || askingDay || !state.session || !showsToday(route())) return;
+    askingDay = true;
+    refreshSettings().then(function () {
+      askingDay = false;
+      if (logicalToday() !== drawnDay && showsToday(route()) && !holdsText()) render();
+    });
+  }
+
   function render() {
     const parts = route();
     if (parts[0] === 'login' && parts[1]) { login(parts[1]); return; }
     if (!state.session) return;
+    drawnDay = logicalToday();
     renderChrome();
     switch (parts[0] || '') {
       case '': renderHome(); break;
@@ -3044,7 +3077,7 @@
     send('GET', chosen ? apiUrl('/api/bootstrap') : '/api/bootstrap').then(function (boot) {
       state.session = boot.session;
       if (!chosen) applyLang(boot.session.language);
-      state.settings = boot.settings;
+      takeSettings(boot.settings);
       if (Array.isArray(boot.plugins)) {
         state.plugins = boot.plugins;
         state.pluginsError = null;
@@ -3085,5 +3118,10 @@
       render();
     }
   });
+  document.getElementById('main').addEventListener('input', function (ev) {
+    if (typed.indexOf(ev.target) < 0) typed.push(ev.target);
+  });
+  document.addEventListener('visibilitychange', followDay);
+  window.addEventListener('focus', followDay);
   boot();
 })();

@@ -217,3 +217,11 @@ fn a_change_on_each_page_of_settings_sends_its_request() {
 fn today_shows_the_days_meetings_and_tells_a_failure_from_a_free_day() {
     node("meetings_node.mjs");
 }
+
+/// A page left open past the end of the logical day: when it comes back to the front, Today shows the new day with its
+/// tiles, goals' marks and meetings, and a plugin's page and its form go on with the new day, the next plugin's page
+/// too; a day the owner picked stays, and on the same day nothing is drawn again.
+#[test]
+fn a_page_left_open_past_midnight_goes_on_with_the_new_day() {
+    node("midnight_node.mjs");
+}

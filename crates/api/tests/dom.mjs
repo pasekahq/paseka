@@ -70,16 +70,19 @@ export function makeDocument() {
   const html = new Element('html');
   const body = new Element('body');
   html.appendChild(body);
+  const listeners = {};
   return {
     documentElement: html,
+    hidden: false,
     body: body,
     activeElement: null,
     title: '',
     createElement: function (tag) { return new Element(tag); },
     createElementNS: function (ns, tag) { return new Element(tag); },
     createTextNode: function (v) { return new Text(v); },
-    addEventListener: function () {},
-    removeEventListener: function () {},
+    addEventListener: function (type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    removeEventListener: function (type, fn) { listeners[type] = (listeners[type] || []).filter(function (x) { return x !== fn; }); },
+    dispatch: function (type) { (listeners[type] || []).slice().forEach(function (fn) { fn({}); }); },
     getElementById: function (id) { return html.all().find(function (e) { return e.id === id; }) || null; },
   };
 }
@@ -200,6 +203,15 @@ export async function openClient(dir, hash, answer) {
       const button = root.querySelectorAll('button').find(function (b) { return b.textContent === label; });
       assert.ok(button, 'the button ' + label);
       button.click();
+      await settle();
+    },
+    // The page goes to the background and comes back to the front.
+    comeBack: async function () {
+      document.hidden = true;
+      document.dispatch('visibilitychange');
+      document.hidden = false;
+      document.dispatch('visibilitychange');
+      (listeners.focus || []).forEach(function (fn) { fn({}); });
       await settle();
     },
     go: async function (to) {
