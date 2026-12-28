@@ -650,12 +650,14 @@ def test_events_turns_hold_no_slot_and_neither_stop_nor_delay_the_owners_urgent_
     assert all(api.card_row(conn, cid)['state'] == 'running' for cid in (*before, after))
 
 
-@pytest.mark.parametrize('failed', [False, True], ids=['answer', 'no answer'])
-def test_the_end_of_an_events_turn_closes_its_card_and_publishes_nothing(turns, inbox, failed):
+@pytest.mark.parametrize(('text', 'failed'), [('NO_REPLY_DONE', False), ('The task was stopped.', True),
+                                              ('RESULT: needs-owner which bed?', False)],
+                         ids=['answer', 'no answer', 'question'])
+def test_the_end_of_an_events_turn_closes_its_card_and_publishes_nothing(turns, inbox, text, failed):
     cfg, conn, d, clock = turns
     cid = register_event(d)
-    answer_turn(cfg, d, clock, 'NO_REPLY_DONE', failed)
-    assert (api.card_row(conn, cid)['state'], api.card_row(conn, cid)['result']) == ('done', 'NO_REPLY_DONE')
+    answer_turn(cfg, d, clock, text, failed)
+    assert (api.card_row(conn, cid)['state'], api.card_row(conn, cid)['result']) == ('done', text)
     [row] = outbox(conn)
     assert row['published_at'] is not None and row['error'] is None
     assert inbox.events == [] and kinds_of(conn, cid, 'secretary_event') == []

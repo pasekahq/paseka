@@ -2,7 +2,7 @@
 //! its detach on, with the end of its last run; a row without an outcome runs, and one the engine
 //! finds so at its start was stopped with the engine and ends `lost`. Beside the C8 fields,
 //! column `unanswered_rerun` marks the turn's one run again after a run without an answer, and
-//! `event`, `passes`, `tells` and `told` follow the turn of an inbox event (section 12) until its
+//! `event`, `prompt`, `passes`, `tells` and `told` follow the turn of an inbox event (section 12) until its
 //! session's own turn told its result.
 
 use paseka_contracts::generated::c4g::{BlockType, Message, Role};
@@ -24,9 +24,10 @@ pub(super) const SCHEMA: &str = "CREATE TABLE detached (
 
 /// The columns added to a table created without them, with their types; an engine that does not
 /// know them reads and writes the table as before.
-const ADDED: [(&str, &str); 5] = [
+const ADDED: [(&str, &str); 6] = [
     ("unanswered_rerun", "INTEGER NOT NULL DEFAULT 0"),
     ("event", "TEXT"),
+    ("prompt", "TEXT"),
     ("passes", "INTEGER NOT NULL DEFAULT 1"),
     ("tells", "INTEGER NOT NULL DEFAULT 0"),
     ("told", "INTEGER NOT NULL DEFAULT 0"),
@@ -46,9 +47,10 @@ pub struct Start<'a> {
     pub card: &'a str,
     /// Unix time it started.
     pub since: f64,
-    /// The inbox event whose turn it is; none for an owner turn. A turn that tells the event's
-    /// result and is detached itself is the event's first turn again, under its id.
-    pub event: Option<&'a str>,
+    /// The id and the prompt of the inbox event whose turn it is; none for an owner turn. A turn
+    /// that tells the event's result and is detached itself is the event's first turn again, under
+    /// its id, and the event's prompt stays the first one.
+    pub event: Option<(&'a str, &'a str)>,
 }
 
 /// An inbox event whose background turn has ended and whose result no turn told to its end.
@@ -146,8 +148,8 @@ pub(super) fn insert(
 ) -> Result<(), Error> {
     conn.execute(
         &format!(
-            "INSERT INTO detached (turn, session, parent_turn, card, since, event) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (turn) DO UPDATE SET \
+            "INSERT INTO detached (turn, session, parent_turn, card, since, event, prompt) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT (turn) DO UPDATE SET \
              session=excluded.session, parent_turn=excluded.parent_turn, passes=passes+1, {CLEARED}"
         ),
         params![
@@ -156,7 +158,8 @@ pub(super) fn insert(
             parent_turn.cast_signed(),
             start.card,
             start.since,
-            start.event
+            start.event.map(|(id, _)| id),
+            start.event.map(|(_, prompt)| prompt)
         ],
     )?;
     Ok(())
@@ -272,6 +275,25 @@ impl Journal {
             )
             .optional()?;
         turn.map_or(Ok(None), |turn| self.detached(&turn))
+    }
+
+    /// The prompt of the inbox event of detached turn `turn` when the current session of its key is
+    /// not the one it went to the background from, whose history holds the event; else none.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn event_apart(&self, turn: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT d.prompt FROM detached d JOIN sessions s ON s.id=d.session \
+                 WHERE d.turn=?1 AND s.parent <> \
+                 (SELECT max(id) FROM sessions WHERE key=s.key AND parent IS NULL)",
+                [turn],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
     }
 
     /// Counts one more turn started to tell the result of the event of detached turn `turn`, or

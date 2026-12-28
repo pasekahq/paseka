@@ -641,7 +641,8 @@ class Dispatcher:
                 if r['status'] == 'exited' and r['exit_code'] == 0:
                     if self.repeated_report(c, r):
                         return 1
-                    question = self.owner_question(r['report'])
+                    # The engine's session has told the result of an event's turn, a question in it too.
+                    question = None if api.event_turn(c) else self.owner_question(r['report'])
                     if question is not None:
                         if not self.reopen_for_steer(c):  # a clarification that arrived meanwhile may answer it
                             self.ask_owner(c, question, 'worker', r['id'])

@@ -330,7 +330,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (`EventTurn::turn`); that one goes to the background at most once more (`serve::EVENT_PASSES`).
   The event stays open (`Detached::open`) until a telling ended: `status` answers `running` and
   `background_events`, `turn get` exits 2, and only then the hive hears of the end.
-  `Server::resume_events` takes up the open ones at the start, after the sweep; the columns `event`,
+  `Server::resume_events` takes up the open ones at the start, after the sweep; the columns `event`, `prompt`,
   `passes`, `tells` and `told` of table `detached` hold what it needs. `hive::Foreground` refuses
   the hive's tools that reach the owner once such a turn is in the background. Tests:
   `tests/event_turns.rs`.

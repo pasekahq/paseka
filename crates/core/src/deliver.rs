@@ -23,8 +23,8 @@ use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
 use paseka_contracts::generated::c1::{AckOutcome, EventTrust, Kind, UncertainEvent};
 use paseka_contracts::generated::c6::{
-    Delivery, InjectRequest, InjectResponse, JobResult, SessionStatus, StatusRequest, TurnOutcome,
-    TurnReport, TurnState,
+    Delivery, ErrorCode, InjectRequest, InjectResponse, JobResult, SessionStatus, StatusRequest,
+    TurnOutcome, TurnReport, TurnState,
 };
 use serde_json::{Map, Value, json};
 
@@ -537,8 +537,9 @@ impl Consumer {
     }
 
     /// Follows on each `processing` row an earlier consumer left whose turn the engine still has in
-    /// the background; any other expires with its lease. While the engine cannot be reached the
-    /// rows are renewed and asked about again, since only it knows.
+    /// the background; any other expires with its lease. While the engine does not answer, or not
+    /// with a whole answer, as when it restarts too, the rows are renewed and asked about again,
+    /// since only it knows.
     fn take_left(&mut self) -> Result<(), Failed> {
         let mut out = Ok(());
         for row in std::mem::take(&mut self.left) {
@@ -570,12 +571,12 @@ impl Consumer {
                     });
                 }
             }
-            Err(c6::Error::Io { .. } | c6::Error::Timeout) => {
+            Err(c6::Error::Remote { code, .. }) if code != ErrorCode::Internal => {}
+            Err(_) => {
                 let renewed = self.inbox.renew(&row.id, lease, at, self.pace.lease_ttl);
                 self.left.push(row);
                 renewed?;
             }
-            Err(_) => {}
         }
         Ok(())
     }

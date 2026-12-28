@@ -1200,8 +1200,16 @@ fn a_restarted_consumer_follows_an_event_the_engine_still_has_in_the_background(
             .expect("renew")
     );
     let asked = engine.calls("status").len();
+    // The engine restarts too: a cut answer first, then its session's events, then the turn.
+    engine.set("status", Reply::Raw(b"HTTP/1.1 200 OK\r\n"));
+    let Reply::Ok(mut session) = in_background(&["evt:1"]) else {
+        panic!("a status answer");
+    };
+    session.as_object_mut().expect("an object").remove("turn");
+    engine.script("status", Reply::Ok(session));
+    engine.script("status", in_background(&["evt:1"]));
     let _restarted = daemon(&scratch, &root);
-    engine.wait_calls("status", asked + 2);
+    engine.wait_calls("status", asked + 4);
     let row = inbox.get("evt:1").expect("get").expect("row");
     assert_eq!(state(&row), ("processing", None, 1));
     engine.set("status", status("ended", Some("silent_done")));

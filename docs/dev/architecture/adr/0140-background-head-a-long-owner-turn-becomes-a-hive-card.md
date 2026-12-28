@@ -383,7 +383,8 @@ in the queue to its end. The owner decided on 2026-12-28:
   already runs when the turn goes to the background is not stopped.
 - Its result comes back as a turn of the owner session, an inbox turn as any other: the engine
   starts it itself, behind the queued messages of the owner, with the event's id, the outcome and
-  the last words of the background turn as data. That turn, the *telling*, answers the owner or
+  the last words of the background turn as data, and with the event itself when the owner started
+  a new session since. That turn, the *telling*, answers the owner or
   returns a silence marker.
 - The telling yields to the owner too, once: it goes on under the same turn id and on the same card.
   The next one runs to its end and the owner's message follows it (`serve::EVENT_PASSES`).
@@ -393,7 +394,7 @@ in the queue to its end. The owner decided on 2026-12-28:
   event's lease meanwhile, takes the next events, at most `deliver::MAX_BACKGROUND` (4) of them in
   the background at once, and acks the event by that delivery. An inbox that restarts finds the
   events it left `processing` in `background_events` and follows them on.
-- The journal's record of the turn keeps, beside the C8 fields, its event, how often it went to the
+- The journal's record of the turn keeps, beside the C8 fields, its event with its prompt, how often it went to the
   background, how many tellings started and whether one ended. An engine that starts ends the
   background turn it was stopped with as `lost` and starts the telling of every event none told: a
   turn that ran is never run again, and the telling is told what is known of it. A telling a stop
@@ -404,7 +405,7 @@ in the queue to its end. The owner decided on 2026-12-28:
   holding no head slot and claimed as `background`, so that it neither counts against nor stops the
   owner's urgent cards. The hive publishes no `task_result` of it, since the telling has told it; the
   engine sends its end notice and `get` answers its end once a telling ended. A result without an
-  answer closes the card as one with an answer does. A card whose run the hive itself loses still
+  answer, or one that reads as a question to the owner, closes the card as any answer does. A card whose run the hive itself loses still
   blocks and is published.
 - The "now in the background" block of section 2 names the turn until it ends.
 

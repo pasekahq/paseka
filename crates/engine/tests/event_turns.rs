@@ -167,11 +167,11 @@ fn get(dir: &Scratch, job: &str) -> (i32, Value) {
     (out.status.code().unwrap(), text)
 }
 
-fn background(event: &str, turn: &str) -> Option<Vec<BackgroundEvent>> {
-    Some(vec![BackgroundEvent {
+fn background(event: &str, turn: &str) -> Vec<BackgroundEvent> {
+    vec![BackgroundEvent {
         event_id: event.to_owned(),
         turn: turn.to_owned(),
-    }])
+    }]
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn the_owner_is_answered_while_an_event_s_turn_runs_and_a_turn_of_the_session_te
     );
     let now = status(s, OWNER, Some(&event));
     assert_eq!(now.turn.unwrap().state, TurnState::Running);
-    assert_eq!(now.background_events, background(EVENT, &event));
+    assert_eq!(now.background_events, Some(background(EVENT, &event)));
     assert_eq!(get(&dir, &event).0, 2);
     let block = last_user_texts(&fake, 1).pop().unwrap();
     assert!(
@@ -221,6 +221,7 @@ fn the_owner_is_answered_while_an_event_s_turn_runs_and_a_turn_of_the_session_te
     assert_ne!(telling, event);
     assert_eq!(said(s, &telling), "The backup skipped two files.");
     let data = told(&fake, 3);
+    assert!(!last_user_texts(&fake, 3)[0].contains("<event>"));
     assert_eq!(
         (&data["event_id"], &data["outcome"], &data["source_text"]),
         (
@@ -300,7 +301,7 @@ fn an_owner_who_writes_again_and_again_gets_one_card_and_the_second_telling_stay
     detached(s, &telling);
     let now = status(s, OWNER, Some(&event));
     assert_eq!(now.turn.unwrap().state, TurnState::Running);
-    assert_eq!(now.background_events, background(EVENT, &event));
+    assert_eq!(now.background_events, Some(background(EVENT, &event)));
 
     let inbox = hold_inbox(s, OWNER);
     open(&dir, "two");
@@ -471,6 +472,37 @@ fn a_restart_with_two_open_events_tells_their_results_one_after_the_other() {
     }
     assert_eq!(told(&fake, 4)["event_id"], json!("evt:1"));
     assert_eq!(told(&fake, 6)["event_id"], json!("evt:2"));
+}
+
+/// The owner's `/new` leaves the event in the session before: its result comes with the event.
+#[test]
+fn a_result_told_after_the_owner_started_a_new_session_carries_its_event() {
+    let fake = FakeGateway::start(vec![
+        gated("go"),
+        text_step("A fresh start."),
+        text_step("Two files were skipped."),
+        text_step("NO_REPLY_DONE"),
+    ]);
+    let hive = hive(true);
+    let (dir, engine) = engine(&fake, &hive);
+    let s = &engine.socket;
+    let inbox = open_inbox(s);
+    inject(s, EVENT, 1);
+    drop(read_inbox(inbox));
+    until_called(&dir, "go");
+    let anew = submit(
+        s,
+        &json!({"session": OWNER, "prompt": "Hi.", "channel": CHANNEL, "new": true}),
+    );
+    assert_eq!(said(s, &anew.turn.unwrap()), "A fresh start.");
+    let inbox = hold_inbox(s, OWNER);
+    open(&dir, "go");
+    said(s, &read_inbox(inbox).turn.unwrap());
+
+    let prompt = last_user_texts(&fake, 3).remove(0);
+    let event = format!("<event>\nRESULT of {EVENT}.\n</event>\n");
+    assert!(prompt.contains(&event), "{prompt}");
+    assert_eq!(told(&fake, 3)["event_id"], json!(EVENT));
 }
 
 /// A silent delivery is one the inbox offers again later: the work is done, so only its result is.
