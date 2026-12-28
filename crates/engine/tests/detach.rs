@@ -667,7 +667,7 @@ fn an_owner_turn_interrupted_before_n_and_still_unwinding_past_it_ends_interrupt
 
 #[test]
 fn an_inbox_event_turn_and_a_turn_of_another_channel_stay_attached_past_n() {
-    let (fake, dir, engine, _hive) =
+    let (fake, dir, engine, hive) =
         engine(vec![held("The other answer."), held("Noted.")], "", |_| {});
     let s = &engine.socket;
 
@@ -702,6 +702,8 @@ fn an_inbox_event_turn_and_a_turn_of_another_channel_stay_attached_past_n() {
             .collect();
         assert_eq!(kinds, [json!("start"), json!("final"), json!("end")]);
     }
+    // The owner wrote nothing while the event's turn ran: no card.
+    assert_eq!(hive_calls(&hive, "hive_register_turn"), Vec::<Value>::new());
     let journal = journal(&dir);
     assert!((1..=2).all(|id| journal.session_by_id(id).unwrap().parent.is_none()));
     assert!(journal.session_by_id(3).is_err());

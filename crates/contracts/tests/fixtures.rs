@@ -183,6 +183,7 @@ fn c2_fixtures_match_the_types() {
     roundtrip::<c::HiveListInput>("c2/valid/HiveListInput.turn.json");
     roundtrip::<c::HiveListOutput>("c2/valid/HiveListOutput.two.json");
     roundtrip::<c::HiveRegisterTurnInput>("c2/valid/HiveRegisterTurnInput.basic.json");
+    roundtrip::<c::HiveRegisterTurnInput>("c2/valid/HiveRegisterTurnInput.event.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.claim.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.send_edited.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.withdraw.json");
@@ -360,6 +361,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::RouteSet>("c6/valid/RouteSet.alias.json");
     roundtrip::<c::RouteSet>("c6/valid/RouteSet.global.json");
     roundtrip::<c::SessionKey>("c6/valid/SessionKey.owner.json");
+    roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.background_events.json");
     roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.fresh.json");
     roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.quota_exhausted.json");
     roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.running_with_turn.json");
@@ -404,6 +406,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.running.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.unknown.json");
     roundtrip::<c::TurnState>("c6/valid/TurnState.dropped.json");
+    refused::<c::BackgroundEvent>("c6/invalid/BackgroundEvent.extra_card.json");
     refused::<c::CorePromptRestoreRequest>("c6/invalid/CorePromptRestoreRequest.extra_text.json");
     refused::<c::DayMeetingsRequest>("c6/invalid/DayMeetingsRequest.extra_query.json");
     refused::<c::DetachedTurnRequest>("c6/invalid/DetachedTurnRequest.extra_session.json");

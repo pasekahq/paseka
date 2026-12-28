@@ -154,7 +154,7 @@ written at run time (`ci/garden_onnx.py`, `ci/garden_encoder.py`,
 | `crates/channels/tests/support/` | Fake Bot API on `127.0.0.1:0`, fake C6 engine and fake C4G gateway on Unix sockets, fake clock, scratch directories, the real engine and `paseka-tg` on the fakes (`stack.rs`) | the `paseka-channels` tests, each naming the modules it uses in a `mod support { ... }` block |
 | `crates/core/tests/common/` | Owner-only scratch roots, packet signing, the C1 golden paths, `paseka-inbox serve` as a child, HTTP framing of fake daemons | the `paseka-core` tests |
 | `crates/engine/tests/fake_gateway/` | Scripted C4G gateway (the model) on a Unix socket | most engine tests |
-| `crates/engine/tests/fake_exa/`, `fake_mcp/` | Scripted web search API and MCP server on loopback | `web.rs`, `mcp.rs`, `serve.rs`, `budget.rs`, `e2e.rs`, `cli.rs`, `detach.rs`, `plugins.rs`, `core_prompts.rs` |
+| `crates/engine/tests/fake_exa/`, `fake_mcp/` | Scripted web search API and MCP server on loopback | `web.rs`, `mcp.rs`, `serve.rs`, `budget.rs`, `e2e.rs`, `cli.rs`, `detach.rs`, `event_turns.rs`, `plugins.rs`, `core_prompts.rs` |
 | `crates/engine/tests/c6_wire/` | `paseka-engine serve` from the built binary, raw C6 calls | the engine's wire tests |
 | `crates/engine/tests/fake_assistant/` | Fake assistant socket of the connectors runner: a mailbox, a calendar the test fills and can hold up, the owner's gate | `connectors.rs`, `mail_eval.rs`, `day_meetings.rs` |
 | `crates/engine/tests/zone_files/` | `TZif` files of synthetic zones | `prompt.rs`, `day_meetings.rs` |

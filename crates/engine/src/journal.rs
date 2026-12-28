@@ -376,7 +376,7 @@ impl Journal {
             SCHEMA_VERSION => {}
             found => return Err(Error::SchemaVersion(path.to_owned(), found)),
         }
-        detached::add_unanswered_rerun(&tx)?;
+        detached::add_columns(&tx)?;
         tx.commit()?;
         Ok(Self { conn, busy })
     }

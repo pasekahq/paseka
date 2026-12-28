@@ -10,7 +10,7 @@
   "C2": {
     "file": "c2-mcp-tools.json",
     "kind": "json-schema",
-    "version": "0.14.0",
+    "version": "0.15.0",
     "status": "draft",
     "title": "MCP facade of the core",
     "source": "product shape §2.3, ADR-0071, ADR-0082, ADR-0086, ADR-0095, ADR-0101, ADR-0103, ADR-0140, ADR-0157, ADR-0182"
@@ -50,7 +50,7 @@
   "C6": {
     "file": "c6-runtime-adapter.schema.json",
     "kind": "json-schema",
-    "version": "0.26.0",
+    "version": "0.27.0",
     "status": "draft",
     "title": "Runtime adapter",
     "source": "product shape §2.3, ADR-0102, ADR-0109, ADR-0138, ADR-0140, ADR-0170, ADR-0188, ADR-0194"

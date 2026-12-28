@@ -522,6 +522,18 @@ impl Inbox {
         )?)
     }
 
+    /// The `processing` events, oldest first: those an earlier consumer started and did not settle.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn processing(&self) -> Result<Vec<EventRow>, Error> {
+        let mut query = self.conn.prepare(&format!(
+            "SELECT {ROW_COLUMNS} FROM events WHERE status='processing' ORDER BY created,id"
+        ))?;
+        let rows = query.query_map([], event_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The nearest time after `now` at which [`Inbox::recover`] or [`Inbox::claim`] may find
     /// work: the smallest future `available` of a `pending` or `deferred` event and the
     /// smallest `lease_until` of a `leased` or `processing` one not expired at `now`; `None`

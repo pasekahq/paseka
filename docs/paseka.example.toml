@@ -57,7 +57,8 @@ concurrent_tool_timeout = 60
 # reaches the owner as an inbox event; any other call is stopped. 0 turns the budget off.
 owner_call_budget = 45
 # Seconds after its start at which an owner turn on the main channel that still runs goes on
-# in the background, not stopped, and the chat takes the next message (ADR-0140). 0 turns it off.
+# in the background, not stopped, and the chat takes the next message (ADR-0140). A turn started by
+# an internal event goes there when the owner writes, whatever the seconds. 0 turns both off.
 # detach_after = 90
 max_steps = 90
 # The qb prompt cache mode of every request: auto_1h (default), auto or off.

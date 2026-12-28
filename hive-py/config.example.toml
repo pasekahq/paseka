@@ -211,7 +211,7 @@ cooldown_s = 3600          # no send after exit 3
 refuse_task_types = ["код", "code"]
 
 # The engine's client: the executor of a `turn` card, an owner turn the engine detached and registered with
-# `register-turn`; its run holds a head slot (urgent lane) and its job is the turn's id. The dispatcher never sends it:
+# `register-turn`; its run holds a head slot (urgent lane; the turn of an inbox event none) and its job is the turn's id. The dispatcher never sends it:
 # `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files, failed} = the turn's final answer),
 # `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel, the
 # overload stop and timeout_s; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 =

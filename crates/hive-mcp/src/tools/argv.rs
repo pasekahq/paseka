@@ -226,6 +226,9 @@ fn register_turn_argv(t: &HiveRegisterTurnInput, settings: &Settings, args: &mut
     ] {
         args.push(format!("--{name}={value}"));
     }
+    if let Some(event) = &t.event_id {
+        args.push(format!("--event={event}"));
+    }
 }
 
 /// The arguments of `list` after its command: each filter given, and the limit.

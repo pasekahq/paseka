@@ -564,6 +564,11 @@ pub fn is_turn_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
 }
 
+/// Whether `id` matches C1's event id, `^[a-zA-Z0-9:_-]{1,96}$`.
+fn is_event_id(id: &str) -> bool {
+    id.len() <= 96 && is_turn_id(id) && !id.contains('.')
+}
+
 /// `id` as a C6 `TurnId`.
 fn turn_id(id: &str) -> Result<(), Refusal> {
     if is_turn_id(id) {
@@ -583,6 +588,9 @@ pub(super) fn register_turn(input: HiveRegisterTurnInput) -> Result<Call, Refusa
     ] {
         bounded(field, text, 1, max)?;
         not_blank(field, text)?;
+    }
+    if input.event_id.as_deref().is_some_and(|id| !is_event_id(id)) {
+        return refuse("event_id must be 1 to 96 of A-Z a-z 0-9 : _ -");
     }
     Ok(Call::RegisterTurn(input))
 }

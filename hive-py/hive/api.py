@@ -248,6 +248,12 @@ def owner_card(card):
     return card['card_class'] == 'owner_task'
 
 
+def event_turn(card):
+    """The card of the turn of an inbox event (ADR-0140 section 12): the engine's own session tells its result, so the
+    hive publishes no end of it, and it holds no head slot, so it neither stops nor delays another card."""
+    return card['card_class'] == TURN and not card['owner_visible']
+
+
 ADMISSION_CLASSES = ('urgent', 'owner', 'followup', 'priority', 'background')
 # The urgent lane's headroom: urgent-lane head runs may raise the task lane's one count of head runs, ordinary runs
 # included, to concurrency plus this; an ordinary start stops at concurrency.
@@ -257,9 +263,11 @@ OVERLOAD_REQUEUED = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id 
     AND json_extract(e.data, '$.run')=r.id)"""
 # SQL: the card of alias c is final (store.is_final).
 CARD_FINAL = f"(c.state IN ({', '.join(repr(s) for s in store.TERMINAL)}) AND c.wait_reason IS NULL)"
-# SQL: the run of alias r of card alias c holds a head slot: a head's, or the engine run of a turn card that is not
-# final; never a script's. A final card's turn run holds none while its stop is pending (Dispatcher.reap_external).
-HEAD_SLOT = f"(r.vendor IS NOT c.executor OR (c.card_class='turn' AND NOT {CARD_FINAL})) AND c.script IS NULL"
+# SQL: the run of alias r of card alias c holds a head slot: a head's, or the engine run of an owner's turn card that is
+# not final; never a script's nor an inbox event's turn (event_turn). A final card's turn run holds none while its stop
+# is pending (Dispatcher.reap_external).
+HEAD_SLOT = (f"(r.vendor IS NOT c.executor OR (c.card_class='turn' AND c.owner_visible=1 AND NOT {CARD_FINAL})) "
+             'AND c.script IS NULL')
 # The engine client's stderr when its engine holds no turn of the job: `<method>: 404 not_found: <message>` (C6),
 # exit 1. The turn is over: an ended turn the engine dropped, or one lost with its restart.
 TURN_GONE = ' 404 not_found: '
@@ -275,15 +283,15 @@ URGENT_RUN = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.k
 
 def admission_class(card, cfg):
     """The card's admission class; the dispatcher launches classes in ADMISSION_CLASSES order in every pool. An owner
-    card created urgent is `urgent` at any step while queued or in review, as is a turn card and a card of an urgent
-    source."""
+    card created urgent is `urgent` at any step while queued or in review, as is an owner's turn card and a card of an
+    urgent source; an inbox event's turn card is `background`."""
     adm = cfg['admission']
     def sourced(sources):
         return card['source'] in sources or any(card['source'] == s + ':conditional' for s in sources)
     if owner_card(card) and card['urgent'] and card['state'] in ('queued', 'review'):
         return 'urgent'
     if card['card_class'] == TURN:
-        return 'urgent'
+        return 'background' if event_turn(card) else 'urgent'
     if sourced(adm['urgent_sources']):
         return 'urgent'
     if owner_card(card):
@@ -563,17 +571,22 @@ def turn_body(description, details):
     return f'{description.strip()}\n\n{details.strip()}'
 
 
-def turn_fields(turn, title, goal, description, details, created_by):
-    """The validated fields of the `turn` card of the detached owner turn `turn`: the owner's words verbatim as its
+EVENT_ID = re.compile(r'[a-zA-Z0-9:_-]{1,96}')
+
+
+def turn_fields(turn, title, goal, description, details, created_by, event=None):
+    """The validated fields of the `turn` card of the detached turn `turn`: the owner's words verbatim as its
     goal, its description and the details naming the owner session and the turn as its body, idempotent by the turn;
-    owner-visible, no judge, no reviewer."""
+    owner-visible unless it is the turn of inbox event `event` (event_turn), no judge, no reviewer."""
+    if event is not None and not EVENT_ID.fullmatch(event):
+        raise CardError('event must be an inbox event id: 1 to 96 of a-z A-Z 0-9 : _ -')
     if not isinstance(turn, str) or not TURN_ID.fullmatch(turn):
         raise CardError('turn must be a turn id: 1 to 128 of a-z A-Z 0-9 : . _ -')
     for name, text in (('title', title), ('goal', goal), ('description', description), ('details', details),
                        ('created_by', created_by)):
         if not (text or '').strip():
             raise CardError(f'{name} is required')
-    return dict(card_class=TURN, owner_visible=1, kind='task', lane=KINDS['task'], title=title.strip(), goal=goal,
+    return dict(card_class=TURN, owner_visible=int(event is None), kind='task', lane=KINDS['task'], title=title.strip(), goal=goal,
                 acceptance='true', acceptance_kind='command', judge_criteria=None, deny_tools='[]',
                 body=turn_body(description, details), step=1, review=0, task_type='general', source=f'turn:{turn}',
                 created_by=created_by.strip(), idem_key=f'turn:{turn}', priority=100, not_before=None, assignee=None,

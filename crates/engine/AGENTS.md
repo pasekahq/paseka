@@ -322,6 +322,18 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `<goals-today>` and `<goals-live>` in its ephemeral context (`serve::background_block`: card, title, time run, step,
   last tool, framed in `engine.language`, the Russian in the locale file `src/background.ru.txt`),
   never journaled; any other turn carries none. Tests: `tests/detach.rs`.
+- The turn of an inbox event that a message of the owner would wait for goes to the background
+  (`serve::yield_event`, ADR-0140 section 12), on the seat and the commit of the detach above but
+  with no timer, no title call and a hand-off that stays in the history (`serve::EVENT_HAND_OFF`).
+  Its result waits in the lane (`Lane::untold`) for a turn of the session that tells it
+  (`serve::EVENT_RESULT`), an inbox turn whose delivery settles the event under the first turn's id
+  (`EventTurn::turn`); that one goes to the background at most once more (`serve::EVENT_PASSES`).
+  The event stays open (`Detached::open`) until a telling ended: `status` answers `running` and
+  `background_events`, `turn get` exits 2, and only then the hive hears of the end.
+  `Server::resume_events` takes up the open ones at the start, after the sweep; the columns `event`,
+  `passes`, `tells` and `told` of table `detached` hold what it needs. `hive::Foreground` refuses
+  the hive's tools that reach the owner once such a turn is in the background. Tests:
+  `tests/event_turns.rs`.
 - The journal (`src/journal.rs`, ADR-0014, ADR-0108) runs WAL and has one writer per process:
   every write goes through `journal::Writer` (`Writer::open(path)` hands out the process's one
   read-write `Journal`, made and switched to WAL at the start of `serve` and `run`; a file of

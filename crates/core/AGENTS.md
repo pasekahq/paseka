@@ -43,6 +43,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `inbox:uncertain:<id>` (`inbox::uncertain_event_id`), never for such an event itself; the
   agent checks it and closes the event with `paseka inbox reconcile` (ADR-0135).
   `--uncertain-handoff off` is for the delivery kill test only.
+- The delivery loop follows an event the engine names in `background_events` (ADR-0140 section 12)
+  beside the turn in flight, renewing its lease each tick, and claims no new event while
+  `deliver::MAX_BACKGROUND` are there; at its start it takes up the `processing` rows an earlier
+  consumer left when the engine still names them, and only those.
 - The delivery loop takes no turn for a `garden_miss` (`deliver::takes_turn`): after the busy check
   and the claim it settles the row `done` `silent` with `Inbox::settle_without_turn`, never
   calling `inject` (ADR-0169).

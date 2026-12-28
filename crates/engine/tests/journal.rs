@@ -680,6 +680,7 @@ fn detached_turn(journal: &mut Journal) -> (u64, u64) {
         turn: "s1-t2",
         card: "h_0000002a",
         since: 1.0,
+        event: None,
     };
     let child = home
         .detach(journal, record, (&prompt, &assistant("It goes on.")), AT)

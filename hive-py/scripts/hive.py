@@ -36,9 +36,10 @@
                  for the owner's answer while the head goes on, and the question goes to the owner inbox
   hive.py answer CARD TEXT [--by ACTOR]   the owner's answer to the question CARD waits on: a running head gets it as a
                  steer, an ended head as the instructions of the card's next round (a turn card: `answer JOB`)
-  hive.py register-turn --turn TURN --title T --goal G --description D --details X --created-by ACTOR [--json]
-                 register the engine's detached owner turn TURN, already running, as a `turn` card created running
-                 that holds a head slot on the urgent lane; again with the same TURN: only a new title and description
+  hive.py register-turn --turn TURN --title T --goal G --description D --details X --created-by ACTOR [--event ID]
+                 [--json]   register the engine's detached owner turn TURN, already running, as a `turn` card created
+                 running that holds a head slot on the urgent lane; again with the same TURN: only a new title and
+                 description; --event: the turn of inbox event ID, whose card holds no slot and publishes no result
   hive.py turn-ended JOB    the engine's notice that the turn of the turn card whose job is JOB ended: its run is polled
                  at the dispatcher's next pass, and the daemon wakes for it; exit 2 for a job of no turn card,
                  3 when the run already ended; a repeat changes nothing
@@ -401,6 +402,7 @@ def main(argv=None):
     rt.add_argument('--description', required=True)
     rt.add_argument('--details', required=True, help='the owner session and the turn')
     rt.add_argument('--created-by', required=True)
+    rt.add_argument('--event', help='the inbox event whose turn it is: a card with no slot that publishes no result')
     rt.add_argument('--json', action='store_true')
     te = sub.add_parser('turn-ended', help="the engine's notice that a turn card's turn ended: poll its run now")
     te.add_argument('job', help="the turn's id, the run's job")
@@ -751,7 +753,7 @@ def main(argv=None):
     if a.cmd == 'register-turn':
         try:
             cid, created = dispatcher.Dispatcher(cfg, conn).register_turn(a.turn, a.title, a.goal, a.description,
-                                                                          a.details, a.created_by)
+                                                                          a.details, a.created_by, a.event)
         except api.CardError as e:
             print(f'hive: turn rejected: {e}', file=sys.stderr)
             return 2

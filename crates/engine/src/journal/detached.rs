@@ -1,7 +1,9 @@
 //! The records of detached turns (C8 `Detached`, ADR-0140 section 3): a row per detached turn from
 //! its detach on, with the end of its last run; a row without an outcome runs, and one the engine
-//! finds so at its start was stopped with the engine and ends `lost`. Column `unanswered_rerun`,
-//! beside the C8 fields, marks the turn's one run again after a run without an answer.
+//! finds so at its start was stopped with the engine and ends `lost`. Beside the C8 fields,
+//! column `unanswered_rerun` marks the turn's one run again after a run without an answer, and
+//! `event`, `passes`, `tells` and `told` follow the turn of an inbox event (section 12) until its
+//! session's own turn told its result.
 
 use paseka_contracts::generated::c4g::{BlockType, Message, Role};
 use paseka_contracts::generated::c6::TurnOutcome;
@@ -20,17 +22,22 @@ pub(super) const SCHEMA: &str = "CREATE TABLE detached (
     'context_exhausted', 'quota_exhausted', 'failed', 'lost')),
   answer TEXT, line TEXT, step INTEGER, last_tool TEXT) WITHOUT ROWID;";
 
-/// The column of [`Journal::rerun_unanswered`], added to a table created without it; an engine
-/// that does not know it reads and writes the table as before.
-const UNANSWERED_RERUN: &str =
-    "ALTER TABLE detached ADD COLUMN unanswered_rerun INTEGER NOT NULL DEFAULT 0";
+/// The columns added to a table created without them, with their types; an engine that does not
+/// know them reads and writes the table as before.
+const ADDED: [(&str, &str); 5] = [
+    ("unanswered_rerun", "INTEGER NOT NULL DEFAULT 0"),
+    ("event", "TEXT"),
+    ("passes", "INTEGER NOT NULL DEFAULT 1"),
+    ("tells", "INTEGER NOT NULL DEFAULT 0"),
+    ("told", "INTEGER NOT NULL DEFAULT 0"),
+];
 
 const COLUMNS: &str = "SELECT turn, session, parent_turn, card, since, ended, outcome, answer, \
     line, step, last_tool FROM detached";
 /// The assignments that clear the end of a run.
 const CLEARED: &str = "ended=NULL, outcome=NULL, answer=NULL, line=NULL, step=NULL, last_tool=NULL";
 
-/// A turn being detached: its id, its hive card and the Unix time it started.
+/// A turn being detached: its id, its hive card, the Unix time it started and its inbox event.
 #[derive(Debug, Clone, Copy)]
 pub struct Start<'a> {
     /// The C6 `TurnId`.
@@ -39,6 +46,24 @@ pub struct Start<'a> {
     pub card: &'a str,
     /// Unix time it started.
     pub since: f64,
+    /// The inbox event whose turn it is; none for an owner turn. A turn that tells the event's
+    /// result and is detached itself is the event's first turn again, under its id.
+    pub event: Option<&'a str>,
+}
+
+/// An inbox event whose background turn has ended and whose result no turn told to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Untold {
+    /// The event's first turn, which its record and its delivery record name.
+    pub turn: String,
+    /// The event's id.
+    pub event: String,
+    /// The key of its session.
+    pub key: String,
+    /// Times a turn of it went to the background.
+    pub passes: u8,
+    /// Times a turn started to tell its result.
+    pub tells: u8,
 }
 
 /// How the last run of a detached turn ended, as its C6 `DetachedTurn` says.
@@ -95,22 +120,24 @@ pub(super) fn end_run(
     Ok(())
 }
 
-/// Adds column `unanswered_rerun` to the table when it lacks it.
-pub(super) fn add_unanswered_rerun(conn: &Connection) -> Result<(), Error> {
-    let present: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('detached') \
-         WHERE name='unanswered_rerun')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !present {
-        conn.execute_batch(UNANSWERED_RERUN)?;
+/// Adds each column of [`ADDED`] the table lacks.
+pub(super) fn add_columns(conn: &Connection) -> Result<(), Error> {
+    for (name, kind) in ADDED {
+        let present: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('detached') WHERE name=?1)",
+            [name],
+            |r| r.get(0),
+        )?;
+        if !present {
+            conn.execute_batch(&format!("ALTER TABLE detached ADD COLUMN {name} {kind}"))?;
+        }
     }
     Ok(())
 }
 
 /// Inserts the record of `start`, held by background session `session` whose parent holds its
-/// request and hand-off as turn `parent_turn`.
+/// request and hand-off as turn `parent_turn`. A turn that has a record goes on in `session` as one
+/// more pass of it: its card and its start stay, the end of its last run is cleared.
 pub(super) fn insert(
     conn: &Connection,
     start: Start<'_>,
@@ -118,13 +145,18 @@ pub(super) fn insert(
     parent_turn: u64,
 ) -> Result<(), Error> {
     conn.execute(
-        "INSERT INTO detached (turn, session, parent_turn, card, since) VALUES (?1, ?2, ?3, ?4, ?5)",
+        &format!(
+            "INSERT INTO detached (turn, session, parent_turn, card, since, event) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (turn) DO UPDATE SET \
+             session=excluded.session, parent_turn=excluded.parent_turn, passes=passes+1, {CLEARED}"
+        ),
         params![
             start.turn,
             session.cast_signed(),
             parent_turn.cast_signed(),
             start.card,
-            start.since
+            start.since,
+            start.event
         ],
     )?;
     Ok(())
@@ -200,6 +232,58 @@ impl Journal {
             [turn],
         )?;
         Ok(updated == 1)
+    }
+
+    /// The inbox events whose background turn the journal holds and whose result no turn told to
+    /// its end, oldest first; an event whose delivery is recorded is over.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn untold_events(&self) -> Result<Vec<Untold>, Error> {
+        let mut statement = self.conn.prepare(
+            "SELECT d.turn, d.event, s.key, d.passes, d.tells FROM detached d \
+             JOIN sessions s ON s.id=d.session \
+             JOIN deliveries v ON v.event_id=d.event AND v.turn=d.turn \
+             WHERE d.told=0 AND v.delivery IS NULL ORDER BY d.since",
+        )?;
+        let rows = statement.query_map([], |r| {
+            Ok(Untold {
+                turn: r.get(0)?,
+                event: r.get(1)?,
+                key: r.get(2)?,
+                passes: r.get(3)?,
+                tells: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The record of the last background turn of inbox event `event`, if the journal holds one.
+    ///
+    /// # Errors
+    /// Those of [`Journal::detached`].
+    pub fn detached_event(&self, event: &str) -> Result<Option<Detached>, Error> {
+        let turn: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT turn FROM detached WHERE event=?1 ORDER BY since DESC LIMIT 1",
+                [event],
+                |r| r.get(0),
+            )
+            .optional()?;
+        turn.map_or(Ok(None), |turn| self.detached(&turn))
+    }
+
+    /// Counts one more turn started to tell the result of the event of detached turn `turn`, or
+    /// with `over` marks that such a turn ended.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn tell_event(&mut self, turn: &str, over: bool) -> Result<(), Error> {
+        let set = if over { "told=1" } else { "tells=tells+1" };
+        self.conn
+            .execute(&format!("UPDATE detached SET {set} WHERE turn=?1"), [turn])?;
+        Ok(())
     }
 
     /// Ends every detached turn without an outcome `lost` at `ended`, in one transaction: none

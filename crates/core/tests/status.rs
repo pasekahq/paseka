@@ -181,6 +181,7 @@ fn session(running: bool, queue_depth: u64, last_turn: Option<TurnReport>) -> Ve
             route: "main".to_owned(),
             last_turn,
             turn: None,
+            background_events: None,
         },
     )
 }

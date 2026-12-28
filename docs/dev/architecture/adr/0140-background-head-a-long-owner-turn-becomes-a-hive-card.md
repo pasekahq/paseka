@@ -100,9 +100,9 @@ on the owner's delegation as listed in Context. This section fixes the mechanism
 - A turn goes to the background (is *detached*) when it is still running N seconds after its start.
   N is the C9 key `engine.detach_after`, seconds, default 90; 0 turns the detach off and keeps
   today's behaviour.
-- Only top-level owner turns detach: origin `TopLevelOwner` in `paseka-engine serve`. Turns of inbox
-  events (a card result being retold among them), of other channels and of `paseka-engine run` keep
-  their session as today.
+- Only top-level owner turns detach by this time: origin `TopLevelOwner` in `paseka-engine serve`.
+  Turns of other channels and of `paseka-engine run` keep their session as today, and so did the
+  turns of inbox events until section 12, which moves one to the background when the owner writes.
 - The engine detaches, not the model: no tool, prompt rule or model step decides it, and the model
   is not told about a timer.
 - A turn that ends before N is an ordinary turn. A turn that the assistant hands to the hive on its
@@ -316,6 +316,8 @@ Every contract change of this record is additive. The versions, as `contracts/in
 | C8 0.12.0 | `Session.parent` and `Session.detached_turn`, the background session; recorded in ADR-0149 | 2 |
 | C8 0.13.0 | `Detached`, the record of a detached turn, table `detached` of journal schema version 12 | 3 |
 | C9 0.30.0 | `engine.detach_after` | 1 |
+| C2 0.15.0 | `hive_register_turn` gains `event_id` (`hive.py register-turn --event`), the turn of an inbox event | 12 |
+| C6 0.27.0 | `SessionStatus` gains `background_events` with `BackgroundEvent`: the open inbox events whose turn went to the background | 12 |
 
 The rows of section 11 name versions whose methods that section describes. The executor client
 `paseka-engine turn VERB JOB` of section 4 and the hive's class `turn` are interfaces of the hive's
@@ -329,6 +331,7 @@ an id of the core prompt store (ADR-0138), not a contract.
 | A top-level owner turn still running at `engine.detach_after` is detached onto a background session and a hive card, the chat gets the machinery's fixed hand-off line, and the session takes its next turn | `run_agent.py` `run_conversation`; the gateway's `busy_input_mode` (queue, steer, interrupt) | The owner's design of this record: a long turn must not hold the chat, and it must not be cut off or restarted. The reference keeps the turn attached until it ends. |
 | The detached turn's interim texts, reactions and direct messages do not reach the chat; its final answer is a card result | the reference's per-turn delivery of interim and final messages | The owner's decision: every message to the owner goes through the active head (section 3). |
 | A steer of a detached turn comes through the hive's steer delivery and a C6 method that hands its text to the turn's next model request | `run_agent.py` `steer`; `agent/agent_runtime_helpers.py` `apply_pending_steer_to_tool_results` | The detached turn is a hive card, and the hive already steers a running head without a kill, journalled and acknowledged; one steer path for every card (section 6). |
+| The turn of an inbox event goes to the background when the owner writes, and a later turn of the session tells its result | `gateway/owner_inbox.py` `Bridge.tick`; the gateway's `busy_input_mode` | The owner's decision of 2026-12-28 (section 12): an internal event never keeps the owner waiting. The reference queues the owner's message behind the event's turn or interrupts it. |
 | A head asks the owner on its card (`hive_ask` or `RESULT: needs-owner`); the card waits `blocked` with wait `owner`, the active head relays the question and the answer comes back as a steer or as one more turn of the ended detached turn | `tools/clarify_tool.py` `clarify_tool`; `gateway/run.py` `_clarify_send_then_wait` | The owner's decision: every message to the owner goes through the active head, and any head of the hive can ask. The reference's turn asks in the chat itself and blocks until the answer or a timeout (section 11). |
 | An engine stop or restart ends a detached turn; the next start ends it `lost` with a fixed text as its card's result and never runs it again (`rerun_detached` refuses it) | `gateway/session.py` `mark_resume_pending`; `gateway/run.py` `_schedule_resume_pending_sessions`, `build_resume_recovery_note` | A detached turn is a hive card whose result the owner hears through the active head; a restart that ran it again unasked could repeat its side effects. The reference marks an interrupted session and continues its turn on the next start (section 3). |
 
@@ -363,6 +366,51 @@ an id of the core prompt store (ADR-0138), not a contract.
   `hive_ask` on the engine's MCP server `hive`: the engine sets the call's `card_id` to the turn's
   own card, which the turn does not know, and offers the tool without `card_id` to a request built
   once the card is known. An attached turn's call goes through as the model made it.
+
+### 12. The turn of an inbox event yields to the owner (amendment of 2026-12-28)
+
+Until this amendment a turn of an inbox event never detached, so a long one held the owner's message
+in the queue to its end. The owner decided on 2026-12-28:
+
+- A running turn of an inbox event goes to the background when a message of the owner arrives that
+  would wait for it, not by a timer. While the owner is silent it stays where it is and makes no
+  card. With the detach off (`engine.detach_after = 0`) or without the server `hive` it stays
+  attached, as an owner turn does.
+- Everything that reaches the chat is written by the assistant's own turn in the owner session. The
+  detach is that of section 2, but its hand-off is an internal note in the session's history and
+  never a message. The background turn cannot ask the owner nor send a reminder: `hive_ask` and
+  `hive_reminder`'s `send` are refused, and it ends with what is to be said. A tool call that
+  already runs when the turn goes to the background is not stopped.
+- Its result comes back as a turn of the owner session, an inbox turn as any other: the engine
+  starts it itself, behind the queued messages of the owner, with the event's id, the outcome and
+  the last words of the background turn as data. That turn, the *telling*, answers the owner or
+  returns a silence marker.
+- The telling yields to the owner too, once: it goes on under the same turn id and on the same card.
+  The next one runs to its end and the owner's message follows it (`serve::EVENT_PASSES`).
+- The event is open until a telling ended and the channel reported its delivery. Until the telling
+  ended, `status` answers the turn that `inject` named as `running` and lists it in
+  `background_events`; then it answers with the telling's outcome and delivery. The inbox renews the
+  event's lease meanwhile, takes the next events, at most `deliver::MAX_BACKGROUND` (4) of them in
+  the background at once, and acks the event by that delivery. An inbox that restarts finds the
+  events it left `processing` in `background_events` and follows them on.
+- The journal's record of the turn keeps, beside the C8 fields, its event, how often it went to the
+  background, how many tellings started and whether one ended. An engine that starts ends the
+  background turn it was stopped with as `lost` and starts the telling of every event none told: a
+  turn that ran is never run again, and the telling is told what is known of it. A telling a stop
+  cut is started again, at most `serve::EVENT_TELLS` (4) tellings in all; then the event ends
+  `uncertain` and is handed on as ADR-0135 says. An event delivered again after a `silent` delivery
+  gets a telling of the kept result, which stays attached, and not its turn anew.
+- The card is of class `turn`, one per event, registered with `event_id`: not owner-visible, its run
+  holding no head slot and claimed as `background`, so that it neither counts against nor stops the
+  owner's urgent cards. The hive publishes no `task_result` of it, since the telling has told it; the
+  engine sends its end notice and `get` answers its end once a telling ended. A result without an
+  answer closes the card as one with an answer does. A card whose run the hive itself loses still
+  blocks and is published.
+- The "now in the background" block of section 2 names the turn until it ends.
+
+Rejected: a session of its own for events, which knows the conversation less well; stopping the turn
+and running it again, when it may have sent or deleted something; only the prompt's rule to file big
+work as a card, which guarantees nothing.
 
 ## Consequences
 

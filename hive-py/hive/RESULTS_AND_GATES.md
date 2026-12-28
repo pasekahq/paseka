@@ -326,6 +326,13 @@ JOB`, the answer on stdin, with a new run of the same round and job (`hive-py/AG
 questions). The engine client's verbs are `get`, `status`, `cancel`, `rerun`, `steer` and
 `answer`.
 
+The turn of an inbox event the engine moved to the background when the owner wrote (`register-turn
+--event ID`, ADR-0140 section 12) has a `turn` card too, not owner-visible (`api.event_turn`): claimed
+as `background`, its run holds no head slot, so the overload rule neither counts nor stops it. The
+engine ends it once the assistant's own turn has told the result, so its end, with an answer or
+without, makes the card `done` and its `task_result` stays local; a run the hive loses still blocks
+the card and is published.
+
 An urgent head or script counts against no other ceiling (`max_local_runs`,
 `script_concurrency`); an urgent script holds no head slot. An urgent launch passes the IO
 PSI gate and its cooldown and needs only three hard floors: the host sample was read, free

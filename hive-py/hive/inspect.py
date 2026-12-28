@@ -742,8 +742,11 @@ def deliveries(conn, card_id, adapter):
 
 
 def quiet_result(card, kind, payload):
-    """True for the done result of a quiet series run (series_run, not owner_visible, no [NEWS], not stopped): the
-    dispatcher's publish marks it published and keeps it local, so no inbox row is expected (Dispatcher.publish)."""
+    """True for the done result of a quiet series run (series_run, not owner_visible, no [NEWS], not stopped) and for the
+    result of an inbox event's turn: the dispatcher's publish marks it published and keeps it local, so no inbox row is
+    expected (Dispatcher.publish)."""
+    if card is not None and api.event_turn(card):
+        return kind == 'task_result'
     result = payload.get('result') or {}
     return bool(card is not None and card['card_class'] == 'series_run' and not card['owner_visible']
                 and kind == 'task_result' and payload.get('state') == 'done' and not payload.get('loop_stopped')

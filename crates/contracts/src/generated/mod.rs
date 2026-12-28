@@ -44,7 +44,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C2",
-        version: "0.14.0",
+        version: "0.15.0",
         file: "c2-mcp-tools.json",
         title: "MCP facade of the core",
         status: "draft",
@@ -79,7 +79,7 @@ pub const CONTRACTS: &[Contract] = &[
     },
     Contract {
         id: "C6",
-        version: "0.26.0",
+        version: "0.27.0",
         file: "c6-runtime-adapter.schema.json",
         title: "Runtime adapter",
         status: "draft",

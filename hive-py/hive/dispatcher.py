@@ -2499,15 +2499,16 @@ class Dispatcher:
             store.event(self.conn, c['id'], 'external_unsent', {'run': rid, 'executor': r['vendor'], 'error': error})
             self.start_cooldown(r['vendor'], c['id'], rid)
 
-    # ── turn cards: a detached owner turn the engine runs ────────────────────
-    def register_turn(self, turn, title, goal, description, details, created_by):
-        """Register the detached owner turn `turn`, already running in the engine, as a `turn` card created `running`
-        with one worker run of the `engine` executor whose job is `turn`. Its slot is taken through the urgent lane
-        and never refused; shed_overload of the next tick may stop it. Registering `turn` again changes only the
-        title and the description. Under the dispatch lock. Returns (card_id, created)."""
+    # ── turn cards: a detached turn the engine runs ──────────────────────────
+    def register_turn(self, turn, title, goal, description, details, created_by, event=None):
+        """Register the detached turn `turn`, already running in the engine, as a `turn` card created `running`
+        with one worker run of the `engine` executor whose job is `turn`. An owner turn's slot is taken through the
+        urgent lane and never refused; shed_overload of the next tick may stop it. The turn of inbox event `event`
+        takes none (api.event_turn). Registering `turn` again changes only the title and the description. Under the
+        dispatch lock. Returns (card_id, created)."""
         if store.ENGINE not in self.cfg.get('executors', {}):
             raise api.CardError('no [executors.engine] in the config: the hive cannot reach a turn')
-        fields = api.turn_fields(turn, title, goal, description, details, created_by)
+        fields = api.turn_fields(turn, title, goal, description, details, created_by, event)
         lane = next(lane for lane in lanes(self.cfg) if lane.name == fields['lane'])
         with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -2522,7 +2523,7 @@ class Dispatcher:
                 root = heads.prepare_workspace(self.cfg, c)
                 run_dir = root / '.hive' / f'r1-worker-{store.ENGINE}-{uuid.uuid4().hex}'
                 run_dir.mkdir(parents=True)
-                bypass = 'cap' if self.active_runs(lane.name) >= lane.slots else None
+                bypass = 'cap' if event is None and self.active_runs(lane.name) >= lane.slots else None
                 rid = self.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,task_type,prompt,
                                                            status,started_at,run_dir,report_file,job)
                                             VALUES(?,1,'worker',?,?,'external',?,?,?,'running',?,?,'REPORT.md',?)""",
@@ -2530,11 +2531,15 @@ class Dispatcher:
                                          str(run_dir), turn)).lastrowid
                 if not store.cas_card(self.conn, c, 'running', round=1, workdir=str(root)):
                     raise RuntimeError('CAS lost under write lock')
-                store.event(self.conn, cid, 'turn_registered', {'run': rid, 'job': turn, 'details': details.strip()},
-                            actor=fields['created_by'])
+                registered = {'run': rid, 'job': turn, 'details': details.strip()}
+                if event is not None:
+                    registered['event'] = event
+                store.event(self.conn, cid, 'turn_registered', registered, actor=fields['created_by'])
                 store.event(self.conn, cid, 'claimed', {'run': rid, 'role': 'worker', 'round': 1, 'executor': store.ENGINE,
-                                                        'admission_class': 'urgent', 'bypass': bypass})
-                self.record_urgent(cid, rid, bypass)
+                                                        'admission_class': api.admission_class(c, self.cfg),
+                                                        'bypass': bypass})
+                if event is None:
+                    self.record_urgent(cid, rid, bypass)
                 return cid, True
 
     def turn_answer(self, card_id):
@@ -2633,10 +2638,11 @@ class Dispatcher:
         A run left 'starting' by an earlier tick ends with an unknown send outcome; a run of a final card or older than
         the executor's timeout_s is reaped (reap_external). A failed `get` keeps the run polling and holds its class and
         text in outcome/error until the next answered poll; the engine's answer that it holds no such turn
-        (api.turn_gone) ends the run as crashed, and one marked `failed` (no answer) with outcome UNANSWERED."""
+        (api.turn_gone) ends the run as crashed, and one marked `failed` (no answer) with outcome UNANSWERED, but for
+        an inbox event's turn: the engine ends it only once its session handled the result, a failure too."""
         n = 0
         margin = max(120, self.cfg.get('heartbeat_stale_s', 120))
-        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class, c.state AS card_state,
+        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class, c.owner_visible, c.state AS card_state,
                                              c.wait_reason AS card_wait FROM runs r JOIN cards c ON c.id=r.card_id
                                       WHERE r.status IN ('starting','running') AND r.vendor = c.executor
                                       ORDER BY r.id""").fetchall():
@@ -2681,7 +2687,7 @@ class Dispatcher:
                 for f in answer['files']:
                     shutil.copy2(f, root / Path(f).name)
                 (root / 'REPORT.md').write_text(answer['text'])
-                failed = name == store.ENGINE and answer['failed']
+                failed = name == store.ENGINE and answer['failed'] and not api.event_turn(r)
             except (ValueError, KeyError, TypeError, OSError) as e:
                 self.poll_failed(r, now, 'error', f'{name} answer unusable: {type(e).__name__}: {e}')
                 continue
@@ -2814,6 +2820,8 @@ class Dispatcher:
                         and result.get('series_stopped') is not True
                         and not card['series_stopped']):
                     destination = 'local'
+                if card is not None and api.event_turn(card) and o['kind'] == 'task_result':
+                    destination = 'local'  # the engine's session tells the event's result itself (ADR-0140 section 12)
                 if destination == 'owner-inbox':
                     self.deliver(o)
             except Exception as e:

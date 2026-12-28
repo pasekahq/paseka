@@ -498,6 +498,26 @@
       ],
       "additionalProperties": false
     },
+    "BackgroundEvent": {
+      "type": "object",
+      "description": "An inbox event whose turn goes on in the background (ADR-0140 section 12).",
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "description": "C1 event id, as `inject` got it.",
+          "pattern": "^[a-zA-Z0-9:_-]{1,96}$"
+        },
+        "turn": {
+          "$ref": "#/$defs/TurnId",
+          "description": "The turn `inject` answered for it, by which `status` reports it to its end."
+        }
+      },
+      "required": [
+        "event_id",
+        "turn"
+      ],
+      "additionalProperties": false
+    },
     "SessionStatus": {
       "type": "object",
       "description": "State of one session. A key without a session reads idle with an empty queue and no turn.",
@@ -532,6 +552,14 @@
         "turn": {
           "$ref": "#/$defs/TurnReport",
           "description": "The turn the request named; present when it named one."
+        },
+        "background_events": {
+          "type": "array",
+          "description": "The inbox events of the session whose turn the runtime moved to the background and whose result the session's own turn has not told yet (ADR-0140 section 12); each one's `turn` reads `running` until then. Absent when there is none.",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/BackgroundEvent"
+          }
         }
       },
       "required": [

@@ -95,7 +95,7 @@ of `[admission] urgent_sources` form the urgent lane. Ordinary and urgent-lane h
 start needs it below `concurrency`, an urgent one below `concurrency` plus `api.URGENT_HEADROOM`, past the IO PSI gate
 and every other ceiling, held only by the RAM and disk floors; above that limit `Dispatcher.shed_overload` stops the
 newest urgent-lane run and its card is requeued first. A `turn` card's run (`register-turn`, the engine's detached
-owner turn) is the one external run in that count; the dispatcher reaches it only through the `engine` client.
+owner turn, not the turn of an inbox event, `api.event_turn`) is the one external run in that count; the dispatcher reaches it only through the `engine` client.
 `Dispatcher.spawn` puts a systemd head into `hive-heads.slice`, an urgent one into `hive-urgent.slice` with
 `CPUWeight=1000` and the best-effort IO class; no `IOWeight`. A config naming a key of `store.REMOVED_KEYS` is refused.
 

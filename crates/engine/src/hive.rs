@@ -1,7 +1,8 @@
 //! The engine's side of the hive card of a detached turn (ADR-0140 sections 4 and 11): its
 //! registration, withdrawal and end notice through the hive's typed tools on the engine's MCP
 //! server [`SERVER`], the title and description the cheap tier writes for it, the turn's question
-//! to the owner on its own card, and the policy that records a turn's tools.
+//! to the owner on its own card, the tools a background turn of an inbox event leaves to its
+//! session's own turn (section 12), and the policy that records a turn's tools.
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -24,6 +25,13 @@ use crate::tools::{Context, Interrupt, Output, Tool};
 pub const SERVER: &str = "hive";
 /// The hive's typed tool a head asks the owner a question with (C2 `hive_ask`).
 pub const ASK: &str = "hive_ask";
+/// The hive's typed tool that acts on a due reminder; its `send` writes to the owner's chat.
+pub const REMINDER: &str = "hive_reminder";
+/// The refusal of a call that would write to the owner's chat from the background turn of an inbox
+/// event.
+pub const IN_BACKGROUND: &str = "this turn went on in the background, so nothing it does may reach \
+    the owner's chat: end it with what is to be asked or sent, and why; the turn that gets your \
+    answer in the conversation asks or sends it";
 /// The hive's typed tool the engine tells of a detached turn's end (C2 `hive_turn_ended`).
 const TURN_ENDED: &str = "hive_turn_ended";
 /// Longest the end notice waits to connect to the hive, and again for its answer.
@@ -60,6 +68,7 @@ pub fn register(server: &Server, card: &TurnCard) -> Result<String, String> {
         goal: card.goal.clone(),
         description: card.description.clone(),
         details: card.details.clone(),
+        event_id: card.event.clone(),
     };
     let answer = mcp::call_tool(server, "hive_register_turn", &json!(input))?;
     serde_json::from_value::<HiveCreateOutput>(answer)
@@ -202,5 +211,29 @@ impl Tool for OwnCardAsk {
         let mut input = input.clone();
         input.insert(CARD_ID.to_owned(), Value::from(card.as_str()));
         self.inner.run(&input, ctx)
+    }
+}
+
+/// A tool of the hive that reaches the owner, [`ASK`] or [`REMINDER`], in the turn of an inbox
+/// event: once the turn went to the background a question and a reminder's `send` are refused with
+/// [`IN_BACKGROUND`] (ADR-0140 section 12). Before that every call goes through.
+pub struct Foreground {
+    /// The server's tool.
+    pub inner: Box<dyn Tool>,
+    /// The turn's card, set as it detaches.
+    pub card: Arc<OnceLock<String>>,
+}
+
+impl Tool for Foreground {
+    fn definition(&self) -> c4g::Tool {
+        self.inner.definition()
+    }
+
+    fn run(&self, input: &Map<String, Value>, ctx: Context<'_>) -> Output {
+        let reaches = input.get("action").is_none_or(|action| action == "send");
+        if reaches && self.card.get().is_some() {
+            return Output::error(IN_BACKGROUND);
+        }
+        self.inner.run(input, ctx)
     }
 }

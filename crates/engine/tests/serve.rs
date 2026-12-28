@@ -928,6 +928,7 @@ fn a_detached_turn_the_journal_holds_unended_and_memory_does_not_reads_running()
             turn: "1764590400000000-7",
             card: "h_0000002a",
             since: 1.0,
+            event: None,
         };
         let prompt = [text_message(Role::User, "Count the stars.")];
         let hand_off = text_message(Role::Assistant, "It goes on.");

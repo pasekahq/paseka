@@ -6,6 +6,18 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C6 0.27.0
+- `SessionStatus` gains the optional `background_events` (additive, ADR-0140 section 12): the inbox events of the
+  session whose turn went to the background and whose result is not told yet, each a new `BackgroundEvent` with its
+  `event_id` and `turn`. Such a turn reads `running` until the session's own turn told its result. Fixtures
+  `SessionStatus.background_events`, `SessionStatus.background_event_without_turn` and
+  `BackgroundEvent.extra_card`.
+
+## C2 0.15.0
+- `HiveRegisterTurnInput` gains the optional `event_id` (additive, ADR-0140 section 12): the card of the turn of an
+  inbox event holds no head slot, is not owner-visible and publishes no end. Fixtures
+  `HiveRegisterTurnInput.event` and `HiveRegisterTurnInput.bad_event_id`.
+
 ## C4 0.4.3
 - Transcribed again at the qb release pin pasekahq/quota-balancer@30ddb5d (qb 0.7.1). The types and
   descriptions are the same; only the commit named changes. C4G 1.5.0 is the same bytes.

@@ -1047,6 +1047,20 @@ mod tests {
             refused("hive_register_turn", &with_turn("description", json!(" "))),
             "description is required"
         );
+        assert_eq!(
+            args_of(
+                "hive_register_turn",
+                &with_turn("event_id", json!("hive:h_0123abcd:done")),
+                true
+            )
+            .last()
+            .unwrap(),
+            "--event=hive:h_0123abcd:done"
+        );
+        assert!(
+            refused("hive_register_turn", &with_turn("event_id", json!("a b")))
+                .contains("event_id")
+        );
         assert!(
             refused("hive_register_turn", &with_turn("executor", json!("dots")))
                 .contains("unknown field")

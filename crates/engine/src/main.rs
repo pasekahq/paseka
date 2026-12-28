@@ -694,7 +694,7 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(listener) => listener,
         Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
-    let lost = match serve::lose_detached(&journal.0, language) {
+    let mut lost = match serve::lose_detached(&journal.0, language) {
         Ok(lost) => lost,
         Err(e) => return fail(&e),
     };
@@ -713,11 +713,23 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         pins,
         summaries,
     });
-    serve::tell_lost(Arc::clone(&turns), lost);
     let writer = journal.0.clone();
-    let server = serve::Server::new(journal, turns, (owner, route), uid, READ_TIMEOUT)
-        .with_jobs(jobs)
-        .with_detach(detaching);
+    let server = serve::Server::new(
+        journal,
+        Arc::clone(&turns),
+        (owner, route),
+        uid,
+        READ_TIMEOUT,
+    )
+    .with_jobs(jobs)
+    .with_detach(detaching);
+    // Before the first request, so that `status` never answers for such an event as unknown.
+    let resumed = match server.resume_events() {
+        Ok(resumed) => resumed,
+        Err(e) => return fail(&e),
+    };
+    lost.retain(|turn| !resumed.contains(turn));
+    serve::tell_lost(turns, lost);
     // Before the ready line, so that a caller that saw it may stop the engine with a signal.
     if let Err(e) = stop_on_signals(server.stopper(), writer) {
         return fail(&format!("signal handler: {e}"));
@@ -1107,7 +1119,8 @@ fn turn(
 /// the journal; the turn with its provider signals against the routes of `pins`, or an exit code
 /// and one stderr line for a failure before or after the loop. Every request of the turn, its
 /// compactions and its classifier calls carry `cache`; a top-level owner turn's tool calls run
-/// under `owner` and its journal home is seated in `detach`; the route's window comes from `pins`.
+/// under `owner`, its journal home and that of an inbox event's turn are seated in `detach`; the
+/// route's window comes from `pins`.
 #[allow(
     clippy::too_many_lines,
     reason = "one turn from its settings to its journal line, in order"
@@ -1215,8 +1228,9 @@ fn journaled(
     .map_err(|e| fail(&e))?;
     let input = [text_message(Role::User, &journaled_prompt(run))];
     history.extend_from_slice(&input);
+    let event = run.sender == Sender::Event;
     let _seated = detach
-        .filter(|_| origin == Origin::TopLevelOwner)
+        .filter(|_| origin == Origin::TopLevelOwner || event)
         .map(|detach| detach.seat(home.clone(), input.to_vec()));
 
     let first_visible = std::cell::Cell::new(None::<f64>);
@@ -1238,10 +1252,18 @@ fn journaled(
     };
     let sessions = connect_mcp(&servers, &mut tools, interrupt);
     if let Some(detach) = detach {
-        let card = Arc::clone(detach.card());
-        tools.wrap(&mcp::prefixed_tool_name(hive::SERVER, hive::ASK), |inner| {
-            Box::new(hive::OwnCardAsk { inner, card })
-        });
+        for name in [hive::ASK, hive::REMINDER] {
+            let card = Arc::clone(detach.card());
+            tools.wrap(&mcp::prefixed_tool_name(hive::SERVER, name), |inner| {
+                if event {
+                    Box::new(hive::Foreground { inner, card })
+                } else if name == hive::ASK {
+                    Box::new(hive::OwnCardAsk { inner, card })
+                } else {
+                    inner
+                }
+            });
+        }
     }
     let client = Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
     let template = Template {
