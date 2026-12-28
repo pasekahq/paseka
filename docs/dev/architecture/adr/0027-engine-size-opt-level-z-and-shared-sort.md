@@ -139,6 +139,31 @@ first segment moves the code by 148 KiB, so a different set of those windows is 
 engine's idle RSS therefore follows its `.text` size closely: every 100 KB of code costs about
 90 kB of idle RSS.
 
+### 7. Amendment of 2026-12-28: the night's code apart from a turn's
+
+A fault on a file page maps the cached pages of its aligned 64 KiB window too, so a window of code
+is out of memory only when a turn runs nothing in it. Of the 3,348 kB of `.text` a `run` blocked on
+the gateway ran code in 1,608 kB and held 3,028 kB; the rest is code it does not run, lying
+between functions it does. A change of a few KB then moves `run` by a whole window: #1394 added
+2,720 B of `.text` and 64 kB of idle RSS, all of it in `.text`, with the private memory unchanged.
+
+The 25 largest functions that only the night runs (about 245 KB, a process of its own) are
+`#[cold]`. LLVM puts such a function in `.text.unlikely.*`, which the linker's default script
+places side by side before the rest of `.text`; no linker script or flag is needed. The first turn
+of an `Agent` also takes the system prompt from its `Template`, which held a second copy of it for
+the whole turn.
+
+Measured in CI on test builds with that job's driver, `run` blocked on the gateway:
+
+| Figure | Main `b3af74e7` | One prompt | Both |
+|---|---|---|---|
+| VmHWM | 4,096 kB | 4,072 kB | 3,944 kB |
+| File pages | 3,496 kB | 3,496 kB | 3,368 kB |
+| Private pages | 600 kB | 576 kB | 576 kB |
+
+The `budgets-1` job of the change itself measured 3,884 kB (3,884, 3,884, 3,888): builds that differ
+by 160 B of `.text` still differ by one window.
+
 ## Consequences
 
 - The musl `ulei-engine` measures 2,276,096 B in the `budgets` job, leaving 345,344 B

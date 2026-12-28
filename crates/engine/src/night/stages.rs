@@ -470,6 +470,7 @@ impl Totals {
         line
     }
 
+    #[cold]
     fn json(&self, stop: &Stop, seconds: f64) -> Value {
         let mut total = json!({
             "type": "total",
@@ -797,6 +798,7 @@ impl<'a> Night<'a> {
 }
 
 impl Night<'_> {
+    #[cold]
     fn stages(&mut self) -> Stop {
         if !self.options.dry_run {
             let dir = match need(self.state.as_ref(), STATE) {
@@ -1151,6 +1153,7 @@ impl Night<'_> {
         (batches, straight)
     }
 
+    #[cold]
     fn take(&mut self, garden: &Garden, after: Option<&str>) -> Result<Vec<SeedRecord>, Fail> {
         #[allow(clippy::cast_precision_loss)]
         let until = Some(self.started as f64);
@@ -1200,6 +1203,7 @@ impl Night<'_> {
 
     /// Sends one batch; `Some` stops the run. An answer that hits `max_tokens` is not asked
     /// again: the batch is split in two halves sent in turn, down to one record, which is left.
+    #[cold]
     fn seed_batch(&mut self, garden: &Garden, batch: &[SeedRecord]) -> Result<Option<Stop>, Fail> {
         let prompt: String = batch.iter().map(extract::seed_line).collect();
         let refs: Vec<String> = batch.iter().map(|r| r.r#ref.clone()).collect();
@@ -1271,6 +1275,7 @@ impl Night<'_> {
     }
 
     /// `seedbed_done` of `items`, counted; the counts of their outcomes.
+    #[cold]
     fn done(&mut self, garden: &Garden, items: &[SeedbedDoneItem]) -> Result<Value, Fail> {
         let mut stats = Totals::default();
         for chunk in items.chunks(MAX_SEED_BATCH) {
@@ -1688,6 +1693,7 @@ impl Night<'_> {
 
     /// Sends one judge call; `Some` stops the stage. An answer that hits `max_tokens` is split
     /// in halves down to one fact, as in stage a.
+    #[cold]
     fn judge_batch(
         &mut self,
         garden: &Garden,
@@ -1765,6 +1771,7 @@ impl Night<'_> {
     }
 
     /// [`Night::judge_done`] under the judge's label `label`.
+    #[cold]
     fn judge_done_as(
         &mut self,
         garden: &Garden,
@@ -1917,6 +1924,7 @@ const THIS_ASSISTANT: &str = "this assistant";
 /// the model gave it, but a rule of the assistant's work ([`working_rule`]) is no fact of the owner:
 /// it goes without its attribute to the entity `assistant`, where `search` finds it, and so does
 /// what the model put on [`THIS_ASSISTANT`].
+#[cold]
 fn proposal(
     candidate: &Candidate,
     source_ref: String,

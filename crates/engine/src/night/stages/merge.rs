@@ -214,6 +214,7 @@ impl Night<'_> {
     /// The merge judge. A call whose answer is malformed twice is left, and so is a pair an
     /// answer leaves undecided: the garden offers them again on the next night, and this run
     /// sends no pair twice. Pairs left when the budget is spent wait too.
+    #[cold]
     pub(super) fn merge(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         self.spender = Spender::Merge;
@@ -398,6 +399,7 @@ impl Night<'_> {
     /// A merge pass's line per pair of `batch`, a pair of `page`: both entities, its kind and
     /// signals, its verdict among `verdicts` or `left` with `why`, and the garden's outcome among
     /// `done`. Nothing in a night.
+    #[cold]
     fn pass_pairs(
         &mut self,
         page: &[MergeItem],

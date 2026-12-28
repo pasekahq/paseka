@@ -304,7 +304,7 @@ impl Setup {
             tools: &self.tools,
             chain: &mut chain,
             cwd: &self.cwd,
-            template: &template,
+            template,
             batch_timeout: None,
             owner_budget: None,
             empty_guard: true,

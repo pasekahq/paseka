@@ -104,6 +104,7 @@ impl Night<'_> {
 
     /// The next people due whom this run has not `asked` yet, added to it; `more` is false once
     /// there is none.
+    #[cold]
     fn summary_page(
         &mut self,
         garden: &Garden,

@@ -5,6 +5,10 @@
 //! (stage d, ADR-0096) and the pairs of entities that may be one (stage e, ADR-0178), checks whole
 //! cards of people for facts that do not fit together (stage h, ADR-0202) and writes the due
 //! summaries of people (stage g). It is an owner-designed addition, not a port.
+//!
+//! The largest functions of the night are `#[cold]`: the linker puts them side by side, away from
+//! the code of a turn, so a turn does not hold their pages (ADR-0027 section 7). A new large one
+//! gets the attribute too.
 
 pub mod budget;
 pub mod card_check;
@@ -308,6 +312,7 @@ impl Settings {
         clippy::too_many_lines,
         reason = "one validated read per key of the [night] table"
     )]
+    #[cold]
     pub fn read(
         config: &Config,
         env: &dyn Fn(&str) -> Option<OsString>,

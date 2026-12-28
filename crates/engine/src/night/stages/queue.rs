@@ -222,6 +222,7 @@ impl Stock {
 
 impl Night<'_> {
     /// Stage c.
+    #[cold]
     pub(super) fn queue(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let archive = self.archive()?;
@@ -336,6 +337,7 @@ impl Night<'_> {
     /// Takes stock of [`Night::sources`], page by page with the head of each text, each unit
     /// `done` covers already done, and leaves out what the walk's cursor `floor` covers; settles
     /// the lines of `done` that cover a time of every source read.
+    #[cold]
     fn stock(&mut self, archive: &Archive, done: &mut Done, floor: &Cursor) -> Result<Stock, Fail> {
         let sources = self.sources(archive)?;
         let mut stock = Stock::default();
@@ -448,6 +450,7 @@ impl Night<'_> {
 
     /// Label calls over `groups` in their order, full or `short` cards, while the extraction
     /// budget's spend is under `cap`; the groups labelled.
+    #[cold]
     fn label_calls(
         &mut self,
         stock: &mut Stock,
@@ -608,6 +611,7 @@ impl Night<'_> {
         clippy::too_many_arguments,
         reason = "the stage's clients, stock and state with the pool"
     )]
+    #[cold]
     fn walk_queue(
         &mut self,
         garden: &Garden,
@@ -758,6 +762,7 @@ impl Night<'_> {
     }
 
     /// Reads `units` and makes their call; `None` when none holds a message (each is done).
+    #[cold]
     fn prepare(
         &mut self,
         archive: &Archive,
@@ -836,6 +841,7 @@ impl Night<'_> {
     }
 
     /// Sends `job` and reserves its cost while it is in flight.
+    #[cold]
     fn submit(&mut self, pool: &mut Pool, flight: &mut Flight, job: Job) -> Result<(), Fail> {
         self.budget.reserve(job.cost);
         flight.submit(pool, job)
@@ -1755,6 +1761,7 @@ impl Pool {
 
     /// The next answer: the inline call made now, else the first a caller hands back, whose
     /// repeats are counted here as [`Night::call_model`] counts the inline ones.
+    #[cold]
     fn answer(&mut self, night: &mut Night<'_>) -> Result<Answered, Fail> {
         match self {
             Self::Inline(queue) => {
@@ -1991,6 +1998,7 @@ fn transcript_marked(
 /// document gives ([`document::line_dates`]). The file, saved at `at`, is saved or unpacked long
 /// after its lines, so its time is never theirs: a chat line without a time of its own is dated by
 /// [`undated_from`], else not at all, and a block without one is only known to be written by then.
+#[cold]
 fn lines_of(text: &str, seq: u64, id: &str, at: Option<f64>, name: &str) -> Vec<Message> {
     let message = |who: &str, at: Option<f64>, saved: Option<f64>, text| Message {
         seq,

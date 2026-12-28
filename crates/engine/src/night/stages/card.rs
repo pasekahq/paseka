@@ -213,6 +213,7 @@ impl Night<'_> {
     }
 
     /// Sends what a check found and counts what the garden did with it.
+    #[cold]
     fn hand_over(&mut self, garden: &Garden, request: &CardDoneRequest) -> Result<(), Fail> {
         // A repeat finds the pairs settled and the questions asked.
         let outcomes = self
@@ -274,6 +275,7 @@ impl Night<'_> {
     }
 
     /// The next card of anyone but `skip`.
+    #[cold]
     fn next_card(
         &mut self,
         garden: &Garden,
@@ -367,6 +369,7 @@ impl Night<'_> {
 
     /// The lines of the source of `fact` around the time it was said; none when its source is no
     /// item of the archive or cannot be read.
+    #[cold]
     fn lines_at(
         &mut self,
         archive: &Archive,

@@ -586,6 +586,7 @@ fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Droppe
 }
 
 /// The candidates of `map` that keep their schema; the others go to `dropped`.
+#[cold]
 fn candidates(
     map: &Map<String, Value>,
     messages: Option<usize>,

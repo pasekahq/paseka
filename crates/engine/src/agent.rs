@@ -260,8 +260,9 @@ pub struct Agent<'a> {
     pub chain: &'a mut Chain,
     /// Working directory of the tool calls.
     pub cwd: &'a Path,
-    /// Fields every request shares.
-    pub template: &'a Template,
+    /// Fields every request shares. The first turn takes the system prompt, so no second copy
+    /// waits beside its request.
+    pub template: Template,
     /// Deadline of one parallel segment of tool calls; `None` waits for every call.
     pub batch_timeout: Option<Duration>,
     /// How long one tool call may keep the turn waiting, set for the top-level owner turns of
@@ -349,7 +350,7 @@ impl Live {
     /// The turn before its first step: `messages` are the history, `input` the turn's and
     /// `tail` its context.
     fn new(
-        template: &Template,
+        template: &mut Template,
         tools: Vec<Tool>,
         messages: Vec<Message>,
         (input, tail): Opened,
@@ -358,7 +359,7 @@ impl Live {
             history: messages.len(),
             request: TurnRequest {
                 route: template.route.clone(),
-                system: template.system.clone(),
+                system: template.system.take(),
                 messages,
                 tools: (!tools.is_empty()).then_some(tools),
                 max_tokens: template.max_tokens,
@@ -759,7 +760,12 @@ impl Agent<'_> {
     fn start(&mut self, history: Vec<Message>) -> Live {
         let images = !self.images.is_empty();
         let (messages, opened) = self.open(history);
-        let mut live = Live::new(self.template, self.tools.definitions(), messages, opened);
+        let mut live = Live::new(
+            &mut self.template,
+            self.tools.definitions(),
+            messages,
+            opened,
+        );
         live.images = images;
         live
     }

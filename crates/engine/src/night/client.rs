@@ -292,6 +292,7 @@ impl Garden {
     ///
     /// # Errors
     /// [`Error`].
+    #[cold]
     pub fn health(&self) -> Result<c7::Health, Error> {
         let answer = self
             .0

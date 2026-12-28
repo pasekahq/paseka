@@ -25,7 +25,7 @@ pub(crate) fn agent<'a>(
         tools,
         chain,
         cwd,
-        template,
+        template: template.clone(),
         batch_timeout: Some(DEFAULT_CONCURRENT_TOOL_TIMEOUT),
         owner_budget: None,
         empty_guard: true,

@@ -1279,7 +1279,7 @@ fn journaled(
         tools: &tools,
         chain: &mut chain,
         cwd: &cwd,
-        template: &template,
+        template,
         batch_timeout,
         owner_budget: owner.filter(|_| origin == Origin::TopLevelOwner),
         empty_guard,
