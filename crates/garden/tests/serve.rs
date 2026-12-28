@@ -1797,7 +1797,7 @@ fn a_reranker_other_than_none_stops_the_start_with_one_line_naming_the_key() {
 }
 
 #[test]
-fn pointer_thresholds_of_the_config_reach_the_gate() {
+fn the_lexical_pointer_threshold_of_the_config_reaches_the_gate() {
     let fact = owner_fact("Ivo Sample", "Ivo Sample keeps bees on the roof.");
     let defaults = Scratch::new();
     let daemon = start(&defaults);
@@ -2086,6 +2086,52 @@ fn health_answers_dense_ready_with_the_helper_and_off_without_it() {
     let helper = fake_helper(&scratch);
     let _ready = start_with(&scratch, &embedder_section(&scratch, &helper, &model, ""));
     assert_eq!(dense(&scratch), c7::DenseState::Ready);
+}
+
+#[test]
+fn the_cosine_pointer_threshold_of_the_config_reaches_the_gate() {
+    let scratch = Scratch::new();
+    let model = scratch.0.join("model");
+    fs::create_dir_all(model.join(ONNX_FILE).parent().unwrap()).unwrap();
+    fs::write(model.join(ONNX_FILE), "synthetic model").unwrap();
+    fs::write(model.join(TOKENIZER_FILE), "{}").unwrap();
+    let section = embedder_section(&scratch, &fake_helper(&scratch), &model, "");
+    // No lexical score of one fact reaches 1000, so only the cosine lets a pointer through.
+    let gated = |cosine: u8| {
+        start_with(
+            &scratch,
+            &format!(
+                "{section}[garden.api]\npointer_min_cosine = {cosine}\npointer_min_lexical = 1000\n"
+            ),
+        )
+    };
+    let found = || -> c7::PointersResponse {
+        // Well above the default threshold of 0.3 and below 1.
+        let query = json!({"q": "Ivo keeps bees on a roof"});
+        serde_json::from_slice(&ok(&scratch.socket(), "pointers", &query)).unwrap()
+    };
+
+    // The fact is let in without an embedder, where no judge waits for its vector.
+    let daemon = start(&scratch);
+    decided(
+        &scratch.socket(),
+        &owner_fact("Ivo Sample", "Ivo Sample keeps bees on the roof."),
+    );
+    drop(daemon);
+
+    let open = gated(0);
+    let since = std::time::Instant::now();
+    while rows(&scratch, "SELECT count(*) FROM fact_vectors") == 0 {
+        assert!(since.elapsed() < Duration::from_secs(20), "not embedded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(found().pointers.len(), 1);
+    drop(open);
+
+    let _closed = gated(1);
+    let none = found();
+    assert_eq!(none.lexical_only, None);
+    assert_eq!(none.pointers.len(), 0);
 }
 
 #[test]

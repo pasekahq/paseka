@@ -7,7 +7,7 @@ mod support;
 
 use std::path::Path;
 
-use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_POINTERS};
+use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_POINTERS, MAX_SEARCH_K};
 use paseka_garden::miss::{self, ProducerKey, Queued};
 use paseka_garden::model::{Domain, EntityId};
 use paseka_garden::rerank::{NoReranker, Reranker};
@@ -15,8 +15,8 @@ use paseka_garden::search::{Hit, PointerGate, SearchError};
 use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
 use support::{
-    ADMIN_FACT, ADMIN_SECTION, admin_section, cand, fact, fact_ids, lexical_garden,
-    lift_admin_fact, open_gate, pointed, searched, settle,
+    ADMIN_FACT, ADMIN_SECTION, admin_section, cand, fact, fact_ids, lexical_garden, lexical_with,
+    lift_admin_fact, open_gate, people_store, pointed, searched, settle,
 };
 
 fn garden(config: ApiConfig) -> Garden {
@@ -463,6 +463,42 @@ fn hostile_queries_are_answered_not_failed() {
         ..search("cello", None, false)
     };
     assert_eq!(g.garden_search(&s, 200).unwrap().response.facts.len(), 1);
+}
+
+#[test]
+fn a_huge_k_gets_at_most_fifty_facts_and_three_pointers() {
+    let people: Vec<(String, String)> = (0..=MAX_POINTERS)
+        .map(|n| (format!("p-{n}"), format!("Person{n} Example")))
+        .collect();
+    let people: Vec<(&str, &str)> = people
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .collect();
+    let facts: Vec<_> = (0..=MAX_SEARCH_K)
+        .map(|n| {
+            let (id, _) = people[n % people.len()];
+            fact(
+                &format!("f-{n}"),
+                id,
+                &format!("Plays cello piece {n}."),
+                100,
+                100,
+            )
+        })
+        .collect();
+    let mut store = people_store(&people);
+    store.insert_facts(&facts).unwrap();
+    let mut g = lexical_with(store, open_gate());
+    let s = c7::SearchRequest {
+        k: Some(u64::MAX),
+        ..search("cello", None, false)
+    };
+    assert_eq!(g.garden_search(&s, 200).unwrap().response.facts.len(), 50);
+    let p = c7::PointersRequest {
+        k: Some(u64::MAX),
+        ..pointers("cello")
+    };
+    assert_eq!(g.garden_pointers(&p, 200).unwrap().pointers.len(), 3);
 }
 
 #[test]

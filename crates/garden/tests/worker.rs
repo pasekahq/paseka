@@ -198,12 +198,25 @@ fn without_expiring_facts_no_expiry_pass_is_due_and_the_only_deadline_is_mainten
 }
 
 #[test]
-fn maintenance_pass_runs_on_its_interval_and_the_index_still_answers() {
+fn maintenance_pass_runs_on_its_interval_and_leaves_one_index_segment_that_answers() {
     let scratch = Scratch::new();
     let mut store = scratch.open();
-    store
-        .insert_fact(&fact("f-kept", "Cafe Lumen has a green door.", None))
-        .unwrap();
+    for (id, text) in [
+        ("f-kept", "Cafe Lumen has a green door."),
+        ("f-roof", "Cafe Lumen has a flat roof."),
+    ] {
+        store.insert_fact(&fact(id, text, None)).unwrap();
+    }
+    let segments = || -> i64 {
+        Store::open(&scratch.store())
+            .unwrap()
+            .conn()
+            .query_row("SELECT count(DISTINCT segid) FROM fact_fts_idx", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(segments(), 2, "each write adds a segment");
     let clock = Fake::at(NOW);
     let mut worker = Worker::new(
         Writer::new(store),
@@ -222,6 +235,7 @@ fn maintenance_pass_runs_on_its_interval_and_the_index_still_answers() {
     clock.0.set(NOW + 2_000);
     assert_eq!(worker.tick(), NOW + 3_000);
     assert_eq!(worker.passes(), passes(0, 2, 0));
+    assert_eq!(segments(), 1);
     let hits = Store::open(&scratch.store())
         .unwrap()
         .lexical("green door", 5, NOW, NOW, false)
