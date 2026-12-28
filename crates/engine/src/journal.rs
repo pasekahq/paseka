@@ -378,6 +378,9 @@ impl Journal {
         }
         detached::add_columns(&tx)?;
         tx.commit()?;
+        // The writer lives as long as the process, and the pages of a schema just created would
+        // stay in its cache (about 90 KiB of the idle budget of ADR-0010 section 4).
+        conn.execute_batch("PRAGMA shrink_memory;")?;
         Ok(Self { conn, busy })
     }
 
