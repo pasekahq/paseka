@@ -1011,6 +1011,19 @@ def test_runner_duplicate_launch_loses(env):
 
 # ── head pick / budget ──────────────────────────────────────────────────────
 
+def test_script_and_external_runs_leave_the_weighted_pick_alone(env):
+    cfg, conn, d = env
+    record_spawns(d)
+    for vendor in ('codex', 'codex', *['script'] * 12, 'dots'):
+        cid = mk(conn, f'[ok] by {vendor}', not_before=time.time() + 3600)
+        conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at,handled)
+                        VALUES(?,1,'worker',?,'','',1,'','exited',?,1)""", (cid, vendor, time.time()))
+    assert heads.recent_vendors(conn, cfg['pick_window']) == ['codex', 'codex']
+    cards = [mk(conn, f'[ok] head {n}') for n in range(2)]
+    d.tick()
+    assert [run_of(conn, cid, 1)['vendor'] for cid in cards] == ['claude', 'claude']
+
+
 def test_weighted_pick_alternates():
     seq = []
     for _ in range(20):
@@ -1600,6 +1613,31 @@ def mk_epic(conn, title, acceptance='true', **kw):
 
 def counts(conn):
     return tuple(conn.execute(f'SELECT count(*) FROM {t}').fetchone()[0] for t in ('cards', 'links', 'events', 'outbox'))
+
+
+def test_a_required_child_never_waits_for_its_epic(env):
+    _, conn, _ = env
+    epic = mk_epic(conn, '[ok] epic')
+    with pytest.raises(api.CardError, match='close a cycle'):
+        mk(conn, '[ok] both links', parent=epic, blocked_by=[epic], **HELD)
+    child = mk(conn, '[ok] child', parent=epic, **HELD)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_blocker(conn, child, epic)
+    after = mk(conn, '[ok] after the epic', blocked_by=[epic], **HELD)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_blocker(conn, child, after)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_child(conn, after, epic)
+    assert api.get(conn, child)['blocked_by'] == [] and api.get(conn, after)['parent'] is None
+
+
+def test_an_optional_child_may_wait_for_its_epic_until_it_becomes_required(env):
+    _, conn, _ = env
+    epic = mk_epic(conn, '[ok] epic')
+    extra = mk(conn, '[ok] nice to have', parent=epic, optional=True, blocked_by=[epic], **HELD)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_child(conn, extra, epic, optional=False)
+    assert api.get(conn, extra)['parent']['optional'] is True
 
 
 def test_epic_finishes_only_after_last_required_child_and_its_gate(env):

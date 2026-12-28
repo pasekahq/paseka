@@ -6,7 +6,7 @@ from hive import store
 
 
 # Read once per started head to weigh the vendors, not in every tick; no index has their columns.
-HEAD_PICK = ('SELECT count(*) FROM runs WHERE vendor=', "SELECT vendor FROM runs WHERE role='worker' ORDER BY id DESC LIMIT")
+HEAD_PICK = ('SELECT count(*) FROM runs WHERE vendor=', "SELECT vendor FROM runs WHERE role='worker' AND vendor IN (")
 
 
 def plans(conn, work):

@@ -346,6 +346,7 @@ class Dispatcher:
                                     AND recheck_due<=? AND (recheck_until IS NULL OR ?<recheck_until)
                                     AND (recheck_max IS NULL OR recheck_attempts<recheck_max)""", (now, now)).fetchall():
             n += self.schedule_gate(c, 'recheck')
+        n += self.hold_dependents()
         return n
 
     def schedule_checks(self, owner_only=False):
@@ -537,6 +538,18 @@ class Dispatcher:
                 if all(b['state'] in ('done', 'cancelled') for b in blockers) and store.cas_card(self.conn, c, 'created', wait_reason=None):
                     store.event(self.conn, c['id'], 'dependency_cleared', {'blockers': [b['id'] for b in blockers]})
                     n += 1
+        return n
+
+    def hold_dependents(self):
+        """Park every queued card with an open blocker: one added while the card waited blocked, which then went back
+        to the queue by whatever way. A blocker whose recheck failed was done once and holds no card it let go."""
+        n = 0
+        for c in self.conn.execute("""SELECT * FROM cards c WHERE state='queued' AND EXISTS (
+                                        SELECT 1 FROM links l JOIN cards b ON b.id=l.target_id
+                                        WHERE l.card_id=c.id AND l.kind='blocked_by' AND b.state NOT IN ('done','cancelled')
+                                        AND NOT (b.state='blocked' AND b.recheck_attempts>0))""").fetchall():
+            with store.tx(self.conn):
+                n += api.wait_for_blockers(self.conn, api.card_row(self.conn, c['id']), 'dispatcher')
         return n
 
     def check_epics(self):
@@ -2103,11 +2116,13 @@ class Dispatcher:
     def start_script(self, c):
         if not self.launch_room(c):
             return None
+        if c['eligible_from'] is not None and self.clock() < c['eligible_from']:
+            return None  # tried again on every tick: no run directory before the window
         from .script import command
         workdir = heads.prepare_workspace(self.cfg, c)
+        argv = command(c['script'])
         run_dir = workdir / '.hive' / f'script-{uuid.uuid4().hex}'
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        argv = command(c['script'])
         job = {'script': True, 'argv': argv, 'cwd': str(workdir), 'prompt': '',
                'timeout': c['script_timeout'], 'vendor': 'script', 'role': 'worker', 'report_file': 'REPORT.md'}
         job_file = run_dir / 'job.json'
@@ -2185,8 +2200,9 @@ class Dispatcher:
             if worker is not None and worker['vendor'] in heads.OTHER:
                 other = heads.OTHER[worker['vendor']]
                 vendor = other if other in allowed else None
-                # Explicit opt-in for periods when only one head vendor is available.
-                if vendor is None and self.cfg.get('review_same_vendor_fallback') and worker['vendor'] in allowed:
+                # Explicit opt-in for periods when only one head vendor is available; a via card has no other vendor.
+                same = self.cfg.get('review_same_vendor_fallback') or c['via'] is not None
+                if vendor is None and same and worker['vendor'] in allowed:
                     vendor = worker['vendor']
             else:
                 vendor = heads.pick_vendor(allowed, heads.recent_vendors(self.conn, self.cfg.get('pick_window', 12)),
@@ -2246,7 +2262,6 @@ class Dispatcher:
         workdir = heads.prepare_workspace(self.cfg, c, member, round_no) if member is not None else root
         report_file = f"REPORT-{member['label']}.md" if member is not None else 'REPORT.md' if role == 'worker' else 'REVIEW.md'
         run_dir = workdir / '.hive' / f'r{round_no}-{role}-{vendor}-{uuid.uuid4().hex}'
-        run_dir.mkdir(parents=True, exist_ok=True)
         live_input = (role == 'worker' and c['panel'] is None
                       and self.cfg['vendors'][vendor].get('live_input', True))
         try:
@@ -2256,9 +2271,9 @@ class Dispatcher:
             if member is not None:
                 self.wait_for_panel_member(c, member, str(e))
                 return None
-            with store.tx(self.conn):
-                store.event(self.conn, c['id'], 'launch_error', {'vendor': vendor, 'error': str(e)})
+            self.record_launch_error(c, {'vendor': vendor, 'error': str(e)})
             return None
+        run_dir.mkdir(parents=True, exist_ok=True)
         now = self.clock()
         with store.tx(self.conn):
             cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
@@ -2384,6 +2399,8 @@ class Dispatcher:
         """The vendors the pick of this head may choose once no budget, cooldown or limit stands in the way."""
         if member is not None:
             return [member['vendor']]
+        if c['via'] in self.cfg.get('via', {}):
+            return [self.cfg['via'][c['via']]['vendor']]
         if role == 'reviewer':
             worker = self.conn.execute("SELECT vendor FROM runs WHERE card_id=? AND round=? AND role='worker' ORDER BY id DESC",
                                        (c['id'], c['round'])).fetchone()
@@ -2738,6 +2755,14 @@ class Dispatcher:
                             {'run': r['id'], 'executor': r['executor'], 'job': r['job'], 'class': cls, 'error': error})
             if cur.rowcount and cls == 'auth':
                 self.start_cooldown(r['executor'], r['card_id'], r['id'])
+
+    def record_launch_error(self, c, error):
+        """Journal why the card's head could not be started, once per change since its last claimed run."""
+        with store.tx(self.conn):
+            last = self.conn.execute("""SELECT kind, data FROM events WHERE card_id=? AND kind IN ('launch_error','claimed')
+                                        ORDER BY id DESC LIMIT 1""", (c['id'],)).fetchone()
+            if last is None or last['kind'] == 'claimed' or json.loads(last['data']) != error:
+                store.event(self.conn, c['id'], 'launch_error', error)
 
     def wait_for_panel_member(self, c, member, reason):
         """Record each change of a panel member's admission reason without blocking its peers."""

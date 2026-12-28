@@ -575,6 +575,21 @@ def test_handed_off_head_whose_gate_fails_waits_untouched(world):
     assert kinds_of(card, 'process_wait')[0]['run'] == run['id']
 
 
+def test_a_card_whose_processes_ended_waits_for_a_blocker_added_meanwhile(world):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] head hands its build off')
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), LEFTOVERS)
+    d.tick()
+    blocker = mk(conn, '[ok] first', not_before=10 ** 9)
+    assert api.add_blocker(conn, cid, blocker)
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID], {})
+    d.advance()
+    card = api.card_row(conn, cid)
+    assert len(kinds_of(api.get(conn, cid), 'process_ended')) == 1
+    assert (card['state'], card['wait_reason']) == ('blocked', 'dependency')
+
+
 @pytest.mark.parametrize('report,waits', [(HANDOFF, True), ('RESULT: partial — the build broke', False)])
 def test_failed_exit_waits_only_when_the_head_handed_off(world, report, waits):
     _, conn, d, _ = world

@@ -92,7 +92,9 @@ def pick_vendor(allowed, recent, weights):
 
 
 def recent_vendors(conn, window):
-    rows = conn.execute('SELECT vendor FROM runs WHERE role=? ORDER BY id DESC LIMIT ?', ('worker', window)).fetchall()
+    """Vendors of the latest `window` worker heads, newest last; script and external runs are no head's share."""
+    rows = conn.execute(f"""SELECT vendor FROM runs WHERE role='worker' AND vendor IN ({','.join('?' * len(VENDORS))})
+                            ORDER BY id DESC LIMIT ?""", (*VENDORS, window)).fetchall()
     return [r['vendor'] for r in reversed(rows)]
 
 

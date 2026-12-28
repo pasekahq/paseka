@@ -69,6 +69,20 @@ def test_admission_uses_original_absolute_bounds(night, when, state):
         assert json.loads(child['outbox'][0]['payload'])['reason'] == child['result']
 
 
+def test_a_script_that_waits_for_its_window_leaves_no_run_directory(night):
+    cfg, conn, d, clock, room, _, _ = night
+    _, cid = materialize(night)
+    clock[0], room[0] = stamp('2026-11-09T02:59:59+02:00'), True
+    for _ in range(5):
+        d.launch()
+    assert api.card_row(conn, cid)['state'] == 'queued'
+    assert list(Path(cfg['workspaces']).glob('*/.hive/*')) == []
+    clock[0] = stamp('2026-11-09T03:00:00+02:00')
+    d.launch()
+    [run] = api.get(conn, cid)['runs']
+    assert json.loads((Path(run['run_dir']) / 'job.json').read_text())['script'] is True
+
+
 @pytest.mark.parametrize('pool_full', [False, True])
 def test_expiry_does_not_wait_for_resources_or_pool(night, pool_full):
     cfg, conn, d, clock, room, spawns, _ = night

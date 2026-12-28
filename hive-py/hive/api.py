@@ -722,6 +722,17 @@ def card_row(conn, card_id):
     return row
 
 
+def waits_for(conn, card_id, other_id):
+    """Whether `card_id` is `other_id` or waits for it, directly or through other cards: a card waits for its blockers,
+    an epic for its required children."""
+    return conn.execute("""WITH RECURSIVE upstream(id) AS (
+                             SELECT ? UNION
+                             SELECT CASE l.kind WHEN 'blocked_by' THEN l.target_id ELSE l.card_id END
+                             FROM upstream u JOIN links l ON (l.card_id=u.id AND l.kind='blocked_by')
+                                                          OR (l.target_id=u.id AND l.kind='parent' AND l.optional=0))
+                           SELECT 1 FROM upstream WHERE id=?""", (card_id, other_id)).fetchone() is not None
+
+
 def link_blocker(conn, card, blocker_id, actor, now):
     """Inside a tx. Store `card` blocked_by `blocker_id`; False when the link already exists.
     Rejects an unlinkable card state, an unknown blocker, a self link and a link that closes a cycle."""
@@ -735,11 +746,7 @@ def link_blocker(conn, card, blocker_id, actor, now):
     if conn.execute("SELECT 1 FROM links WHERE card_id=? AND kind='blocked_by' AND target_id=?",
                     (card['id'], blocker_id)).fetchone():
         return False
-    cycle = conn.execute("""WITH RECURSIVE upstream(id) AS (
-                              SELECT ? UNION SELECT l.target_id FROM links l JOIN upstream u ON l.card_id=u.id
-                              WHERE l.kind='blocked_by')
-                            SELECT 1 FROM upstream WHERE id=?""", (blocker_id, card['id'])).fetchone()
-    if cycle:
+    if waits_for(conn, blocker_id, card['id']):
         raise CardError(f"card {blocker_id} already depends on {card['id']}; the link would close a cycle")
     conn.execute("INSERT INTO links(card_id,kind,target_id,created_at) VALUES(?,'blocked_by',?,?)",
                  (card['id'], blocker_id, now))
@@ -748,15 +755,16 @@ def link_blocker(conn, card, blocker_id, actor, now):
 
 
 def wait_for_blockers(conn, card, actor):
-    """Inside a tx. Park a created or queued card in blocked while any of its blockers is not done."""
+    """Inside a tx. Park a created or queued card in blocked while any of its blockers is not done; whether it did."""
     if card['state'] not in ('created', 'queued'):
-        return
+        return False
     pending = [b['id'] for b in store.blockers(conn, card['id']) if b['state'] not in ('done', 'cancelled')]
     if not pending:
-        return
+        return False
     if not store.cas_card(conn, card, 'blocked', wait_reason=WAIT_DEPENDENCY, executor_wait=None):
         raise CardError(f"card {card['id']} changed concurrently")
     store.event(conn, card['id'], 'dependency_wait', {'blockers': pending}, actor=actor)
+    return True
 
 
 def add_blocker(conn, card_id, blocker_id, actor='secretary'):
@@ -809,6 +817,8 @@ def link_parent(conn, card, epic_id, optional, actor, now):
                             SELECT 1 FROM ancestors WHERE id=?""", (epic_id, card['id'])).fetchone()
     if cycle:
         raise CardError(f"epic {epic_id} already descends from {card['id']}; the link would close a cycle")
+    if not optional and waits_for(conn, card['id'], epic_id):
+        raise CardError(f"card {card['id']} already depends on epic {epic_id}; the link would close a cycle")
     data = {'child': card['id'], 'epic': epic_id, 'optional': bool(optional)}
     if current is None:
         conn.execute("INSERT INTO links(card_id,kind,target_id,created_at,optional) VALUES(?,'parent',?,?,?)",

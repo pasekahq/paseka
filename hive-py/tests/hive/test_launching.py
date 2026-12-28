@@ -377,6 +377,26 @@ def test_a_head_without_a_binary_is_journaled_with_the_missing_paths(world, tmp_
     assert [e for e in events if e[0] != 'claimed'] == [wait]
 
 
+def test_a_missing_binary_is_journaled_once_and_leaves_no_run_directory(world, tmp_path):
+    cfg, conn, d, _ = world
+    disable(cfg, 'claude')
+    binary = cfg['vendors']['codex']['binary']
+    cid = mk(conn, '[ok] no binary')
+
+    def errors():
+        return [e['data']['error'] for e in api.get(conn, cid)['events'] if e['kind'] == 'launch_error']
+
+    for name in ('missing', 'missing', 'missing', 'gone', 'gone'):
+        cfg['vendors']['codex']['binary'] = [str(tmp_path / name)]
+        assert launch(conn, d) == []
+    seen = [f"no head binary among {[str(tmp_path / name)]}" for name in ('missing', 'gone')]
+    assert errors() == seen
+    assert list(Path(cfg['workspaces']).glob('*/.hive/*')) == []
+    cfg['vendors']['codex']['binary'] = binary
+    assert launch(conn, d) == [cid]
+    assert Path(newest_run(conn, cid)['run_dir']).is_dir() and errors() == seen
+
+
 # ── the prompt of a reviewer ─────────────────────────────────────────────
 
 def test_a_reviewer_reads_the_workers_report_and_the_gate(world):
