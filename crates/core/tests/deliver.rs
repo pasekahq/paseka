@@ -175,7 +175,7 @@ fn answer(mut stream: UnixStream, shared: &(Mutex<State>, Condvar), socket: &Pat
         .split("\r\n")
         .find_map(|l| l.strip_prefix("Content-Length: ")?.parse().ok())
         .expect("Content-Length");
-    let reply = {
+    let mut reply = {
         let mut state = shared.0.lock().expect("fake engine");
         let queue = state.script.get_mut(&method);
         match queue {
@@ -195,6 +195,14 @@ fn answer(mut stream: UnixStream, shared: &(Mutex<State>, Condvar), socket: &Pat
         }
         serde_json::from_slice(&buf[end..]).expect("C6 request body")
     };
+    // As C6 says, a `status` answer has a `turn` only when the request named one.
+    if let Some(Reply::Ok(answer)) = &mut reply
+        && method == "status"
+        && body.get("turn").is_none()
+        && let Some(answer) = answer.as_object_mut()
+    {
+        answer.remove("turn");
+    }
     {
         let (state, changed) = shared;
         state.lock().expect("fake engine").calls.push(Call {
@@ -1200,13 +1208,8 @@ fn a_restarted_consumer_follows_an_event_the_engine_still_has_in_the_background(
             .expect("renew")
     );
     let asked = engine.calls("status").len();
-    // The engine restarts too: a cut answer first, then its session's events, then the turn.
+    // The engine restarts too: its first answer is cut.
     engine.set("status", Reply::Raw(b"HTTP/1.1 200 OK\r\n"));
-    let Reply::Ok(mut session) = in_background(&["evt:1"]) else {
-        panic!("a status answer");
-    };
-    session.as_object_mut().expect("an object").remove("turn");
-    engine.script("status", Reply::Ok(session));
     engine.script("status", in_background(&["evt:1"]));
     let _restarted = daemon(&scratch, &root);
     engine.wait_calls("status", asked + 4);
