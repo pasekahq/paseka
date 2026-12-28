@@ -204,6 +204,8 @@ fn agents_has_three_columns_and_plugins_a_tile_with_todays_number_each() {
 /// A model switch answered late does not draw over another page, a failed "Sign out" keeps the page and says so, and an
 /// unsaved edit of a prompt outlives the answer to a proposal.
 /// Each page marks its sub-tab, and the prompts stand behind the warning.
+/// A failed save puts every control of General back to the stored value, the ends of the quiet window can swap places,
+/// and the shipped plugins' source types and units have a text in both languages.
 #[test]
 fn a_change_on_each_page_of_settings_sends_its_request() {
     node("settings_node.mjs");

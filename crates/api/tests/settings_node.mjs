@@ -2,6 +2,8 @@
 // synthetic answers. Each case makes the change as the owner does and compares the whole list of requests that write.
 // usage: node settings_node.mjs <dir of the client's files>; exit 0 when every check holds.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { held, openClient, plugin, refusal, runTests, withAttr } from './dom.mjs';
 
@@ -95,6 +97,139 @@ const tests = {
       core('goal_nudges_lone_message', 'true'), core('goal_nudges_max_per_day', '4'), core('aim_reminders', 'false'),
       core('aim_reminders_due_days', '2'), core('another', '6'),
     ]);
+  },
+
+  async 'General: a control whose save failed goes back to the stored value'() {
+    let down = false;
+    const c = await openClient(process.argv[2], '#/settings', function (method, target, body) {
+      if (method === 'POST') return down ? refusal(503, 'unavailable', 'the host is down') : { body };
+      return { body: structuredClone(ANSWERS[target]) };
+    });
+    const by = function (id) { return c.window.document.getElementById(id); };
+    // Changes the control `id` to `on`; a radio leaves the others of its group, as a browser does.
+    const set = async function (id, on) {
+      const input = by(id);
+      if (input.getAttribute('type') === 'radio') withAttr(c.main, 'name', input.getAttribute('name')).forEach(function (r) { r.checked = false; });
+      input.checked = on;
+      input.dispatch('change');
+      await c.settle();
+    };
+    const all = ['goal_nudges', 'goal_nudges_intensity-normal', 'goal_nudges_intensity-often', 'gn-ex-alpha', 'goal_nudges_lone_message',
+      'aim_reminders', 'summary_style-brief', 'summary_style-assistant'];
+    const shown = function () { return all.filter(function (id) { return by(id).checked; }); };
+    const change = async function () {
+      for (const [id, on] of [['goal_nudges', false], ['goal_nudges_intensity-often', true], ['gn-ex-alpha', true],
+        ['goal_nudges_lone_message', true], ['aim_reminders', false], ['summary_style-assistant', true]]) await set(id, on);
+    };
+    const before = ['goal_nudges', 'goal_nudges_intensity-normal', 'aim_reminders', 'summary_style-brief'];
+    const after = ['goal_nudges_intensity-often', 'gn-ex-alpha', 'goal_nudges_lone_message', 'summary_style-assistant'];
+    const off = function () { return c.main.querySelectorAll('.is-off').length; };
+    assert.deepEqual(shown(), before);
+    down = true;
+    await change();
+    assert.deepEqual([shown(), off()], [before, 0]);
+    down = false;
+    await change();
+    assert.deepEqual([shown(), off()], [after, 1]);
+    down = true;
+    await set('goal_nudges', true);
+    await set('goal_nudges_intensity-normal', true);
+    await set('gn-ex-alpha', false);
+    await set('goal_nudges_lone_message', false);
+    await set('aim_reminders', true);
+    await set('summary_style-brief', true);
+    assert.deepEqual([shown(), off()], [after, 1], 'the last saved values, not those of the page\'s start');
+  },
+
+  async 'General: overlapping saves end at what the host stored last'() {
+    const answers = [];
+    const c = await openClient(process.argv[2], '#/settings', function (method, target, body) {
+      if (method !== 'POST') return { body: structuredClone(ANSWERS[target]) };
+      const one = held();
+      answers.push({ ok: function () { one.release({ body }); }, fail: function () { one.release(refusal(503, 'unavailable', 'the host is down')); } });
+      return one.answer;
+    });
+    const by = function (id) { return c.window.document.getElementById(id); };
+    const set = async function (id, on) { by(id).checked = on; by(id).dispatch('change'); await c.settle(); };
+    // The first save fails while the second is under way, then the second succeeds.
+    by('goal_nudges_intensity-normal').checked = false;
+    await set('goal_nudges_intensity-often', true);
+    by('goal_nudges_intensity-often').checked = false;
+    await set('goal_nudges_intensity-normal', true);
+    answers[1].ok();
+    await c.settle();
+    answers[0].fail();
+    await c.settle();
+    assert.deepEqual([by('goal_nudges_intensity-often').checked, by('goal_nudges_intensity-normal').checked], [false, true]);
+    await set('gn-ex-alpha', true);
+    await set('gn-ex-alpha', false);
+    await set('gn-ex-alpha', true);
+    answers[2].fail();
+    await c.settle();
+    assert.equal(by('gn-ex-alpha').checked, true, 'a failure does not undo a change still being saved');
+    answers[3].fail();
+    answers[4].ok();
+    await c.settle();
+    assert.equal(by('gn-ex-alpha').checked, true);
+    await set('goal_nudges', false);
+    await set('goal_nudges', true);
+    answers[6].fail();
+    await c.settle();
+    answers[5].ok();
+    await c.settle();
+    assert.equal(by('goal_nudges').checked, false);
+    assert.equal(c.main.querySelectorAll('.is-off').length, 1);
+  },
+
+  // The host refuses a window whose two ends are equal (`check_core_setting`).
+  async 'General: the quiet window is saved whole, its ends swapped too, and never spans nearly the whole day on the way'() {
+    for (const [was, want] of [
+      [['23:00', '08:00'], ['08:00', '23:00']], [['23:00', '08:00'], ['08:00', '12:00']], [['23:00', '08:00'], ['12:00', '23:00']],
+      [['23:00', '08:00'], ['22:00', '08:00']], [['01:00', '02:00'], ['02:00', '01:00']], [['23:59', '00:00'], ['00:00', '23:59']], [['00:00', '00:02'], ['00:02', '00:00']],
+    ]) {
+      const stored = { quiet_start: was[0], quiet_end: was[1] };
+      const lengths = [];
+      const minutes = function (t) { return Number(t.slice(0, 2)) * 60 + Number(t.slice(3)); };
+      const c = await openClient(process.argv[2], '#/settings', function (method, target, body) {
+        if (target === '/api/core-settings' && method === 'GET') return { body: CORE.map(function (e) { return e.key in stored ? setting(e.key, stored[e.key]) : e; }) };
+        if (method !== 'POST') return { body: structuredClone(ANSWERS[target]) };
+        const next = Object.assign({}, stored, { [body.key]: body.value });
+        if (next.quiet_start === next.quiet_end) return refusal(400, 'invalid', 'quiet_start and quiet_end must differ');
+        Object.assign(stored, next);
+        lengths.push((minutes(stored.quiet_end) - minutes(stored.quiet_start) + 1440) % 1440);
+        return { body };
+      });
+      const start = c.window.document.getElementById('quiet-start');
+      start.value = want[0];
+      c.window.document.getElementById('quiet-end').value = want[1];
+      await c.pressIn(start.parentNode, 'Save');
+      assert.deepEqual(stored, { quiet_start: want[0], quiet_end: want[1] });
+      assert.equal(start.parentNode.querySelector('span.form-status').textContent, 'Saved.');
+      if (was[0] === '23:00') assert.ok(Math.max(...lengths) <= 20 * 60, was + ' to ' + want + ': ' + lengths);
+    }
+  },
+
+  async 'every source type and unit of the shipped plugins has a text in both languages'() {
+    const c = await openClient(process.argv[2], '#/settings', function (method, target) { return { body: structuredClone(ANSWERS[target]) }; });
+    const plugins = path.join(process.argv[2], '../../../../plugins');
+    const keys = new Set();
+    for (const name of fs.readdirSync(plugins)) {
+      for (const block of fs.readFileSync(path.join(plugins, name, 'plugin.toml'), 'utf8').split(/^(?=\[)/m)) {
+        const type = block.startsWith('[[reads]]') && /^type = "(\w+)"/m.exec(block);
+        if (type) keys.add('src_type_' + type[1]);
+        const unit = /^unit = "([a-z]+)"/m.exec(block);
+        if (unit) keys.add('unit_' + unit[1]);
+      }
+    }
+    assert.ok(keys.has('src_type_sleep') && keys.has('unit_h'), Array.from(keys).join());
+    const i18n = c.window.PasekaI18n;
+    for (const key of keys) {
+      i18n.setLang('en');
+      assert.notEqual(i18n.t(key), key);
+      // Without a Russian text `t` gives the English one.
+      i18n.setLang('ru');
+      assert.match(i18n.t(key), /[\u0400-\u04ff]/, key);
+    }
   },
 
   async 'General: the language and the week stay in this browser'() {

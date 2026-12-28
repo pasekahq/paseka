@@ -1946,8 +1946,17 @@
     });
   }
 
+  // `HH:MM` as minutes after midnight, and minutes of any day as `HH:MM`.
+  function minutesOf(hhmm) { return Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5)); }
+  function clockOf(minutes) {
+    const m = (minutes + 1440) % 1440;
+    return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  }
+
   // The quiet window: from and until in one row. The host refuses an empty window, so the two
-  // values are sent in the order that never makes the window empty on the way.
+  // values are sent in the order that never makes the window empty on the way; when they swap
+  // places either order does, so the start first moves to the middle of the window, which leaves
+  // no window of nearly the whole day behind when a later save fails.
   function quietWindow(dd, byKey) {
     const from = byKey.quiet_start;
     const until = byKey.quiet_end;
@@ -1958,13 +1967,21 @@
     const now = { quiet_start: from.value, quiet_end: until.value };
     const save = function () {
       const want = { quiet_start: a.value, quiet_end: b.value };
-      const order = want.quiet_start === now.quiet_end ? ['quiet_end', 'quiet_start'] : ['quiet_start', 'quiet_end'];
+      const steps = [['quiet_start', want.quiet_start], ['quiet_end', want.quiet_end]];
+      if (want.quiet_start === now.quiet_end) steps.reverse();
+      if (want.quiet_start === now.quiet_end && want.quiet_end === now.quiet_start && now.quiet_start !== now.quiet_end) {
+        const start = minutesOf(now.quiet_start);
+        const half = Math.floor((minutesOf(now.quiet_end) - start + 1440) % 1440 / 2);
+        // A window of one minute has no middle: the minute before it is as good.
+        steps.unshift(['quiet_start', clockOf(start + (half || -1))]);
+      }
       const step = function (i) {
-        if (i === order.length) return Promise.resolve();
-        const key = order[i];
-        if (want[key] === now[key]) return step(i + 1);
-        return coreSave(key, want[key], note).then(function (saved) {
-          now[key] = saved && typeof saved.value === 'string' ? saved.value : want[key];
+        if (i === steps.length) return Promise.resolve();
+        const key = steps[i][0];
+        const value = steps[i][1];
+        if (value === now[key]) return step(i + 1);
+        return coreSave(key, value, note).then(function (saved) {
+          now[key] = saved && typeof saved.value === 'string' ? saved.value : value;
           return step(i + 1);
         });
       };
@@ -1990,16 +2007,40 @@
     ]);
   }
 
+  // Saves core settings under `note`: `save(entry, value, draw)` keeps the stored value in `entry` and calls `draw`
+  // once no save of that setting is under way, so its control shows what is stored after a failed save too.
+  function settingSaver(note) {
+    const waiting = {};
+    return function (entry, value, draw) {
+      waiting[entry.key] = (waiting[entry.key] || 0) + 1;
+      coreSave(entry.key, value, note).then(function (saved) {
+        entry.value = saved && typeof saved.value === 'string' ? saved.value : value;
+      }, function () { /* the note says why */ }).then(function () {
+        waiting[entry.key] -= 1;
+        if (!waiting[entry.key]) draw();
+      });
+    };
+  }
+
+  // One radio per value of the setting `entry`, saved at once by `save`; `text(label)` draws the words of one.
+  function settingRadios(entry, save, text) {
+    const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
+    const inputs = (entry.options || []).map(function (o) {
+      const input = h('input', { type: 'radio', name: entry.key, id: entry.key + '-' + o, value: o, checked: entry.value === o });
+      input.addEventListener('change', function () { if (input.checked) save(entry, o, draw); });
+      return input;
+    });
+    const draw = function () { inputs.forEach(function (input) { input.checked = input.value === entry.value; }); };
+    return inputs.map(function (input, i) {
+      return h('label.choice-item', { for: input.id }, input, text(labels[i] || input.value));
+    });
+  }
+
   // Who writes the evening summary (ADR-0203): one radio per value, saved at once.
   function summaryStyle(dd, entry) {
     if (!entry) { dd.appendChild(h('span.muted', { text: '—' })); return; }
-    const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
     const note = h('span.form-status', { role: 'status' });
-    const items = (entry.options || []).map(function (o, i) {
-      const input = h('input', { type: 'radio', name: entry.key, id: entry.key + '-' + o, value: o, checked: entry.value === o });
-      input.addEventListener('change', function () { if (input.checked) coreSave(entry.key, o, note).catch(function () { /* the note says why */ }); });
-      return h('label.choice-item', { for: input.id }, input, h('span.choice-text', { text: labels[i] || o }));
-    });
+    const items = settingRadios(entry, settingSaver(note), function (label) { return h('span.choice-text', { text: label }); });
     V.append(dd, [h('div', { role: 'group', 'aria-labelledby': 'summary-style-l' }, items),
       h('span.small.muted', { text: t('set_summary_style_note') }), note]);
   }
@@ -2010,29 +2051,23 @@
       h('div.gn-group.' + id, { role: 'group', 'aria-labelledby': id + '-l' }, items)];
   }
 
-  // One radio per value of an enum setting; a change is saved at once.
-  function goalRadios(entry, legend, save, cls) {
-    const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
-    return goalRow(cls, legend, (entry.options || []).map(function (o, i) {
-      const input = h('input', { type: 'radio', name: entry.key, id: entry.key + '-' + o, value: o, checked: entry.value === o });
-      input.addEventListener('change', function () { if (input.checked) save(entry.key, o); });
-      return h('label.choice-item', { for: input.id }, input, h('span.choice-text', null, h('b', { text: labels[i] || o })));
-    }));
-  }
-
   // "Do not remind about": one checkbox per plugin that is on and has goals (the host lists those
   // installed with [goals]). A plugin that is off is not shown and keeps its place in the value.
   function goalExclude(entry, save) {
     const on = state.plugins ? state.plugins.filter(function (p) { return p.enabled; }).map(function (p) { return p.name; }) : null;
     const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
-    const stored = String(entry.value || '').split(',').map(function (v) { return v.trim(); }).filter(Boolean);
+    const values = function () { return String(entry.value || '').split(',').map(function (v) { return v.trim(); }).filter(Boolean); };
+    const stored = values();
     const shown = (entry.options || []).filter(function (o) { return !on || on.indexOf(o) >= 0; });
     const hidden = stored.filter(function (v) { return shown.indexOf(v) < 0; });
     const boxes = shown.map(function (o) {
       const input = h('input', { type: 'checkbox', id: 'gn-ex-' + o, value: o, checked: stored.indexOf(o) >= 0 });
       input.addEventListener('change', function () {
         const picked = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
-        save(entry.key, hidden.concat(picked).join(','));
+        save(entry, hidden.concat(picked).join(','), function () {
+          const kept = values();
+          boxes.forEach(function (b) { b.checked = kept.indexOf(b.value) >= 0; });
+        });
       });
       return input;
     });
@@ -2048,34 +2083,38 @@
     box.appendChild(title);
     if (!byKey.goal_nudges) { box.appendChild(h('p.muted', { text: t('goals_unavailable') })); return; }
     const note = h('p.form-status.gn-note', { role: 'status' });
-    const save = function (key, value) {
-      return coreSave(key, value, note).then(function (saved) {
-        if (byKey[key]) byKey[key].value = saved && typeof saved.value === 'string' ? saved.value : value;
-      }, function () { /* the note says why */ });
+    const save = settingSaver(note);
+    // Saves the check box `input` of the setting `key`; `drawn` follows the box back to the stored value.
+    const saveChecked = function (input, key, drawn) {
+      save(byKey[key], input.checked ? 'true' : 'false', function () {
+        input.checked = byKey[key].value === 'true';
+        if (drawn) drawn();
+      });
     };
     const on = h('input.switch', { type: 'checkbox', id: 'goal_nudges', role: 'switch', checked: byKey.goal_nudges.value === 'true' });
     const body = h('div.gn-body');
     const dim = function () { box.classList.toggle('is-off', !on.checked); };
-    on.addEventListener('change', function () { dim(); save('goal_nudges', on.checked ? 'true' : 'false'); });
-    if (byKey.goal_nudges_intensity) V.append(body, goalRadios(byKey.goal_nudges_intensity, t('goals_often'), save, 'gn-often'));
+    on.addEventListener('change', function () { dim(); saveChecked(on, 'goal_nudges', dim); });
+    if (byKey.goal_nudges_intensity) V.append(body, goalRow('gn-often', t('goals_often'), settingRadios(byKey.goal_nudges_intensity, save, function (label) {
+      return h('span.choice-text', null, h('b', { text: label }));
+    })));
     if (byKey.goal_nudges_exclude) V.append(body, goalExclude(byKey.goal_nudges_exclude, save));
     if (byKey.goal_nudges_lone_message) {
       const lone = h('input', { type: 'checkbox', id: 'goal_nudges_lone_message', checked: byKey.goal_nudges_lone_message.value === 'true' });
-      lone.addEventListener('change', function () { save('goal_nudges_lone_message', lone.checked ? 'true' : 'false'); });
+      lone.addEventListener('change', function () { saveChecked(lone, 'goal_nudges_lone_message'); });
       body.appendChild(h('label.choice-item.gn-lone', { for: lone.id }, lone, h('span.choice-text', { text: t('goals_lone') })));
     }
     // The core goals' reminders share the channel and its limits; their cadence is under "More".
     if (byKey.aim_reminders) {
       const aims = h('input', { type: 'checkbox', id: 'aim_reminders', checked: byKey.aim_reminders.value === 'true' });
-      aims.addEventListener('change', function () { save('aim_reminders', aims.checked ? 'true' : 'false'); });
+      aims.addEventListener('change', function () { saveChecked(aims, 'aim_reminders'); });
       body.appendChild(h('label.choice-item.gn-lone', { for: aims.id }, aims, h('span.choice-text', { text: t('aims_on') })));
     }
     const number = function (key, pre, post) {
       const entry = byKey[key];
       if (!entry) return null;
       const input = h('input', { type: 'number', id: key, min: '1', step: '1', value: entry.value || '', title: t('goals_more_note') });
-      // A refused value leaves the field at the stored one (save resolves either way, with byKey current).
-      input.addEventListener('change', function () { save(key, input.value.trim()).then(function () { input.value = byKey[key].value; }); });
+      input.addEventListener('change', function () { save(entry, input.value.trim(), function () { input.value = entry.value; }); });
       return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
     };
     // A cadence value: a number of days, or days separated by commas; empty restores the default.
@@ -2085,7 +2124,7 @@
       const attrs = { type: type, id: key, value: entry.value || '', placeholder: entry.default || '', title: t('aims_more_note') };
       if (type === 'number') { attrs.min = '1'; attrs.step = '1'; }
       const input = h('input', attrs);
-      input.addEventListener('change', function () { save(key, input.value.trim()).then(function () { input.value = byKey[key].value; }); });
+      input.addEventListener('change', function () { save(entry, input.value.trim(), function () { input.value = entry.value; }); });
       return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
     };
     body.appendChild(h('details.gn-more', null, h('summary', { text: t('goals_more') }),

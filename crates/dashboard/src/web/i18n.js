@@ -551,6 +551,7 @@ window.PasekaI18n = (function () {
       src_type_steps_day: 'шаги за день',
       src_type_workout: 'тренировки',
       src_type_weight: 'взвешивания',
+      src_type_sleep: 'сон',
       src_connect: 'Подключить',
       src_disconnect: 'Отключить',
       src_disconnect_confirm: 'Отключить {t}? Ключ {k} останется сохранённым: чтобы подключить снова, просто включите {t}.',
@@ -712,6 +713,7 @@ window.PasekaI18n = (function () {
       unit_g: 'г',
       unit_mg: 'мг',
       unit_share: '% энергии',
+      unit_h: 'ч',
 
       error: 'Ошибка: {m}',
     },
@@ -1259,6 +1261,7 @@ window.PasekaI18n = (function () {
       src_type_steps_day: 'steps by day',
       src_type_workout: 'workouts',
       src_type_weight: 'weigh-ins',
+      src_type_sleep: 'sleep',
       src_connect: 'Connect',
       src_disconnect: 'Disconnect',
       src_disconnect_confirm: 'Disconnect {t}? The key {k} stays saved: to connect it again, just turn {t} on.',
@@ -1420,6 +1423,7 @@ window.PasekaI18n = (function () {
       unit_g: 'g',
       unit_mg: 'mg',
       unit_share: '% of energy',
+      unit_h: 'h',
 
       error: 'Error: {m}',
     },
