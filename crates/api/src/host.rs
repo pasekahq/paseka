@@ -62,6 +62,15 @@ pub trait Host: Send + Sync {
     /// # Errors
     /// The host's refusal, or `unavailable` when it does not answer.
     fn ask(&self, request: &ClientRequest) -> Result<Value, Refusal>;
+
+    /// [`Host::ask`] that waits at most `limit`, which is no longer than [`DEADLINE`].
+    ///
+    /// # Errors
+    /// Those of [`Host::ask`].
+    fn ask_within(&self, request: &ClientRequest, limit: Duration) -> Result<Value, Refusal> {
+        let _ = limit;
+        self.ask(request)
+    }
 }
 
 /// The host at a socket path.
@@ -81,6 +90,10 @@ impl Socket {
 
 impl Host for Socket {
     fn ask(&self, request: &ClientRequest) -> Result<Value, Refusal> {
+        self.ask_within(request, DEADLINE)
+    }
+
+    fn ask_within(&self, request: &ClientRequest, limit: Duration) -> Result<Value, Refusal> {
         let unavailable = |e: std::io::Error| {
             Refusal::new(
                 "unavailable",
@@ -88,12 +101,8 @@ impl Host for Socket {
             )
         };
         let mut stream = UnixStream::connect(&self.path).map_err(unavailable)?;
-        stream
-            .set_read_timeout(Some(DEADLINE))
-            .map_err(unavailable)?;
-        stream
-            .set_write_timeout(Some(DEADLINE))
-            .map_err(unavailable)?;
+        stream.set_read_timeout(Some(limit)).map_err(unavailable)?;
+        stream.set_write_timeout(Some(limit)).map_err(unavailable)?;
         let mut line = serde_json::to_vec(request)
             .map_err(|e| Refusal::new("internal", format!("the request: {e}")))?;
         line.push(b'\n');
@@ -188,5 +197,20 @@ mod tests {
             (refusal.code.as_str(), refusal.status()),
             ("unavailable", 503)
         );
+    }
+
+    #[test]
+    fn a_host_that_does_not_answer_is_left_after_the_limit() {
+        let path = std::env::temp_dir().join(format!("paseka-api-host-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let silent = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let host = Socket::new(&path);
+        let request = request("plugins", &[]).unwrap();
+        let refusal = host
+            .ask_within(&request, Duration::from_millis(20))
+            .unwrap_err();
+        assert_eq!(refusal.code, "unavailable");
+        drop(silent);
+        std::fs::remove_file(&path).unwrap();
     }
 }

@@ -100,7 +100,7 @@ All under `/api/`, JSON in and out; `lang` is `ru` or `en`, default `engine.lang
 | `POST /api/plugins/<name>/toggle` | `toggle` |
 | `GET /api/plugins/<name>/view/<web\|card>` | `view` |
 | `POST /api/plugins/<name>/call/<tool>` | `call`, the body the tool's `args` |
-| `POST /api/plugins/<name>/calls` | `call` for each of 1 to 32 `{tool, args}` in order, `{"results": [{status, body}]}` as each `call/<tool>` would answer (ADR-0146) |
+| `POST /api/plugins/<name>/calls` | `call` for each of 1 to 32 `{tool, args}` in order, `{"results": [{status, body}]}` as each `call/<tool>` would answer (ADR-0146); together they take at most 40 s, and a call left without time is `unavailable` |
 | `GET`, `POST /api/plugins/<name>/settings` | `settings`, `settings_set` |
 | `GET /api/settings` | `engine.language`, `engine.timezone`, `engine.day_start`, read-only, `today`, and `server`: the host name of `/proc/sys/kernel/hostname` and `api.url` |
 | `GET /api/prompts`, `GET`, `PUT /api/prompts/<plugin>/<id>`, `POST .../restore` | `prompts`, `prompt`, `prompt_set`, `prompt_restore`. Removed by ADR-0177 section 1; the core prompts' `/api/core-prompts` routes of ADR-0138 stay. |

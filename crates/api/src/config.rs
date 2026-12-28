@@ -66,7 +66,7 @@ impl Settings {
         let listen = parse_listen(&string("api.listen")?.unwrap_or_else(|| DEFAULT_LISTEN.into()))?;
         let url = match string("api.url")? {
             Some(url) => parse_url(&url)?,
-            None => format!("http://{listen}"),
+            None => parse_url(&format!("http://{listen}"))?,
         };
         let socket = match string("plugins.socket")? {
             Some(path) => PathBuf::from(path),
@@ -216,13 +216,15 @@ pub fn parse_listen(text: &str) -> Result<SocketAddr, String> {
         .map_err(|_| "api.listen must be <ip>:<port>, such as 127.0.0.1:8760".to_owned())
 }
 
-/// `text` as `http[s]://authority` without a trailing slash.
+/// `text` as `http[s]://authority` without a trailing slash and without the default port of its
+/// scheme, which a browser leaves out of `Host` and `Origin`.
 ///
 /// # Errors
 /// The rule it breaks.
 pub fn parse_url(text: &str) -> Result<String, String> {
     let rule = "api.url must be http://<host>[:port] or https://<host>[:port], without a path";
     let trimmed = text.trim().trim_end_matches('/');
+    let trimmed = without_default_port(trimmed.starts_with("https://"), trimmed);
     let rest = trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("https://"))
@@ -231,6 +233,12 @@ pub fn parse_url(text: &str) -> Result<String, String> {
         return Err(rule.into());
     }
     Ok(trimmed.to_owned())
+}
+
+/// `text`, which ends with an authority, without the default port of `https` or `http`.
+pub fn without_default_port(https: bool, text: &str) -> &str {
+    text.strip_suffix(if https { ":443" } else { ":80" })
+        .unwrap_or(text)
 }
 
 /// The authority of an `http[s]://authority` text.
@@ -287,7 +295,27 @@ mod tests {
             parse_url("http://127.0.0.1:8760").ok().as_deref(),
             Some("http://127.0.0.1:8760")
         );
-        for bad in ["ftp://x", "http://", "https://x/path", "http://u@x", "x:1"] {
+        for (given, kept) in [
+            ("https://dash.example.org:443/", "https://dash.example.org"),
+            ("http://dash.example.org:80", "http://dash.example.org"),
+            ("https://dash.example.org:80", "https://dash.example.org:80"),
+            (
+                "https://dash.example.org:8443",
+                "https://dash.example.org:8443",
+            ),
+            ("https://[2001:db8::443]", "https://[2001:db8::443]"),
+            ("https://[2001:db8::1]:443", "https://[2001:db8::1]"),
+        ] {
+            assert_eq!(parse_url(given).ok().as_deref(), Some(kept), "{given}");
+        }
+        for bad in [
+            "ftp://x",
+            "http://",
+            "https://:443",
+            "https://x/path",
+            "http://u@x",
+            "x:1",
+        ] {
             assert!(parse_url(bad).is_err(), "{bad}");
         }
         assert_eq!(authority("https://Dash.example.org"), "Dash.example.org");

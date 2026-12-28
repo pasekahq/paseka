@@ -584,8 +584,19 @@ fn run_args(cli: &HiveCli, extra: &[&str]) -> Result<Vec<u8>, Failure> {
         .map_err(Failure::Other)?
         .spawn()
         .map_err(|e| Failure::Other(format!("the hive's CLI could not be started: {e}")))?;
-    let stdout = reader(child.stdout.take(), MAX_STDOUT);
-    let stderr = reader(child.stderr.take(), MAX_STDERR);
+    let threads = reader(child.stdout.take(), MAX_STDOUT)
+        .and_then(|out| Ok((out, reader(child.stderr.take(), MAX_STDERR)?)));
+    let (stdout, stderr) = match threads {
+        Ok(threads) => threads,
+        // Read here, a silent command would hold the request for ever.
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Failure::Other(format!(
+                "no thread to read the hive's CLI: {e}"
+            )));
+        }
+    };
     let status = wait(&mut child, TIMEOUT).map_err(Failure::Other)?;
     let out = stdout.join().unwrap_or_default();
     let err = stderr.join().unwrap_or_default();
@@ -611,8 +622,8 @@ fn run_args(cli: &HiveCli, extra: &[&str]) -> Result<Vec<u8>, Failure> {
 fn reader<R: std::io::Read + Send + 'static>(
     pipe: Option<R>,
     cap: usize,
-) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
+) -> std::io::Result<thread::JoinHandle<Vec<u8>>> {
+    thread::Builder::new().spawn(move || {
         let mut out = Vec::new();
         if let Some(pipe) = pipe {
             // One byte past the cap tells a too long output from one of exactly the cap.

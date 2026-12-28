@@ -125,7 +125,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   framework, async runtime or TLS crate; a new one needs an ADR.
 - **Round trips and transport** (ADR-0146): `GET /api/bootstrap` gives the session, settings and
   plugins at once, and the client asks a page's data beside it; `POST /api/plugins/<p>/calls`
-  passes 1 to 32 calls to the host one by one, unchanged, and the client merges a view's
+  passes 1 to 32 calls to the host one by one, unchanged, within `BATCH_DEADLINE` together, and the client merges a view's
   identical calls into one batch. The embedded files go out as their stored deflate streams
   (`src/assets.rs`), inflated for a client without gzip, and are named in `index.html` with
   `?v=<assets::version>`, served `immutable` with that version and `no-cache` without it; JSON answers of 1 KiB or more go compressed to a client that takes gzip.

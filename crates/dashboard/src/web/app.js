@@ -72,8 +72,8 @@
     return send(method, url, body);
   }
 
-  // Every deadline of the server is 30 s at most: an answer still missing after this is lost, and the page says so
-  // instead of staying on "Loading…".
+  // Every deadline of the server is 40 s at most, that of a batch of calls: an answer still missing after this is lost,
+  // and the page says so instead of staying on "Loading…".
   const ANSWER_MS = 45000;
 
   function send(method, url, body) {

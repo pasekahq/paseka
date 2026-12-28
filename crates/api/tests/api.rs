@@ -14,11 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use common::bed::{Bed, HOST, NOW, bed_of, body, header, request, sign_in};
 use common::{Scratch, asset_text};
+use paseka_api::config::{authority, parse_url};
+use paseka_api::host::{DEADLINE, Host, Refusal};
 use paseka_api::http::Response;
+use paseka_api::server::Server;
 use paseka_api::session::{COOKIE, LOGIN_SECONDS};
+use paseka_contracts::plugin_client::ClientRequest;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -828,6 +833,37 @@ fn a_host_that_is_down_is_unavailable() {
     assert_eq!(body(&settings)["writable"], false);
 }
 
+/// A browser leaves the default port of the scheme out of `Host` and `Origin` (issue 1211).
+#[test]
+fn an_api_url_with_the_default_port_serves_the_bare_host() {
+    for (url, scheme) in [
+        ("https://dash.example.org:443", "https"),
+        ("http://dash.example.org:80", "http"),
+    ] {
+        let bed = common::bed::bed_with(Some(answers), |settings| {
+            settings.url = parse_url(url).unwrap();
+        });
+        let cookie = sign_in(&bed);
+        let origin = format!("{scheme}://dash.example.org");
+        let status = |host: &str| {
+            let headers = [
+                ("cookie", cookie.as_str()),
+                ("host", host),
+                ("origin", origin.as_str()),
+            ];
+            let toggle = r#"{"enabled": true}"#;
+            let path = "/api/plugins/nutrition/toggle";
+            bed.server
+                .handle(&request("POST", path, &headers, toggle))
+                .status
+        };
+        assert_eq!(status("dash.example.org"), 200, "{url}");
+        // A proxy may name the port all the same.
+        assert_eq!(status(authority(url)), 200, "{url}");
+        assert_eq!(status("dash.example.org:8443"), 403, "{url}");
+    }
+}
+
 #[test]
 fn foreign_hosts_origins_and_bodies_are_refused() {
     let bed = bed(true);
@@ -1032,6 +1068,69 @@ fn one_connection_serves_several_requests() {
     let keep = out.find("Connection: keep-alive").unwrap();
     let close = out.find("Connection: close").unwrap();
     assert!(keep < close, "{out}");
+}
+
+/// A host that never answers the tool `hang`, waiting its whole limit, and keeps each call's tool
+/// and limit.
+struct Hanging(Arc<Mutex<Vec<(String, Duration)>>>);
+
+impl Host for Hanging {
+    fn ask(&self, _: &ClientRequest) -> Result<Value, Refusal> {
+        panic!("a batch's call without a limit");
+    }
+
+    fn ask_within(&self, request: &ClientRequest, limit: Duration) -> Result<Value, Refusal> {
+        let request = serde_json::to_value(request).unwrap();
+        let tool = request["tool"].as_str().unwrap().to_owned();
+        self.0.lock().unwrap().push((tool.clone(), limit));
+        if tool == "hang" {
+            thread::sleep(limit);
+            return Err(Refusal::new("unavailable", "no answer"));
+        }
+        Ok(json!(tool))
+    }
+}
+
+/// Calls that hang do not take the answers before them along, and the call after them is refused
+/// without being passed on (issue 1211).
+#[test]
+fn a_batch_with_hanging_calls_answers_at_its_deadline() {
+    let mut settings = None;
+    let bed = common::bed::bed_with(Some(answers), |s| settings = Some(s.clone()));
+    let cookie = sign_in(&bed);
+    let seen = Arc::default();
+    let host = Box::new(Hanging(Arc::clone(&seen)));
+    let deadline = Duration::from_millis(60);
+    let server = Server::with(settings.unwrap(), host, Box::new(|| NOW));
+    let batch = |server: &Server, tools: &[&str]| {
+        let calls: Vec<Value> = tools
+            .iter()
+            .map(|t| json!({"tool": t, "args": {}}))
+            .collect();
+        let answer = server.handle(&request(
+            "POST",
+            "/api/plugins/nutrition/calls",
+            &[("cookie", cookie.as_str())],
+            &json!({ "calls": calls }).to_string(),
+        ));
+        let results = body(&answer)["results"].clone();
+        let status = |r: &Value| r["status"].as_u64().unwrap();
+        results
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(status)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(batch(&server, &["one", "two"]), [200, 200]);
+    let limits: Vec<Duration> = seen.lock().unwrap().drain(..).map(|(_, l)| l).collect();
+    assert_eq!(limits, [DEADLINE, DEADLINE]);
+    let server = server.with_batch_deadline(deadline);
+    assert_eq!(batch(&server, &["one", "hang", "late"]), [200, 503, 503]);
+    let seen = seen.lock().unwrap();
+    let tools: Vec<&str> = seen.iter().map(|(tool, _)| tool.as_str()).collect();
+    assert_eq!(tools, ["one", "hang"]);
+    assert!(seen.iter().all(|(_, limit)| *limit <= deadline));
 }
 
 #[test]
