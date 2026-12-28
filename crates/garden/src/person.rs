@@ -23,6 +23,10 @@ use crate::wire::c7;
 /// candidates of one attribute.
 const MAX_PART_BYTES: usize = 64 * 1024;
 
+/// The contradictions' share of a card with fewer bytes left than this is full: once one did not
+/// fit, the later ones are not built any more.
+const FULL_BYTES: usize = 1024;
+
 /// A fact over alias `f` of the person `?2` that the garden believes at `?1` and that is no
 /// secret, whatever its validity; every query adds [`JUDGED`].
 const BELIEVED: &str = "f.entity = ?2 AND f.sensitivity <> 'secret' AND f.recorded_at <= ?1
@@ -176,7 +180,7 @@ pub(crate) fn wired(
 /// The card of the live person `e` at `now`, at most [`MAX_PAGE_BYTES`]: the aliases may take a
 /// quarter of what the names and the summary leave, the contradictions a third of the rest and the
 /// attributes what is left then, and an entry that does not fit is left out under the flag of its
-/// list.
+/// list. A contradiction after the one that finds the share full is left out unread.
 ///
 /// # Errors
 ///
@@ -223,6 +227,9 @@ pub(crate) fn card(
             card.contradictions.push(item);
         } else {
             card.contradictions_cut = true;
+            if share < FULL_BYTES {
+                break;
+            }
         }
     }
     room += share;

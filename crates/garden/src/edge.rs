@@ -1644,6 +1644,10 @@ fn named_entities(
     Ok(out)
 }
 
+/// The note of the first verdict behind the proposal `?1` that has one, by the index of schema 30.
+const NOTE: &str = "SELECT note FROM reconcile_judgement WHERE proposal = ?1 AND note IS NOT NULL
+    ORDER BY id LIMIT 1";
+
 /// The digest item of the proposal row `id`; none when it is not open.
 ///
 /// # Errors
@@ -1699,12 +1703,7 @@ pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestIte
     };
     let note: Option<String> = store
         .conn()
-        .query_row(
-            "SELECT note FROM reconcile_judgement WHERE proposal = ?1 AND note IS NOT NULL
-             ORDER BY id LIMIT 1",
-            [id],
-            |r| r.get(0),
-        )
+        .query_row(NOTE, [id], |r| r.get(0))
         .optional()?;
     Ok(Some(c7::DigestItem {
         proposal_id: pid,
@@ -2092,6 +2091,21 @@ mod tests {
             plan.contains("USING INDEX facts_superseded_by (superseded_by=?)")
                 || plan.contains("USING COVERING INDEX facts_superseded_by (superseded_by=?)"),
             "plan does not use facts_superseded_by: {plan}"
+        );
+    }
+
+    /// `digest_item` runs `NOTE` for every contradiction of a person's card, so on a store with
+    /// thousands of verdicts a scan of the table takes seconds (issue 1427).
+    #[test]
+    fn the_note_of_a_digest_item_is_found_by_an_index() {
+        let store = Store::open_in_memory().unwrap();
+        let plan: String = store
+            .conn()
+            .query_row(&format!("EXPLAIN QUERY PLAN {NOTE}"), [1], |r| r.get(3))
+            .unwrap();
+        assert!(
+            plan.contains("USING INDEX reconcile_judgement_proposal (proposal=?)"),
+            "plan does not use reconcile_judgement_proposal: {plan}"
         );
     }
 }

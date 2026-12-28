@@ -46,11 +46,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   splits, ADR-0178 section 10), `SCHEMA_25` (the summaries of people, ADR-0199 section 7),
   `SCHEMA_26` (the checked facts and the questions of whole cards, ADR-0202), `SCHEMA_27` (the
   compared places of residence, ADR-0202 section 5), `SCHEMA_28` (the identifiers of people and
-  those each split moved, ADR-0178 section 11) and `SCHEMA_29` (the answers of who a person is,
-  ADR-0202 section 4, with `merge_journal.into_name`),
+  those each split moved, ADR-0178 section 11), `SCHEMA_29` (the answers of who a person is,
+  ADR-0202 section 4, with `merge_journal.into_name`) and `SCHEMA_30` (the index on
+  `reconcile_judgement(proposal)`, by which each digest item finds its note),
   created whole in an empty database in one transaction;
-  `SCHEMA_VERSION` is 29. A store of version 17 to 28 is upgraded at open, in one immediate
-  transaction, by the same `SCHEMA_18` to `SCHEMA_29`, so it ends with the schema a fresh store gets; an
+  `SCHEMA_VERSION` is 30. A store of version 17 to 29 is upgraded at open, in one immediate
+  transaction, by the same `SCHEMA_18` to `SCHEMA_30`, so it ends with the schema a fresh store gets; an
   older or newer store is refused. Stores of alpha.9 must keep opening: a
   later schema change bumps the version and upgrades stores of 17 and every later version the
   same way. Secret facts never reach `fact_fts` or `fact_vectors`.
