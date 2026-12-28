@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from typing import Callable
 
 
 class Failure(Exception):
@@ -41,24 +42,35 @@ ANSWERS = {
 }
 
 
-def serve(listener: socket.socket, answers: dict[str, dict]) -> None:
-    """Answers each request on ``listener`` from ``answers`` by its request line, until closed."""
+def serve(listener: socket.socket, answers: dict[str, dict],
+          fallback: Callable[[socket.socket, str], None] | None = None) -> None:
+    """Answers each request on ``listener`` from ``answers`` by its request line, until closed. A
+    request they do not hold goes to ``fallback``, which then owns the connection."""
     while True:
         try:
             conn, _ = listener.accept()
         except OSError:
             return
+        try:
+            target = read_target(conn)
+        except (Failure, OSError):
+            # A connect without a request: the probe of paseka doctor's sockets check.
+            conn.close()
+            continue
+        if fallback is not None and target not in answers:
+            fallback(conn, target)
+            continue
         with conn:
-            try:
-                target = read_target(conn)
-            except (Failure, OSError):
-                # A connect without a request: the probe of paseka doctor's sockets check.
-                continue
-            body = json.dumps(answers[target]).encode()
-            conn.sendall(
-                f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
-            )
+            send_json(conn, "200 OK", answers[target])
+
+
+def send_json(conn: socket.socket, status: str, answer: dict) -> None:
+    """Sends ``answer`` as the whole response of ``status`` on ``conn``."""
+    body = json.dumps(answer).encode()
+    conn.sendall(
+        f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
+    )
 
 
 def read_target(conn: socket.socket) -> str:

@@ -1,14 +1,16 @@
 """Start test of the systemd user units of ``deploy/systemd`` (ADR-0042 section 9).
 
-``python3 ci/units_run.py MODE WORKDIR BINDIR`` needs a running user manager reachable over the
-user bus with the seven units and their release binaries installed, and ``paseka-connector-test`` and
-``paseka-hive-mcp-fake-hive`` in BINDIR. It clears the units' state directory, writes a synthetic ``paseka.toml`` into the manager's
-config directory with every written path in the layout of ADR-0042 section 3, serves a fake qb
-gateway at the gateway's own path ``qb-gateway/gateway.sock`` of the runtime directory and a
-loopback fake Bot API, and starts ``paseka-memory.service`` alone, which must run and answer C10
-`health` naming its failed pull while no engine runs (ADR-0070), and must take a 40 MiB original
-through ``paseka-memory import`` in parts within its MemoryMax and give it back by ranges
-(ADR-0076), then the units. WORKDIR must lie outside ``/tmp`` and ``/var/tmp``, which PrivateTmp
+``python3 ci/units_run.py MODE WORKDIR BINDIR`` needs a running user manager reachable over the user
+bus with the seven units and their release binaries installed, and ``paseka-connector-test`` and
+``paseka-hive-mcp-fake-hive`` in BINDIR. Outside GitHub Actions it refuses to run unless
+``PASEKA_UNITS_RUN_FORCE=1``, as it would destroy a real deployment of the account: it clears the
+units' state directory, writes a synthetic ``paseka.toml`` into the manager's config directory with
+every written path in the layout of ADR-0042 section 3, serves a fake qb gateway at the gateway's
+own path ``qb-gateway/gateway.sock`` of the runtime directory and a loopback fake Bot API, and
+starts ``paseka-memory.service`` alone, which must run and answer C10 `health` naming its failed
+pull while no engine runs (ADR-0070), and must take a 40 MiB original through ``paseka-memory
+import`` in parts within its MemoryMax and give it back by ranges (ADR-0076), then the units.
+WORKDIR must lie outside ``/tmp`` and ``/var/tmp``, which PrivateTmp
 hides from the units.
 It then checks that ``paseka status`` exits 0, that each unit's ReadWritePaths hold exactly the
 paths ``paseka.toml`` names for it and that the daemon wrote them, that each process runs with
@@ -143,13 +145,12 @@ from contextlib import closing
 from pathlib import Path
 from typing import Callable
 
-import status_run
 from annotations import Notices, annotate
 from connectors_run import Bed, run_records, script
 from engine_idle import turn_stream
 from inbox_load import Failure, call, proc_field
 from litestream_pin import unpack as litestream_unpack
-from status_run import ANSWERS, read_target
+from status_run import ANSWERS, send_json, serve
 from tg_idle import OWNER_ID, OWNER_SESSION, TOKEN, FakeBotApi
 
 ENGINE = "paseka-engine.service"
@@ -264,6 +265,8 @@ RESTART_TIMEOUT = 40.0
 POLL_SECONDS = 0.1
 POLL_HOLD_SECONDS = 1.0
 TURN_TIMEOUT = 20.0
+# Set to 1, lets the test run outside GitHub Actions.
+FORCE = "PASEKA_UNITS_RUN_FORCE"
 PRIVATE_TMP = (Path("/tmp"), Path("/var/tmp"))
 USERNS_SYSCTL = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
 # The connectors the runner's unit runs: once each within the test, so no second period falls in.
@@ -297,6 +300,7 @@ class FakeQb:
         self.answer = False
         self.replies: list[bytes] = []
         self.listener: socket.socket | None = None
+        self.noted = False
 
     def start(self) -> None:
         """Makes the socket's directory, which must not exist, and serves on a new socket in it."""
@@ -304,7 +308,28 @@ class FakeQb:
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(str(self.path))
         self.listener.listen()
-        threading.Thread(target=serve_qb, args=(self.listener, self), daemon=True).start()
+        threading.Thread(target=serve, args=(self.listener, ANSWERS["qb"], self.other),
+                         daemon=True).start()
+
+    def other(self, conn: socket.socket, target: str) -> None:
+        """Answers, holds or ends a model turn as the fields say; answers any other request
+        ``ANSWERS["qb"]`` lacks with a C4G `bad_request` error, the first with one notice naming
+        it."""
+        if target == "POST /v1/model/turn" and not self.replies and not self.answer:
+            self.held.append(conn)
+            self.turn.set()
+            return
+        with conn:
+            if target != "POST /v1/model/turn":
+                send_json(conn, "404 Not Found", {"class": "bad_request", "retryable": False,
+                                                  "message": f"unknown request {target}"})
+                if not self.noted:
+                    annotate("notice", "fake qb", f"answered the unknown request {target} with 404")
+                    self.noted = True
+            elif self.replies:
+                conn.sendall(self.replies.pop(0))
+            else:
+                conn.sendall(turn_stream({"type": "text_delta", "text": QB_TEXT}, "end", 1))
 
     def stop(self) -> None:
         """Stops accepting; the socket file stays."""
@@ -320,50 +345,6 @@ class FakeQb:
             conn.close()
         if self.path.parent.exists():
             shutil.rmtree(self.path.parent)
-
-
-def serve_qb(listener: socket.socket, qb: FakeQb) -> None:
-    """Answers, holds or ends each model turn on ``listener`` as ``qb`` says, answers each other
-    C4G request from ``ANSWERS["qb"]``, any other with a C4G `bad_request` error and one notice
-    naming the first such request, until closed."""
-    noted = False
-    while True:
-        try:
-            conn, _ = listener.accept()
-        except OSError:
-            return
-        try:
-            target = read_target(conn)
-        except (status_run.Failure, OSError):
-            conn.close()
-            continue
-        if target == "POST /v1/model/turn" and qb.replies:
-            with conn:
-                conn.sendall(qb.replies.pop(0))
-            continue
-        if target == "POST /v1/model/turn" and qb.answer:
-            with conn:
-                conn.sendall(turn_stream({"type": "text_delta", "text": QB_TEXT}, "end", 1))
-            continue
-        if target == "POST /v1/model/turn":
-            qb.held.append(conn)
-            qb.turn.set()
-            continue
-        with conn:
-            answer = ANSWERS["qb"].get(target)
-            status = "200 OK"
-            if answer is None:
-                status = "404 Not Found"
-                answer = {"class": "bad_request", "retryable": False,
-                          "message": f"unknown request {target}"}
-                if not noted:
-                    annotate("notice", "fake qb", f"answered the unknown request {target} with 404")
-                    noted = True
-            body = json.dumps(answer).encode()
-            conn.sendall(
-                f"HTTP/1.1 {status}\r\nContent-Type: application/json\r\n"
-                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body
-            )
 
 
 def host() -> str:
@@ -2664,6 +2645,10 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
 def main(argv: list[str]) -> int:
     if len(argv) != 3 or argv[0] not in MODES:
         print("usage: units_run.py default|sandbox|system WORKDIR BINDIR", file=sys.stderr)
+        return 2
+    if os.environ.get("GITHUB_ACTIONS") != "true" and os.environ.get(FORCE) != "1":
+        print(f"units_run: refused outside CI: it overwrites the paseka config and deletes the "
+              f"state of this account; set {FORCE}=1 on a throwaway machine", file=sys.stderr)
         return 2
     try:
         passed = run(argv[0], Path(argv[1]), Path(argv[2]).resolve())

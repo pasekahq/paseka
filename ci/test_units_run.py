@@ -5,9 +5,13 @@ base line and the mode went on with the candidate, a silent skip of the base's r
 the mode before anything is installed. The failure alerts tell the owner of a dead engine, which
 the inbox cannot (#1258)."""
 
+import contextlib
+import io
+import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -36,6 +40,72 @@ class BaseAndCandidate(unittest.TestCase):
             units_run.base_and_candidate(None, {}, Path("/nonexistent"))
         self.assertEqual(str(raised.exception),
                          "base 0123456789ab has no deploy/systemd/system/paseka-engine.service")
+
+
+class OutsideCI(unittest.TestCase):
+    """The test overwrites the account's paseka config and state (#934)."""
+
+    def main(self, **env):
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(units_run, "run", return_value=True) as run, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            for name in {"GITHUB_ACTIONS", units_run.FORCE} - env.keys():
+                os.environ.pop(name, None)
+            status = units_run.main(["default", "/nonexistent", "/nonexistent"])
+        return status, run.called, err.getvalue()
+
+    def test_a_run_by_hand_is_refused_before_it_starts(self):
+        for env in ({}, {"GITHUB_ACTIONS": "false"}, {units_run.FORCE: "0"}):
+            with self.subTest(env):
+                status, ran, err = self.main(**env)
+                self.assertEqual((status, ran, err.count("\n")), (2, False, 1))
+                self.assertIn(f"{units_run.FORCE}=1", err)
+
+    def test_ci_and_the_override_run(self):
+        for env in ({"GITHUB_ACTIONS": "true"}, {units_run.FORCE: "1"}):
+            with self.subTest(env):
+                self.assertEqual(self.main(**env), (0, True, ""))
+
+
+class FakeGateway(unittest.TestCase):
+    def test_it_answers_holds_and_refuses(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        qb = units_run.FakeQb(Path(tmp.name) / "qb-gateway/gateway.sock")
+        qb.start()
+        self.addCleanup(qb.close)
+
+        def ask(target):
+            conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(conn.close)
+            conn.settimeout(10)
+            conn.connect(str(qb.path))
+            conn.sendall(f"{target} HTTP/1.1\r\nContent-Length: 0\r\n\r\n".encode())
+            return conn
+
+        def answer(target):
+            with ask(target).makefile("rb") as response:
+                return response.read()
+
+        # A connect without a request, the probe of paseka doctor, does not end the server.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.connect(str(qb.path))
+        self.assertIn(b"200 OK", answer("GET /v1/health"))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            for _ in range(2):
+                refused = answer("GET /v1/other")
+                self.assertIn(b"404 Not Found", refused)
+                self.assertIn(b"unknown request GET /v1/other", refused)
+        self.assertEqual(out.getvalue().count("::notice"), 1)
+        held = ask("POST /v1/model/turn")
+        self.assertTrue(qb.turn.wait(10))
+        qb.replies.append(b"one reply")
+        self.assertEqual(answer("POST /v1/model/turn"), b"one reply")
+        qb.answer = True
+        self.assertIn(units_run.QB_TEXT.encode(), answer("POST /v1/model/turn"))
+        held.setblocking(False)
+        with self.assertRaises(BlockingIOError):
+            held.recv(1)
 
 
 class FailureAlert(unittest.TestCase):
