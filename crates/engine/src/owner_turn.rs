@@ -250,7 +250,7 @@ pub fn journal_tools(
 ) -> Result<(), DuplicateTool> {
     let (turn, origin) = (run.turn, run.origin);
     tools.register(Box::new(
-        SessionSearch::new(db.to_path_buf(), turn.session).superseding(superseded.clone()),
+        SessionSearch::new(db.to_path_buf(), turn).superseding(superseded.clone()),
     ))?;
     if stores.garden.is_some() || stores.archive.is_some() {
         tools.register(Box::new(Forget::new(
@@ -262,7 +262,7 @@ pub fn journal_tools(
         )))?;
         tools.register(Box::new(ArchiveSearch::new(
             db.to_path_buf(),
-            turn.session,
+            turn,
             stores.garden.clone(),
             stores.archive.clone(),
         )))?;

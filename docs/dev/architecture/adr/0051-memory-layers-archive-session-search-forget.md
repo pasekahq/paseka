@@ -284,7 +284,8 @@ of the owner that begins with that header counts as an event: it loses rank and 
 The tool. `session_search` in the engine with the reference's name, four shapes and parameters
 (`query`, `limit`, `sort`, `detail`, `session_id`, `around_message_id`, `window`, `role_filter`),
 its defaults, clamps, per-message bounds, `snippet(..., '>>>', '<<<', '...', 40)` and its rule
-that the current session's live rows are skipped while its archived rows are found. Differences:
+that the current session's live rows are skipped while its archived rows are found; for a turn in
+the background, those of later turns are found too. Differences:
 
 | Reference | Engine | Why |
 |---|---|---|
@@ -418,7 +419,7 @@ decision.
   unset `garden.socket` or a failed call is named in the answer's `garden_error` line and counts
   as no hits.
 - The history tier is `Journal::search` over every role, ranked, narrowed by `since` and `until`;
-  the current session's live messages are left out, as in `session_search`, and forgotten ones
+  the current session's live messages up to the turn are left out, as in `session_search`, and forgotten ones
   never appear.
 - The archive tier is C10 `search` with the query, the limit and every filter; `source`, `who`
   and `kind` narrow only this tier. Its hits pass the forget filter of section 5. An answer with

@@ -6,7 +6,7 @@ use paseka_contracts::generated::c4g::Message;
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::search::{MessageRole, ROLE};
-use super::{Error, Journal};
+use super::{Error, Journal, Turn};
 
 /// Joins and filters of a visible history row `m` with its index row `f`.
 const VISIBLE: &str = "FROM messages m JOIN messages_fts f ON f.rowid = m.n WHERE m.origin = 'turn' AND NOT EXISTS (SELECT 1 FROM marks k WHERE k.n = m.n AND k.lifted_at IS NULL)";
@@ -38,6 +38,23 @@ pub struct Around {
     pub before: usize,
     /// Messages of the window after the anchor.
     pub after: usize,
+}
+
+/// Where a message lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    /// Its turn.
+    pub turn: Turn,
+    /// Whether it is live.
+    pub live: bool,
+}
+
+impl Placement {
+    /// Whether the request of `turn`, one of the same session, started with the message: a live
+    /// one of a turn after it was written while `turn` ran in the background.
+    pub fn precedes(self, turn: Turn) -> bool {
+        self.live && self.turn.number <= turn.number
+    }
 }
 
 /// A session with visible messages, as a browse lists it.
@@ -73,30 +90,64 @@ impl Journal {
             .optional()?)
     }
 
-    /// The session of message `n` and whether it is live; `None` when no message has `n`.
+    /// The turn of message `n` and whether it is live; `None` when no message has `n`.
     ///
     /// # Errors
     /// [`Error::Sqlite`].
-    pub fn placement(&self, n: u64) -> Result<Option<(u64, bool)>, Error> {
+    pub fn placement(&self, n: u64) -> Result<Option<Placement>, Error> {
         Ok(self
             .conn
             .query_row(
-                "SELECT session, active FROM messages WHERE n = ?1",
+                "SELECT session, turn, active FROM messages WHERE n = ?1",
                 [n.cast_signed()],
-                |r| Ok((r.get::<_, i64>(0)?.cast_unsigned(), r.get(1)?)),
+                |r| {
+                    Ok(Placement {
+                        turn: Turn {
+                            session: r.get::<_, i64>(0)?.cast_unsigned(),
+                            number: r.get::<_, i64>(1)?.cast_unsigned(),
+                        },
+                        live: r.get(2)?,
+                    })
+                },
             )
             .optional()?)
     }
 
-    /// The visible messages of session `session` in order.
+    /// The number of visible messages of session `session`, and the messages in order: all of
+    /// them when there are at most `head` and `tail` together, else its first `head` and its last
+    /// `tail`. Only the messages given are read.
     ///
     /// # Errors
     /// [`Error::Sqlite`].
-    pub fn history(&self, session: u64) -> Result<Vec<Entry>, Error> {
-        self.entries(
-            &format!("{ENTRY}, {ROLE} {VISIBLE} AND m.session = ?1 ORDER BY m.n"),
-            params![session.cast_signed()],
-        )
+    pub fn ends(
+        &self,
+        session: u64,
+        head: usize,
+        tail: usize,
+    ) -> Result<(usize, Vec<Entry>), Error> {
+        let _snapshot = self.conn.unchecked_transaction()?;
+        let count: i64 = self.conn.query_row(
+            &format!("SELECT count(*) {VISIBLE} AND m.session = ?1"),
+            [session.cast_signed()],
+            |r| r.get(0),
+        )?;
+        let count = usize::try_from(count).unwrap_or(0);
+        let side = |order: &str, limit: usize| {
+            self.entries(
+                &format!(
+                    "{ENTRY}, {ROLE} {VISIBLE} AND m.session = ?1 ORDER BY m.n {order} LIMIT ?2"
+                ),
+                params![
+                    session.cast_signed(),
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
+            )
+        };
+        let mut last = side("DESC", tail.min(count.saturating_sub(head)))?;
+        last.reverse();
+        let mut messages = side("ASC", head)?;
+        messages.append(&mut last);
+        Ok((count, messages))
     }
 
     /// The visible messages of session `session` around its visible message `n`, at most

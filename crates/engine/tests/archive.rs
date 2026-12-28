@@ -287,12 +287,17 @@ impl World {
             .unwrap();
     }
 
+    /// The call in the next turn of the current session.
     fn call(&self, name: &str, input: Value) -> Output {
+        self.call_in(self.journal.next_turn(self.current).unwrap(), name, input)
+    }
+
+    fn call_in(&self, turn: Turn, name: &str, input: Value) -> Output {
         let mut registry = Registry::new();
         registry
             .register(Box::new(ArchiveSearch::new(
                 self.dir.path("journal.sqlite3"),
-                self.current,
+                turn,
                 self.garden.clone(),
                 self.archive.clone(),
             )))
@@ -312,7 +317,12 @@ impl World {
     }
 
     fn ok(&self, name: &str, input: Value) -> Value {
-        let out = self.call(name, input);
+        let turn = self.journal.next_turn(self.current).unwrap();
+        self.ok_in(turn, name, input)
+    }
+
+    fn ok_in(&self, turn: Turn, name: &str, input: Value) -> Value {
+        let out = self.call_in(turn, name, input);
         assert!(!out.is_error, "{}", out.content);
         serde_json::from_str(&out.content).unwrap()
     }
@@ -392,6 +402,34 @@ fn a_history_hit_answers_without_asking_the_archive_and_the_garden_miss_is_an_or
             no_miss: None,
             view: None,
         }]
+    );
+}
+
+#[test]
+fn a_turn_in_the_background_finds_in_the_history_what_its_session_got_after_it() {
+    let (garden, archive) = (fake_garden(vec![]), fake_archive(vec![]));
+    let mut world = World::new(&garden, &archive);
+    let current = world.current;
+    world.turn(current, "The shed is locked.", "Noted.");
+    let detached = world.turn(current, "Find the shed key.", "On it.");
+    world.turn(current, "The shed key was red.", "Noted.");
+
+    let refs = |body: Value| {
+        body["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["ref"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let query = json!({"query": "shed"});
+    assert_eq!(
+        refs(world.ok_in(detached, "archive_search", query.clone())),
+        ["c8:5"]
+    );
+    assert_eq!(
+        refs(world.ok("archive_search", query)),
+        Vec::<String>::new()
     );
 }
 
@@ -941,7 +979,11 @@ fn fake_archive_without_forest(hits: Vec<c10::Hit>) -> FakeGateway {
 
 #[test]
 fn the_filters_name_the_tiers_they_narrow() {
-    let tool = ArchiveSearch::new("journal.sqlite3".into(), 1, None, None).definition();
+    let turn = Turn {
+        session: 1,
+        number: 1,
+    };
+    let tool = ArchiveSearch::new("journal.sqlite3".into(), turn, None, None).definition();
     let text = |name: &str| {
         let property = &tool.input_schema["properties"][name];
         property["description"].as_str().unwrap().to_lowercase()

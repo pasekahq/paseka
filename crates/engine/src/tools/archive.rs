@@ -15,8 +15,8 @@ use super::{
     ARCHIVE_READ, ARCHIVE_SEARCH, Args, Context, MAX_READ_CHARS, Output, json_array, json_object,
     json_str, object_schema, text_arg,
 };
-use crate::journal::Journal;
 use crate::journal::search::{Hit, Search, Sort};
+use crate::journal::{Journal, Turn};
 use crate::zone::rfc3339_f64;
 use crate::{archive, garden};
 
@@ -54,11 +54,10 @@ const NO_FOREST: &str = "the forest is not configured (memory.socket is unset)";
 const NOT_SYNCED: &str = "the archive could not pull the engine's latest dialogue first; recent \
     messages may be missing from its hits";
 
-/// `archive_search` of one turn: the garden, the journal and the archive it asks, and the
-/// session the turn runs in.
+/// `archive_search` of one turn: the garden, the journal and the archive it asks, and the turn.
 pub struct ArchiveSearch {
     journal: PathBuf,
-    current: u64,
+    turn: Turn,
     garden: Option<garden::Client>,
     archive: Option<archive::Client>,
 }
@@ -75,17 +74,17 @@ struct Query<'a> {
 }
 
 impl ArchiveSearch {
-    /// The tool of a turn of session `current` over the journal file `journal`, the garden of
+    /// The tool of `turn` over the journal file `journal`, the garden of
     /// `garden` and the archive of `archive`, each `None` when not configured.
     pub fn new(
         journal: PathBuf,
-        current: u64,
+        turn: Turn,
         garden: Option<garden::Client>,
         archive: Option<archive::Client>,
     ) -> Self {
         Self {
             journal,
-            current,
+            turn,
             garden,
             archive,
         }
@@ -228,7 +227,10 @@ impl ArchiveSearch {
             if kept.len() as u64 >= query.limit {
                 break;
             }
-            if hit.session == self.current && journal.placement(hit.n)?.is_none_or(|(_, live)| live)
+            if hit.session == self.turn.session
+                && journal
+                    .placement(hit.n)?
+                    .is_none_or(|placed| placed.precedes(self.turn))
             {
                 continue;
             }

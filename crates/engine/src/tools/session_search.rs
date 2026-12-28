@@ -1,8 +1,9 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The `session_search` tool over the journal's visible history in four shapes chosen by its
 //! arguments: discovery, scroll, read and browse. Discovery and scroll leave out the current
-//! session's live messages the turn still carries verbatim and find its archived ones and the
-//! live ones a compaction or prune of the turn replaced (ADR-0179).
+//! session's live messages the turn still carries verbatim and find its archived ones, the live
+//! ones a compaction or prune of the turn replaced (ADR-0179) and those of later turns, which a
+//! turn in the background has not seen.
 
 use std::path::PathBuf;
 
@@ -15,9 +16,9 @@ use super::{
     strip_ansi, text_arg,
 };
 use crate::compress::Superseded;
-use crate::journal::history::{Around, Entry};
+use crate::journal::history::{Around, Entry, Placement};
 use crate::journal::search::{Hit, MessageRole, Search, Sort};
-use crate::journal::{Error, Journal};
+use crate::journal::{Error, Journal, Turn};
 use crate::zone::rfc3339;
 
 const DEFAULT_LIMIT: i64 = 3;
@@ -122,20 +123,20 @@ const DESCRIPTION: &str = concat!(
 const SCROLL_REJECTED: &str =
     "scroll rejected: anchor lives in the current session lineage (already in your active context)";
 
-/// The tool of one turn: the journal it reads, the session the turn runs in and the live
-/// messages of that session the turn replaced.
+/// The tool of one turn: the journal it reads, the turn and the live messages of its session
+/// the turn replaced.
 pub struct SessionSearch {
     journal: PathBuf,
-    current: u64,
+    turn: Turn,
     superseded: Superseded,
 }
 
 impl SessionSearch {
-    /// The tool of a turn of session `current` over the journal file `journal`.
-    pub fn new(journal: PathBuf, current: u64) -> Self {
+    /// The tool of `turn` over the journal file `journal`.
+    pub fn new(journal: PathBuf, turn: Turn) -> Self {
         Self {
             journal,
-            current,
+            turn,
             superseded: Superseded::default(),
         }
     }
@@ -148,10 +149,10 @@ impl SessionSearch {
         self
     }
 
-    /// Whether message `n` of the current session, live when `live`, is out of the turn's
-    /// request: archived, or replaced by a compaction or prune of the turn.
-    fn reachable(&self, n: u64, live: bool) -> bool {
-        !live || self.superseded.contains(n)
+    /// Whether message `n` of the turn's session is out of the turn's request: archived, of a
+    /// later turn, or replaced by a compaction or prune of the turn.
+    fn reachable(&self, n: u64, placed: Placement) -> bool {
+        !placed.precedes(self.turn) || self.superseded.contains(n)
     }
 
     fn call(&self, journal: &Journal, args: &Args<'_>) -> Output {
@@ -241,10 +242,10 @@ impl SessionSearch {
         }
         let mut seen: Vec<(Hit, Vec<Hit>)> = Vec::new();
         for hit in hits {
-            if hit.session == self.current {
+            if hit.session == self.turn.session {
                 let reachable = journal
                     .placement(hit.n)?
-                    .is_some_and(|(_, live)| self.reachable(hit.n, live));
+                    .is_some_and(|placed| self.reachable(hit.n, placed));
                 if !reachable {
                     continue;
                 }
@@ -306,12 +307,12 @@ impl SessionSearch {
         let placement = n.map(|n| journal.placement(n)).transpose()?.flatten();
         let session = match session_id {
             Some(id) => record_id(id),
-            None => placement.map(|(owner, _)| owner),
+            None => placement.map(|placed| placed.turn.session),
         };
-        let owner = placement.map(|(owner, _)| owner).or(session);
+        let owner = placement.map(|placed| placed.turn.session).or(session);
         let reachable =
-            matches!((placement, n), (Some((_, live)), Some(n)) if self.reachable(n, live));
-        if owner == Some(self.current) && !reachable {
+            matches!((placement, n), (Some(placed), Some(n)) if self.reachable(n, placed));
+        if owner == Some(self.turn.session) && !reachable {
             return Ok(failure(SCROLL_REJECTED));
         }
         let Some(session_id) = session_id else {
@@ -333,7 +334,7 @@ impl SessionSearch {
     }
 
     fn browse(&self, journal: &Journal, limit: i64) -> Output {
-        let listed = match journal.recent(self.current, usize::try_from(limit).unwrap_or(1)) {
+        let listed = match journal.recent(self.turn.session, usize::try_from(limit).unwrap_or(1)) {
             Ok(listed) => listed,
             Err(e) => return failure(format!("Failed to list recent sessions: {e}")),
         };
@@ -478,29 +479,19 @@ fn read(journal: &Journal, session_id: &str) -> Output {
         let Some(session) = session else {
             return Ok(None);
         };
-        let shaped = journal
-            .history(session)?
+        let (total, ends) = journal.ends(session, READ_HEAD, READ_TAIL)?;
+        let messages = ends
             .iter()
             .map(|m| shape(m, None, None, &[]))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some((session, shaped, meta(journal, session)?)))
+        Ok(Some((session, total, messages, meta(journal, session)?)))
     });
-    let (session, shaped, meta) = match loaded {
+    let (session, total, messages, meta) = match loaded {
         Ok(Some(read)) => read,
         Ok(None) => return failure(format!("session_id not found: {session_id}")),
         Err(e) => return failure(format!("failed to load session: {e}")),
     };
-    let total = shaped.len();
-    let truncated = total > READ_HEAD + READ_TAIL;
-    let messages = if truncated {
-        shaped[..READ_HEAD]
-            .iter()
-            .chain(&shaped[total - READ_TAIL..])
-            .cloned()
-            .collect()
-    } else {
-        shaped
-    };
+    let truncated = total > messages.len();
     let mut fields = vec![
         ("success", "true".into()),
         ("mode", json_str("read")),

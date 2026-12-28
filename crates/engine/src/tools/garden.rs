@@ -870,6 +870,9 @@ fn fact(fact: &c7::Fact) -> String {
     if let Some(other) = &fact.conflicts_with {
         fields.push(("conflicts_with", json_str(other)));
     }
+    if let Some(note) = &fact.conflict_note {
+        fields.push(("conflict_note", json_str(note)));
+    }
     fields.push(("score", Value::from(fact.score).to_string()));
     json_object(fields)
 }

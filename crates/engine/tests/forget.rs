@@ -228,12 +228,12 @@ impl History {
             )))
             .unwrap();
         registry
-            .register(Box::new(SessionSearch::new(self.path(), session)))
+            .register(Box::new(SessionSearch::new(self.path(), turn)))
             .unwrap();
         registry
             .register(Box::new(ArchiveSearch::new(
                 self.path(),
-                session,
+                turn,
                 self.garden.clone(),
                 None,
             )))

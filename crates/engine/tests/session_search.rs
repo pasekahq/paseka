@@ -49,11 +49,16 @@ impl History {
         append_turn(&mut self.journal, session, prompt, reply, at)
     }
 
+    /// The call in the next turn of the current session.
     fn call(&self, input: Value) -> Output {
+        self.call_in(self.journal.next_turn(self.current).unwrap(), input)
+    }
+
+    fn call_in(&self, turn: Turn, input: Value) -> Output {
         let mut registry = Registry::new();
         let path = self.dir.path("journal.sqlite3");
         registry
-            .register(Box::new(SessionSearch::new(path, self.current)))
+            .register(Box::new(SessionSearch::new(path, turn)))
             .unwrap();
         let Value::Object(input) = input else {
             panic!("not an object: {input}")
@@ -568,6 +573,50 @@ fn the_current_sessions_live_messages_are_skipped_and_its_archived_ones_found() 
     }
     let browsed = sessions(&h.ok(json!({"limit": 10})));
     assert_eq!(browsed, [side.to_string()]);
+}
+
+#[test]
+fn a_turn_in_the_background_finds_what_its_session_got_after_it() {
+    let mut h = History::new();
+    let current = h.current;
+    h.turn(current, "Apricot jam recipe?", "Boil apricots.", AT);
+    // The turn moved to the background with its request; the owner wrote on.
+    let detached = h.turn(current, "Compare apricot suppliers.", "On it.", AT + 1);
+    h.turn(current, "Apricots from Spain only.", "Noted.", AT + 2);
+
+    let found = |input| {
+        let out = h.call_in(detached, input);
+        assert!(!out.is_error, "{}", out.content);
+        serde_json::from_str::<Value>(&out.content).unwrap()
+    };
+    let answer = found(json!({"query": "apricot*", "role_filter": "user"}));
+    assert_eq!(answer["count"], 1);
+    assert_eq!(answer["results"][0]["match_message_id"], 5);
+    let scrolled = found(json!({"around_message_id": 5, "window": 1}));
+    assert_eq!(ids(&scrolled["messages"]), [4, 5, 6]);
+    // Its own request and what came before it are in its context.
+    for anchor in [1, 3] {
+        let out = h.call_in(detached, json!({"around_message_id": anchor}));
+        assert!(out.is_error, "{anchor}: {}", out.content);
+    }
+}
+
+#[test]
+fn the_ends_of_a_session_are_its_count_and_no_more_messages_than_asked() {
+    let mut h = History::new();
+    let long = h.session("long");
+    for i in 0..5 {
+        h.turn(long, &format!("Question {i}."), "Answer.", AT);
+    }
+    let ends = |head, tail| {
+        let (count, messages) = h.journal.ends(long, head, tail).unwrap();
+        (count, messages.iter().map(|m| m.n).collect::<Vec<_>>())
+    };
+    assert_eq!(ends(2, 1), (10, vec![1, 2, 10]));
+    assert_eq!(ends(9, 1), (10, (1..=10).collect()));
+    assert_eq!(ends(8, 5), (10, (1..=10).collect()));
+    assert_eq!(ends(20, 10), (10, (1..=10).collect()));
+    assert_eq!(h.journal.ends(h.current, 2, 1).unwrap().0, 0);
 }
 
 #[test]

@@ -181,7 +181,9 @@ fn pointer(n: u64) -> String {
 
 /// Runs `session_search` with `input` over the journal at `path` from a turn of `session`.
 fn search(path: &Path, session: u64, superseded: Option<&Superseded>, input: Value) -> Output {
-    let mut tool = SessionSearch::new(path.to_path_buf(), session);
+    let journal = Journal::open_read_only(path).unwrap();
+    let turn = journal.next_turn(session).unwrap();
+    let mut tool = SessionSearch::new(path.to_path_buf(), turn);
     if let Some(superseded) = superseded {
         tool = tool.superseding(superseded.clone());
     }

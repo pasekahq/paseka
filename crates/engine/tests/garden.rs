@@ -111,6 +111,7 @@ fn garden_search_returns_full_facts_with_provenance_and_passes_k_and_as_of() {
     record.unprocessed = Some(true);
     record.disputed = Some(true);
     record.conflicts_with = Some("f:3".into());
+    record.conflict_note = Some("The pot was moved in spring.".into());
     record.pinned = None;
     record.proof_count = None;
     record.kind = None;
@@ -155,6 +156,7 @@ fn garden_search_returns_full_facts_with_provenance_and_passes_k_and_as_of() {
                     "unprocessed": true,
                     "disputed": true,
                     "conflicts_with": "f:3",
+                    "conflict_note": "The pot was moved in spring.",
                     "score": 0.5
                 }
             ],

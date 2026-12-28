@@ -167,7 +167,7 @@ fn the_turn_messages_come_in_n_order_with_their_stored_bytes_and_index_text_and_
     let stored = rusqlite::Connection::open(d.dir.path("journal.sqlite3")).unwrap();
     let history: Vec<_> = [owner, side]
         .iter()
-        .flat_map(|&s| d.journal.history(s).unwrap())
+        .flat_map(|&s| d.journal.ends(s, usize::MAX, 0).unwrap().1)
         .collect();
     for message in &all.messages {
         let (bytes, n): (String, i64) = stored
