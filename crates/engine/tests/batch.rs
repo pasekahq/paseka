@@ -130,6 +130,12 @@ fn paths_are_compared_after_resolving_symlinks_and_dot_dot() {
         plan(&[write("x/../real/a.txt"), read("real/a.txt")], &dir.0),
         [sequential(0..2)]
     );
+    // A write through a dangling link makes the file the link names.
+    std::os::unix::fs::symlink("alias/new.txt", dir.0.join("link")).unwrap();
+    assert_eq!(
+        plan(&[write("link"), write("real/new.txt")], &dir.0),
+        [sequential(0..2)]
+    );
 }
 
 #[test]

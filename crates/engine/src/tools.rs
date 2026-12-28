@@ -73,6 +73,7 @@ pub use terminal::{
 };
 pub(crate) use terminal::{Running, rejected, strip_ansi};
 use tracker::Shared;
+pub(crate) use v4a::header_paths;
 pub use view_image::{Shown, ViewImage};
 pub use walk::{MAX_HELD_ENTRIES, MAX_SCAN_ENTRIES, MAX_SCAN_TIME};
 
@@ -847,6 +848,20 @@ pub(crate) fn realpath(path: &Path) -> PathBuf {
     }
 }
 
+/// The missing file `path` leads to through dangling links; a link still when they form a loop.
+pub(crate) fn link_end(path: &Path) -> PathBuf {
+    /// The links the kernel follows in one path.
+    const MAX_LINKS: usize = 40;
+    let mut end = path.to_owned();
+    for _ in 0..MAX_LINKS {
+        let Ok(target) = fs::read_link(&end) else {
+            break;
+        };
+        end = end.parent().unwrap_or(Path::new("/")).join(target);
+    }
+    end
+}
+
 /// Replaces the file at `path` with `text` in a new file of `mode`, refusing to follow a link
 /// planted there or to replace a directory.
 pub(crate) fn write_exclusive(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
@@ -862,6 +877,26 @@ pub(crate) fn write_exclusive(path: &Path, text: &str, mode: u32) -> std::io::Re
         Err(e) => return Err(e),
     }
     create_exclusive(path, mode)?.write_all(text.as_bytes())
+}
+
+/// Writes `text` to a new file `temp` of `mode`, gives it the permissions `keep` and renames it over
+/// `path`, `sync`ed before; `temp` is gone after an error.
+pub(crate) fn publish(
+    (temp, path): (&Path, &Path),
+    text: &str,
+    (mode, keep): (u32, Option<fs::Permissions>),
+    sync: bool,
+) -> std::io::Result<()> {
+    let mut file = create_exclusive(temp, mode)?;
+    let published = file
+        .write_all(text.as_bytes())
+        .and_then(|()| keep.map_or(Ok(()), |keep| file.set_permissions(keep)))
+        .and_then(|()| if sync { file.sync_all() } else { Ok(()) })
+        .and_then(|()| fs::rename(temp, path));
+    if published.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    published
 }
 
 /// Removes the files of `dir` named `<prefix>*<suffix>` last modified more than `max_age` before

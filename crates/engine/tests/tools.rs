@@ -1484,6 +1484,54 @@ fn read_file_answers_an_unchanged_repeat_with_the_dedup_status_then_blocks() {
     assert_eq!(read_f(), Output::ok(stub));
 }
 
+#[test]
+fn read_file_returns_a_file_it_could_not_read_before() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    let path = dir.path("f.txt");
+    let allow = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(&path, "one\n").unwrap();
+    allow(0o000);
+    if fs::File::open(&path).is_ok() {
+        // Root reads a file of any mode.
+        return;
+    }
+    let call = session(&dir.0);
+    let read_f = || call("read_file", json!({"path": "f.txt"}));
+    let refused = read_f();
+    assert!(refused.is_error, "{refused:?}");
+    assert_eq!(body(&refused)["error"], "Permission denied: f.txt");
+    // The change of mode keeps the modification time.
+    allow(0o644);
+    let read = read_f();
+    assert!(read.content.contains("1|one"), "{read:?}");
+    assert!(read_f().content.contains("unchanged"));
+}
+
+#[test]
+fn read_file_remembers_no_read_it_answered_blocked() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    let path = dir.path("f.txt");
+    let allow = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(&path, "one\n").unwrap();
+    allow(0o000);
+    if fs::File::open(&path).is_ok() {
+        // Root reads a file of any mode.
+        return;
+    }
+    let call = session(&dir.0);
+    let read_f = || call("read_file", json!({"path": "f.txt"}));
+    for _ in 0..3 {
+        assert!(read_f().is_error);
+    }
+    allow(0o644);
+    let blocked = read_f();
+    assert!(blocked.content.contains("BLOCKED"), "{blocked:?}");
+    let again = read_f();
+    assert!(!again.content.contains("unchanged"), "{again:?}");
+}
+
 /// Moves the modification time of `path` one second on.
 fn touch(path: &Path) {
     let mtime = fs::metadata(path).unwrap().modified().unwrap();
@@ -2262,6 +2310,90 @@ fn patch_v4a_reports_every_invalid_operation_and_changes_no_file() {
         fs::read_to_string(dir.path("b.txt")).unwrap(),
         "alpha\nbeta\n"
     );
+}
+
+/// A sparse file of 1 GiB: reading it would show in the time and the memory of the test.
+#[test]
+fn patch_refuses_a_file_over_its_size_limit_unread() {
+    let dir = Scratch::new();
+    let huge = |name: &str| {
+        fs::write(dir.path(name), "line\n".repeat(20_000)).unwrap();
+        let file = fs::File::options().write(true).open(dir.path(name));
+        file.unwrap().set_len(1 << 30).unwrap();
+    };
+    huge("a.log");
+    let edit = json!({"path": "a.log", "old_string": "line", "new_string": "x"});
+    let update = "*** Update File: a.log\n@@\n-line\n+x\n";
+    for out in [run(&dir.0, "patch", edit), v4a(&dir, update)] {
+        assert!(out.is_error, "{out:?}");
+        assert!(
+            out.content.contains("is 1024 MB, the limit is 4 MB"),
+            "{out:?}"
+        );
+    }
+    // Nothing is moved when a later Update of the same file is refused.
+    let both = "*** Move File: a.log -> b.log\n*** Update File: b.log\n@@\n+new\n";
+    let out = v4a(&dir, both);
+    assert!(out.content.contains("the limit is 4 MB"), "{out:?}");
+    assert!(dir.path("a.log").exists() && !dir.path("b.log").exists());
+    // A Move and a Delete change no text.
+    let moved = v4a(&dir, "*** Move File: a.log -> b.log\n");
+    assert!(!moved.is_error, "{moved:?}");
+    let deleted = v4a(&dir, "*** Delete File: b.log\n");
+    assert!(!deleted.is_error, "{deleted:?}");
+    assert!(!dir.path("a.log").exists() && !dir.path("b.log").exists());
+}
+
+#[test]
+fn patch_v4a_applies_a_second_edit_of_a_file_the_first_grows_over_the_limit() {
+    let dir = Scratch::new();
+    let filler = "x".repeat(4 * 1024 * 1024 - 100);
+    let long = "t".repeat(200);
+    // The second section applies after a replacing hunk and after one that only adds.
+    for first in [format!("-top\n+{long}\n"), format!("+{long}\n")] {
+        fs::write(dir.path("a.txt"), format!("top\n{filler}\nend\n")).unwrap();
+        let out = v4a(
+            &dir,
+            &format!("*** Update File: a.txt\n@@\n{first}*** Update File: a.txt\n@@\n-end\n+END\n"),
+        );
+        assert!(!out.is_error, "{first:.9}");
+        let text = fs::read_to_string(dir.path("a.txt")).unwrap();
+        assert!(text.len() > 4 * 1024 * 1024 && text.contains(&long) && text.contains("END"));
+    }
+}
+
+#[test]
+fn write_file_through_a_dangling_link_makes_its_target() {
+    use std::os::unix::fs::symlink;
+    let dir = Scratch::new();
+    symlink("made/target.txt", dir.path("link")).unwrap();
+    symlink("link", dir.path("second")).unwrap();
+    symlink("loop", dir.path("loop")).unwrap();
+    let write =
+        |path: &str, text: &str| run(&dir.0, "write_file", json!({"path": path, "content": text}));
+    for (path, text) in [("second", "one\n"), ("link", "two\n")] {
+        let out = write(path, text);
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path("made/target.txt")).unwrap(),
+            text
+        );
+        assert!(dir.path(path).symlink_metadata().unwrap().is_symlink());
+    }
+    let out = write("loop", "x\n");
+    assert!(out.is_error, "{out:?}");
+    assert!(dir.path("loop").symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn write_file_keeps_the_mode_of_the_file_it_replaces() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    fs::write(dir.path("run.sh"), "old\n").unwrap();
+    fs::set_permissions(dir.path("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+    let input = json!({"path": "run.sh", "content": "new\n"});
+    assert!(!run(&dir.0, "write_file", input).is_error);
+    assert_eq!(mode(&dir.path("run.sh")), 0o750);
 }
 
 #[test]

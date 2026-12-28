@@ -9,8 +9,8 @@ use paseka_contracts::generated::c4g::ToolCall;
 use serde_json::{Map, Value};
 
 use super::{
-    PATCH, READ_FILE, SEARCH_FILES, SKILL_VIEW, SKILLS_LIST, WRITE_FILE, py_strip, realpath,
-    resolve, v4a,
+    PATCH, READ_FILE, SEARCH_FILES, SKILL_VIEW, SKILLS_LIST, WRITE_FILE, link_end, py_strip,
+    realpath, resolve, v4a,
 };
 
 /// Interactive tools; a call of one always runs alone.
@@ -148,7 +148,8 @@ fn scope_paths(name: &str, input: &Map<String, Value>, cwd: &Path) -> Vec<PathBu
         };
     let mut scoped: Vec<PathBuf> = Vec::new();
     for path in raw.into_iter().filter(|p| !py_strip(p).is_empty()) {
-        let canonical = realpath(&resolve(cwd, path));
+        // A write through a dangling link makes the file it leads to.
+        let canonical = realpath(&link_end(&realpath(&resolve(cwd, path))));
         if !scoped.contains(&canonical) {
             scoped.push(canonical);
         }

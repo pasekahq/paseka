@@ -17,8 +17,8 @@ use rustix::fs::{FlockOperation, flock};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Context, MEMORY, Output, Tool, bound, choice_arg, create_exclusive, failure, file_name,
-    json_array, json_ascii, json_object, json_str, object_schema, os_error_text, py_str, py_strip,
+    Context, MEMORY, Output, Tool, bound, choice_arg, failure, file_name, json_array, json_ascii,
+    json_object, json_str, object_schema, os_error_text, publish, py_str, py_strip,
     python_os_error, random_hex, realpath, sanitize_tool_error, text_arg, thousands, truthy,
     type_name,
 };
@@ -706,15 +706,7 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     let dir = real.parent().unwrap_or(Path::new(""));
     fs::create_dir_all(dir)?;
     let temp = dir.join(format!(".mem_{}.tmp", random_hex(4)?));
-    let written = create_exclusive(&temp, 0o600).and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temp, &real)
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
+    publish((&temp, &real), text, (0o600, None), true)
 }
 
 #[cfg(test)]

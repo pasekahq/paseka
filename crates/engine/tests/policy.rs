@@ -437,18 +437,35 @@ fn guard_denies_writing_the_database_through_a_file_symlink() {
     fs::write(dir.join("real/session.db-wal"), "").unwrap();
     std::os::unix::fs::symlink(dir.join("real/session.db"), dir.join("notes.txt")).unwrap();
     std::os::unix::fs::symlink(dir.join("real/session.db-wal"), dir.join("log.txt")).unwrap();
+    // Nothing is there yet, but a write through the link would make it.
+    std::os::unix::fs::symlink("real/session.db-shm", dir.join("new.txt")).unwrap();
+    std::os::unix::fs::symlink("new.txt", dir.join("newer.txt")).unwrap();
     fs::write(dir.join("plain.txt"), "").unwrap();
     let mut guard = StateDbGuard::new(dir.join("real/session.db")).unwrap();
     for (tool, input) in [
         ("write_file", json!({"path": "notes.txt", "content": ""})),
+        ("write_file", json!({"path": "newer.txt", "content": ""})),
         (
             "patch",
             json!({"path": "log.txt", "old_string": "a", "new_string": "b"}),
+        ),
+        (
+            "patch",
+            json!({"mode": "patch", "patch": "*** Update File: plain.txt\n@@\n+x\n*** Add File: new.txt\n+x\n"}),
+        ),
+        (
+            "patch",
+            json!({"mode": "patch", "patch": "*** Move File: plain.txt -> real/session.db-journal\n"}),
         ),
     ] {
         let verdict = guard.pre_tool(&tool_call(tool, input.clone()), &dir);
         assert!(matches!(verdict, Verdict::Deny(_)), "{tool} {input}");
     }
+    let patch = json!({"mode": "patch", "patch": "*** Update File: plain.txt\n@@\n+x\n"});
+    assert_eq!(
+        guard.pre_tool(&tool_call("patch", patch), &dir),
+        Verdict::Allow
+    );
     let plain = tool_call("write_file", json!({"path": "plain.txt", "content": ""}));
     assert_eq!(guard.pre_tool(&plain, &dir), Verdict::Allow);
     fs::remove_dir_all(&dir).unwrap();

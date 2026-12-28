@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use rustix::io::Errno;
 
-use super::files::{BOM, write};
+use super::files::{BOM, MAX_PATCH_BYTES, too_large, write};
 use super::read::{BINARY_EXTENSIONS, describe_binary, likely_binary, not_regular, splitext};
 use super::repr::repr;
 use super::{
@@ -177,7 +177,7 @@ fn is_marker(line: &str, word: &str) -> bool {
 /// The header paths of the patch `text` in the order the tool checks them: those of the Update,
 /// Add and Delete headers, then the source and destination of each Move. Each with whether the
 /// operation takes the directory entry of that name itself, not the file a link there points to.
-pub(super) fn header_paths(text: &str) -> Vec<(&str, bool)> {
+pub(crate) fn header_paths(text: &str) -> Vec<(&str, bool)> {
     let mut paths = Vec::new();
     let mut moves = Vec::new();
     for line in text.split('\n') {
@@ -354,21 +354,40 @@ fn bullets(errors: &[String]) -> String {
 /// File contents as the operations validated so far leave them.
 #[derive(Default)]
 struct Overlay {
-    pending: HashMap<String, String>,
+    pending: HashMap<String, Pending>,
     /// Paths a Move or Delete took away.
     removed: HashSet<String>,
+}
+
+enum Pending {
+    Text(String),
+    /// The size of a file over [`MAX_PATCH_BYTES`], which was not read.
+    Large(u64),
 }
 
 impl Overlay {
     /// `edit` as for [`read_raw`].
     fn read(&self, path: &str, edit: bool) -> Result<String, String> {
-        if let Some(content) = self.pending.get(path) {
-            return Ok(content.clone());
+        match self.pending.get(path) {
+            Some(Pending::Text(content)) => return Ok(content.clone()),
+            Some(Pending::Large(size)) if edit => return Err(too_large(path, *size)),
+            Some(Pending::Large(_)) => return Ok(String::new()),
+            None => {}
         }
         if self.removed.contains(path) {
             return Err("file not found".into());
         }
-        read_raw(path, edit)
+        read_raw(path, edit, MAX_PATCH_BYTES)
+    }
+
+    /// Takes the pending content of `path` for a Move, else that of the file, read as `content`.
+    fn take(&mut self, path: &str, content: String) -> Pending {
+        self.pending.remove(path).unwrap_or_else(|| {
+            match fs::metadata(path).map_or(0, |meta| meta.len()) {
+                size if size > MAX_PATCH_BYTES => Pending::Large(size),
+                _ => Pending::Text(content),
+            }
+        })
     }
 
     /// Whether something of any kind, readable or not, is at `path`.
@@ -436,7 +455,9 @@ fn validate(operations: &[Operation]) -> Vec<String> {
                         }
                     }
                 }
-                overlay.pending.insert(path.clone(), simulated);
+                overlay
+                    .pending
+                    .insert(path.clone(), Pending::Text(simulated));
             }
             Kind::Delete => {
                 changes += 1;
@@ -461,8 +482,8 @@ fn validate(operations: &[Operation]) -> Vec<String> {
                     ));
                 }
                 if let (Ok(content), true) = (source, destination_free) {
-                    overlay.pending.insert(target, content);
-                    overlay.pending.remove(path);
+                    let moved = overlay.take(path, content);
+                    overlay.pending.insert(target, moved);
                     overlay.removed.insert(path.clone());
                 }
             }
@@ -511,8 +532,8 @@ fn apply_add(op: &Operation) -> Result<String, String> {
 /// target stays.
 fn apply_delete(path: &str) -> Result<String, String> {
     let is_link = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink());
-    let content =
-        read_raw(path, false).map_err(|_| format!("Cannot delete {path}: file not found"))?;
+    let content = read_raw(path, false, MAX_PATCH_BYTES)
+        .map_err(|_| format!("Cannot delete {path}: file not found"))?;
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             let reason = match e.raw_os_error() {
@@ -588,7 +609,10 @@ fn rename_new(src: &Path, target: &Path) -> io::Result<()> {
 
 /// The hunks applied in order to the file, written in its line endings; the unified diff.
 fn apply_update(op: &Operation) -> Result<String, String> {
-    let current = read_raw(&op.path, true).map_err(|e| format!("Cannot read file: {e}"))?;
+    // The validation refused a file over the limit; only this patch's own text can have taken the
+    // file past it since.
+    let current =
+        read_raw(&op.path, true, u64::MAX).map_err(|e| format!("Cannot read file: {e}"))?;
     let mut content = current.clone();
     for hunk in &op.hunks {
         let (search, replace) = (hunk.side(b'-'), hunk.side(b'+'));
@@ -663,9 +687,10 @@ fn apply_update(op: &Operation) -> Result<String, String> {
 }
 
 /// The text of the file at `path` without its byte order mark, refused when it is missing, not
-/// regular or binary; empty for an image. Bytes that are not UTF-8 refuse the read when the text
-/// is to be edited and written back, and read as U+FFFD otherwise.
-fn read_raw(path: &str, edit: bool) -> Result<String, String> {
+/// regular or binary; empty for an image. A file over `max` bytes refuses an edit and is
+/// empty otherwise, unread but for its first bytes. Bytes that are not UTF-8 refuse the read when
+/// the text is to be edited and written back, and read as U+FFFD otherwise.
+fn read_raw(path: &str, edit: bool, max: u64) -> Result<String, String> {
     let not_found = || format!("File not found: {path}");
     let meta = fs::metadata(path).map_err(|_| not_found())?;
     if !meta.is_file() {
@@ -684,6 +709,13 @@ fn read_raw(path: &str, edit: bool) -> Result<String, String> {
         .map_err(failed)?;
     if BINARY_EXTENSIONS.contains(&ext.as_str()) || likely_binary(&bytes) {
         return Err(describe_binary(&bytes, meta.len()));
+    }
+    if meta.len() > max {
+        return if edit {
+            Err(too_large(path, meta.len()))
+        } else {
+            Ok(String::new())
+        };
     }
     file.read_to_end(&mut bytes).map_err(failed)?;
     let text = match String::from_utf8(bytes) {

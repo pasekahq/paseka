@@ -37,6 +37,8 @@ earlier read_file result in this conversation is still current \u{2014} refer to
 of re-reading.";
 
 const DEFAULT_LIMIT: usize = 2000;
+/// From this many reads of one region in a row on, the answer refuses instead of the content.
+const BLOCKED_AT: usize = 4;
 /// From this size on, a truncated read wider than [`NARROW_LIMIT`] lines carries a hint.
 const LARGE_FILE_HINT_BYTES: u64 = 512_000;
 const NARROW_LIMIT: usize = 200;
@@ -256,13 +258,16 @@ impl Tool for ReadFile {
                 limit,
             });
             // A failed read is no reason to answer the next one "unchanged": the converter of PDF
-            // files may be there by then.
-            if !is_error && let Some(mtime) = modified(&region.0) {
+            // files may be there by then. Nor is one answered BLOCKED, without its content.
+            if !is_error
+                && count < BLOCKED_AT
+                && let Some(mtime) = modified(&region.0)
+            {
                 tracker.record(region, mtime);
             }
             count
         };
-        if count >= 4 {
+        if count >= BLOCKED_AT {
             return Output::error_with(
                 format!(
                     "BLOCKED: You have read this exact file region {count} times in a row. The \
@@ -440,14 +445,20 @@ fn read_text(
     (offset, limit): (usize, usize),
     programs: &Programs,
 ) -> ReadResult {
-    let Ok(meta) = fs::metadata(target) else {
-        return suggest_similar(shown, ctx.cwd);
+    let missing = |e: io::Error| match e.kind() {
+        io::ErrorKind::PermissionDenied => ReadResult::error(format!("Permission denied: {shown}")),
+        _ => suggest_similar(shown, ctx.cwd),
+    };
+    let meta = match fs::metadata(target) {
+        Ok(meta) => meta,
+        Err(e) => return missing(e),
     };
     if !meta.is_file() {
         return ReadResult::error(not_regular(shown));
     }
-    let Ok(mut file) = File::open(target) else {
-        return suggest_similar(shown, ctx.cwd);
+    let mut file = match File::open(target) {
+        Ok(file) => file,
+        Err(e) => return missing(e),
     };
     let file_size = meta.len();
     let failed = |e: io::Error| ReadResult::error(format!("Failed to read file: {e}"));
