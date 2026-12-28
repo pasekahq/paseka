@@ -72,8 +72,8 @@
     return send(method, url, body);
   }
 
-  // Every deadline of the server is 40 s at most, that of a batch of calls: an answer still missing after this is lost,
-  // and the page says so instead of staying on "Loading…".
+  // Every deadline of the server is 40 s at most, that of a batch of calls; only Home on a host out of threads may take
+  // longer. An answer still missing after this is lost, and the page says so instead of staying on "Loading…".
   const ANSWER_MS = 45000;
 
   function send(method, url, body) {
@@ -1985,11 +1985,13 @@
           return step(i + 1);
         });
       };
-      step(0).then(function () { note.textContent = t('settings_saved'); }, function () { /* the note says why */ });
+      button.disabled = true;
+      step(0).then(function () { note.textContent = t('settings_saved'); }, function () { /* the note says why */ })
+        .then(function () { button.disabled = false; });
     };
+    const button = h('button.btn.btn-small', { type: 'button', text: t('settings_save'), onclick: save });
     V.append(dd, [
-      h('span.setting-row', null, a, h('span.range-dash', { text: '–' }), b,
-        h('button.btn.btn-small', { type: 'button', text: t('settings_save'), onclick: save }), note),
+      h('span.setting-row', null, a, h('span.range-dash', { text: '–' }), b, button, note),
       h('span.small.muted.quiet-note', { text: t('set_quiet_note') }),
     ]);
   }
@@ -2007,18 +2009,23 @@
     ]);
   }
 
-  // Saves core settings under `note`: `save(entry, value, draw)` keeps the stored value in `entry` and calls `draw`
-  // once no save of that setting is under way, so its control shows what is stored after a failed save too.
+  // Saves core settings under `note`: `save(entry, value, draw)` sends the saves of one setting one after another, so
+  // the last one is stored last, keeps the stored value in `entry` and calls `draw` once none is left, so the control
+  // shows what is stored after a failed save too.
   function settingSaver(note) {
-    const waiting = {};
+    const last = {};
     return function (entry, value, draw) {
-      waiting[entry.key] = (waiting[entry.key] || 0) + 1;
-      coreSave(entry.key, value, note).then(function (saved) {
-        entry.value = saved && typeof saved.value === 'string' ? saved.value : value;
-      }, function () { /* the note says why */ }).then(function () {
-        waiting[entry.key] -= 1;
-        if (!waiting[entry.key]) draw();
+      const send = function () {
+        return coreSave(entry.key, value, note).then(function (saved) {
+          entry.value = saved && typeof saved.value === 'string' ? saved.value : value;
+        }, function () { /* the note says why */ });
+      };
+      const mine = (last[entry.key] ? last[entry.key].then(send) : send()).then(function () {
+        if (last[entry.key] !== mine) return;
+        delete last[entry.key];
+        draw();
       });
+      last[entry.key] = mine;
     };
   }
 

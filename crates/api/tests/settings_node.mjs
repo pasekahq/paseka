@@ -151,34 +151,32 @@ const tests = {
     });
     const by = function (id) { return c.window.document.getElementById(id); };
     const set = async function (id, on) { by(id).checked = on; by(id).dispatch('change'); await c.settle(); };
-    // The first save fails while the second is under way, then the second succeeds.
-    by('goal_nudges_intensity-normal').checked = false;
-    await set('goal_nudges_intensity-often', true);
-    by('goal_nudges_intensity-often').checked = false;
-    await set('goal_nudges_intensity-normal', true);
-    answers[1].ok();
-    await c.settle();
-    answers[0].fail();
-    await c.settle();
-    assert.deepEqual([by('goal_nudges_intensity-often').checked, by('goal_nudges_intensity-normal').checked], [false, true]);
-    await set('gn-ex-alpha', true);
-    await set('gn-ex-alpha', false);
-    await set('gn-ex-alpha', true);
-    answers[2].fail();
-    await c.settle();
-    assert.equal(by('gn-ex-alpha').checked, true, 'a failure does not undo a change still being saved');
-    answers[3].fail();
-    answers[4].ok();
-    await c.settle();
-    assert.equal(by('gn-ex-alpha').checked, true);
+    const boxes = function () { return ['goal_nudges_intensity-often', 'goal_nudges_intensity-normal', 'gn-ex-alpha', 'goal_nudges'].map(function (id) { return by(id).checked; }); };
+    const radio = async function (on, off) { by('goal_nudges_intensity-' + off).checked = false; await set('goal_nudges_intensity-' + on, true); };
+    const end = async function (how) { answers.at(-1)[how](); await c.settle(); };
+    // Two choices of one setting: the second is sent only once the first is answered.
+    for (const [first, second, shown] of [['ok', 'ok', 'normal'], ['ok', 'fail', 'often'], ['fail', 'ok', 'normal']]) {
+      await radio('often', 'normal');
+      await radio('normal', 'often');
+      const sent = answers.length;
+      await end(first);
+      assert.equal(answers.length, sent + 1);
+      assert.equal(by('goal_nudges_intensity-normal').checked, true, 'a choice still being saved stays');
+      await end(second);
+      assert.deepEqual(boxes().slice(0, 2), [shown === 'often', shown === 'normal'], first + ', ' + second);
+      if (shown === 'often') { await radio('normal', 'often'); await end('ok'); }
+    }
     await set('goal_nudges', false);
     await set('goal_nudges', true);
-    answers[6].fail();
-    await c.settle();
-    answers[5].ok();
-    await c.settle();
+    await end('ok');
+    await end('fail');
     assert.equal(by('goal_nudges').checked, false);
     assert.equal(c.main.querySelectorAll('.is-off').length, 1);
+    // Different settings do not wait for each other.
+    const sent = answers.length;
+    await set('gn-ex-alpha', true);
+    await set('goal_nudges_lone_message', true);
+    assert.equal(answers.length, sent + 2);
   },
 
   // The host refuses a window whose two ends are equal (`check_core_setting`).

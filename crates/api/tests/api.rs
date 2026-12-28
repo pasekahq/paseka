@@ -1759,7 +1759,7 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
     let goals = body(&app, "function goalNudges(box, byKey) {");
     for key in [
         "byKey.goal_nudges.value",
-        "byKey.goal_nudges_intensity, t('goals_often')",
+        "goalRow('gn-often', t('goals_often'), settingRadios(byKey.goal_nudges_intensity, save",
         "goalExclude(byKey.goal_nudges_exclude",
         "byKey.goal_nudges_lone_message",
         "number('goal_nudges_max_per_day'",
@@ -1771,7 +1771,7 @@ fn goal_nudges_have_their_own_block_and_the_quiet_window_is_in_time() {
         goals.contains("h('details.gn-more'"),
         "N and M fold: {goals}"
     );
-    let radios = body(&app, "function goalRadios(entry, legend, save, cls) {");
+    let radios = body(&app, "function settingRadios(entry, save, text) {");
     assert!(radios.contains("type: 'radio'"), "{radios}");
     // One checkbox per plugin that is on; an excluded plugin that is off stays excluded.
     let exclude = body(&app, "function goalExclude(entry, save) {");
