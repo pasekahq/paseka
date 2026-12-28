@@ -861,13 +861,14 @@ class Dispatcher:
         return m.group(0) if m else None
 
     def placeholder_gate(self, c):
-        """Why a passed acceptance must still be refused: the first line of the worker's report or of a result
+        """Why a passed acceptance must still be refused: the first line of a head's report or of a result
         file the acceptance reads (`head -1 FILE`, FILE under config `results_dir`) says the work is unfinished.
-        None if clean."""
+        None if clean. A script's report is its output, which may count what waits or runs: its exit code is its
+        result, so only its result files are read."""
         last = self.conn.execute("SELECT report FROM runs WHERE card_id=? AND role='worker' ORDER BY id DESC LIMIT 1",
                                  (c['id'],)).fetchone()
         first = ((last['report'] or '').strip().splitlines() or [''])[0] if last else ''
-        found = [('RESULT line of the report', first)]
+        found = [('RESULT line of the report', first)] if c['script'] is None else []
         workdir = Path(c['workdir']) if c['workdir'] else None
         out_file = re.escape(self.cfg['results_dir'].rstrip('/')) + r'''/[^\s'"|;&<>]+'''
         paths = _HEAD_FIRST.findall(c['acceptance']) + re.findall(out_file, c['acceptance'])

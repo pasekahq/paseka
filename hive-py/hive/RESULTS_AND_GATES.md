@@ -219,7 +219,8 @@ exited and still has its unit, stops the unit and with it the processes. The pop
 has no unit, so its heads' processes are neither waited on nor stopped.
 
 A script run's exit code is its result. Exit 0 moves the card to `check`, where
-the acceptance command, if any, decides. Exit 75 (EX_TEMPFAIL) defers it: the card
+the acceptance command, if any, decides; the placeholder check of the gate does not read the
+script's output, which may count what waits or runs. Exit 75 (EX_TEMPFAIL) defers it: the card
 returns to `queued` with `retry_at` = now + `script_defer_s` (default 900), spends
 no failure round, and gets a `deferred` event with the run, the deferral count and
 the last 500 characters of its stderr. The script is not launched again before

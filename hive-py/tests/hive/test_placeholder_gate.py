@@ -9,6 +9,7 @@ from test_dispute import worker_says
 from test_hive import env, mk, run_until, kinds  # noqa: F401
 from test_judge import in_check
 from test_run_handling import gate_row
+from test_script_executor import create as script_card
 from hive import api, dispatcher, heads
 
 STUBS = [
@@ -144,6 +145,37 @@ def test_a_failed_acceptance_keeps_its_own_answer_under_a_stub_report(env):
     d.gate(api.card_row(conn, cid))
     [row] = api.get(conn, cid)['gates']
     assert (row['exit_code'], row['output']) == (3, 'no table\n')
+
+
+# The line paseka-aims ends a run with, its source names shortened.
+AIMS_LINE = ("the goals' run ended; dialogue 90 items; mail 1 items; 0 left out, 1 batches, 1 calls, 0 cut by max_tokens, "
+             '0 created, 8 appended, 2 edited, 0 moved, dropped 0 uncited, 0 repeated, 0 unknown, 0 unchanged, 0 ruled '
+             'out; people: 0 goals looked at, 0 linked, 2 waiting')
+
+
+@pytest.mark.parametrize('acceptance', [None, 'true'])
+def test_a_finished_script_passes_whatever_its_output_counts(env, tmp_path, acceptance):
+    _, conn, d = env
+    cid = script_card(conn, tmp_path, f'echo "{AIMS_LINE}"', acceptance=acceptance)
+    assert run_until(d, conn, cid) == 'done'
+    assert api.get(conn, cid)['runs'][0]['report'].strip() == AIMS_LINE
+
+
+def test_the_same_line_of_a_head_and_its_wait_for_ci_are_refused(env):
+    _, conn, d = env
+    for line in (AIMS_LINE, 'waiting for CI', 'RESULT: waiting for CI'):
+        cid = in_check(conn, acceptance='true')
+        worker_says(conn, cid, line)
+        d.gate(api.card_row(conn, cid))
+        assert api.get(conn, cid)['gates'][0]['exit_code'] == dispatcher.PLACEHOLDER_EXIT, line
+
+
+def test_a_stub_in_a_result_file_of_a_script_is_refused(env, tmp_path):
+    _, conn, d = env
+    out = tmp_path / 'result.md'
+    cid = script_card(conn, tmp_path, f'echo "waiting for the export" > {out}', acceptance=f'head -1 {out}')
+    assert run_until(d, conn, cid) == 'blocked'
+    assert api.get(conn, cid)['gates'][0]['exit_code'] == dispatcher.PLACEHOLDER_EXIT
 
 
 def test_head_prompt_forbids_stub_result_line(env):
