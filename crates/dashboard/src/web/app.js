@@ -709,6 +709,8 @@
     main.appendChild(grid);
     let board = null;
     let doneToday = [];
+    // Whether the owner has each column's long list open, by its key: the board is drawn again every 30 s.
+    const opened = {};
     const show = function () {
       if (!board) return;
       V.clear(grid);
@@ -722,7 +724,7 @@
         grid.appendChild(h('section.bcol.bcol-' + col.key, { 'aria-label': t('board_col_' + col.key) },
           h('h2.bcol-head', null, h('span', { text: t('board_col_' + col.key) }),
             h('span.bcol-count', { text: String(col.count) })),
-          cards.length ? V.fold(h('ul.bcol-list'), cards, col.key === 'done' ? 8 : 30) : h('p.empty.small', { text: t('board_empty') })));
+          cards.length ? V.fold(h('ul.bcol-list'), cards, col.key === 'done' ? 8 : 30, false, opened[col.key] || (opened[col.key] = { open: false })) : h('p.empty.small', { text: t('board_empty') })));
       });
     };
     let again = null;
@@ -1731,7 +1733,7 @@
         api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: true }).then(function (entry) {
           state.views = {};
           Object.assign(p, entry || { enabled: true });
-          render();
+          if (button.isConnected) render();
         }, function (err) { button.disabled = false; note.textContent = t('fn_failed', { m: err.message }); });
       },
     });
@@ -1769,19 +1771,20 @@
       if (!state.day) state.day = today;
       const draw = function () {
         const batched = callBatcher();
+        // The day of this drawing: a later save asks for its data, not for that of a day that began meanwhile.
+        const day = state.day;
         const ctx = {
           plugin: name,
-          day: state.day,
+          day: day,
           today: today,
           api: api,
           callTool: callTool,
           pluginTitle: pluginTitle,
-          substitute: function (args) { return substitute(args, state.day, today); },
+          substitute: function (args) { return substitute(args, day, today); },
           call: function (comp, extra) {
-            const args = Object.assign({}, substitute(comp.args || {}, state.day, today), extra || {});
+            const args = Object.assign({}, substitute(comp.args || {}, day, today), extra || {});
             return batched(comp.plugin || name, comp.tool, args);
           },
-          refresh: draw,
         };
         // A day picked in a table (a `matrix` row) becomes the day bar's day, as its arrows do.
         if (V.usesDay(spec)) {
@@ -1854,7 +1857,7 @@
       store.set('lang', langSelect.value);
       applyLang(langSelect.value);
       renderChrome();
-      loadPlugins().then(render, render);
+      renderAfter(loadPlugins());
     });
     // The calendar's week (ADR-0187): the last 7 days by default, or from Monday or from Sunday; this browser's choice.
     const weekSelect = h('select', { id: 'week' }, C.WEEK_MODES.map(function (m) { return h('option', { value: m, text: t('set_week_' + m) }); }));
@@ -2358,24 +2361,20 @@
     body.appendChild(box);
     api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/view/settings').then(function (spec) {
       const today = logicalToday();
-      const draw = function () {
-        V.renderView(box, spec, {
-          plugin: p.name,
-          day: today,
-          today: today,
-          api: api,
-          callTool: callTool,
-          pluginTitle: pluginTitle,
-          listOnOpen: true,
-          substitute: function (args) { return substitute(args, today, today); },
-          call: function (comp, extra) {
-            const args = Object.assign({}, substitute(comp.args || {}, today, today), extra || {});
-            return callTool(comp.plugin || p.name, comp.tool, args);
-          },
-          refresh: draw,
-        });
-      };
-      draw();
+      V.renderView(box, spec, {
+        plugin: p.name,
+        day: today,
+        today: today,
+        api: api,
+        callTool: callTool,
+        pluginTitle: pluginTitle,
+        listOnOpen: true,
+        substitute: function (args) { return substitute(args, today, today); },
+        call: function (comp, extra) {
+          const args = Object.assign({}, substitute(comp.args || {}, today, today), extra || {});
+          return callTool(comp.plugin || p.name, comp.tool, args);
+        },
+      });
     }, function (err) {
       if (err.status === 401) return;
       box.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
@@ -3151,15 +3150,24 @@
     }
   });
 
+  // Draws the page after `reading`, unless another one was opened meanwhile.
+  let navigation = 0;
+  function renderAfter(reading) {
+    const n = navigation;
+    const draw = function () { if (n === navigation) render(); };
+    reading.then(draw, draw);
+  }
+
   window.addEventListener('hashchange', function () {
     const parts = route();
+    navigation += 1;
     if (parts[0] === 'login') { render(); return; }
     // A link that names its day wins over the day chosen before it; `renderTab` reads it once, so the day bar moves on from it.
     if (parts[0] !== 'tab' || routeQuery().day) state.day = null;
     prefetchPage(parts);
     // Today, the goals, a person's card, the calendar and a day page read the logical today, which the shell's settings give.
     if (!parts.length || parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || parts[0] === 'goals' || (parts[0] === 'people' && parts[1]) || parts[0] === 'calendar' || parts[0] === 'day' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
-      refreshShell().then(render, render);
+      renderAfter(refreshShell());
     } else {
       render();
     }

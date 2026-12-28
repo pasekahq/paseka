@@ -227,3 +227,11 @@ fn today_shows_the_days_meetings_and_tells_a_failure_from_a_free_day() {
 fn a_page_left_open_past_midnight_goes_on_with_the_new_day() {
     node("midnight_node.mjs");
 }
+
+/// What a redraw leaves alone: a plugin list that answers late does not draw the present page again; a saved form keeps
+/// the other forms and its "Recorded.", sends one call for two submits and has the data drawn again; an opened column
+/// of the board stays open; an older answer of a catalogue does not replace a newer search.
+#[test]
+fn a_redraw_keeps_typed_text_an_opened_list_and_the_latest_search() {
+    node("redraws_node.mjs");
+}

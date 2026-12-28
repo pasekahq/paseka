@@ -69,6 +69,22 @@ const tests = {
     assert.deepEqual(form.querySelectorAll('input').filter(function (i) { return i.getAttribute('type') === 'date'; }).map(function (i) { return i.value; }), [DAY]);
   },
 
+  async 'a page kept past midnight for a text goes on with its own day after another form is saved'() {
+    const c = await open('#/tab/activity');
+    for (const id of ['weight_log', 'sleep_log']) {
+      const field = block(c.main, id).querySelectorAll('input')[0];
+      field.value = '80';
+      c.main.dispatch('input', { target: field });
+    }
+    c.server.today = DAY;
+    await c.comeBack();
+    c.calls();
+    block(c.main, 'weight_log').querySelector('form.form').dispatch('submit', { preventDefault: function () {} });
+    await c.settle();
+    assert.equal(c.day(), EVE);
+    assert.equal(argument(c.calls(), 'activity_day', 'day'), EVE);
+  },
+
   async 'the page of another plugin opens on the new day'() {
     const c = await open('#/tab/activity');
     c.server.today = DAY;
