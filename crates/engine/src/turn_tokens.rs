@@ -23,8 +23,8 @@ use crate::owner_turn::{self, TurnRun};
 use crate::policy::{Chain, Origin};
 use crate::prompt::core::Core;
 use crate::prompt::garden::render_recall;
-use crate::prompt::store::Seed;
-use crate::prompt::{self, Host};
+use crate::prompt::store::{self as prompt_store, Seed};
+use crate::prompt::{self, Brain, Host};
 use crate::tools::Registry;
 use crate::{gateway, journal, sort};
 
@@ -67,6 +67,8 @@ pub enum Error {
     Malformed(PathBuf, String),
     /// The settings file could not be used.
     Config(Box<config::Error>),
+    /// The core prompts in force could not be read.
+    Store(prompt_store::Error),
     /// The system prompt could not be built.
     Prompt(prompt::Error),
     /// The tools could not be composed.
@@ -80,6 +82,7 @@ impl fmt::Display for Error {
             Self::NoInputs(dir) => write!(f, "{}: no *.json input", dir.display()),
             Self::Malformed(path, why) => write!(f, "{}: {why}", path.display()),
             Self::Config(e) => write!(f, "{SETTINGS}: {e}"),
+            Self::Store(e) => write!(f, "{e}"),
             Self::Prompt(e) => write!(f, "system prompt: {e}"),
             Self::Tools(e) => write!(f, "tools: {e}"),
         }
@@ -222,27 +225,35 @@ impl Setup {
     /// The setup of the inputs directory `dir`, composed by [`owner_turn`] under its
     /// [`SETTINGS`] with no setting variable but the brain files, which are its `SOUL.md`,
     /// `MEMORY.md`, `USER.md` and `skills`: the prompt [`prompt::build`] makes on the host its
-    /// [`HOST`] describes in UTC at [`NOW`], and the tools of an owner turn that records no
-    /// reactions, without the tools of MCP servers, which only a connection lists.
+    /// [`HOST`] describes in UTC at [`NOW`], with the core's texts in force in the prompts store
+    /// under that host's home when it has one, which gets no version from it, and the tools of an
+    /// owner turn that records no reactions, without the tools of MCP servers, which only a
+    /// connection lists.
     ///
     /// # Errors
-    /// [`Error::Read`] or [`Error::Malformed`] for [`HOST`], [`Error::Config`], [`Error::Prompt`]
-    /// or [`Error::Tools`].
+    /// [`Error::Read`] or [`Error::Malformed`] for [`HOST`], [`Error::Config`], [`Error::Store`],
+    /// [`Error::Prompt`] or [`Error::Tools`].
     pub fn read(dir: &Path) -> Result<Self, Error> {
         let env = brain_files(dir);
         let settings = |e: config::Error| Error::Config(Box::new(e));
         let config = Config::read(Some(&dir.join(SETTINGS)), &env).map_err(settings)?;
         let (brain, _zone) = owner_turn::brain(&config, &env).map_err(settings)?;
         let host = host(&dir.join(HOST))?;
-        let system = prompt::build(&brain, &host, &Zone::utc(), NOW).map_err(Error::Prompt)?;
         let state = Path::new(&host.home).join(STATE);
+        let journal = state.join("journal.sqlite3");
+        let seeds = Seed::of(Core::seeds(&config, &env).map_err(settings)?);
+        let brain = Brain {
+            core: prompt_store::preview(&journal, &seeds, &brain.core, NOW)
+                .map_err(Error::Store)?,
+            ..brain
+        };
+        let system = prompt::build(&brain, &host, &Zone::utc(), NOW).map_err(Error::Prompt)?;
         let redactor = owner_turn::redactor(&config, &env);
         let terminal_output = state.join("terminal-output");
         let (mut tools, _servers) =
             owner_turn::tools(&config, &env, &terminal_output, None, &brain, redactor)
                 .map_err(Error::Tools)?;
         let stores = owner_turn::stores(&config, &env).map_err(settings)?;
-        let seeds = Seed::of(Core::seeds(&config, &env).map_err(settings)?);
         let run = TurnRun {
             turn: journal::Turn {
                 session: 1,
@@ -257,7 +268,7 @@ impl Setup {
         };
         owner_turn::journal_tools(
             &mut tools,
-            (&state.join("journal.sqlite3"), &Superseded::default()),
+            (&journal, &Superseded::default()),
             qb(&state),
             stores,
             &run,

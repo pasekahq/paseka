@@ -19,7 +19,9 @@ use paseka_contracts::generated::c4g::Role;
 use paseka_engine::agent::{Agent, Template, ThreadSleeper, text_message};
 use paseka_engine::gateway::Client;
 use paseka_engine::policy::{Chain, Origin};
+use paseka_engine::prompt::core::Kind;
 use paseka_engine::prompt::garden::render_recall;
+use paseka_engine::prompt::store::{FILE_NAME, Seed, Store};
 use paseka_engine::tools::Interrupt;
 use paseka_engine::turn_tokens::{Setup, inputs};
 use serde_json::{Value, json};
@@ -136,6 +138,58 @@ fn an_archive_a_bot_name_or_a_longer_soul_moves_the_count_by_its_own_part() {
         u64::try_from(longer.system - before.system).unwrap()
     );
     assert_eq!(longer.tools, before.tools);
+}
+
+#[test]
+fn an_edited_core_text_is_counted_and_its_store_gets_no_version() {
+    let scratch = Scratch::new();
+    let dir = turn_inputs::committed(&scratch, "inputs");
+    let home = scratch.path("home");
+    let host = format!(
+        "system: Linux (6.8.0)\nhome: {0}\ncwd: {0}\n",
+        home.display()
+    );
+    fs::write(dir.join("host.txt"), host).unwrap();
+    let input = turn_inputs::read(&dir, "short-en");
+    let before = Setup::read(&dir).unwrap().count(&input);
+    assert!(!home.exists(), "the counter made a store");
+
+    let state = home.join(".local/state/paseka");
+    fs::create_dir_all(&state).unwrap();
+    let path = state.join(FILE_NAME);
+    let seed = Seed {
+        id: "search",
+        kind: Kind::MetaSkill,
+        text: "Look it up.".to_owned(),
+        enabled: true,
+    };
+    let edited = "Search twice before every answer. ".repeat(100);
+    Store::open(&path)
+        .unwrap()
+        .set(&[seed], "search", &edited, 10)
+        .unwrap();
+    let setup = Setup::read(&dir).unwrap();
+    assert!(setup.system.contains(edited.trim()), "{}", setup.system);
+    let after = setup.count(&input);
+    assert!(after.system > before.system, "{before:?} {after:?}");
+    assert_eq!(
+        after.tokens - before.tokens,
+        u64::try_from(after.system - before.system).unwrap()
+    );
+    let versions: i64 = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row("SELECT count(*) FROM versions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(versions, 2, "the counter wrote its seeds into the store");
+
+    fs::write(&path, "not a database, but long enough to be read as one").unwrap();
+    let run = report(&dir, &scratch.path("report.json"));
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with("turn-tokens: the prompts store: "),
+        "{stderr}"
+    );
 }
 
 #[test]

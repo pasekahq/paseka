@@ -191,9 +191,10 @@ messages) and `memory` (the C7 facts the garden recalls for the message). The br
 come from `paseka_engine::owner_turn`, the composition `paseka-engine run` uses, under that
 `paseka.toml` with no setting variable but the paths of the brain files; the committed one names a
 garden and no archive, MCP server or web helper. The system prompt is built on that host in UTC
-at a fixed time, and the turn records no reactions. Not counted: the goals block of a turn with a
-plugins socket and the background block of a turn with detached work. The report is one JSON
-line:
+at a fixed time, with the core prompts in force in `.local/state/paseka/prompts.sqlite3` under its
+home when that file exists (no version is written into it), and the turn records no reactions. Not
+counted: the goals block of a turn with a plugins socket and the background block of a turn with
+detached work. The report is one JSON line:
 
 ```json
 {"kind": "turn-context-tokens", "version": 1, "estimator": "request_tokens_rough", "inputs": [{"id": "short-en", "tokens": 0, "parts": {"system": 0, "tools": 0, "memory": 0, "history": 0, "message": 0}}]}

@@ -247,19 +247,7 @@ impl Store {
     /// [`Error::Sqlite`].
     pub fn apply(&mut self, seeds: &[Seed], core: &Core, now: i64) -> Result<Core, Error> {
         self.sync(seeds, now)?;
-        let mut items = Vec::with_capacity(core.items.len());
-        for item in &core.items {
-            let text = match active(&self.conn, item.id)? {
-                Some(version) => row(&self.conn, item.id, version)?.map(|r| r.text),
-                None => None,
-            };
-            items.push(Item {
-                id: item.id,
-                kind: item.kind,
-                text: text.unwrap_or_else(|| item.text.clone()),
-            });
-        }
-        Ok(Core { items })
+        applied(&self.conn, core)
     }
 
     /// Every prompt of `seeds` with the version in force, in their order.
@@ -491,6 +479,22 @@ pub fn in_force(journal: &Path, seeds: &[Seed], core: &Core, now: i64) -> (Core,
     }
 }
 
+/// The core [`in_force`] answers, without a version written: no store is created, and the sync
+/// with `seeds` is rolled back.
+///
+/// # Errors
+/// The failure of a store that exists.
+pub fn preview(journal: &Path, seeds: &[Seed], core: &Core, now: i64) -> Result<Core, Error> {
+    let path = beside(journal);
+    if !path.try_exists().map_err(Error::Io)? {
+        return Ok(core.clone());
+    }
+    let mut store = Store::open(&path)?;
+    let tx = store.immediate()?;
+    sync_in(&tx, seeds, now)?;
+    applied(&tx, core)
+}
+
 /// The wire kind of `kind`.
 pub fn wire_kind(kind: Kind) -> CorePromptKind {
     match kind {
@@ -519,6 +523,19 @@ fn checked(text: &str) -> Result<&str, Error> {
         )));
     }
     Ok(text)
+}
+
+/// `core` with the text in force of each of its items.
+fn applied(conn: &Connection, core: &Core) -> Result<Core, Error> {
+    let mut items = Vec::with_capacity(core.items.len());
+    for item in &core.items {
+        items.push(Item {
+            id: item.id,
+            kind: item.kind,
+            text: current_text(conn, item.id)?.unwrap_or_else(|| item.text.clone()),
+        });
+    }
+    Ok(Core { items })
 }
 
 fn sync_in(conn: &Connection, seeds: &[Seed], now: i64) -> Result<(), Error> {
