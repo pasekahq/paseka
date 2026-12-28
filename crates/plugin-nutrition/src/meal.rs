@@ -561,7 +561,9 @@ pub(crate) fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> R
         close_questions(&tx, ctx, args.meal_id)?;
     } else {
         if let Some(at) = args.at.as_deref() {
-            let when = time::when(Some(at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;
+            let at = time::at_on_day(at, &old_day, ctx.day_start);
+            let when =
+                time::when(Some(&at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;
             tx.execute(
                 "UPDATE meal SET at = ?1, local_at = ?2, day = ?3 WHERE id = ?4",
                 params![when.at, when.local, when.day, args.meal_id],

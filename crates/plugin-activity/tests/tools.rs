@@ -667,6 +667,38 @@ fn corrections_keep_the_previous_version() {
 }
 
 #[test]
+fn a_corrected_bare_time_stays_on_the_entrys_own_day() {
+    let s = Store::new("correct-time");
+    s.kind("отжимания", "count", "sum");
+    let logged = s.ok(
+        "activity_log",
+        json!({"words": "30 отжиманий", "kind": "отжимания", "amount": 30,
+               "at": "2026-01-10 08:00"}),
+    );
+    let id = logged["logged"]["id"].clone();
+    // The day starts at 02:00: a time before it is the night after the same day.
+    for (at, local) in [
+        ("07:30", "2026-01-10 07:30"),
+        ("01:00", "2026-01-11 01:00"),
+        ("23:00", "2026-01-10 23:00"),
+    ] {
+        let fixed = s.ok(
+            "activity_correct",
+            json!({"id": id, "reason": "время", "at": at}),
+        );
+        assert_eq!(fixed["entry"]["local_at"], json!(local));
+        assert_eq!(fixed["entry"]["day"], json!("2026-01-10"));
+    }
+    // On the day itself a time still to come is refused, not taken for yesterday's.
+    let today = json!({"id": id, "reason": "сегодня", "at": "2026-01-15 08:00"});
+    s.ok("activity_correct", today);
+    let later = json!({"id": id, "reason": "время", "at": "23:00"});
+    let (code, message) = s.refused("activity_correct", later);
+    assert_eq!(code, RefusalCode::Invalid);
+    assert!(message.contains("in the future"), "{message}");
+}
+
+#[test]
 fn the_settings_form_creates_and_edits_kinds_and_goals() {
     let s = Store::new("form");
     let found = s.ok("activity_kinds", json!({"query": "Отжимания"}));

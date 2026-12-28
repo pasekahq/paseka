@@ -88,7 +88,8 @@
      "type": "string"
     },
     "at": {
-     "type": "string"
+     "type": "string",
+     "description": "The right local time: HH:MM of the entry's own day, or YYYY-MM-DD HH:MM."
     },
     "words": {
      "type": "string"

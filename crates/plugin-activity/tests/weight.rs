@@ -596,6 +596,19 @@ fn a_correction_and_a_deletion_go_to_data_correct() {
         ]
     );
     assert_eq!(run.ok()["weigh_in"]["local_at"], json!("2026-01-14 07:30"));
+    // One before the day's start is in the night after the same day.
+    let run = s.call(
+        "activity_weight_correct",
+        json!({"id": 41, "at": "01:00", "reason": "взвешивался ночью"}),
+        &[
+            page(std::slice::from_ref(&fixed), None),
+            answer("data_correct", &moved),
+        ],
+    );
+    assert_eq!(
+        args_of(&run.calls, "data_correct")[0]["at_local"],
+        json!("2026-01-15 01:00")
+    );
     // A deletion.
     let mut deleted = moved;
     deleted["deleted"] = json!(true);

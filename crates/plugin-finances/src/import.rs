@@ -217,7 +217,7 @@ fn non_empty(text: &str) -> Option<String> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn read_line(n: usize, raw: &str, args: &ImportArgs, default: &str) -> Read {
+fn read_line(n: usize, raw: &str, args: &ImportArgs, default: &str, day_start: i64) -> Read {
     let trimmed = raw.trim();
     let Some(rest) = trimmed
         .strip_prefix("- ")
@@ -288,13 +288,15 @@ fn read_line(n: usize, raw: &str, args: &ImportArgs, default: &str) -> Read {
     let what = fix.what.clone().or_else(|| non_empty(fields[4]));
     let words_field = fields.get(5..).map_or_else(String::new, |w| w.join(" | "));
     let words = non_empty(&words_field).unwrap_or_else(|| trimmed.to_owned());
-    let at = fix.at.clone().unwrap_or_else(|| {
+    let at = if let Some(at) = &fix.at {
+        crate::time::at_on_day(at, fields[0], day_start)
+    } else {
         let time = what
             .as_deref()
             .and_then(time_in)
             .unwrap_or_else(|| NOON.to_owned());
         format!("{} {time}", fields[0])
-    });
+    };
     Read::Record(Box::new(Parsed {
         line: n,
         raw: trimmed.to_owned(),
@@ -363,7 +365,7 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
     let mut unread_lines = Vec::new();
     let mut skipped = Vec::new();
     for (i, raw) in args.text.lines().enumerate() {
-        match read_line(i + 1, raw, args, &default) {
+        match read_line(i + 1, raw, args, &default, ctx.day_start) {
             Read::Record(p) => parsed.push(*p),
             Read::Unread { line, text, reason } => {
                 unread_lines.push(json!({"line": line, "text": text, "reason": reason}));

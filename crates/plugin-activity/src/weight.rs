@@ -351,12 +351,12 @@ pub fn correct(ctx: &Ctx, host: &mut Calls<'_>, args: &CorrectArgs) -> Result<Do
     let grams = args.weight_kg.as_ref().map(grams_of).transpose()?;
     let mut change = json!({"type": "weight", "id": id, "reason": reason});
     if let Some(at) = given(args.at.as_ref()) {
-        // A bare `HH:MM` is a time of the weigh-in's own date, not of today.
+        // A bare `HH:MM` is a time of the weigh-in's own logical day, not of today.
         let full = if at.contains([' ', 'T']) {
             at.to_owned()
         } else {
             let w = by_id(host, id)?;
-            format!("{} {at}", w.local_at.get(..10).unwrap_or_default())
+            time::at_on_day(at, &w.day, ctx.day_start)
         };
         let t = time::when(Some(&full), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;
         change["at"] = json!(time::rfc3339(t.at, ctx.offset));

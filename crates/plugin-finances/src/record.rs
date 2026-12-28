@@ -876,7 +876,7 @@ fn previous_json(conn: &Connection, t: &Txn) -> Result<String, Fail> {
 }
 
 /// The record's `LogArgs` with the corrections of `args` over it.
-fn corrected(conn: &Connection, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, Fail> {
+fn corrected(conn: &Connection, ctx: &Ctx, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, Fail> {
     let exp = money::exponent(&t.currency).unwrap_or(2);
     let items = match &args.items {
         Some(items) => items.clone(),
@@ -908,7 +908,10 @@ fn corrected(conn: &Connection, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, 
         what: args.what.clone().or_else(|| t.what.clone()),
         counterparty: args.counterparty.clone().or_else(|| t.counterparty.clone()),
         direction,
-        at: Some(args.at.clone().unwrap_or_else(|| t.local_at.clone())),
+        at: Some(match &args.at {
+            Some(at) => time::at_on_day(at, &t.day, ctx.day_start),
+            None => t.local_at.clone(),
+        }),
         origin: args.origin.clone().unwrap_or_else(|| t.origin.clone()),
         source_ref: args.source_ref.clone().or_else(|| t.source_ref.clone()),
         photo_ref: args.photo_ref.clone().or_else(|| t.photo_ref.clone()),
@@ -940,7 +943,7 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
             params![t.id],
         )?;
     } else {
-        let next = corrected(&tx, &t, args)?;
+        let next = corrected(&tx, ctx, &t, args)?;
         let Checked::Ready(r) = check(&tx, ctx, &next)? else {
             return Err(invalid("a corrected record keeps an amount and a currency"));
         };

@@ -191,7 +191,7 @@
     },
     "at": {
      "type": "string",
-     "description": "Local HH:MM or YYYY-MM-DD HH:MM; now by default."
+     "description": "The right local time: HH:MM of the record's own day, or YYYY-MM-DD HH:MM."
     },
     "items": {
      "type": "array",
@@ -679,7 +679,7 @@
        },
        "at": {
         "type": "string",
-        "description": "Local HH:MM or YYYY-MM-DD HH:MM."
+        "description": "The right local time: HH:MM of the line's own day, or YYYY-MM-DD HH:MM."
        },
        "force": {
         "type": "boolean",

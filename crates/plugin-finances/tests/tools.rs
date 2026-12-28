@@ -571,6 +571,24 @@ fn a_correction_keeps_the_previous_version_and_a_delete_leaves_the_totals() {
 }
 
 #[test]
+fn a_corrected_bare_time_stays_on_the_records_own_day() {
+    let store = Store::new("correct-time");
+    let mut args = taxi();
+    args["at"] = json!("2026-01-10 08:00");
+    let logged = store.ok("finances_log", args);
+    let id = value(&logged, "/logged/id");
+    // The day starts at 02:00: a time before it is the night after the same day.
+    for (at, local) in [("07:30", "2026-01-10 07:30"), ("01:00", "2026-01-11 01:00")] {
+        let fixed = store.ok(
+            "finances_correct",
+            json!({"id": id, "reason": "время", "at": at}),
+        );
+        assert_eq!(value(&fixed, "/record/local_at"), json!(local));
+        assert_eq!(value(&fixed, "/record/day"), json!("2026-01-10"));
+    }
+}
+
+#[test]
 fn categories_are_the_owners() {
     let store = Store::new("categories");
     store.ok(
@@ -1220,6 +1238,25 @@ fn an_imported_line_like_a_record_of_its_day_is_held_out() {
         json!({"text": LEDGER, "fixes": {"5": {"force": true}}}),
     );
     assert_eq!(forced["records"][0]["line"], json!(5));
+}
+
+#[test]
+fn a_bare_time_that_fixes_an_import_line_stays_on_the_lines_day() {
+    let store = Store::new("import-time");
+    for (at, moment) in [("07:30", "2026-01-10 07:30"), ("01:00", "2026-01-11 01:00")] {
+        let preview = store.ok(
+            "finances_import",
+            json!({"text": LEDGER, "fixes": {"5": {"at": at}}}),
+        );
+        let record = preview["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["line"] == json!(5))
+            .unwrap();
+        assert_eq!(record["at"], json!(moment));
+        assert_eq!(record["day"], json!("2026-01-10"));
+    }
 }
 
 /// The text of the one `notify` event of an evening tool's answer, whose result is empty; at most

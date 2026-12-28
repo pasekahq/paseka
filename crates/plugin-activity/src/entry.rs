@@ -381,7 +381,8 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         };
         let when = match &args.at {
             Some(at) => {
-                time::when(Some(at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?
+                let at = time::at_on_day(at, &e.day, ctx.day_start);
+                time::when(Some(&at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?
             }
             None => time::When {
                 at: e.at,

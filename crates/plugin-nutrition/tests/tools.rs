@@ -1391,6 +1391,29 @@ fn the_evening_tells_a_day_without_a_meal_from_a_logged_zero() {
 }
 
 #[test]
+fn a_corrected_bare_time_stays_on_the_meals_own_day() {
+    let store = Store::new("correct-time");
+    let logged = store.ok(
+        "nutrition_log",
+        json!({"words": "rice", "at": "2026-01-10 08:00",
+               "items": [{"product": "rice", "amount": 70}]}),
+    );
+    let id = value(&logged, "/meal/meal_id");
+    // The day starts at 02:00: a time before it is the night after the same day.
+    for (at, local) in [("07:30", "2026-01-10 07:30"), ("01:00", "2026-01-11 01:00")] {
+        let record = one_record(&store.call(
+            "nutrition_correct",
+            json!({"meal_id": id, "reason": "the owner named the time", "at": at}),
+        ));
+        assert_eq!(record["at_local"], json!(local));
+    }
+    assert_eq!(
+        store.count("SELECT COUNT(*) FROM meal WHERE day = '2026-01-10'"),
+        1
+    );
+}
+
+#[test]
 fn a_correction_of_items_or_time_publishes_the_meal_again_and_one_of_words_does_not() {
     let store = Store::new("publish-correct");
     let logged = store.ok(
