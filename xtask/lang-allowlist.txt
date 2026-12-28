@@ -90,6 +90,7 @@ input  crates/channels/tests/inbox.rs
 input  crates/channels/tests/ingress.rs
 input  crates/channels/tests/media.rs
 input  crates/channels/tests/render_media.rs
+input  crates/channels/tests/render_plain_text.rs
 input  crates/channels/tests/render_send.rs
 input  crates/channels/tests/stash.rs
 input  crates/channels/tests/tg.rs

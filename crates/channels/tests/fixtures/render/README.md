@@ -22,3 +22,8 @@ Covered: long Russian text, code blocks longer than a chunk, nested lists, links
 parentheses, tables (also inside code), emoji and surrogate pairs at the 4096 boundary, every
 `MarkdownV2` special character, custom emoji, unclosed fences, headers spanning blank lines,
 empty and blank replies.
+
+Edited by hand after that, where the renderer differs from the reference on purpose (ADR-0019,
+item 4): the first code line of chunks 2 and 3 of `code_long.out` keeps its indent; in
+`nested_lists.out`, `special_chars.out` and three cases of `cases.txt` (`** **`, `a * b * c` and
+`** a` over two lines) a bullet or an operator `*`, `**` or `~` stays in the text.

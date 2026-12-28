@@ -62,14 +62,19 @@ pub fn split_message(content: &str, max_len: usize) -> Vec<String> {
         }
 
         let cp_limit = chars_within(remaining, headroom);
-        let split_at = split_point(remaining, cp_limit);
+        let split_at = split_point(remaining, cp_limit, carry_lang.as_ref());
         let body: String = remaining[..split_at].iter().collect();
         start += split_at;
-        while start < all.len() && is_space(all[start]) {
-            start += 1;
-        }
-        let mut chunk = prefix + &body;
         carry_lang = fence_state(&body, carry_lang);
+        let blank = all[start..].iter().take_while(|&&c| is_space(c)).count();
+        // Inside a code block only the line break at the cut goes, so that no line loses its
+        // indent; the reference drops all white space there (ADR-0019, item 4).
+        start += if carry_lang.is_some() && start + blank < all.len() {
+            usize::from(all[start] == '\n')
+        } else {
+            blank
+        };
+        let mut chunk = prefix + &body;
         if carry_lang.is_some() {
             chunk.push_str(FENCE_CLOSE);
         }
@@ -98,13 +103,25 @@ fn chars_within(chars: &[char], budget: usize) -> usize {
 
 /// Where to cut `remaining` given that its first `cp_limit` chars fit: the last newline in
 /// the second half of that region, else its last space, else the whole region (at least one
-/// char); moved back before an inline code span the cut would leave open.
-fn split_point(remaining: &[char], cp_limit: usize) -> usize {
+/// char); moved back before an inline code span the cut would leave open. In a code block, `open`
+/// being the tag of one open at the start, the region's last newline comes before a space of the
+/// line it ends and before one of the next line's indent, unless only the opening fence stands
+/// before it.
+fn split_point(remaining: &[char], cp_limit: usize, open: Option<&String>) -> usize {
     let rfind = |chars: &[char], c: char| chars.iter().rposition(|&x| x == c);
     let region = &remaining[..cp_limit];
     let natural = match rfind(region, '\n') {
         Some(i) if i >= cp_limit / 2 => Some(i),
-        _ => rfind(region, ' '),
+        newline => rfind(region, ' ').and_then(|space| {
+            let line = newline.map_or(0, |i| i + 1);
+            let indent = region.get(line..space).unwrap_or_default();
+            let before: String = region[..space.max(line)].iter().collect();
+            if !indent.iter().all(|&c| is_space(c)) || fence_state(&before, open.cloned()).is_none()
+            {
+                return Some(space);
+            }
+            newline.filter(|_| open.is_some() || before.trim_end().contains('\n'))
+        }),
     };
     let mut split_at = natural.filter(|&i| i >= 1).unwrap_or(cp_limit.max(1));
 

@@ -3,6 +3,8 @@
 //! regex primitives (`str.isspace`, `str.strip`, `\s`, `\w`, `unicodedata.category`), shared
 //! by the render passes.
 
+use std::ops::Range;
+
 /// Whitespace as `str.isspace` and regex `\s` see it: Unicode `White_Space` plus the
 /// information separators U+001C..U+001F.
 pub(crate) fn is_space(c: char) -> bool {
@@ -156,6 +158,37 @@ pub(super) fn greedy_delimited(
         return None;
     }
     Some((close, close + delim.len()))
+}
+
+/// Whether the delimiters `open` and `close` around a span are characters of ordinary text
+/// (ADR-0019, item 4; the reference takes every pair for markup and drops the characters):
+/// - white space follows the opening one (`5 * 3 * 2`) or, but for `**`, precedes the closing one
+///   (`*.txt and *.md`); models do write `**Note: **text`;
+/// - the opening one follows a word or a closing bracket, and the closing one follows white space
+///   or precedes a word (`5*3*2`, `2**10 and 2**20`); any `||` after a word (`a||b||c`).
+///
+/// Letters of scripts written without spaces (CJK) count as no word, and beside `**` only ASCII
+/// ones do: bold marks the stress inside a Russian word. A run of the delimiter's character alone
+/// is left to the reference's rule.
+pub(super) fn delimits_nothing(
+    text: &str,
+    open: Range<usize>,
+    close: Range<usize>,
+    delim: &str,
+) -> bool {
+    let run = |c: char| delim.starts_with(c);
+    let group = &text[open.end..close.start];
+    if group.chars().all(run) {
+        return false;
+    }
+    let word = |c: char| c.is_alphanumeric() && (c.is_ascii() || (delim != "**" && c < '\u{2E80}'));
+    let before = text[..open.start].trim_end_matches(run).chars().next_back();
+    let after = text[close.end..].trim_start_matches(run).chars().next();
+    let glued = before.is_some_and(|c| word(c) || matches!(c, ')' | ']'));
+    let late = group.ends_with(is_space);
+    group.starts_with(is_space)
+        || (late && (glued || delim != "**"))
+        || (glued && (delim == "||" || after.is_some_and(word)))
 }
 
 /// `os.path.splitext(path)[1].lower()`: the lower-cased extension of the last `/` component with
