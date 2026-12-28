@@ -335,16 +335,32 @@ impl Scan<'_> {
         if self.scan_with_data_exemption(command) || self.widens(&lines) {
             return true;
         }
+        // The same command as the shell reads it, a `>&` ending none.
+        let bare = lines_without_redirects(command);
+        let bare_lines = bare
+            .as_ref()
+            .map(|bare| segments_of(bare.iter().map(String::as_str)));
+        if let (Some(bare), Some(lines)) = (&bare, &bare_lines)
+            && (self.scan_with_data_exemption(&bare.join("\n")) || self.widens(lines))
+        {
+            return true;
+        }
         if depth >= MAX_REFERENCED_SCRIPT_DEPTH {
             return true;
         }
         let segments = all_segments(&lines);
-        for payload in shell_payloads(&segments) {
+        let bare_segments = bare_lines.as_deref().map(all_segments).unwrap_or_default();
+        for payload in shell_payloads(&segments).chain(shell_payloads(&bare_segments)) {
             if self.unsafe_action(payload, cwd, depth + 1, visited) {
                 return true;
             }
         }
-        let shell_lines = without_other_code(command).map(|text| line_segments(&text));
+        let shell = without_other_code(command);
+        let source = shell.as_deref().unwrap_or(command);
+        let shell_lines = match lines_without_redirects(source) {
+            Some(lines) => Some(segments_of(lines.iter().map(String::as_str))),
+            None => shell.as_deref().map(line_segments),
+        };
         let run = shell_lines.as_deref().map_or(segments, all_segments);
         for script in referenced_scripts(&run, cwd) {
             let resolved = realpath(&script);
@@ -734,9 +750,12 @@ fn lines_or_whole(text: &str) -> Vec<&str> {
 
 /// Each tokenizable line of `command`, line continuations removed, with its command segments.
 fn line_segments(command: &str) -> Vec<(String, Vec<Vec<String>>)> {
-    let normalized = command.replace("\\\n", "");
-    lines_or_whole(&normalized)
-        .into_iter()
+    segments_of(lines_or_whole(&command.replace("\\\n", "")).into_iter())
+}
+
+/// Each tokenizable one of `lines` with its command segments.
+fn segments_of<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(String, Vec<Vec<String>>)> {
+    lines
         .filter_map(|line| {
             let tokens = shlex::split(line, CONTROL_CHARS, true)?;
             let mut segments = Vec::new();
@@ -756,6 +775,65 @@ fn line_segments(command: &str) -> Vec<(String, Vec<Vec<String>>)> {
             Some((line.to_owned(), segments))
         })
         .collect()
+}
+
+/// The lines of `command`, line continuations removed, without their `>&` redirects, whose `&` ends
+/// no command; `None` when it has none.
+fn lines_without_redirects(command: &str) -> Option<Vec<String>> {
+    if !command.contains(">&") {
+        return None;
+    }
+    let joined = command.replace("\\\n", "");
+    let lines = lines_or_whole(&joined).into_iter();
+    Some(lines.map(without_redirects).collect())
+}
+
+/// `line` without each `>&` outside quotes, the number of its descriptor and the word it redirects
+/// to. Quotes and escapes are those of [`shlex::split`].
+fn without_redirects(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    let mut quote = None;
+    // Inside the word a `>&` redirects to; its first character is still to come.
+    let (mut target, mut first) = (false, false);
+    while let Some(c) = chars.next() {
+        let blank = matches!(c, ' ' | '\t');
+        if target && quote.is_none() {
+            if blank && first {
+                continue;
+            }
+            if blank || matches!(c, '<' | '>') || CONTROL_CHARS.contains(c) {
+                target = false;
+            }
+            first = false;
+        }
+        let escaped = match (quote, c) {
+            (None | Some('"'), '\\') => chars.next(),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                None
+            }
+            (Some(open), _) if open == c => {
+                quote = None;
+                None
+            }
+            (None, '>') if chars.next_if_eq(&'&').is_some() => {
+                let word = out.trim_end_matches(|c: char| c.is_ascii_digit());
+                if word.is_empty() || word.ends_with([' ', '\t', ';', '&', '|', '(', ')']) {
+                    out.truncate(word.len());
+                }
+                out.push(' ');
+                (target, first) = (true, true);
+                continue;
+            }
+            _ => None,
+        };
+        if !target {
+            out.push(c);
+            out.extend(escaped);
+        }
+    }
+    out
 }
 
 /// The command segments of every line of `lines`.

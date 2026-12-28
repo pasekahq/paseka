@@ -464,6 +464,40 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
+/// A process that left the command's group writes on after the call.
+#[test]
+fn terminal_says_when_output_still_arrives_at_its_end() {
+    let dir = Scratch::new();
+    // The pause lets `setsid` leave the group before the group is killed.
+    let writer = "setsid sh -c 'for i in $(seq 100); do echo tick; sleep 0.05; done' & sleep 0.5";
+    let out = run(&dir.0, "terminal", json!({"command": writer}));
+    let cut = body(&out);
+    assert!(
+        cut["output"].as_str().unwrap().starts_with("tick"),
+        "{cut:?}"
+    );
+    assert!(cut["output_incomplete"].is_string(), "{cut:?}");
+    assert!(!cut.contains_key("full_output_path"));
+
+    let out = run(
+        &dir.0,
+        "terminal",
+        json!({"command": format!("seq 1 30000; {writer}")}),
+    );
+    let cut = body(&out);
+    assert!(cut["output_incomplete"].is_string(), "{cut:?}");
+    let note = cut["truncation_note"].as_str().unwrap();
+    assert!(!note.contains("Full output"), "{note}");
+
+    // A silent one keeps the pipe open, but nothing is missing.
+    let out = run(
+        &dir.0,
+        "terminal",
+        json!({"command": "echo x; setsid sleep 5 & sleep 0.5"}),
+    );
+    assert_eq!(body(&out).len(), 3, "{out:?}");
+}
+
 #[test]
 fn terminal_output_within_the_cap_writes_no_spill_file() {
     let dir = Scratch::new();

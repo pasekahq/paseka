@@ -496,6 +496,61 @@ fn a_heredoc_keeps_from_the_guard_no_script_that_runs() {
 }
 
 #[test]
+fn the_target_of_a_redirect_of_both_streams_is_no_command() {
+    let host = Host::new();
+    host.write("big.log", &filler(1024 * 1024 + 1));
+    for command in [
+        "echo x >& /dev/null",
+        "echo x >&/dev/null",
+        "echo x>& /dev/null",
+        "echo x >& \\\n  /dev/null",
+        "echo x >& '/dev/null' | cat",
+        "echo x > /dev/null 2>&1",
+        "echo x >& ./big.log",
+        ">& /dev/null echo x",
+    ] {
+        host.assert_runs(command, None);
+    }
+}
+
+#[test]
+fn a_script_beside_a_redirect_of_both_streams_stays_blocked() {
+    let host = Host::new();
+    host.executable("own.sh", "systemctl stop paseka-engine-secretary\n");
+    for command in [
+        "./own.sh >& /dev/null",
+        "bash own.sh >& /dev/null",
+        "echo x >& /dev/null; ./own.sh",
+        "echo x >& /dev/null & ./own.sh",
+        "echo x >&/dev/null&./own.sh",
+        "echo x >& /dev/null | ./own.sh",
+        ">& /dev/null ./own.sh",
+        "2>&1 ./own.sh",
+        "bash >& /dev/null own.sh",
+        "echo x >& $(./own.sh)",
+        "echo x >& >(./own.sh)",
+        "echo x >&2>&1; ./own.sh",
+        "echo x >& 'a b'\"c d\"; ./own.sh",
+        "bash >& /dev/null -c './own.sh'",
+        "systemctl >& /dev/null stop paseka-engine-secretary",
+        "pkill >& /dev/null -f 'paseka-eng.*'",
+        // An escaped backslash and a carriage return continue no line.
+        "echo x 2>&1\necho \\\\\n\n./own.sh",
+        "echo x 2>&1\necho \\\r\n./own.sh",
+        "python3 - <<'E' 2>&1\npass\nE\n./own.sh",
+        // A quoted or escaped `>` redirects nothing.
+        "echo '>'& ./own.sh",
+        "echo \">\"& ./own.sh",
+        "echo \\>& ./own.sh",
+        "echo 'a >& b' & ./own.sh",
+        "echo \"a \\\" >&\" & ./own.sh",
+        "echo x > /dev/null & ./own.sh",
+    ] {
+        host.assert_blocked(command, None);
+    }
+}
+
+#[test]
 fn binaries_and_directories_are_not_scanned_and_other_special_files_are_blocked() {
     let host = Host::new();
     let mut elf = b"\x7fELF\x02\x01\x01\x00".to_vec();
