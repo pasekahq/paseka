@@ -118,7 +118,7 @@ fn run(
         session_key: Some(KEY.into()),
         cache: None,
     };
-    let mut agent = agent(client, &tools, &mut chain, cwd, &template);
+    let agent = agent(client, &tools, &mut chain, cwd, &template);
     agent.run(
         history.to_vec(),
         &|n| ids.step(n),

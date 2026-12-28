@@ -250,7 +250,18 @@ impl Outcome {
     }
 }
 
-/// The pieces a loop runs with.
+/// The pieces one turn runs with. Its request takes the system prompt and the images out of them, so
+/// [`Agent::run`] and [`Agent::request`] consume the agent: a second turn, which would go without
+/// both, does not compile.
+///
+/// ```compile_fail,E0382
+/// use paseka_engine::agent::Agent;
+///
+/// fn twice(mut agent: Agent<'_>) {
+///     agent.request(Vec::new());
+///     agent.request(Vec::new());
+/// }
+/// ```
 pub struct Agent<'a> {
     /// The qb gateway.
     pub client: &'a Client,
@@ -260,8 +271,8 @@ pub struct Agent<'a> {
     pub chain: &'a mut Chain,
     /// Working directory of the tool calls.
     pub cwd: &'a Path,
-    /// Fields every request shares. The first turn takes the system prompt, so no second copy
-    /// waits beside its request.
+    /// Fields every request shares. The turn takes the system prompt, so no second copy waits
+    /// beside its request.
     pub template: Template,
     /// Deadline of one parallel segment of tool calls; `None` waits for every call.
     pub batch_timeout: Option<Duration>,
@@ -638,7 +649,7 @@ impl Agent<'_> {
     /// [`MAX_COMPRESSION_ATTEMPTS`] bounds both until a step's usage proves a compaction brought
     /// the prompt under that limit.
     pub fn run(
-        &mut self,
+        mut self,
         history: Vec<Message>,
         request_id: &dyn Fn(usize) -> String,
         interrupt: &Interrupt,
@@ -749,7 +760,7 @@ impl Agent<'_> {
 
     /// The request the first step of [`Agent::run`] sends after `history` when no compaction or
     /// steer comes before it, with an empty `request_id`; nothing reaches the gateway.
-    pub fn request(&mut self, history: Vec<Message>) -> TurnRequest {
+    pub fn request(mut self, history: Vec<Message>) -> TurnRequest {
         let live = self.start(history);
         let mut request = live.sent().into_owned();
         request.messages.extend(live.tail);

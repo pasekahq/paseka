@@ -163,7 +163,7 @@ impl Run {
             tools.register(Box::new(view_image)).unwrap();
         }
         let template = template();
-        let mut agent = Agent {
+        let agent = Agent {
             batch_timeout: self.batch_timeout,
             empty_guard: self.empty_guard,
             origin: self.origin,
