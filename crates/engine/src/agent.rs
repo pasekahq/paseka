@@ -31,7 +31,7 @@ use crate::policy::{Chain, Origin, StopDecision};
 use crate::tools::{
     Context, Interrupt, Output, Registry, VIEW_IMAGE, py_strip, squeeze, thousands,
 };
-use crate::trace::{self, Break, Trace};
+use crate::trace::{self, Trace};
 use empty::{EMPTY_REPLY, EMPTY_TOOL_RESPONSE_NUDGE, Guard, Recovery};
 use steer::Steers;
 
@@ -869,7 +869,9 @@ impl Agent<'_> {
     }
 
     /// Compacts the turn when the next step's prompt reached [`compress::Window::emergency_tokens`] of a
-    /// known window and the turn has compactions left; whether it did, or how the turn ends.
+    /// known window and the turn has compactions left; whether it did, or how the turn ends. One
+    /// that its failed summary turn aborted is not counted: the wait it started holds the next
+    /// one back.
     /// Otherwise, with or without a window, a step after tool calls may prune old tool results
     /// ([`Agent::prune`]).
     fn compact_if_due(
@@ -894,12 +896,15 @@ impl Agent<'_> {
             self.prune(live);
             return Ok(false);
         }
-        *compactions += 1;
         let (trace, started, before) = (self.trace, trace::now(), live.request.messages.len());
         let compacted = compact(compaction, max_tokens, live, interrupt);
-        trace_compaction(trace, "threshold", started, before, live, compacted.is_ok());
+        let done = matches!(compacted, Ok(Shrunk::To(_) | Shrunk::Not));
+        trace_compaction(trace, "threshold", started, before, live, done);
         compacted?;
-        Ok(true)
+        if done {
+            *compactions += 1;
+        }
+        Ok(done)
     }
 
     /// The reference's post-tool proactive prune ([`crate::compress::Compressor::prune`]): when
@@ -968,15 +973,13 @@ impl Agent<'_> {
         };
         let (trace, started, count) = (self.trace, trace::now(), live.request.messages.len());
         let compression = compact(compaction, max_tokens, live, interrupt);
-        trace_compaction(
-            trace,
-            "context_too_long",
-            started,
-            count,
-            live,
-            compression.is_ok(),
-        );
-        if let Some(tokens) = no_progress(before, compression?) {
+        let done = matches!(compression, Ok(Shrunk::To(_) | Shrunk::Not));
+        trace_compaction(trace, "context_too_long", started, count, live, done);
+        let after = match compression? {
+            Shrunk::To(size) => Some(size),
+            Shrunk::Not | Shrunk::Aborted => None,
+        };
+        if let Some(tokens) = no_progress(before, after) {
             return Err(Ended::ContextExhausted {
                 line: format!(
                     "Context length exceeded ({} tokens). Cannot compress further.",
@@ -1262,7 +1265,7 @@ pub(crate) fn read_unless_interrupted(
 }
 
 /// The `compaction` line of a compaction that started at `started` with `before` messages in
-/// the request; `ok` is false when the interrupt stopped it.
+/// the request; `ok` is false when its failed summary turn aborted it or the interrupt stopped it.
 fn trace_compaction(
     trace: Option<&Trace>,
     trigger: &str,
@@ -1271,33 +1274,14 @@ fn trace_compaction(
     live: &Live,
     ok: bool,
 ) {
-    let Some(trace) = trace else {
-        return;
-    };
-    if ok {
-        trace.rewrote(if trigger == "proactive_prune" {
-            Break::Prune
-        } else {
-            Break::Compaction
-        });
+    if let Some(trace) = trace {
+        let after = live.request.messages.len();
+        trace.compaction(trigger, started, (before, after), ok, &[]);
     }
-    let end = trace::now();
-    trace.record(
-        "compaction",
-        serde_json::json!({
-            "trigger": trigger,
-            "start": started,
-            "end": end,
-            "ms": trace::millis(started, end),
-            "messages_before": before,
-            "messages_after": live.request.messages.len(),
-            "ok": ok,
-        }),
-    );
 }
 
 /// Compacts the turn's conversation, sized for requests reserving `max_tokens`, and makes a
-/// compacted result its history; the size of that history, `None` when nothing was compacted.
+/// compacted result its history.
 ///
 /// # Errors
 /// [`Ended::Interrupted`] when the interrupt fired.
@@ -1306,20 +1290,35 @@ fn compact(
     max_tokens: u64,
     live: &mut Live,
     interrupt: &Interrupt,
-) -> Result<Option<Size>, Ended> {
+) -> Result<Shrunk, Ended> {
     let window = compaction.overflow_window(max_tokens);
     let now = (compaction.clock)();
     let compression = compaction
         .compressor
         .compress(&live.conversation(), window, now, interrupt)
         .ok_or(Ended::Interrupted)?;
-    let (Compression::Compacted { messages, .. } | Compression::Pruned { messages }) = compression
-    else {
-        return Ok(None);
-    };
-    let size = Size::of(&messages);
-    live.replace(messages, 0);
-    Ok(Some(size))
+    let took = (compaction.clock)() - now;
+    compaction.compressor.delay_cooldown(now, took);
+    Ok(match compression {
+        Compression::Compacted { messages, .. } | Compression::Pruned { messages } => {
+            let size = Size::of(&messages);
+            live.replace(messages, 0);
+            Shrunk::To(size)
+        }
+        Compression::Skipped(_) => Shrunk::Not,
+        Compression::Aborted { .. } => Shrunk::Aborted,
+    })
+}
+
+/// What a compaction made of the turn's conversation.
+#[derive(Debug, Clone, Copy)]
+enum Shrunk {
+    /// A history of this size.
+    To(Size),
+    /// Nothing: there was nothing to compact.
+    Not,
+    /// Nothing: the summary turn failed.
+    Aborted,
 }
 
 /// How large a conversation is.

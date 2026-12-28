@@ -680,35 +680,38 @@ impl Journal {
         .collect()
     }
 
-    /// The usage the last step of session `session` reported; `None` without one, or when the
-    /// live set ends in a compaction row, which a compaction after that step wrote.
+    /// The usage the last step of session `session` reported; `None` without one, or when a
+    /// compaction after that step replaced the prompt it measured.
     ///
     /// # Errors
     /// [`Error::UnknownSession`], [`Error::Json`] for a stored usage that is not a C4G `Usage`,
     /// or [`Error::Sqlite`].
     pub fn last_usage(&self, session: u64) -> Result<Option<Usage>, Error> {
         self.known(session)?;
-        let compacted_last = self
+        let last = self
             .conn
             .query_row(
-                "SELECT origin FROM messages WHERE session=?1 AND active=1 ORDER BY seq DESC LIMIT 1",
+                "SELECT turn, usage FROM steps WHERE session=?1 ORDER BY turn DESC, step DESC LIMIT 1",
                 [session.cast_signed()],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
             )
-            .optional()?
-            .is_some_and(|origin| origin == MessageOrigin::Compaction.as_str());
-        if compacted_last {
+            .optional()?;
+        let Some((turn, usage)) = last else {
+            return Ok(None);
+        };
+        // A compaction archives what it read and its rows open the live set, so a step it did not
+        // follow has messages of its turn there.
+        let live = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM messages WHERE session=?1 AND active=1 AND turn=?2 AND origin=?3 ORDER BY seq DESC LIMIT 1",
+                params![session.cast_signed(), turn, MessageOrigin::Turn.as_str()],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if live.is_none() {
             return Ok(None);
         }
-        let usage = self
-            .conn
-            .query_row(
-                "SELECT usage FROM steps WHERE session=?1 ORDER BY turn DESC, step DESC LIMIT 1",
-                [session.cast_signed()],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten();
         Ok(usage
             .as_deref()
             .map(|text| serde_json::from_slice(text.as_bytes()))

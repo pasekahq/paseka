@@ -30,7 +30,7 @@ use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
-    Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason,
+    Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason, Usage,
 };
 use paseka_engine::wire::c8::{
     DetachedOutcome, InboxDelivery, InboxDeliveryDelivery, MessageOrigin, Session,
@@ -689,6 +689,49 @@ fn detached_turn(journal: &mut Journal) -> (u64, u64) {
     let out = outcome(vec![assistant("There are 42.")], vec![step("s1-t2-0")]);
     home.append(journal, &prompt, &out, AT + 1).unwrap();
     (owner, child)
+}
+
+#[test]
+fn a_usage_older_than_the_last_compaction_is_not_the_last_one_after_a_detach_either() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let owner = journal.session(KEY).unwrap().id;
+    let answered = |journal: &mut Journal, input| {
+        let turn = journal.next_turn(owner).unwrap();
+        let mut step = step(&format!("s1-t{}-0", turn.number));
+        step.usage = Some(Usage {
+            input,
+            output: 5,
+            cache_read: 0,
+            cache_write: 0,
+        });
+        let out = outcome(vec![assistant("Fine.")], vec![step]);
+        journal.append(turn, &[user("Status?")], &out, AT).unwrap();
+    };
+    let last = |journal: &Journal| journal.last_usage(owner).unwrap().map(|u| u.input);
+    answered(&mut journal, 700);
+    assert_eq!(last(&journal), Some(700));
+    journal.compact(owner, &[user("Summary.")], AT + 1).unwrap();
+    assert_eq!(last(&journal), None);
+
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
+    Home::new(journal.next_turn(owner).unwrap())
+        .detach(
+            &mut journal,
+            record,
+            (&[user("Count the stars.")], &assistant("It goes on.")),
+            AT + 2,
+        )
+        .unwrap();
+    assert_eq!(last(&journal), None);
+
+    answered(&mut journal, 90);
+    assert_eq!(last(&journal), Some(90));
 }
 
 #[test]

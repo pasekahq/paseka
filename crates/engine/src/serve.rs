@@ -72,6 +72,7 @@ use serde_json::{Value, json};
 use crate::agent::empty::EMPTY_REPLY;
 use crate::agent::steer::{self, Pushed, Steers};
 use crate::agent::text_message;
+use crate::compress::IdleCompacted;
 use crate::config::{self, Config};
 use crate::gateway::{self, Conn, MAX_BODY, Malformed};
 use crate::jobs::Jobs;
@@ -627,7 +628,7 @@ pub trait Runner: Send + Sync {
         ))
     }
 
-    /// The compacted live set of journal session `_session`, whose lane is idle, for the server
+    /// The compaction of journal session `_session`, whose lane is idle, for the server
     /// to store; its summary turn stops at `_interrupt`. None when nothing is due or the
     /// interrupt fired. A runner without a journal compacts nothing.
     ///
@@ -637,7 +638,7 @@ pub trait Runner: Send + Sync {
         &self,
         _session: u64,
         _interrupt: &Interrupt,
-    ) -> Result<Option<Vec<Message>>, String> {
+    ) -> Result<Option<IdleCompacted>, String> {
         Ok(None)
     }
 }
@@ -3635,12 +3636,12 @@ fn compact_idle(
         .and_then(|lane| lane.idle.take_if(|(turn, _)| *turn == *after))
         .is_some();
     let prefix = format!("paseka-engine: idle compaction of session {session}");
-    let messages = match compacted {
+    let compacted = match compacted {
         _ if !held => {
             eprintln!("{prefix} abandoned: a turn started or the engine stops");
             return;
         }
-        Ok(Some(messages)) => messages,
+        Ok(Some(compacted)) => compacted,
         Ok(None) => return,
         Err(e) => {
             eprintln!("{prefix} failed: {}", e.replace('\n', " "));
@@ -3649,12 +3650,21 @@ fn compact_idle(
     };
     let stored = shared.writer.write(
         format_args!("idle compaction session={}", due.session),
-        |journal| journal.compact(due.session, &messages, unix_now()),
+        |journal| journal.compact(due.session, &compacted.messages, unix_now()),
     );
+    if stored.is_ok() {
+        // Under the lock: the session's next turn compares its prefix with what this line says.
+        compacted.trace();
+    }
     drop(lanes);
-    match stored {
-        Ok(()) => eprintln!("{prefix} stored: {} live messages", messages.len()),
-        Err(e) => eprintln!("{prefix} failed: {e}"),
+    let count = compacted.messages.len();
+    match (stored, &compacted.fallback) {
+        (Ok(()), None) => eprintln!("{prefix} stored: {count} live messages"),
+        (Ok(()), Some(reason)) => eprintln!(
+            "{prefix} stored without a model's summary: {count} live messages; {}",
+            reason.replace('\n', " ")
+        ),
+        (Err(e), _) => eprintln!("{prefix} failed: {e}"),
     }
 }
 

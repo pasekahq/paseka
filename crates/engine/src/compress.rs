@@ -32,6 +32,7 @@ use crate::journal::search::MessageRole;
 use crate::journal::{self, Home, Journal};
 use crate::tools::redact::Redactor;
 use crate::tools::{Interrupt, py_strip, random_hex};
+use crate::trace::Trace;
 use text::{
     DUPLICATE_TOOL_OUTPUT, MERGED_PRIOR_CONTEXT_HEADER, MERGED_SUMMARY_DELIMITER,
     NO_USER_TASK_SENTINEL, PRUNED_TOOL_PLACEHOLDER, PromptInput, SUMMARY_END_MARKER,
@@ -448,6 +449,47 @@ pub enum Compression {
     },
 }
 
+/// The `trigger` of the `compaction` trace line of an idle session's compaction.
+pub const IDLE_TRIGGER: &str = "idle";
+
+/// The compaction of an idle session, for the server to store and then to [`IdleCompacted::trace`].
+#[derive(Debug)]
+pub struct IdleCompacted {
+    /// The new live set.
+    pub messages: Vec<Message>,
+    /// Why the summary is the deterministic one without a narrative; `None` for the model's,
+    /// and for a prune, which has no summary.
+    pub fallback: Option<String>,
+    /// The trace of the session's last turn, when one is written.
+    pub trace: Option<Trace>,
+    /// When it started, as [`crate::trace::now`] gives it.
+    pub started: f64,
+    /// The messages it read.
+    pub before: usize,
+}
+
+impl IdleCompacted {
+    /// Writes the `compaction` trace line of the stored compaction.
+    pub fn trace(&self) {
+        let Some(trace) = &self.trace else {
+            return;
+        };
+        let more = self.fallback.as_ref().map(|reason| {
+            [
+                ("summary", Value::from("fallback")),
+                ("reason", Value::from(reason.as_str())),
+            ]
+        });
+        trace.compaction(
+            IDLE_TRIGGER,
+            self.started,
+            (self.before, self.messages.len()),
+            true,
+            more.as_ref().map_or(&[], |more| more.as_slice()),
+        );
+    }
+}
+
 /// Failure of [`Compressor::compact`].
 #[derive(Debug)]
 pub enum Error {
@@ -785,6 +827,14 @@ impl Compressor {
     /// Takes the wait of the bound session's last proactive prune as the journal stored it.
     pub fn restore_prune_rearm(&mut self, tokens: u64) {
         self.state.prune_rearm = tokens;
+    }
+
+    /// Starts the cooldown of a summary turn that failed `seconds` after the compaction began,
+    /// at its end: the turn may take longer than the cooldown.
+    pub(crate) fn delay_cooldown(&mut self, began: i64, seconds: i64) {
+        if self.state.cooldown_until > began {
+            self.state.cooldown_until += seconds.max(0);
+        }
     }
 
     /// The cooldown after a failed summary turn, or two ineffective or fallback compactions in

@@ -36,15 +36,15 @@ drops that state.
   `Window::emergency_tokens`, halfway from the route's threshold to its context length, in the
   chat and in the background alike (section 4). At or above it, and with no cooldown or anti-thrash guard holding, the turn's
   conversation is compacted and the step sends the compacted set. At the start of a turn the
-  last stored step gives the usage, unless the live set ends in a compaction row written after
-  it. Without a reading a rough count of the request is used; right after a compaction none.
+  last stored step gives the usage, unless a compaction was written after it. Without a reading a rough count of the request is used; right after a compaction none.
 - A step answered `context_too_long` compacts the conversation and, when the compaction dropped a
   message or cut 5 % of the rough tokens, waits 2 s and sends the step again under the next
   request id. A second `context_too_long` ends the turn with
   `Context length exceeded: max compression attempts (1) reached.`; a compaction without
   progress ends it with `Context length exceeded (N tokens). Cannot compress further.`
   (`Ended::ContextExhausted`, one stderr line and exit 1 from `ulei-engine run`).
-- Both triggers share one compaction per turn (`MAX_COMPRESSION_ATTEMPTS`). The first step usage
+- Both triggers share one compaction per turn (`MAX_COMPRESSION_ATTEMPTS`). One before a step that
+  its failed summary turn aborted is not counted: the cooldown, from the end of that turn, limits the next. The first step usage
   after a completed compaction whose prompt tokens are above 0 and under the turn's limit between
   steps in the window in use (the configured one, else the 256,000 overflow window) gives the
   turn its compaction back; a rough estimate never does. A retried step's own answer comes before any

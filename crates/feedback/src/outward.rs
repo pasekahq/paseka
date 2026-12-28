@@ -712,7 +712,7 @@ const KINDS: &[(&str, &[(&str, Field)])] = &[
         &[
             (
                 "trigger",
-                OneOf(&["threshold", "context_too_long", "proactive_prune"]),
+                OneOf(&["threshold", "context_too_long", "proactive_prune", "idle"]),
             ),
             ("ms", Number),
             ("messages_before", Number),

@@ -1559,6 +1559,83 @@ fn a_step_whose_usage_fits_after_a_compaction_lets_a_later_overflow_compact_and_
     }
 }
 
+/// The routes asked by a turn whose first summary turn is cut short after `took` seconds.
+fn routes_after_a_cut_summary(took: i64) -> Vec<String> {
+    let cwd = Scratch::new();
+    let dir = Scratch::new();
+    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 14);
+    append_usage_turn(&mut journal, session, WINDOW.emergency_tokens());
+    let full = || interim_step_of("Looking.", WINDOW.emergency_tokens());
+    let fake = FakeGateway::start(vec![
+        Answer::Chunks(vec![line(&route())]),
+        full(),
+        full(),
+        full(),
+        text_step(MODEL_SUMMARY),
+        text_step("Done."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+    compressor.bind(session);
+    compressor.observe(&journal.last_usage(session).unwrap().unwrap(), Some(WINDOW));
+    let mut history = journal.messages(session).unwrap();
+    history.push(user("Write it."));
+    let client = Client::new(fake.socket(), SLOW, SLOW);
+    let tools = Registry::builtin(
+        &cwd.0,
+        Redactor { enabled: true },
+        None,
+        &fake_gateway::skills(&cwd.0),
+        None,
+    );
+    let template = Template {
+        route: "chat".into(),
+        system: None,
+        max_tokens: 1024,
+        effort: None,
+        session_key: None,
+        cache: None,
+    };
+    // Each reading is 10 s later, the third, after the first summary turn, `took` more.
+    let read = std::cell::Cell::new((0, NOW));
+    let clock = || {
+        let (count, at) = read.get();
+        let at = at + 10 + if count == 2 { took } else { 0 };
+        read.set((count + 1, at));
+        at
+    };
+
+    let out = Agent {
+        compaction: Some(Compaction {
+            compressor: &mut compressor,
+            window: Some(WINDOW),
+            clock: &clock,
+        }),
+        ..agent(&client, &tools, &mut Chain::default(), &cwd.0, &template)
+    }
+    .run(
+        history,
+        &|n| format!("step-{n}"),
+        &Interrupt::new(),
+        16,
+        &mut Recorder::default(),
+    );
+
+    assert!(out.compacted.is_some());
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::End)));
+    turns(&fake).iter().map(|t| request(t).route).collect()
+}
+
+#[test]
+fn a_summary_turn_cut_short_leaves_the_turn_its_compaction_after_the_wait_from_its_end() {
+    for took in [0, 450] {
+        assert_eq!(
+            routes_after_a_cut_summary(took),
+            ["compact", "chat", "chat", "chat", "compact", "chat"],
+            "{took}"
+        );
+    }
+}
+
 /// A step that hands `interim` to the listener and lists the working directory.
 fn interim_step(interim: &str) -> Answer {
     tool_step(vec![

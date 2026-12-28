@@ -22,12 +22,15 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use paseka_civil::{self as civil, ZONEINFO_DIRS, Zone};
-use paseka_contracts::generated::c4g::{CacheMode, Message, Role, RoutesAnswer};
+use paseka_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
 };
-use paseka_engine::compress::{self, Compaction, Compression, Compressor, Superseded, Window};
+use paseka_engine::compress::{
+    self, Compaction, Compression, Compressor, IDLE_TRIGGER, IdleCompacted, Summary, Superseded,
+    Window,
+};
 use paseka_engine::config::{self, Config};
 use paseka_engine::gateway::{self, Client};
 use paseka_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
@@ -922,7 +925,7 @@ impl Runner for Turns {
         &self,
         session: u64,
         interrupt: &Interrupt,
-    ) -> Result<Option<Vec<Message>>, String> {
+    ) -> Result<Option<IdleCompacted>, String> {
         idle_compaction(
             &self.config,
             (self.route.as_str(), self.cache, &self.pins),
@@ -1334,7 +1337,7 @@ fn journaled(
     })
 }
 
-/// The compacted live set of journal session `session` under the settings of `config`, when the
+/// The compaction of journal session `session` under the settings of `config`, when the
 /// last step's prompt it stores reached the compaction threshold of the route the session runs
 /// on (its own, else the journal's default, else `configured`); the summary turn carries `cache`
 /// and stops at `interrupt`, and the route's window comes from `pins`. None when nothing is
@@ -1344,7 +1347,7 @@ fn idle_compaction(
     (configured, cache, pins): (&str, Option<CacheMode>, &Pins),
     session: u64,
     interrupt: &Interrupt,
-) -> Result<Option<Vec<Message>>, Box<dyn std::error::Error>> {
+) -> Result<Option<IdleCompacted>, Box<dyn std::error::Error>> {
     let socket = config.path(config::QB_SOCKET, &env)?;
     let db = config.path(config::JOURNAL, &env)?;
     let journal = Journal::open_read_only(&db)?;
@@ -1373,18 +1376,37 @@ fn idle_compaction(
     };
     let mut compressor = compressor.with_journal(db, Superseded::default());
     let live = journal.messages(session)?;
+    let mut last = journal.next_turn(session)?;
+    last.number -= 1;
     drop(journal);
-    match compressor.compress(&live, window, unix_now(), interrupt) {
-        Some(Compression::Compacted { messages, .. } | Compression::Pruned { messages }) => {
-            Ok(Some(messages))
+    let (trace, started, before) = (trace_of(config, last), trace::now(), live.len());
+    let why = |reason: Option<String>| {
+        reason.unwrap_or_else(|| "cooling down after a failure".to_owned())
+    };
+    let (messages, fallback) = match compressor.compress(&live, window, unix_now(), interrupt) {
+        Some(Compression::Compacted { messages, summary }) => {
+            let fallback = match summary {
+                Summary::Model => None,
+                Summary::Fallback { reason } => Some(why(reason)),
+            };
+            (messages, fallback)
         }
-        Some(Compression::Aborted { reason }) => Err(format!(
-            "the summary turn failed: {}",
-            reason.as_deref().unwrap_or("cooling down after a failure")
-        )
-        .into()),
-        Some(Compression::Skipped(_)) | None => Ok(None),
-    }
+        Some(Compression::Pruned { messages }) => (messages, None),
+        Some(Compression::Aborted { reason }) => {
+            if let Some(trace) = trace {
+                trace.compaction(IDLE_TRIGGER, started, (before, before), false, &[]);
+            }
+            return Err(format!("the summary turn failed: {}", why(reason)).into());
+        }
+        Some(Compression::Skipped(_)) | None => return Ok(None),
+    };
+    Ok(Some(IdleCompacted {
+        messages,
+        fallback,
+        trace,
+        started,
+        before,
+    }))
 }
 
 /// The plugin host the agent turns plugins on and off through (ADR-0129, amendment of
