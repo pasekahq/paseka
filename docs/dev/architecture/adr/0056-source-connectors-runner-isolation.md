@@ -179,7 +179,8 @@ per connector `[connectors.<name>]` with `key_file` or `secrets` (section 5.4), 
   the run end `archive`, its reason naming the last failure and the number of tries. An install
   restarts `paseka-memory` while the runner's first runs go, and the new archive accepts only after
   its start's pull of the dialogue (about 14 s seen). A `put` is idempotent (C10 dedup), so one
-  stored without an answer comes back `duplicate`; any answer, an error included, ends the wait.
+  stored without an answer comes back `duplicate`; any answer, an error included, ends the wait, and
+  so does the runner's shutdown (issue #1220).
   Rejected: ordering the units (`After=paseka-memory.service`), since bootstrap starts the runner
   and restarts the archive in two calls and the archive's `Type=exec` is started before it
   accepts; and holding the first runs until the archive answers once, which the old archive, still
@@ -204,7 +205,9 @@ ADR-0051 needs no change: `put` under the manifest name, `sync` on the runner's 
   It never runs git; `.git` holds no manifest. Once scheduled it writes `ulei-connectors: ready:
   <n> connectors, sync every <s> s` on stderr.
 - Schedule: due at `max(last start + every, not_before)`; never run or overdue after downtime is
-  due at once and runs once, not once per missed period. The daemon sleeps until the nearest due
+  due at once and runs once, not once per missed period. A last start more than 1 s in the future,
+  left by a clock that was set back, counts as none, with one stderr line, and `not_before` moves back by the
+  same step (issue #1220). The daemon sleeps until the nearest due
   time (connectors and `sync`) or the end of a run: no wake-up while nothing is due (ADR-0001).
   Each run is a thread of `serve`. Not systemd timers (the schedule would leave the core) and no
   long-running connectors (isolation is applied per start, 12:36).

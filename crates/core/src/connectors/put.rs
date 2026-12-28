@@ -62,15 +62,15 @@ impl io::Write for Count {
 
 /// Sends `request`, whose body has `len` bytes, to the archive at `socket`, which must run as
 /// `uid`; sends it again [`RETRY_PAUSE`] after each try the archive did not answer, while a try
-/// starts within [`ARCHIVE_WAIT`] of the first.
+/// starts within [`ARCHIVE_WAIT`] of the first and `stopping` is false.
 ///
 /// # Errors
 /// Every failure but `409 conflict`, or no answer within the wait; the text names it.
 pub(super) fn put(
-    socket: &Path,
-    uid: u32,
+    (socket, uid): (&Path, u32),
     request: &PutRequest,
     len: usize,
+    stopping: &dyn Fn() -> bool,
 ) -> Result<Answer, String> {
     let until = Instant::now() + ARCHIVE_WAIT;
     let mut tries = 1;
@@ -84,7 +84,12 @@ pub(super) fn put(
         ) {
             Ok(answered) => break answered,
             Err(e) if unanswered(&e) && Instant::now() + RETRY_PAUSE < until => {
-                thread::sleep(RETRY_PAUSE);
+                if !stopping() {
+                    thread::sleep(RETRY_PAUSE);
+                }
+                if stopping() {
+                    return Err(reason(&e, CALL_TIMEOUT));
+                }
                 tries += 1;
             }
             Err(e) if tries > 1 => {

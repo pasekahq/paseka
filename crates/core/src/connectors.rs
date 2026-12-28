@@ -199,6 +199,7 @@ pub fn run(
                 state_dir: &prepared.state_dir,
                 archive: &paths.archive,
                 uid,
+                runs,
                 tally: &mut tally,
             };
             let end = drive(&prepared, &mut sink, runs);
@@ -321,7 +322,15 @@ impl Runs {
             in_flight.stopping = true;
             in_flight.units.clone()
         };
-        units.iter().filter_map(|unit| stop(unit).err()).collect()
+        // Each stop may take the unit's whole `TimeoutStopSec=`; together they take one.
+        thread::scope(|scope| {
+            let stops: Vec<_> = (units.iter())
+                .map(|unit| scope.spawn(move || stop(unit)))
+                .collect();
+            (stops.into_iter())
+                .filter_map(|stop| stop.join().ok()?.err())
+                .collect()
+        })
     }
 }
 
@@ -887,6 +896,8 @@ struct Sink<'a> {
     state_dir: &'a Path,
     archive: &'a Path,
     uid: u32,
+    /// Whose shutdown ends the wait for an archive that does not answer.
+    runs: &'a Runs,
     tally: &'a mut Tally,
 }
 
@@ -933,9 +944,11 @@ impl Sink<'_> {
         if len > MAX_BODY {
             return Ok(None);
         }
-        put::put(self.archive, self.uid, request, len)
-            .map(Some)
-            .map_err(failed)
+        put::put((self.archive, self.uid), request, len, &|| {
+            self.runs.stopping()
+        })
+        .map(Some)
+        .map_err(failed)
     }
 
     /// Stores `cursor`, which every item before it was answered for.
@@ -1036,6 +1049,7 @@ fn drive(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
 /// of `runs` stops the unit once it started.
 fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
     let direct = prepared.launch.direct.is_some();
+    let began = Instant::now();
     let spawned = Command::new("systemd-run")
         .args(unit::systemd_run(
             &prepared.unit,
@@ -1078,6 +1092,7 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
         Transport::Stdio => feed(&mut child, &prepared.request, sink),
         Transport::Mcp => mcp::feed(&mut child, &prepared.request, sink),
     };
+    let gave_up = began.elapsed();
     let mut seen = None;
     let stopped = match stop {
         Stop::Protocol(_) | Stop::Archive(_) => stop_unit(&mut child, &prepared.unit),
@@ -1103,7 +1118,11 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
         }
         _ => None,
     };
-    let (outcome, code, reason) = outcome(stop, status, &seen, prepared.timeout);
+    let ran = match stop {
+        Stop::Protocol(_) => gave_up,
+        _ => began.elapsed(),
+    };
+    let (outcome, code, reason) = outcome(stop, status, &seen, (prepared.timeout, ran));
     let shutdown = runs
         .stopping()
         .then(|| "stopped at the runner's shutdown".to_owned());
@@ -1149,14 +1168,17 @@ fn stop(unit: &str) -> Result<(), String> {
 }
 
 /// The outcome, code and reason of a run that stopped as `stop`, whose `systemd-run` exited with
-/// `status` after its stderr showed `seen`, under its `timeout` seconds.
+/// `status` after its stderr showed `seen`, under its `timeout` seconds; it `ran` until its end,
+/// or until the runner gave up on it. A unit that outlives the runner's own stop also has the
+/// result `timeout`, so that result counts only for a run that lasted its timeout.
 fn outcome(
     stop: Stop,
     status: io::Result<ExitStatus>,
     seen: &Seen,
-    timeout: u64,
+    (timeout, ran): (u64, Duration),
 ) -> (RunOutcome, Option<String>, Option<String>) {
-    let timed_out = seen.result.as_deref() == Some("timeout");
+    let timed_out =
+        seen.result.as_deref() == Some("timeout") && ran >= Duration::from_secs(timeout);
     match (stop, status) {
         (Stop::Done, _) => (RunOutcome::Ok, None, None),
         (Stop::Error(code, message, _), _) => (RunOutcome::Error, Some(code), Some(message)),

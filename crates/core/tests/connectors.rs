@@ -21,7 +21,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c11::{RunOutcome, RunRecord};
 use paseka_core::connectors::Api;
@@ -222,6 +222,7 @@ case $code in
   124) result=timeout code=1 ;;
   *) result=exit-code ;;
 esac
+if [ -e '{fakes}/killed-at-stop' ]; then result=timeout; fi
 echo "Finished with result: $result" >&2
 echo "Main processes terminated with: code=exited/status=$code" >&2
 exit $code
@@ -236,7 +237,7 @@ exit $code
         write_mode(
             &bed.fakes().join("systemctl"),
             format!(
-                "#!/bin/sh\nprintf 'systemctl %s\\n' \"$*\" >> '{calls}'\nif [ \"$2\" = stop ]; then kill \"$(cat '{fakes}/'\"$3.pid\")\"; fi\n",
+                "#!/bin/sh\nprintf 'systemctl %s\\n' \"$*\" >> '{calls}'\nif [ -e '{fakes}/slow-stop' ]; then sleep 2; fi\nif [ \"$2\" = stop ]; then kill \"$(cat '{fakes}/'\"$3.pid\")\"; fi\n",
                 calls = calls.display(),
                 fakes = bed.fakes().display(),
             )
@@ -1412,6 +1413,20 @@ fn a_run_past_its_timeout_ends_timeout_and_keeps_its_stored_cursor() {
 }
 
 #[test]
+fn a_protocol_error_of_a_connector_killed_at_the_runners_stop_is_no_timeout() {
+    let bed = Bed::new();
+    // The manager's result of a unit that ignores the runner's stop until it is killed.
+    write_mode(&bed.fakes().join("killed-at-stop"), b"", 0o644);
+    bed.script("garbles", "echo not-json\nexec sleep 30");
+    bed.config("garbles", "");
+
+    let out = bed.run("garbles");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(bed.last().outcome, RunOutcome::Protocol, "{}", stderr(&out));
+    assert!(!stderr(&out).contains("ran past"), "{}", stderr(&out));
+}
+
+#[test]
 fn exec_outside_a_run_unit_is_refused_before_it_executes_anything() {
     let bed = Bed::new();
     let marker = bed.scratch.0.join("marker");
@@ -1899,6 +1914,64 @@ fn serve_runs_due_connectors_calls_sync_and_on_sigterm_stops_its_units_with_thei
     assert_eq!(archive.ids(), items(1, 100));
     assert!(bed.runner_state("test")["last_start"].as_f64().is_some());
     assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+}
+
+/// Sends SIGTERM to `serve` and waits for its end; how long that took.
+fn terminate(serve: &mut std::process::Child) -> Duration {
+    let started = Instant::now();
+    let killed = Command::new("kill")
+        .args(["-TERM", &serve.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    assert_eq!(serve.wait().expect("serve").code(), Some(0));
+    started.elapsed()
+}
+
+#[test]
+fn serve_stops_four_runs_in_about_the_time_of_one_stop() {
+    let bed = Bed::new();
+    write_mode(&bed.fakes().join("slow-stop"), b"", 0o644);
+    let names = ["one", "two", "three", "four"];
+    let fifos = names.map(|name| bed.blocking(name));
+    bed.config(&names.join(","), "");
+    let _archive = bed.archive("one");
+    let mut serve = (bed.command(&["serve"]).stderr(Stdio::null()))
+        .spawn()
+        .expect("serve");
+    let _running = fifos.map(|fifo| File::options().write(true).open(fifo).expect("it runs"));
+
+    // The fake stop takes 2 s: one after another they would take 8 s.
+    let took = terminate(&mut serve);
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    let records = bed.records();
+    assert_eq!(records.len(), 4, "{records:?}");
+}
+
+#[test]
+fn serve_stopped_while_the_archive_does_not_answer_ends_without_the_rest_of_the_wait() {
+    let bed = Bed::new();
+    let fifo = bed.blocking("mail");
+    let run = bed.dir().join("mail").join("run.sh");
+    let blocks = fs::read_to_string(&run).expect("run.sh");
+    let item = say(
+        &json!({"type": "item", "external_id": "m-1", "kind": "text/plain", "text": "t", "bytes_b64": ""}),
+    );
+    let sends = blocks.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{item}\n"), 1);
+    write_mode(&run, sends.as_bytes(), 0o755);
+    bed.config("mail", "");
+    let mut serve = (bed.command(&["serve"]).stderr(Stdio::null()))
+        .spawn()
+        .expect("serve");
+    // It reads the FIFO after it sent the item, whose `put` finds no archive.
+    let _sent = File::options().write(true).open(fifo).expect("it runs");
+    thread::sleep(Duration::from_millis(500));
+
+    let took = terminate(&mut serve);
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let record = bed.last();
+    assert_eq!(record.outcome, RunOutcome::Archive);
+    assert_eq!(record.stored, 0);
 }
 
 #[test]

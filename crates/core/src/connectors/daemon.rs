@@ -190,6 +190,9 @@ pub fn serve(
                     Action::Busy(name) => {
                         record(log, &busy(&name, at, owner_grants(config, &name)));
                     }
+                    Action::Ahead(name, by) => say(&format!(
+                        "{name}: its last start is {by:.0} s in the future: the clock was set back"
+                    )),
                     Action::Sync => {
                         let (archive, sender) = (paths.archive.clone(), sender.clone());
                         thread::spawn(move || {

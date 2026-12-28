@@ -6,7 +6,7 @@
 pub(super) const MAX_RUNS: usize = 4;
 
 /// What the daemon does now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Action {
     /// Start a run of this connector.
     Start(String),
@@ -14,7 +14,12 @@ pub(super) enum Action {
     Busy(String),
     /// Call C10 `sync`.
     Sync,
+    /// This connector last started this many seconds after now: the clock was set back.
+    Ahead(String, f64),
 }
+
+/// The most seconds a last start may lie in the future: a small step of the clock is no news.
+const AHEAD: f64 = 1.0;
 
 struct Entry {
     name: String,
@@ -76,11 +81,25 @@ impl Schedule {
         });
     }
 
-    /// The actions due at `now`, in order: `sync`, the busy connectors, then the runs that
-    /// start, earliest due first, as long as a slot is free. A due run without a slot waits for
+    /// The actions due at `now`, in order: the connectors whose last start lies in the future,
+    /// which are due as if they never ran, `sync`, the busy connectors, then the runs that start,
+    /// earliest due first, as long as a slot is free. A due run without a slot waits for
     /// [`Schedule::finished`].
     pub(super) fn due(&mut self, now: f64) -> Vec<Action> {
         let mut actions = Vec::new();
+        for entry in &mut self.entries {
+            if let Some(start) = entry.last_start.filter(|start| *start > now + AHEAD) {
+                // Due at once, or a daemon restarted within every period would never run it.
+                entry.last_start = entry.running.then_some(now);
+                // A rate limit set by the same clock lies after that start and keeps its length; one
+                // that lies before it was set by the corrected clock.
+                entry.not_before =
+                    (entry.not_before).map(|at| if at > start { at - (start - now) } else { at });
+                actions.push(Action::Ahead(entry.name.clone(), start - now));
+            }
+            entry.busy_at = entry.busy_at.map(|busy| busy.min(now));
+        }
+        self.sync_due = self.sync_due.min(now + self.sync_every);
         if self.sync_due <= now {
             if !self.syncing {
                 self.syncing = true;
@@ -180,6 +199,63 @@ mod tests {
         schedule.synced();
         assert_eq!(schedule.due(T0 + 1.0), []);
         assert_eq!(schedule.next(), T0 + 60.0);
+    }
+
+    #[test]
+    fn a_last_start_in_the_future_is_named_once_and_the_connector_is_due_at_once() {
+        let month = 30.0 * 86_400.0;
+        let ahead = |name: &str| Action::Ahead(name.to_owned(), month);
+        let mut schedule = Schedule::new(900.0, T0);
+        schedule.add("ahead", 60.0, Some(T0 + month), None);
+        schedule.add("slewed", 60.0, Some(T0 + 0.5), None);
+        // It was told to wait 500 s after a run that started by the same clock.
+        schedule.add("limited", 60.0, Some(T0 + month), Some(T0 + month + 500.0));
+        assert_eq!(
+            schedule.due(T0),
+            [
+                ahead("ahead"),
+                ahead("limited"),
+                Action::Sync,
+                start("ahead")
+            ]
+        );
+        schedule.finished("ahead", None);
+        assert_eq!(schedule.due(T0 + 60.5), [start("ahead"), start("slewed")]);
+        schedule.finished("ahead", None);
+        schedule.finished("slewed", None);
+        assert_eq!(schedule.due(T0 + 499.0), [start("ahead"), start("slewed")]);
+        assert_eq!(schedule.due(T0 + 500.0), [start("limited")]);
+
+        // The clock was corrected while the run was in flight, before its rate limit was stored.
+        let mut schedule = Schedule::new(900.0, T0);
+        schedule.add("limited", 60.0, Some(T0 + month), Some(T0 + 500.0));
+        assert_eq!(schedule.due(T0), [ahead("limited"), Action::Sync]);
+        assert_eq!(schedule.due(T0 + 500.0), [start("limited")]);
+    }
+
+    #[test]
+    fn a_clock_set_back_while_serving_stops_neither_runs_nor_sync() {
+        let mut schedule = Schedule::new(900.0, T0);
+        schedule.add("a", 60.0, None, None);
+        schedule.add("slow", 60.0, None, None);
+        assert_eq!(schedule.due(T0), [Action::Sync, start("a"), start("slow")]);
+        schedule.finished("a", None);
+        schedule.synced();
+        assert_eq!(schedule.due(T0 + 60.0), [busy("slow"), start("a")]);
+        schedule.finished("a", None);
+        let back = T0 - 7200.0;
+        assert_eq!(
+            schedule.due(back),
+            [
+                Action::Ahead("a".to_owned(), 7260.0),
+                Action::Ahead("slow".to_owned(), 7200.0),
+                start("a")
+            ]
+        );
+        schedule.finished("a", None);
+        assert_eq!(schedule.next(), back + 60.0);
+        assert_eq!(schedule.due(back + 60.0), [busy("slow"), start("a")]);
+        assert_eq!(schedule.due(back + 900.0)[0], Action::Sync);
     }
 
     #[test]
