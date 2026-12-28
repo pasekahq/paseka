@@ -19,7 +19,7 @@ use paseka_feedback::batch::{self, Answer};
 use paseka_feedback::config::Settings;
 use paseka_feedback::spool::{self, Mark};
 use paseka_feedback::store::Store;
-use paseka_feedback::{collect, journal, report, time};
+use paseka_feedback::{collect, insights, journal, report, time};
 use serde_json::{Value, json};
 
 /// 2026-11-30 12:00 UTC.
@@ -1246,4 +1246,17 @@ fn a_broken_inbox_row_or_store_leaves_the_batch_summary_standing() {
     assert_eq!(unread.len(), 1, "{missing}");
     drop(store);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// Turns are kept 90 days, so the report never names a longer period (issue 1215).
+#[test]
+fn insights_name_no_more_days_than_the_turns_are_kept() {
+    let (dir, s) = fresh("insights-days");
+    let store = Store::open(&s.dir).unwrap();
+    for (asked, says) in [(365, "the last 90 days"), (30, "the last 30 days")] {
+        let out = insights::insights(&store.conn, asked, NOON).unwrap();
+        assert!(out.contains(says), "{asked}: {out}");
+    }
+    drop(store);
+    fs::remove_dir_all(&dir).unwrap();
 }

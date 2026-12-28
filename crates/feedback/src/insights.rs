@@ -9,9 +9,11 @@ use crate::outward;
 use crate::store::sql;
 use crate::time::{self, DAY_MS};
 
-/// The report of the `days` days up to `now_ms`.
+/// The report of the `days` days up to `now_ms`, at most the [`collect::KEEP_TURN_DAYS`] the turns
+/// are kept.
 pub fn insights(conn: &rusqlite::Connection, days: u64, now_ms: i64) -> Result<String, String> {
-    let from = now_ms - (days.clamp(1, 400) as i64) * DAY_MS;
+    let days = days.clamp(1, collect::KEEP_TURN_DAYS);
+    let from = now_ms - (days as i64) * DAY_MS;
     let ids: Vec<i64> = {
         let mut stmt = conn
             .prepare("SELECT id FROM turn WHERE at_ms >= ?1 ORDER BY at_ms")

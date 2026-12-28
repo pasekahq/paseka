@@ -35,7 +35,7 @@ offer. Exit 0 only when every line is `ok`. Every check in detail: [install](ins
 ## `paseka feedback`
 
 ```sh
-paseka feedback insights [DAYS]     # your own use, 30 days by default; stays on the host
+paseka feedback insights [DAYS]     # your own use, 30 days by default, at most 90; stays on the host
 paseka feedback cases [DAYS]        # the noticed failures, 7 days by default; stay on the host
 paseka feedback digest              # build the batch, if there is anything to say
 paseka feedback preview [--json]    # the batch that waits for your answer, --json its exact bytes

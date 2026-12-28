@@ -43,7 +43,7 @@ paseka-feedback: feedback and anonymous statistics; nothing leaves without your 
   sent                    what left this host
   forget [--all]          delete cases and pending batches; --all also the aggregates,
                           the sent log and the install id
-  insights [DAYS]         your own use of the last DAYS days (default 30)
+  insights [DAYS]         your own use of the last DAYS days (default 30, at most 90)
   cases [DAYS]            the local cases with their numbers (default 7)
   draft CASE [--words TEXT] [--story FILE] [--exact FILE] [--window FILE] [--no-error-texts]
                           a bug report of CASE (a number of `cases`, mark:<id>, latest)
@@ -383,7 +383,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
 }
 
 fn cases(store: &Store, days: u64, now: i64) -> Result<String, String> {
-    let from = now - (days.clamp(1, 90) as i64) * time::DAY_MS;
+    let from = now - (days.clamp(1, collect::KEEP_TURN_DAYS) as i64) * time::DAY_MS;
     let mut stmt = store
         .conn
         .prepare(

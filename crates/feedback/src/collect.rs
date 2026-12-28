@@ -22,9 +22,11 @@ const JOURNAL: &str = "journal";
 pub const MARK_WAIT_MS: i64 = 10 * 60 * 1000;
 /// How long a mark waits for any turn at all before it is dropped.
 pub const MARK_GIVE_UP_MS: i64 = DAY_MS;
-/// Cases and turns are kept 90 days; aggregates and the sent log 400.
-pub const KEEP_TURNS_MS: i64 = 90 * DAY_MS;
-/// See [`KEEP_TURNS_MS`].
+/// Cases and turns are kept this many days; aggregates and the sent log [`KEEP_DAYS`].
+pub const KEEP_TURN_DAYS: u64 = 90;
+/// See [`KEEP_TURN_DAYS`].
+pub const KEEP_TURNS_MS: i64 = KEEP_TURN_DAYS as i64 * DAY_MS;
+/// See [`KEEP_TURN_DAYS`].
 pub const KEEP_DAYS: i64 = 400;
 
 /// What one run read and made.
@@ -82,12 +84,14 @@ pub fn collect(store: &mut Store, settings: &Settings, now_ms: i64) -> Result<Ou
     if let Some(events) = &settings.events {
         let cursor = tx
             .query_row(
-                "SELECT inode, offset FROM cursor WHERE source = ?1",
+                "SELECT inode, offset, head, rotated FROM cursor WHERE source = ?1",
                 [JOURNAL],
                 |r| {
                     Ok(Cursor {
                         inode: r.get::<_, i64>(0)?.unsigned_abs(),
                         offset: r.get::<_, i64>(1)?.unsigned_abs(),
+                        head: r.get(2)?,
+                        rotated: r.get(3)?,
                     })
                 },
             )
@@ -102,9 +106,18 @@ pub fn collect(store: &mut Store, settings: &Settings, now_ms: i64) -> Result<Ou
         })?;
         if let Some(next) = next.filter(|n| Some(*n) != cursor) {
             tx.execute(
-                "INSERT INTO cursor(source, inode, offset) VALUES(?1, ?2, ?3)
-                 ON CONFLICT(source) DO UPDATE SET inode = excluded.inode, offset = excluded.offset",
-                params![JOURNAL, next.inode as i64, next.offset as i64],
+                "INSERT INTO cursor(source, inode, offset, head, rotated)
+                 VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(source) DO UPDATE SET inode = excluded.inode,
+                     offset = excluded.offset, head = excluded.head,
+                     rotated = excluded.rotated",
+                params![
+                    JOURNAL,
+                    next.inode as i64,
+                    next.offset as i64,
+                    next.head,
+                    next.rotated
+                ],
             )
             .map_err(sql)?;
         }

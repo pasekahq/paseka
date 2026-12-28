@@ -193,9 +193,9 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
 4. **The inbox**'s `uncertain` events are read through the core's CLI as JSON, the way `paseka
    status` reads it.
 5. `collect` and `approve`, `reject`, `forget` are the store's only writers, one at a time under a
-   lock file (ADR-0108). `collect` keeps a cursor per source (the journal file's inode and offset,
-   rotation included; the newest card time; the newest event id) and is idempotent: a rerun over
-   the same input changes nothing.
+   lock file (ADR-0108). `collect` keeps a cursor per source (the journal file's inode, the
+   hash of its first line and the offset, rotation included; the newest card time; the newest event
+   id) and is idempotent: a rerun over the same input changes nothing.
 
 ### 5. The local store and what the owner sees
 
