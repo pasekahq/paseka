@@ -14,7 +14,7 @@
                  [--placement board|hidden] [--query TEXT] [--limit N] [--json]
   hive.py board [--json] [--archive [--limit N]]   columns in progress, waiting (with a badge) and done;
                  --archive adds the archived cards, newest first
-  hive.py show CARD [--json] [--prompts]
+  hive.py show CARD [--json [--brief]] [--prompts]   --brief: state, counts and the newest report, not the history
   hive.py inspect CARD [--json] [--no-github]   the card from the inside, read-only: every round's runs, reports,
                  gate and verdict; the live heads' processes, the commands and pull requests they wait on;
                  queue position and slot holders; links; steers with their text; deliveries to the owner inbox;
@@ -361,6 +361,7 @@ def main(argv=None):
     sh = sub.add_parser('show')
     sh.add_argument('card')
     sh.add_argument('--json', action='store_true')
+    sh.add_argument('--brief', action='store_true', help='with --json: state, counts and the newest report, not the history')
     sh.add_argument('--prompts', action='store_true')
     ins = sub.add_parser('inspect', help='the card from the inside, read-only')
     ins.add_argument('card')
@@ -644,7 +645,7 @@ def main(argv=None):
         return 0
 
     if a.cmd == 'show':
-        card = api.get(conn, a.card)
+        card = api.brief(conn, a.card) if a.json and a.brief else api.get(conn, a.card)
         if card is None:
             print('no such card', file=sys.stderr)
             return 1

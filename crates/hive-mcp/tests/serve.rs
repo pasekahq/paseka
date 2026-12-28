@@ -19,11 +19,13 @@ fn fake(dir: &Scratch, extra: &str) -> Running {
     Running::start(&write_config(&dir.0, FAKE_HIVE, &hive_config, extra, 0o600))
 }
 
-/// The argv and environment names of each fake hive run so far.
+/// The argv and environment names of each fake hive run so far; a line still being written is left
+/// out.
 fn runs(dir: &Scratch) -> Vec<Value> {
     fs::read_to_string(dir.0.join("hive.toml.log"))
         .unwrap_or_default()
-        .lines()
+        .split_inclusive('\n')
+        .filter(|l| l.ends_with('\n'))
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
 }
@@ -403,8 +405,8 @@ fn each_tool_runs_its_argv_in_a_cleared_environment_and_answers_c2() {
                 "--idem=req-1"
             ],
             vec!["list", "--json", "--state=queued", "--limit=1"],
-            vec!["show", "--json", "--", "h_0000000b"],
-            vec!["show", "--json", "--", "h_00000000"],
+            vec!["show", "--json", "--brief", "--", "h_0000000b"],
+            vec!["show", "--json", "--brief", "--", "h_00000000"],
             vec!["inspect", "--json", "--", "h_0000000b"],
             vec!["health", "--json"],
             vec!["file", "--", "h_0000000b", "REPORT.md"],
@@ -556,6 +558,45 @@ fn a_text_cut_by_history_compression_is_refused_and_a_mention_of_truncated_is_ac
             );
         }
     }
+    let id = "h_0000000a";
+    for (tool, field, mut args) in [
+        (
+            "hive_create",
+            "reminder",
+            create_arguments(&[("hold", json!(true))]),
+        ),
+        ("hive_steer", "note", json!({"card_id": id})),
+        ("hive_cancel", "reason", json!({"card_id": id})),
+        (
+            "hive_resolve",
+            "text",
+            json!({"card_id": id, "action": "rework"}),
+        ),
+        (
+            "hive_reminder",
+            "text",
+            json!({"card_id": id, "action": "send"}),
+        ),
+        (
+            "hive_reminder",
+            "reason",
+            json!({"card_id": id, "action": "withdraw"}),
+        ),
+        ("hive_cooldown_clear", "reason", json!({"name": "claude"})),
+        ("hive_accept_review", "criteria", json!({"card_id": id})),
+        ("hive_ask", "question", json!({"card_id": id})),
+        ("hive_answer", "text", json!({"card_id": id})),
+    ] {
+        for shape in &shapes {
+            args[field] = json!(shape);
+            let result = server.call(&session, tool, &args);
+            assert_eq!(
+                result["content"][0]["text"],
+                format!("{field} was cut by context compression: resend the full text of {field}"),
+                "{tool} {args}"
+            );
+        }
+    }
     assert_eq!(runs(&dir), Vec::<Value>::new());
 
     let mention = "Find why the log shows ...[truncated] in the middle of a line.";
@@ -592,7 +633,7 @@ fn a_slow_or_flooding_cli_is_cut_off() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(
         slow["content"][0]["text"],
-        "the hive CLI did not finish within 1 s"
+        "the hive CLI did not finish within 1 s and was stopped; whether the call took effect is unknown"
     );
     let flooded = server.call(
         &session,
@@ -607,6 +648,42 @@ fn a_slow_or_flooding_cli_is_cut_off() {
 }
 
 #[test]
+fn a_call_whose_client_left_while_it_waited_for_the_cli_never_starts() {
+    let dir = Scratch::new();
+    let server = fake(&dir, "timeout = 4\n");
+    let session = server.session();
+    let card = |title: &str| create_arguments(&[("title", json!(title))]);
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| server.call(&session, "hive_create", &card("slow")));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while runs(&dir).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the first call runs");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // It holds the CLI for 4 s: this one is sent behind it, and its client hangs up.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        drop(server.send(&session, "hive_create", &card("left behind")));
+        // The notice of a turn's end still goes: it is true whenever it arrives.
+        drop(server.send(&session, "hive_turn_ended", &json!({"turn_id": "t-1"})));
+        assert_eq!(slow.join().unwrap()["isError"], true);
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while runs(&dir).len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "the notice runs");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let kept = server.call(&session, "hive_create", &card("kept"));
+    assert_eq!(kept["isError"], false, "{kept}");
+    let sent: Vec<Value> = runs(&dir).iter().map(|r| r["argv"][2].clone()).collect();
+    assert_eq!(
+        sent,
+        [json!("--title=slow"), json!("t-1"), json!("--title=kept")]
+    );
+    let log = server.stderr().join("\n");
+    assert_eq!(log.matches("hive_create - error ").count(), 2, "{log}");
+}
+
+#[test]
 fn a_program_the_cli_started_ends_with_it_at_the_timeout() {
     let dir = Scratch::new();
     let server = fake(&dir, "timeout = 1\n");
@@ -618,7 +695,7 @@ fn a_program_the_cli_started_ends_with_it_at_the_timeout() {
     );
     assert_eq!(
         slow["content"][0]["text"],
-        "the hive CLI did not finish within 1 s"
+        "the hive CLI did not finish within 1 s and was stopped; whether the call took effect is unknown"
     );
     let pid = fs::read_to_string(dir.0.join("hive.toml.child")).unwrap();
     // Killed, it is gone or a zombie until whoever adopted it reaps it.

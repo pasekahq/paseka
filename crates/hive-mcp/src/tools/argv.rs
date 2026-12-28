@@ -37,6 +37,7 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
             args.extend([
                 "show".into(),
                 "--json".into(),
+                "--brief".into(),
                 "--".into(),
                 s.card_id.clone(),
             ]);

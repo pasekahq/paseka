@@ -475,7 +475,7 @@ mod tests {
         );
         assert_eq!(
             args_of("hive_show", &json!({"card_id": "h_0123abcd"}), false),
-            ["show", "--json", "--", "h_0123abcd"]
+            ["show", "--json", "--brief", "--", "h_0123abcd"]
         );
         assert_eq!(
             args_of("hive_list", &json!({"state": "queued"}), false),

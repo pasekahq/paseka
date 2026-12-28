@@ -299,7 +299,7 @@ fn healthy(snap: Value) -> Option<HiveHealthOutput> {
     })
 }
 
-/// The `CardStatus` of a card row of `list --json` or `show --json`, without the report lines.
+/// The `CardStatus` of a card row of `list --json` or `show --json --brief`, without the report lines.
 fn status(row: &Value) -> Option<CardStatus> {
     let id = row["id"].as_str().filter(|id| is_card_id(id))?;
     Some(CardStatus {

@@ -4,6 +4,7 @@
 terminal state. A future fast lane (retrieval cards) reuses both: create + wait(5s),
 otherwise the result arrives later as an event.
 """
+import itertools
 import json
 import math
 import re
@@ -1222,6 +1223,26 @@ def run_open(conn, card):
     ended = ','.join('?' * len(store.FINISHED_RUN))
     return conn.execute(f"SELECT 1 FROM runs WHERE card_id=? AND (status IN ('starting','running') "
                         f'OR (handled=0 AND status IN ({ended})))', (card['id'], *store.FINISHED_RUN)).fetchone() is not None
+
+
+def brief(conn, card_id, alive=liveness.alive, cgroup_root=liveness.CGROUP_ROOT):
+    """The card as the MCP tool `hive_show` reads it, a few KiB plus its result and one report however long its history
+    is: the card's state, `counts` of its rows by table, and in `runs` its newest run with a report. None for no card."""
+    c = conn.execute('SELECT * FROM cards WHERE id=?', (card_id,)).fetchone()
+    if c is None:
+        return None
+    out = {k: c[k] for k in ('id', 'title', 'kind', 'state', 'round', 'wait_reason', 'block_reason', 'result',
+                             'created_at', 'updated_at', 'finished_at')}
+    out.update(two_facts(conn, c, alive, cgroup_root))
+    out['counts'] = {t: conn.execute(f'SELECT count(*) FROM {t} WHERE card_id=?', (card_id,)).fetchone()[0]
+                     for t in ('runs', 'gates', 'events')}
+    out['counts']['instances'] = conn.execute("SELECT count(*) FROM links WHERE target_id=? AND kind='series'",
+                                              (card_id,)).fetchone()[0]
+    reported = (dict(r) for r in conn.execute(
+        """SELECT id, round, role, vendor, status, outcome, started_at, ended_at, report FROM runs
+           WHERE card_id=? AND report IS NOT NULL ORDER BY id DESC""", (card_id,)) if r['report'].strip())
+    out['runs'] = list(itertools.islice(reported, 1))
+    return out
 
 
 def two_facts(conn, card, alive, cgroup_root):

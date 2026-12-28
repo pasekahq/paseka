@@ -66,6 +66,13 @@ fn not_cut(field: &str, text: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// `text`, which the caller wrote, is whole ([`not_cut`]), not blank and at most `max` characters.
+fn free_text(field: &str, text: &str, max: usize) -> Result<(), Refusal> {
+    not_cut(field, text)?;
+    bounded(field, text, 1, max)?;
+    not_blank(field, text)
+}
+
 /// Whether `id` is a card id, `h_` and 8 lowercase hex digits.
 pub fn is_card_id(id: &str) -> bool {
     id.len() == 10
@@ -96,12 +103,8 @@ pub fn is_label(text: &str) -> bool {
 }
 
 pub(super) fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
-    not_cut("title", &input.title)?;
-    bounded("title", &input.title, 1, 200)?;
-    not_blank("title", &input.title)?;
-    not_cut("goal", &input.goal)?;
-    bounded("goal", &input.goal, 1, 8000)?;
-    not_blank("goal", &input.goal)?;
+    free_text("title", &input.title, 200)?;
+    free_text("goal", &input.goal, 8000)?;
     if let Some(details) = &input.details {
         not_cut("details", details)?;
         bounded("details", details, 0, 32000)?;
@@ -143,9 +146,7 @@ pub(super) fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
             }
         }
         (None, Some(criteria)) => {
-            not_cut("accept_review", criteria)?;
-            bounded("accept_review", criteria, 1, 4000)?;
-            not_blank("accept_review", criteria)?;
+            free_text("accept_review", criteria, 4000)?;
         }
     }
     timing(&input)?;
@@ -190,9 +191,10 @@ pub(super) fn create(input: HiveCreateInput) -> Result<Call, Refusal> {
     Ok(Call::Create(Box::new(input)))
 }
 
-/// A reminder text as the hive takes it, verbatim: not blank, at most [`MAX_REMINDER_BYTES`]
+/// A reminder text as the hive takes it, verbatim: whole ([`not_cut`]), not blank, at most [`MAX_REMINDER_BYTES`]
 /// of UTF-8, and no NUL, which no argv word can hold.
 fn reminder_text(field: &str, text: &str) -> Result<(), Refusal> {
+    not_cut(field, text)?;
     not_blank(field, text)?;
     if text.len() > MAX_REMINDER_BYTES {
         return refuse(format!(
@@ -475,22 +477,19 @@ pub(super) fn show(input: CardRef) -> Result<Call, Refusal> {
 
 pub(super) fn steer(input: HiveSteerInput) -> Result<Call, Refusal> {
     card_id(&input.card_id)?;
-    bounded("note", &input.note, 1, 4000)?;
-    not_blank("note", &input.note)?;
+    free_text("note", &input.note, 4000)?;
     Ok(Call::Steer(input))
 }
 
 pub(super) fn cancel(input: HiveCancelInput) -> Result<Call, Refusal> {
     card_id(&input.card_id)?;
-    bounded("reason", &input.reason, 1, 1000)?;
-    not_blank("reason", &input.reason)?;
+    free_text("reason", &input.reason, 1000)?;
     Ok(Call::Cancel(input))
 }
 
 pub(super) fn resolve(input: HiveResolveInput) -> Result<Call, Refusal> {
     card_id(&input.card_id)?;
-    bounded("text", &input.text, 1, 4000)?;
-    not_blank("text", &input.text)?;
+    free_text("text", &input.text, 4000)?;
     Ok(Call::Resolve(input))
 }
 
@@ -510,8 +509,7 @@ pub(super) fn reminder(input: HiveReminderInput) -> Result<Call, Refusal> {
             return refuse("send takes no reason: give the edited text as text, or nothing");
         }
         (HiveReminderInputAction::Withdraw, None, Some(reason)) => {
-            bounded("reason", reason, 1, 1000)?;
-            not_blank("reason", reason)?;
+            free_text("reason", reason, 1000)?;
         }
         (HiveReminderInputAction::Withdraw, Some(_), _) => {
             return refuse("withdraw takes no text: nothing is sent");
@@ -551,8 +549,7 @@ pub(super) fn cooldown_clear(input: HiveCooldownClearInput) -> Result<Call, Refu
             "name must be a vendor or executor name: lowercase letters, digits, _ and -, starting with a letter or digit, at most 64",
         );
     }
-    bounded("reason", &input.reason, 1, 1000)?;
-    not_blank("reason", &input.reason)?;
+    free_text("reason", &input.reason, 1000)?;
     Ok(Call::CooldownClear(input))
 }
 
@@ -602,21 +599,18 @@ pub(super) fn turn_ended(input: HiveTurnEndedInput) -> Result<Call, Refusal> {
 
 pub(super) fn accept_review(input: HiveAcceptReviewInput) -> Result<Call, Refusal> {
     card_id(&input.card_id)?;
-    bounded("criteria", &input.criteria, 1, 4000)?;
-    not_blank("criteria", &input.criteria)?;
+    free_text("criteria", &input.criteria, 4000)?;
     Ok(Call::AcceptReview(input))
 }
 
 pub(super) fn ask_owner(input: HiveAskInput) -> Result<Call, Refusal> {
     card_id(&input.card_id)?;
-    bounded("question", &input.question, 1, 4000)?;
-    not_blank("question", &input.question)?;
+    free_text("question", &input.question, 4000)?;
     Ok(Call::Ask(input))
 }
 
 pub(super) fn owner_answer(input: HiveAnswerInput) -> Result<Call, Refusal> {
     card_id(&input.card_id)?;
-    bounded("text", &input.text, 1, 4000)?;
-    not_blank("text", &input.text)?;
+    free_text("text", &input.text, 4000)?;
     Ok(Call::Answer(input))
 }
