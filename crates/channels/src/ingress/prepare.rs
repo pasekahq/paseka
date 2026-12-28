@@ -10,7 +10,7 @@ use paseka_contracts::config::Language;
 
 use super::event::{Event, MessageKind, ReplyContext};
 use super::forward::{Chunk, render_forward_batch};
-use super::media::{Attachment, display_name_of};
+use super::media::{Attachment, TEXT_INJECT_EXTENSIONS, display_name_of};
 use super::words::words;
 use crate::render::pytext::extension;
 
@@ -73,9 +73,6 @@ impl Turn {
 /// Most images of one turn the engine takes (C6 `SubmitTurnRequest.images`).
 const MAX_IMAGES: usize = 10;
 
-const TEXT_EXTENSIONS: &[&str] = &[
-    ".txt", ".md", ".csv", ".log", ".json", ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg",
-];
 const REPLY_SNIPPET_CHARS: usize = 500;
 /// The text of an image turn without words: a note, not a question, so the model reads the image
 /// in the conversation's context instead of describing it unasked.
@@ -164,7 +161,7 @@ pub(crate) fn prepare(event: Event, stt: Option<&dyn Transcriber>) -> Turn {
         if mime_is(a, "image/") || mime_is(a, "audio/") || mime_is(a, "video/") {
             continue;
         }
-        let note = document_note(&display_name_of(&a.path), &a.path, &document_mime(a));
+        let note = document_note(a, event.inlined.contains(&a.path));
         text = format!("{note}\n\n{text}");
     }
     if let Some(reply_text) = event
@@ -215,32 +212,35 @@ fn images(attachments: &[Attachment]) -> impl Iterator<Item = &Attachment> {
     attachments.iter().filter(|a| mime_is(a, "image/"))
 }
 
-fn document_mime(a: &Attachment) -> String {
-    if !a.mime.is_empty() && a.mime != "application/octet-stream" {
-        return a.mime.clone();
-    }
+/// Whether the file is text the model can read as it is.
+fn is_text(a: &Attachment) -> bool {
     let ext = extension(&a.path.to_string_lossy());
-    if TEXT_EXTENSIONS.contains(&ext.as_str()) || ext == ".html" || ext == ".htm" || ext == ".py" {
-        "text/plain".to_owned()
-    } else {
-        "application/octet-stream".to_owned()
-    }
+    mime_is(a, "text/")
+        || TEXT_INJECT_EXTENSIONS.contains(&ext.as_str())
+        || [".html", ".htm", ".py"].contains(&ext.as_str())
 }
 
-fn document_note(display_name: &str, path: &Path, mime: &str) -> String {
-    if mime.starts_with("text/") {
+/// The note of a document, `inlined` when its content is in the turn's text.
+fn document_note(a: &Attachment, inlined: bool) -> String {
+    let (display_name, path) = (display_name_of(&a.path), a.path.display());
+    if inlined {
         return format!(
             "[The user sent a text document: '{display_name}'. Its content has been included below. \
-             The file is also saved at: {}]",
-            path.display()
+             The file is also saved at: {path}]"
+        );
+    }
+    if is_text(a) {
+        return format!(
+            "[The user sent a text document: '{display_name}'. Its content is not included here. It \
+             is saved at: {path}. Read it there before answering, instead of asking the user to \
+             paste the contents.]"
         );
     }
     format!(
-        "[The user sent a document: '{display_name}'. It is saved at: {}. Its text is not inlined \
+        "[The user sent a document: '{display_name}'. It is saved at: {path}. Its text is not inlined \
          here (it's a binary format such as PDF or DOCX). To read it, extract the document's text \
          yourself — for example with the terminal tool or the ocr-and-documents skill — before \
-         answering, instead of asking the user to paste the contents.]",
-        path.display()
+         answering, instead of asking the user to paste the contents.]"
     )
 }
 

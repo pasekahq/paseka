@@ -1,6 +1,8 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! One normalised inbound message before coalescing, and the rules that merge several of them.
 
+use std::path::PathBuf;
+
 use paseka_contracts::config::Language;
 
 use super::forward::{Chunk, render_forward_batch};
@@ -48,6 +50,8 @@ pub(crate) struct Event {
     pub(crate) kind: MessageKind,
     pub(crate) text: String,
     pub(crate) attachments: Vec<Attachment>,
+    /// The attachments whose content is in `text`.
+    pub(crate) inlined: Vec<PathBuf>,
     pub(crate) reply: Option<ReplyContext>,
     pub(crate) forwarded: bool,
     /// Each message merged by the text batcher or the turn coalescer.
@@ -70,6 +74,19 @@ impl Event {
             text: self.text.clone(),
             paths: self.attachments.iter().map(|a| a.path.clone()).collect(),
         }
+    }
+
+    /// Whether the two reply to different messages, or to different quotes of one: a merged turn
+    /// shows only one.
+    pub(crate) fn replies_elsewhere(&self, other: &Event) -> bool {
+        matches!((&self.reply, &other.reply), (Some(a), Some(b)) if a != b)
+    }
+
+    /// Takes over the files of `next` and, when it has none of its own, its reply.
+    fn take_files_and_reply(&mut self, next: Event) {
+        self.attachments.extend(next.attachments);
+        self.inlined.extend(next.inlined);
+        self.reply = self.reply.take().or(next.reply);
     }
 
     fn own_chunks(&self) -> Vec<Chunk> {
@@ -96,15 +113,15 @@ impl Event {
         }
         self.chunks = Some(chunks);
         self.last_chunk_len = next.text.chars().count();
-        self.attachments.extend(next.attachments);
+        self.take_files_and_reply(next);
     }
 
     /// Album and photo-burst batcher: adds the attachments and a new caption.
     pub(crate) fn append_media_item(&mut self, next: Event) {
-        self.attachments.extend(next.attachments);
         if !next.text.is_empty() {
             self.text = merge_caption(&self.text, &next.text);
         }
+        self.take_files_and_reply(next);
     }
 }
 
@@ -122,6 +139,9 @@ pub(crate) fn merge_caption(existing: &str, new: &str) -> String {
 /// Whether `next` may join the pending turn made of `parts`.
 pub(crate) fn can_coalesce(parts: &[Event], next: &Event) -> bool {
     if next.is_command() || parts.iter().any(Event::is_command) {
+        return false;
+    }
+    if parts.iter().any(|p| p.replies_elsewhere(next)) {
         return false;
     }
     // Audio files are typed per message, so they never mix with other media.
@@ -173,6 +193,10 @@ pub(crate) fn merge_coalesced(mut parts: Vec<Event>) -> Event {
     };
     let reply = parts.iter().find_map(|p| p.reply.clone());
     let forwarded = parts.iter().any(|p| p.forwarded);
+    let inlined = parts
+        .iter()
+        .flat_map(|p| p.inlined.iter().cloned())
+        .collect();
     let last = &parts[parts.len() - 1];
     let (message_id, update_id) = (last.message_id, last.update_id);
     let attachments = parts
@@ -184,6 +208,7 @@ pub(crate) fn merge_coalesced(mut parts: Vec<Event>) -> Event {
         text,
         kind,
         attachments,
+        inlined,
         message_id,
         update_id,
         reply,
