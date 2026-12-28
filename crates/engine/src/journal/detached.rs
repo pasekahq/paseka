@@ -10,7 +10,7 @@ use paseka_contracts::generated::c6::TurnOutcome;
 use paseka_contracts::generated::c8::{Detached, MessageOrigin};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use super::{Error, Journal, Turn, insert_messages, next_turn};
+use super::{Error, Journal, Turn, insert_messages, marks, next_n, next_turn};
 use crate::agent::{Outcome, text_message};
 use crate::compress;
 
@@ -310,8 +310,8 @@ impl Journal {
 
     /// Ends every detached turn without an outcome `lost` at `ended`, in one transaction: none
     /// runs once the engine starts. Its background session gets the turn's request, as its parent
-    /// holds it, and the assistant message `text` as its next turn at Unix time `at`, and its
-    /// record `text` as its answer. The ids ended, oldest record first.
+    /// holds it with its live forget marks, and the assistant message `text` as its next turn at
+    /// Unix time `at`, and its record `text` as its answer. The ids ended, oldest record first.
     ///
     /// # Errors
     /// [`Error::Json`] for a stored message that is not a C4G `Message`, or [`Error::Sqlite`].
@@ -337,13 +337,16 @@ impl Journal {
         let lost = text_message(Role::Assistant, text);
         for (turn, session, parent, parent_turn) in &running {
             let mut input = request(&tx, *parent, *parent_turn)?;
+            let requested = input.len();
             input.push(lost.clone());
             let names = compress::tool_names(&input);
             let next = Turn {
                 session: *session,
                 number: next_turn(&tx, *session)?,
             };
+            let first = next_n(&tx)?;
             insert_messages(&tx, next, at, true, MessageOrigin::Turn, &input, &names)?;
+            marks::follow(&tx, *session, first, requested)?;
             tx.execute(
                 "UPDATE detached SET ended=?2, outcome='lost', answer=?3, line=NULL, step=0, \
                  last_tool=NULL WHERE turn=?1",

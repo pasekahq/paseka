@@ -781,7 +781,8 @@ impl Journal {
     /// `turn` and its history index row. The marks and lifts the turn made gain the `n` of the
     /// first message of `input`, its prompt, in their provenance. A turn of a detached turn's
     /// background session also ends its record with `outcome` (C8 `Detached`), so no start finds
-    /// it running after its answer. On any failure the journal is left as it was.
+    /// it running after its answer, and its copy of the request gets the live marks of the
+    /// parent's. On any failure the journal is left as it was.
     ///
     /// # Errors
     /// [`Error::UnknownSession`], [`Error::StaleTurn`] when `turn` is not the session's next
@@ -876,6 +877,7 @@ impl Journal {
             }
         }
         if !input.is_empty() {
+            marks::follow(&tx, turn.session, prompt, input.len())?;
             marks::sign(&tx, start, turn, prompt)?;
         }
         detached::end_run(&tx, turn.session, outcome, at)?;

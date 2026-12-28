@@ -767,6 +767,106 @@ fn a_detached_turn_s_last_append_ends_its_record_with_its_answer_before_the_star
     );
 }
 
+/// The `n` of the request [`running_detached`] leaves in the owner session.
+const REQUEST: u64 = 5;
+
+/// A journal whose owner session had one turn when its second, "Count the stars.", went to the
+/// background, still running; the owner session's next turn and the detached turn's home.
+fn running_detached(journal: &mut Journal) -> (Turn, Home) {
+    let owner = journal.session(KEY).unwrap().id;
+    append_text_turn(journal, owner, "Seedlings by the fence.", "Fine.");
+    let home = Home::new(journal.next_turn(owner).unwrap());
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
+    let request = [user("Count the stars.")];
+    home.detach(journal, record, (&request, &assistant("It goes on.")), AT)
+        .unwrap();
+    assert_eq!(found(journal), [REQUEST]);
+    (journal.next_turn(owner).unwrap(), home)
+}
+
+/// The messages a search for the request of the detached turn finds.
+fn found(journal: &Journal) -> Vec<u64> {
+    let mut ns = ns(journal, &find("stars"));
+    ns.sort_unstable();
+    ns
+}
+
+#[test]
+fn a_request_forgotten_while_its_turn_runs_in_the_background_stays_forgotten_at_its_end() {
+    let dir = Scratch::new();
+    for lifted in [false, true] {
+        let mut journal = Journal::open(&dir.0.join(format!("{lifted}.sqlite3"))).unwrap();
+        let (by, home) = running_detached(&mut journal);
+        let request = [Target::Message(REQUEST)];
+        journal.mark(&request, "Withdrawn.", by, AT).unwrap();
+        if lifted {
+            journal.lift(&request, by, AT).unwrap();
+        }
+
+        let out = outcome(vec![assistant("There are 42.")], vec![step("s1-t2-0")]);
+        home.append(&mut journal, &[user("Count the stars.")], &out, AT + 1)
+            .unwrap();
+
+        let copy = REQUEST + 2;
+        if lifted {
+            assert_eq!(found(&journal), [REQUEST, copy]);
+            assert_eq!(journal.marks(copy).unwrap(), []);
+        } else {
+            assert_eq!(found(&journal), Vec::<u64>::new());
+            let mark = &journal.marks(copy).unwrap()[0];
+            assert_eq!(
+                (mark.reason.as_str(), mark.at),
+                ("Withdrawn.", AT.unsigned_abs())
+            );
+            assert_eq!(
+                journal.marks(copy + 1).unwrap(),
+                [],
+                "the answer has no mark"
+            );
+            // A run without an answer starts again with the same request, which is stored again.
+            let turn = home.turn();
+            let again = Turn {
+                number: journal.next_turn(turn.session).unwrap().number,
+                ..turn
+            };
+            let more = outcome(vec![assistant("Still 42.")], vec![]);
+            journal
+                .append(again, &[user("Count the stars.")], &more, AT + 2)
+                .unwrap();
+            assert_eq!(found(&journal), Vec::<u64>::new());
+            assert_eq!(journal.marks(copy + 2).unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_request_forgotten_while_its_turn_runs_in_the_background_stays_forgotten_when_it_is_lost() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let (by, _) = running_detached(&mut journal);
+    journal
+        .mark(&[Target::Message(REQUEST)], "Withdrawn.", by, AT)
+        .unwrap();
+
+    assert_eq!(
+        journal.lose_detached("Lost.", 2.0, AT + 1).unwrap(),
+        ["s1-t2"]
+    );
+
+    assert_eq!(found(&journal), Vec::<u64>::new());
+    assert_eq!(journal.marks(REQUEST + 2).unwrap().len(), 1);
+    assert_eq!(
+        journal.marks(REQUEST + 3).unwrap(),
+        [],
+        "the notice has no mark"
+    );
+}
+
 #[test]
 fn the_raw_dialogue_holds_a_detached_turn_once_in_its_background_session_without_the_copy() {
     let dir = Scratch::new();
