@@ -22,7 +22,8 @@ When you send `/feedback`, and only if there is something to say, the bot shows 
 the finished days (UTC) since the last one you answered: how many answers, how many slow or failed, your 👎. It
 contains numbers and classes only, no text of yours, no names, links or paths. You send
 `/feedback send <hash>` to approve it, `/feedback no <hash>` to reject it; silence is no, and an
-old summary expires after 7 days. A bug report, which does contain words, is approved on its own
+old summary expires after 7 days. After many weeks without an answer a summary covers only the oldest
+of them, and the next `/feedback` goes on from there. A bug report, which does contain words, is approved on its own
 and never goes with a summary.
 
 When a paseka service fails, `/feedback` also offers an anonymous report of it: the paseka

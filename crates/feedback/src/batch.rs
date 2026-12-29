@@ -21,6 +21,9 @@ use crate::time::{self, DAY_MS};
 pub const C13_VERSION: &str = "0.1.0";
 /// Most bytes of a batch or a report.
 pub const MAX_BYTES: usize = 64 * 1024;
+/// Most bytes of a batch's day rows, one day's rows aside: a period with more ends earlier, so that
+/// its cases keep room below [`MAX_BYTES`].
+pub const DAYS_BYTES: usize = MAX_BYTES / 2;
 /// Most cases of one day in a batch; the rest are only counted.
 pub const CASES_PER_DAY: usize = 50;
 /// A pending document expires after this long.
@@ -158,9 +161,42 @@ pub struct Built {
     pub sha256: String,
 }
 
+/// The stored day rows from UTC day `from` to `last` and the day they end with: `last`, or an
+/// earlier one when they take over [`DAYS_BYTES`], but always all rows of at least one day.
+fn days_of(conn: &Connection, from: i64, last: i64) -> Result<(Vec<c13::Day>, i64), String> {
+    let mut stmt = conn
+        .prepare("SELECT date, data FROM day WHERE date >= ?1 AND date <= ?2 ORDER BY date, route")
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map(
+            params![time::date_of_day(from), time::date_of_day(last)],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map_err(sql)?;
+    let mut days: Vec<c13::Day> = Vec::new();
+    // The first row of the newest date, and the bytes of all rows with their commas.
+    let (mut newest, mut newest_at, mut bytes) = (None, 0, 0);
+    for row in rows {
+        let (date, data) = row.map_err(sql)?;
+        if newest.as_ref() != Some(&date) {
+            newest_at = days.len();
+        }
+        bytes += data.len() + 1;
+        if bytes > DAYS_BYTES && newest_at > 0 {
+            days.truncate(newest_at);
+            let next = time::day_of_date(&date).ok_or_else(|| format!("day: date {date}"))?;
+            return Ok((days, next - 1));
+        }
+        days.push(serde_json::from_str(&data).map_err(|e| format!("day: {e}"))?);
+        newest = Some(date);
+    }
+    Ok((days, last))
+}
+
 /// Builds the pending batch of the finished UTC days since the last decided one, replacing an
 /// older pending one; none when the period holds no turn and no case. Today is left to a later
-/// batch: once decided, a batch ends its last day for good. Runs `collect` first.
+/// batch: once decided, a batch ends its last day for good. A period too long for one batch ends
+/// earlier and the next batch starts after it. Runs `collect` first.
 pub fn digest(
     store: &mut Store,
     settings: &Settings,
@@ -191,21 +227,8 @@ pub fn digest(
     if from > yesterday {
         return Ok(None);
     }
-    let (from_date, to_date) = (time::date_of_day(from), time::date_of_day(yesterday));
-    let mut days: Vec<c13::Day> = Vec::new();
-    {
-        let mut stmt = store
-            .conn
-            .prepare("SELECT data FROM day WHERE date >= ?1 AND date <= ?2 ORDER BY date, route")
-            .map_err(sql)?;
-        let rows = stmt
-            .query_map(params![from_date, to_date], |r| r.get::<_, String>(0))
-            .map_err(sql)?;
-        for row in rows {
-            let data = row.map_err(sql)?;
-            days.push(serde_json::from_str(&data).map_err(|e| format!("day: {e}"))?);
-        }
-    }
+    let (days, to) = days_of(&store.conn, from, yesterday)?;
+    let (from_date, to_date) = (time::date_of_day(from), time::date_of_day(to));
     let candidates: Vec<i64> = {
         let mut stmt = store
             .conn

@@ -400,6 +400,89 @@ fn a_batch_ends_with_the_last_finished_day_and_the_next_one_holds_the_rest() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Issue 1163.
+#[test]
+fn a_long_time_without_a_batch_is_offered_in_parts_that_follow_each_other() {
+    // Older turns are not kept.
+    const DAYS: i64 = 89;
+    let (dir, s) = fresh("many-days");
+    let events = s.events.clone().unwrap();
+    let first_day = time::day_of(NOON) - DAYS;
+    for day in 0..DAYS {
+        let at = (first_day + day) * time::DAY_MS + 3_600_000;
+        for (n, route) in ["main", "small"].into_iter().enumerate() {
+            let n = n as i64;
+            let mut lines = turn(
+                1,
+                u64::try_from(day * 2 + n + 1).unwrap(),
+                at + n * 60_000,
+                json!({"end": "error", "error": "timeout"}),
+                &[
+                    ("web_search", false),
+                    ("terminal", true),
+                    ("read_file", false),
+                ],
+            );
+            lines[0]["route"] = json!(route);
+            append(&events, &lines);
+        }
+    }
+    let mut store = Store::open(&s.dir).unwrap();
+    let (mut from, mut turns, mut cases, mut batches) = (first_day, 0, 0, 0);
+    while let Some(built) = batch::digest(&mut store, &s, NOON).unwrap() {
+        assert!(built.bytes.len() <= batch::MAX_BYTES);
+        let header = &built.batch.header;
+        assert_eq!(header.period_from, time::date_of_day(from));
+        let to = time::day_of_date(&header.period_to).unwrap();
+        // Every day of the period is there whole, with both its routes.
+        assert_eq!(built.batch.days.len() as i64, (to - from + 1) * 2);
+        turns += built.batch.days.iter().map(|d| d.turns).sum::<u64>();
+        cases += built.batch.cases.len() as u64 + built.batch.cases_dropped;
+        assert_ne!(built.batch.cases.len(), 0);
+        batches += 1;
+        from = to + 1;
+        batch::answer(&mut store, &built.sha256, Answer::Reject, NOON).unwrap();
+    }
+    assert_eq!(from, time::day_of(NOON));
+    let all = u64::try_from(DAYS * 2).unwrap();
+    assert_eq!((turns, cases), (all, all));
+    assert!(batches > 1, "{batches}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Issue 1163.
+#[test]
+fn a_batch_that_cannot_be_built_leaves_the_unit_reports_standing() {
+    use paseka_feedback::text;
+    let (dir, mut s, mut store) = store_with_cases("batch-broken");
+    collect::collect(&mut store, &s, NOON).unwrap();
+    store
+        .conn
+        .execute("UPDATE day SET data = 'broken'", [])
+        .unwrap();
+    let err = text::digest(&mut store, &s, "v0.1.0-a", NOON).unwrap_err();
+    assert!(err.starts_with("day: "), "{err}");
+
+    let root = dir.join("inbox");
+    unit_failed(
+        &root,
+        "good",
+        &json!({"unit": "paseka-garden.service", "host": "h", "result": "exit-code", "journal": ""}),
+        seconds(NOON),
+    );
+    s.inbox = Some(root);
+    s.endpoint = intake_on();
+    let out = text::digest(&mut store, &s, "v0.1.0-a", NOON).unwrap();
+    assert!(out.starts_with(text::BATCH_FAILED), "{out}");
+    assert!(
+        out.contains("unit paseka-garden.service, result exit-code"),
+        "{out}"
+    );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// The lines of the turns before never push out those of the reported turn.
 #[test]
 fn a_report_after_two_long_turns_holds_the_failing_turns_lines_and_error() {

@@ -17,6 +17,9 @@ const RU: &str = include_str!("text.ru.txt");
 /// The start of the line that stands for the unit failures' reports when the inbox cannot be read.
 pub const UNIT_UNREAD: &str = "unit failures could not be read: ";
 
+/// The start of the line that stands for the summary when the batch cannot be built.
+pub const BATCH_FAILED: &str = "the statistics could not be put together: ";
+
 /// Counts of a batch for its summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -112,7 +115,11 @@ pub fn summary(batch: &c13::Batch, sha256: &str, language: Language, to: Option<
 
 /// The answer of `digest`, the owner's `/feedback`: the pending batch's summary and the reports
 /// of new unit failures under build `paseka` (ADR-0127 section 8.10); an inbox that cannot be read
-/// is one [`UNIT_UNREAD`] line beside the summary, never the end of it.
+/// is one [`UNIT_UNREAD`] line beside the summary, never the end of it, and a batch that cannot be
+/// built is one [`BATCH_FAILED`] line beside those reports.
+///
+/// # Errors
+/// The batch cannot be built and there is nothing else to show.
 pub fn digest(
     store: &mut Store,
     settings: &Settings,
@@ -124,18 +131,24 @@ pub fn digest(
         return Ok("feedback.share is off: nothing is offered\n".to_owned());
     }
     let to = settings.intake_host();
-    let mut parts = Vec::new();
-    if let Some(b) = batch::digest(store, settings, now_ms)? {
-        parts.push(summary(&b.batch, &b.sha256, settings.language, to));
-    }
-    match unit::offer(store, settings, paseka, now_ms) {
-        Ok(offered) => parts.extend(
-            offered
-                .iter()
-                .map(|(doc, r)| report::render(r, &doc.sha256, settings.language, to)),
-        ),
-        Err(e) => parts.push(format!("{UNIT_UNREAD}{}\n", e.replace('\n', " "))),
-    }
+    let failed = |what: &str, e: &str| format!("{what}{}\n", e.replace('\n', " "));
+    let batch = batch::digest(store, settings, now_ms);
+    let reports = match unit::offer(store, settings, paseka, now_ms) {
+        Ok(offered) => offered
+            .iter()
+            .map(|(doc, r)| report::render(r, &doc.sha256, settings.language, to))
+            .collect(),
+        Err(e) => vec![failed(UNIT_UNREAD, &e)],
+    };
+    let mut parts = match batch {
+        Ok(built) => built
+            .map(|b| summary(&b.batch, &b.sha256, settings.language, to))
+            .into_iter()
+            .collect(),
+        Err(e) if reports.is_empty() => return Err(e),
+        Err(e) => vec![failed(BATCH_FAILED, &e)],
+    };
+    parts.extend(reports);
     Ok(if parts.is_empty() {
         "nothing new to offer\n".to_owned()
     } else {
