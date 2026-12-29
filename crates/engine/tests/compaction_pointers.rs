@@ -80,6 +80,18 @@ fn append_turn(journal: &mut Journal, session: u64, n: usize) {
 
 /// [`append_turn`] with the prompt `prompt`.
 fn append_prompted(journal: &mut Journal, session: u64, n: usize, prompt: &str) {
+    let command = json!({"command": format!("make step{n}")});
+    append_called(journal, session, (n, prompt), "terminal", &command);
+}
+
+/// The turn `n` with the prompt `prompt`, whose call is one of tool `name` with `input`.
+fn append_called(
+    journal: &mut Journal,
+    session: u64,
+    (n, prompt): (usize, &str),
+    name: &str,
+    input: &Value,
+) {
     let turn = journal.next_turn(session).unwrap();
     let id = format!("c{n}");
     let messages = vec![
@@ -90,9 +102,7 @@ fn append_prompted(journal: &mut Journal, session: u64, n: usize, prompt: &str) 
                     json!({"type": "thinking", "vendor": "anthropic", "opaque": format!("{{\"signature\":\"sig{n}\"}}")}),
                 ),
                 text_block(&format!("Running step {n}.")),
-                block(
-                    json!({"type": "tool_use", "id": id, "name": "terminal", "input": {"command": format!("make step{n}")}}),
-                ),
+                block(json!({"type": "tool_use", "id": id, "name": name, "input": input})),
             ],
         },
         Message {
@@ -353,6 +363,31 @@ fn a_compaction_stubs_old_tail_outputs_and_hive_events_with_pointers_search_open
         )),
         0
     );
+}
+
+#[test]
+fn a_stub_of_a_forget_answer_points_at_no_message() {
+    let dir = Scratch::new();
+    let path = dir.path("journal.sqlite3");
+    let (mut journal, session) = long_session(&path, 1, 7);
+    let query = json!({"query": "step"});
+    append_called(&mut journal, session, (8, "Forget it."), "forget", &query);
+    for n in 9..=TURNS {
+        append_turn(&mut journal, session, n);
+    }
+    let live = journal.messages(session).unwrap();
+    let fake = FakeGateway::start(vec![text_step(NARRATIVE)]);
+    let mut compressor = compressor(&fake, true).with_journal(path.clone(), Superseded::default());
+    compressor.bind(session);
+    let Some(Compression::Compacted { messages, .. }) =
+        compressor.compress(&live, WINDOW, NOW, &Interrupt::new())
+    else {
+        panic!("not compacted")
+    };
+    let stub = |id: &str| result_of(&messages, id).unwrap();
+    assert!(stub("c7").contains("session_search("), "{}", stub("c7"));
+    assert!(stub("c8").starts_with("[forget]"), "{}", stub("c8"));
+    assert!(!stub("c8").contains("session_search("), "{}", stub("c8"));
 }
 
 fn sessions_found(out: &Output) -> usize {

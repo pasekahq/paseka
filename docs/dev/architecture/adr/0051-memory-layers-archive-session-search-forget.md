@@ -367,6 +367,13 @@ the forest exists). The `archive_search` filter follows from d10's check that a 
 is found by no retrieval handle while its original stays in the archive. Garden facts are not
 marked: the garden clears them at the night reconciliation (12:39).
 
+Since 2026-12-29 the tool leaves no searchable copy of its own. A history index row keeps of a
+`forget` call its name and an empty input, and of its result the name of the call and no text, since
+the call holds the words of the query and the reason and the result the snippets of the candidates.
+C6 `raw_sessions` hands the archive that text, so its index does not hold them either; the stored
+message keeps both. A stub of such a result carries no `session_search` pointer. A row written
+before is not rewritten: its message is forgotten by its own ref.
+
 The night reconciliation queue. C7 gains `forget` (`refs`, `reason`, `provenance`, `undo`), which
 the engine's tool calls with every ref it marks or lifts: the `seed:<seq>` refs first, then
 `c8:<n>` of every message its journal refs name (a session ref expanded, since facts carry

@@ -31,7 +31,7 @@ use crate::gateway::{self, Client};
 use crate::journal::search::MessageRole;
 use crate::journal::{self, Home, Journal};
 use crate::tools::redact::Redactor;
-use crate::tools::{Interrupt, py_strip, random_hex};
+use crate::tools::{FORGET, Interrupt, py_strip, random_hex};
 use crate::trace::Trace;
 use text::{
     DUPLICATE_TOOL_OUTPUT, MERGED_PRIOR_CONTEXT_HEADER, MERGED_SUMMARY_DELIMITER,
@@ -359,6 +359,14 @@ impl Pointers {
         (row.kind == Kind::Tool)
             .then(|| self.calls.get(row.call_id()).copied())
             .flatten()
+    }
+
+    /// The message a stub of the tool result `row` points at; none for a call of `forget`, whose
+    /// answer the history holds without its text.
+    fn stub(&self, row: &Row, calls: &Calls) -> Option<u64> {
+        let forgets = |(name, _): &(String, Map<String, Value>)| name == FORGET;
+        self.tool(row)
+            .filter(|_| !calls.get(row.call_id()).is_some_and(forgets))
     }
 
     /// The message `row` is, unchanged.
@@ -806,7 +814,7 @@ impl Compressor {
         let pointers = self.pointers();
         if let Some(pointers) = &pointers {
             for i in demoted {
-                if let Some(n) = pointers.tool(&pruned[i]) {
+                if let Some(n) = pointers.stub(&pruned[i], &calls) {
                     pruned[i].add_text(&text::pointer(n), false);
                 }
             }
@@ -1135,7 +1143,7 @@ impl Compressor {
     /// of `budget` tokens and at least a short run of recent messages.
     fn prune_old_tool_results(&self, rows: &mut [Row], budget: usize, pointers: Option<&Pointers>) {
         let demote = |row: &mut Row, calls: &Calls| {
-            let n = pointers.and_then(|p| p.tool(row));
+            let n = pointers.and_then(|p| p.stub(row, calls));
             demote_tool_result(row, calls, PRUNE_MIN_CHARS, n)
         };
         let n = rows.len();
@@ -1884,7 +1892,9 @@ pub(crate) fn tool_names<'a>(
         .collect()
 }
 
-/// The history index text of `message`, naming its tool results by the calls in `names`.
+/// The history index text of `message`, naming its tool results by the calls in `names`. A call
+/// of `forget` keeps its name only and its result no text: they repeat what the owner wants
+/// forgotten (ADR-0051 section 5).
 ///
 /// # Errors
 /// A tool call that does not serialize.
@@ -1899,8 +1909,10 @@ pub(crate) fn index_text(
         Role::User => MessageRole::User,
         Role::System => MessageRole::System,
     };
+    let name = |row: &Row| names.get(row.call_id()).copied();
     let content = rows
         .iter()
+        .filter(|r| r.kind != Kind::Tool || name(r) != Some(FORGET))
         .map(Row::text)
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
@@ -1908,12 +1920,22 @@ pub(crate) fn index_text(
     let called: Vec<&str> = rows
         .iter()
         .filter(|r| r.kind == Kind::Tool)
-        .filter_map(|r| names.get(r.call_id()).copied())
+        .filter_map(name)
         .collect();
-    let calls: Vec<&Block> = message
+    let calls: Vec<Cow<'_, Block>> = message
         .content
         .iter()
         .filter(|b| message.role == Role::Assistant && b.r#type == BlockType::ToolUse)
+        .map(|b| {
+            if b.name.as_deref() == Some(FORGET) {
+                Cow::Owned(Block {
+                    input: Some(Map::new()),
+                    ..b.clone()
+                })
+            } else {
+                Cow::Borrowed(b)
+            }
+        })
         .collect();
     Ok(IndexText {
         role,
@@ -2085,9 +2107,9 @@ fn stub_tail(rows: &mut [Row], from: usize, pointers: &Pointers) -> usize {
     for (i, row) in rows.iter_mut().enumerate().take(keep_from).skip(from) {
         match row.kind {
             Kind::Tool => {
-                if let Some(n) = pointers.tool(row) {
-                    stubbed +=
-                        usize::from(demote_tool_result(row, &calls, PRUNE_MIN_CHARS, Some(n)));
+                if pointers.tool(row).is_some() {
+                    let n = pointers.stub(row, &calls);
+                    stubbed += usize::from(demote_tool_result(row, &calls, PRUNE_MIN_CHARS, n));
                 }
             }
             Kind::User if Some(i) != latest_user => {
