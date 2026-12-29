@@ -130,14 +130,22 @@ fn nonempty(text: Option<&str>) -> Option<&str> {
 }
 
 /// Runs one call of the tool on the skills directory `skills_dir` at Unix time `now`; the JSON
-/// answer the model sees, `success` true or false.
-pub fn call(skills_dir: &Path, arguments: &Map<String, Value>, now: i64) -> Value {
+/// answer the model sees, `success` true or false. A created skill may name the tools `tools`.
+pub fn call(
+    skills_dir: &Path,
+    arguments: &Map<String, Value>,
+    tools: &[String],
+    now: i64,
+) -> Value {
     let action = arguments
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let args = Args::of(arguments);
-    let skills = Skills { dir: skills_dir };
+    let skills = Skills {
+        dir: skills_dir,
+        tools,
+    };
     match action {
         "create" => nonempty(args.content).map_or_else(
             || {
@@ -397,6 +405,8 @@ pub(super) fn skills_below(dir: &Path) -> Vec<PathBuf> {
 /// The skills directory the tool works on.
 struct Skills<'a> {
     dir: &'a Path,
+    /// The tools a skill may name, for the lint.
+    tools: &'a [String],
 }
 
 impl Skills<'_> {
@@ -558,7 +568,7 @@ impl Skills<'_> {
     fn attach_lint(&self, result: &mut Value, skill_md: &Path) {
         let names = self.names();
         let known = Known {
-            tools: &[],
+            tools: self.tools,
             skills: &names,
         };
         let Ok(findings) = skill_lint::lint_skill(skill_md, known) else {
@@ -988,6 +998,7 @@ fn find_and_replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::skill_curator::known_tools;
 
     const GOOD: &str = "---\nname: tidy-notes\ndescription: When the owner asks to tidy \
                         notes.\nversion: 1.0.0\nauthor: Paseka\nlicense: MIT\nmetadata:\n  \
@@ -1015,7 +1026,13 @@ mod tests {
         }
 
         fn call(&self, arguments: &Value) -> Value {
-            call(&self.0, arguments.as_object().unwrap(), 1_700_000_000)
+            let tools = known_tools(&[]);
+            call(
+                &self.0,
+                arguments.as_object().unwrap(),
+                &tools,
+                1_700_000_000,
+            )
         }
     }
 
@@ -1036,6 +1053,32 @@ mod tests {
 
     fn create(s: &Scratch) {
         ok(&s.call(&json!({"action": "create", "name": "tidy-notes", "content": GOOD})));
+    }
+
+    /// Issue 1235.
+    #[test]
+    fn create_names_a_tool_that_does_not_exist() {
+        let s = Scratch::new("tools");
+        let rules = |name: &str, step: &str| -> Vec<Value> {
+            let content = GOOD
+                .replace("tidy-notes", name)
+                .replace("Tidy the notes.", step);
+            let answer = s.call(&json!({"action": "create", "name": name, "content": content}));
+            ok(&answer);
+            let findings = answer["lint_warnings"].as_array().cloned();
+            (findings.unwrap_or_default().iter())
+                .filter(|f| f["severity"] == json!("error"))
+                .map(|f| f["rule"].clone())
+                .collect()
+        };
+        assert_eq!(
+            rules("forwards", "Call `mail_forward`."),
+            [json!("unknown-tool")]
+        );
+        assert_eq!(
+            rules("searches", "Call `mail_search`."),
+            Vec::<Value>::new()
+        );
     }
 
     #[test]

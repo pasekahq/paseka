@@ -71,44 +71,80 @@ impl Host {
     /// Sends the evening summary of the logical day of `now` when its time has come and it was
     /// not handled yet, and answers when to look again: none while the summary is off or no
     /// inbox is configured. Missed by more than three hours (the host was down), the day is
-    /// skipped; a failed publish is tried again a minute later.
+    /// skipped; a failed publish is tried again a minute later. Those three hours may pass the end
+    /// of the day, so the day before is handled first when it was not yet.
     pub fn evening(&self, now: i64) -> Option<i64> {
         let (root, socket) = self.settings.inbox.clone()?;
         let at = self.summary_at(now)?;
         let day = self.day_of(now);
         let tomorrow = self.summary_at(self.next_boundary(now) + 60)?;
         let last = lock(&self.registry).state(LAST_SUMMARY).ok().flatten();
+        // Without a record the summary never ran, so it missed nothing.
+        let before = self.day_before(now);
+        if (last.as_deref()).is_some_and(|l| l < self.day_of(before).as_str())
+            && let Some(due) = self.summary_at(before).filter(|due| *due <= now)
+            && !self.send_evening(&root, &socket, before, due, now)
+        {
+            return Some(now + RETRY);
+        }
         if last.as_deref().is_some_and(|l| l >= day.as_str()) {
             return Some(tomorrow);
         }
         if now < at {
             return Some(at);
         }
+        let done = self.send_evening(&root, &socket, now, at, now);
+        Some(if done { tomorrow } else { now + RETRY })
+    }
+
+    /// Handles the summary of the logical day of `moment`, due at `at`, at `now`: publishes it, or
+    /// skips it with an audit line when it is over [`LATE`]. False when the publish failed and the
+    /// day stays open.
+    fn send_evening(&self, root: &Path, socket: &Path, moment: i64, at: i64, now: i64) -> bool {
+        let day = self.day_of(moment);
         if now - at > LATE {
             self.audit(
                 "core",
                 &format!("evening summary of {day} skipped: missed its time"),
             );
             self.summary_done(&day);
-            return Some(tomorrow);
+            return true;
         }
-        match self.publish_evening(&root, &socket, &day, now) {
-            Ok(Some(id)) => {
-                self.audit(
-                    "core",
-                    &format!("evening summary of {day} published as {id}"),
-                );
+        match self.publish_evening(root, socket, &day, moment) {
+            Ok(id) => {
+                if let Some(id) = id {
+                    self.audit(
+                        "core",
+                        &format!("evening summary of {day} published as {id}"),
+                    );
+                }
                 self.summary_done(&day);
-                Some(tomorrow)
-            }
-            Ok(None) => {
-                self.summary_done(&day);
-                Some(tomorrow)
+                true
             }
             Err(e) => {
                 eprintln!("paseka-plugins: evening summary of {day}: {e}");
-                Some(now + RETRY)
+                false
             }
+        }
+    }
+
+    /// A Unix time in the last hour of the logical day before that of `now`. It steps back by hours:
+    /// a day has 23 or 25 of them when the clocks change.
+    fn day_before(&self, now: i64) -> i64 {
+        let today = self.day_of(now);
+        let mut before = now - 3_600;
+        while self.day_of(before) == today {
+            before -= 3_600;
+        }
+        before
+    }
+
+    /// Marks the day before `now` as handled when the owner turns the summary on: it was off then.
+    pub(super) fn summary_turned_on(&self, now: i64) {
+        let before = self.day_of(self.day_before(now));
+        let last = lock(&self.registry).state(LAST_SUMMARY).ok().flatten();
+        if last.is_none_or(|last| last < before) {
+            self.summary_done(&before);
         }
     }
 
@@ -253,7 +289,8 @@ impl Host {
         }
     }
 
-    /// Publishes the summary of `day` to the inbox at `socket`, signed with the key of `root`,
+    /// Publishes the summary of `day`, which holds the Unix time `moment`, to the inbox at
+    /// `socket`, signed with the key of `root`,
     /// and answers its event id; none when no enabled plugin has a block, unless the assistant
     /// writes the summary: the day is more than the blocks. An id the inbox already holds (a retry
     /// after a lost answer) counts as published.
@@ -262,7 +299,7 @@ impl Host {
         root: &Path,
         socket: &Path,
         day: &str,
-        now: i64,
+        moment: i64,
     ) -> Result<Option<String>, String> {
         let blocks = self.evening_blocks(day);
         if blocks.is_empty() && !self.summary_by_assistant() {
@@ -274,7 +311,7 @@ impl Host {
             socket,
             Kind::EveningSummary,
             &id,
-            &self.evening_payload(day, blocks, now),
+            &self.evening_payload(day, blocks, moment),
         )?;
         Ok(Some(id))
     }

@@ -78,6 +78,86 @@ fn run_summary(host: &Host) -> String {
     host.day_of(at)
 }
 
+/// The audit lines about an evening summary.
+fn summary_lines(host: &Host) -> Vec<String> {
+    let mut lines = audit(host, "core");
+    lines.retain(|line| line.contains("evening summary of"));
+    lines
+}
+
+/// Issue 1235: the three hours after `summary_time` may pass the end of the logical day.
+#[test]
+fn a_summary_missed_before_midnight_is_sent_after_it_or_skipped_with_an_audit_line() {
+    for (minutes_late, sent) in [(65, true), (210, false)] {
+        let scratch = Scratch::new();
+        let (host, root) = host(&scratch, &[("diary", true)]);
+        stage(&scratch, "diary", &json!([notify("Two pages written.")]));
+        // The summary is due an hour before the day ends.
+        let end = host.next_boundary(now());
+        let start = i64::from(host.settings().day_start);
+        let time = (start + 23 * 60) % 1_440;
+        host.set_core_setting(
+            "summary_time",
+            &format!("{:02}:{:02}", time / 60, time % 60),
+            "en",
+        )
+        .unwrap();
+        let at = host.summary_at(end - 60).unwrap();
+        assert_eq!(at, end - 3_600);
+        let day = host.day_of(at);
+        // The summary was off the day before, so that day is not missed.
+        assert_eq!(host.evening(at - 60), Some(at));
+        assert_eq!(summary_lines(&host), Vec::<String>::new());
+
+        let after = at + minutes_late * 60;
+        let next = host.evening(after).unwrap();
+        assert_eq!(next, host.summary_at(end + 60).unwrap(), "{minutes_late}");
+        let (_, events) = inbox_event(&root, &format!("{EVENT_PREFIX}{day}"));
+        assert_eq!(events, i64::from(sent), "{minutes_late}");
+        let lines = summary_lines(&host);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].contains("skipped: missed its time"), !sent);
+        host.evening(after + 60);
+        assert_eq!(summary_lines(&host).len(), 1);
+    }
+}
+
+/// Berlin, 2026-10-25 and 2026-03-29: a day of 25 and one of 23 hours.
+#[test]
+fn a_day_of_a_clock_change_gets_its_summary_in_the_evening_and_not_before() {
+    // Midnight UTC of the day, the UTC hour of its 21:00 and the day before.
+    for (midnight, hour, before) in [
+        (1_792_886_400, 20, "2026-10-24"),
+        (1_774_742_400, 19, "2026-03-28"),
+    ] {
+        let scratch = Scratch::new();
+        let mut settings = settings(&scratch);
+        write_package(&settings.dir, "diary", &product("diary", true));
+        let (root, socket) = serve_inbox(&scratch.0);
+        settings.inbox = Some((root.clone(), socket));
+        settings.timezone = Some("Europe/Berlin".to_owned());
+        settings.day_start = 0;
+        let host = Host::open(settings).unwrap();
+        host.enable("diary", "en").unwrap();
+        stage(&scratch, "diary", &json!([notify("Two pages written.")]));
+        host.set_core_setting("summary_time", "21:00", "en")
+            .unwrap();
+        let state = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
+        let handled = "UPDATE core_state SET value = ?1 WHERE key = 'last_summary_day'";
+        assert_eq!(state.execute(handled, [before]).unwrap(), 1);
+
+        let day = host.day_of(midnight + 12 * 3_600);
+        let id = format!("{EVENT_PREFIX}{day}");
+        for early in 0..hour {
+            host.evening(midnight + early * 3_600 + 300);
+            assert_eq!(inbox_event(&root, &id).1, 0, "{day}, {early} h UTC");
+        }
+        host.evening(midnight + hour * 3_600 + 60);
+        assert_eq!(inbox_event(&root, &id).1, 1, "{day}");
+        assert_eq!(summary_lines(&host).len(), 1, "{day}");
+    }
+}
+
 #[test]
 fn the_summary_holds_the_first_notify_of_each_evening_run_and_nothing_else() {
     let scratch = Scratch::new();

@@ -342,6 +342,61 @@ fn external(name: &str) -> bool {
         .any(|op| op.name == name && op.tag == paseka_stash::connectors::Tag::ActExternal)
 }
 
+/// What the owner still has to send for `manifest`: for each of its `rights.secrets` the stash in
+/// `stash` does not hold, "send /secret NAME" and the steps of its connector's guide (ADR-0177
+/// section 3).
+pub fn setup_lines(manifest: &Manifest, stash: Option<&Path>) -> Vec<String> {
+    let names = (manifest.rights.as_ref())
+        .and_then(|r| r.secrets.as_deref())
+        .unwrap_or_default();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let held = match stash.map(|dir| paseka_stash::Store::new(dir).list()) {
+        None => Vec::new(),
+        Some(Ok(held)) => held,
+        Some(Err(e)) => {
+            return vec![format!(
+                "which of its secrets the stash holds is not known: {e}"
+            )];
+        }
+    };
+    let mut lines = Vec::new();
+    for name in names {
+        if held.iter().any(|entry| entry.name == *name) {
+            continue;
+        }
+        lines.push(format!("the stash has no {name}: send /secret {name}"));
+        for (i, step) in guide(manifest, name).iter().enumerate() {
+            lines.push(format!("  {}. {step}", i + 1));
+        }
+    }
+    lines
+}
+
+/// The steps by which the owner gets secret `name`, each with its links: the guide of the
+/// package's own connector or of the registry's; none when neither has one.
+fn guide(manifest: &Manifest, name: &str) -> Vec<String> {
+    let linked = |text: &str, links: &[&str]| {
+        (links.iter().filter(|link| !link.is_empty()))
+            .fold(text.to_owned(), |all, link| format!("{all} {link}"))
+    };
+    if let Some(own) = &manifest.connector
+        && own.secrets.iter().any(|s| s == name)
+    {
+        let links = own.guide_links.as_deref().unwrap_or_default();
+        return (own.guide.iter().flat_map(|guide| &guide.en))
+            .enumerate()
+            .map(|(i, text)| linked(text, links.get(i).map(String::as_str).as_slice()))
+            .collect();
+    }
+    (paseka_stash::connectors::CONNECTORS.iter())
+        .find(|c| c.secrets.contains(&name))
+        .and_then(|c| c.guide)
+        .map(|guide| guide.steps("en").map(|s| linked(s.text, s.links)).collect())
+        .unwrap_or_default()
+}
+
 /// The rights and data of `manifest` an owner reads before turning the plugin on (ADR-0154
 /// section 3, ADR-0177 section 10), one line each.
 pub fn rights_lines(manifest: &Manifest) -> Vec<String> {

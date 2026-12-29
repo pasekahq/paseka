@@ -182,6 +182,48 @@ fn a_folder_installs_off_runs_from_the_package_and_survives_an_upgrade() {
     assert_eq!(again.sha256, installed.sha256);
 }
 
+/// Issue 1235, ADR-0177 section 3.
+#[test]
+fn an_install_says_which_secret_the_stash_lacks_and_how_to_get_it() {
+    let scratch = Scratch::new("secrets");
+    let root = &scratch.0;
+    let settings = settings(root, "one");
+    let source = package(root);
+    let toml = format!(
+        "{TOML}\n[rights]\nsecrets = [\"MINE_KEY\", \"MINE_OTHER\"]\n\n[connector]\n\
+         secrets = [\"MINE_KEY\", \"MINE_OTHER\"]\nhosts = [\"api.example.test:443\"]\n\
+         guide_en = [\"Open the key page.\", \"Copy the key.\"]\n\
+         guide_links = [\"https://example.test/keys\", \"\"]\n"
+    );
+    fs::write(source.join("plugin.toml"), toml).unwrap();
+    let config = write_config(root, &settings);
+    let stash = root.join("stash");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}\n[stash]\ndir = \"{}\"\n", stash.display()),
+    )
+    .unwrap();
+    let secret = paseka_stash::Secret {
+        name: "MINE_KEY".to_owned(),
+        comment: String::new(),
+        value: "synthetic".to_owned(),
+    };
+    paseka_stash::Store::new(&stash).put(&secret, 1).unwrap();
+
+    let out = cli(&settings, &config, &["install", source.to_str().unwrap()]);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.contains(
+            "\nthe stash has no MINE_OTHER: send /secret MINE_OTHER\n  \
+             1. Open the key page. https://example.test/keys\n  2. Copy the key.\n"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("/secret MINE_KEY"), "{said}");
+    assert!(!said.contains("synthetic"), "{said}");
+}
+
 #[test]
 fn an_archive_installs_a_release_name_is_refused_and_remove_takes_it_away() {
     let scratch = Scratch::new("archive");

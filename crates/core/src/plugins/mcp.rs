@@ -26,6 +26,7 @@ use super::host::goals::GOAL_NUDGES_TOOL;
 use super::host::now;
 use super::host::plan::{DAY_PLAN, plan_tool};
 use super::manifest::text_in;
+use super::skill_curator::known_tools;
 use super::skill_manage::{self, SKILL_MANAGE};
 
 /// The Russian description of [`GOAL_NUDGES_TOOL`], a locale file.
@@ -596,7 +597,8 @@ impl Server {
         if name == SKILL_MANAGE
             && let Some(dir) = &self.host.settings().skills_dir
         {
-            let output = skill_manage::call(dir, &arguments, now());
+            let tools = known_tools(&self.host.packages());
+            let output = skill_manage::call(dir, &arguments, &tools, now());
             let failed = output["success"] != json!(true);
             eprintln!(
                 "paseka-plugins: {name} {}",

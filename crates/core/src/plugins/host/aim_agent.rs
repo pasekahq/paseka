@@ -17,7 +17,7 @@ use paseka_contracts::plugin_client::{AimCause, AimEdit, AimNewEntry, AimNextSte
 use serde_json::{Map, Value, json};
 
 use super::{Host, lock, now, refusal};
-use crate::plugins::aims::{Aim, MAX_TEXT, State, Who};
+use crate::plugins::aims::{Aim, MAX_TEXT, State, Who, check_due};
 
 /// Name of the tool closing a goal as done or rejected.
 pub const AIM_CLOSE: &str = "aim_close";
@@ -265,14 +265,8 @@ fn due_edit(due: &Value) -> Result<AimEdit, Refusal> {
         return Ok(AimEdit::Due(None));
     }
     let text = due.as_str().map(str::trim).unwrap_or_default();
-    let b = text.as_bytes();
-    let shaped = b.len() == 10
-        && b.get(4) == Some(&b'-')
-        && b.get(7) == Some(&b'-')
-        && text.replace('-', "").bytes().all(|c| c.is_ascii_digit());
-    if !shaped {
-        return Err(invalid("due must be a day YYYY-MM-DD or null"));
-    }
+    // The store's own check: a day that does not exist must not fail after the first write.
+    check_due(text).map_err(|_| invalid("due must be a day YYYY-MM-DD or null"))?;
     Ok(AimEdit::Due(Some(text.to_owned())))
 }
 

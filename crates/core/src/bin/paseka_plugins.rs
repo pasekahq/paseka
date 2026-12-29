@@ -486,6 +486,9 @@ fn install_package(flag: Option<&Path>, source: &Path) -> ExitCode {
     for line in install::rights_lines(&package.manifest) {
         let _ = writeln!(text, "  {line}");
     }
+    for line in install::setup_lines(&package.manifest, settings.stash.as_deref()) {
+        let _ = writeln!(text, "{line}");
+    }
     let request = console_request(ClientOp::Plugins, None, None);
     let on = console(settings.clone(), &request)
         .and_then(|v| serde_json::from_value::<Vec<PluginEntry>>(v).map_err(|e| e.to_string()))

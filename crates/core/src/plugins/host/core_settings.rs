@@ -7,7 +7,8 @@
 use paseka_contracts::generated::c12::{Refusal, RefusalCode, SettingType};
 use paseka_contracts::plugin_client::SettingEntry;
 
-use super::{Host, lock, parse_hhmm, refusal};
+use super::evening::SUMMARY_TIME;
+use super::{Host, lock, now, parse_hhmm, refusal};
 use crate::plugins::manifest::text_in;
 
 /// The Russian labels, one `key = text` line per setting and `key.options = a | b` for the labels
@@ -452,6 +453,9 @@ impl Host {
         lang: &str,
     ) -> Result<SettingEntry, Refusal> {
         let value = self.check_core_setting(key, value)?;
+        if key == SUMMARY_TIME && !value.is_empty() && self.summary_time().is_empty() {
+            self.summary_turned_on(now());
+        }
         lock(&self.registry)
             .set_state(&state_key(key), &value)
             .map_err(|e| refusal(RefusalCode::Internal, e))?;

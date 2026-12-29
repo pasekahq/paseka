@@ -130,6 +130,28 @@ fn the_goal_tools_write_as_the_owner_and_refuse_what_they_cannot_do() {
         .agent_aim(AIM_UPDATE, &args(&json!({"goal": id, "due": "01.04.2030"})))
         .unwrap_err();
     assert_eq!(wrong_day.code, RefusalCode::Invalid);
+    // A day that does not exist is refused before the first write (issue 1235).
+    let no_day = host
+        .agent_aim(
+            AIM_UPDATE,
+            &args(&json!({"goal": id, "due": "2030-02-30",
+                          "next_step": {"text": "another step", "owner": "third_party"}})),
+        )
+        .unwrap_err();
+    assert_eq!(no_day.code, RefusalCode::Invalid);
+    assert!(
+        !no_day.message.contains("changed before it"),
+        "{}",
+        no_day.message
+    );
+    let same_step = host
+        .agent_aim(
+            AIM_UPDATE,
+            &args(&json!({"goal": id, "next_step":
+                          {"text": "wait for the consulate", "owner": "third_party"}})),
+        )
+        .unwrap();
+    assert_eq!(same_step["unchanged"], json!(["next_step"]));
     let reopen = host
         .agent_aim(
             AIM_CLOSE,
