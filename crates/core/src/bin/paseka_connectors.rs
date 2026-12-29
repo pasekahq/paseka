@@ -8,17 +8,18 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
+use std::thread;
 
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c11::RunOutcome;
 use paseka_core::cli::{flags, version};
 use paseka_core::config::{optional, string};
 use paseka_core::connectors::{
-    self, Discovery, Launch, Paths, REFUSED_EXIT, Runs, refusal_line, say,
+    self, Discovery, Launch, Paths, REFUSED_EXIT, Runs, Wake, refusal_line, say,
 };
 use paseka_core::inbox::own_uid;
 
@@ -153,7 +154,7 @@ fn ready(flag: Option<&Path>) -> Result<(Config, Discovery, PathBuf, Paths), Str
 }
 
 /// Runs `name` once, appends its run record to `connectors.log` and prints its line; exit 0
-/// when the run ended `ok`.
+/// when the run ended `ok`. SIGTERM or SIGINT stops its unit, which ends the run.
 fn run(flag: Option<&Path>, name: &str) -> ExitCode {
     let (config, discovery, log, paths) = match ready(flag) {
         Ok(ready) => ready,
@@ -165,9 +166,13 @@ fn run(flag: Option<&Path>, name: &str) -> ExitCode {
             None => format!("{name}: not in connectors.enabled and no registered custom connector"),
         });
     };
+    let runs = Runs::default();
+    if let Err(e) = stop_runs_on_signals(&runs) {
+        return fail(&format!("signals: {e}"));
+    }
     let report = match own_uid()
         .map_err(|e| format!("uid: {e}"))
-        .and_then(|uid| connectors::run(&config, &paths, connector, uid, &Runs::default()))
+        .and_then(|uid| connectors::run(&config, &paths, connector, uid, &runs))
     {
         Ok(report) => report,
         Err(e) => return fail(&e),
@@ -181,6 +186,22 @@ fn run(flag: Option<&Path>, name: &str) -> ExitCode {
     } else {
         ExitCode::from(1)
     }
+}
+
+/// Stops the units of `runs` on each SIGTERM and SIGINT, on a thread of its own.
+fn stop_runs_on_signals(runs: &Runs) -> io::Result<()> {
+    let (sender, wakes) = mpsc::channel();
+    connectors::stop_on_signals(sender)?;
+    let runs = runs.clone();
+    thread::Builder::new().name("stop".into()).spawn(move || {
+        while let Ok(Wake::Stop) = wakes.recv() {
+            say("stopping the run");
+            for failed in runs.stop_all() {
+                say(&failed);
+            }
+        }
+    })?;
+    Ok(())
 }
 
 /// Drops the stored cursor of `name`.

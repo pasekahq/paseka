@@ -80,7 +80,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into
   C10. It never reads a key file. For the owner's `secrets` it reads those stash secrets with
   `paseka-stash` from `config::stash_dir` (the plugin host's stash too) and writes them into a
-  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`), unless
+  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`) and, after a
+  killed runner, by the connector's next run, which also stops the unit left behind (`sweep`), unless
   the key is a registry grant: then only the broker gets them (ADR-0191). A run record holds no
   item content and no key value.
 - The broker answers a grant's `BrokerCall`s only for an operation the registry declares and

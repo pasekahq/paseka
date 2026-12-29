@@ -35,6 +35,26 @@ pub(super) fn unit_name(name: &str, at: u64) -> String {
     format!("paseka-connector-{name}-{at}.service")
 }
 
+/// Whether `unit` is the unit of a run of `name`, as [`unit_name`] makes it.
+pub(super) fn is_unit_of(unit: &str, name: &str) -> bool {
+    unit.strip_suffix(".service")
+        .is_some_and(|stem| is_stem_of(stem, name))
+}
+
+/// Whether `file` is the broker socket or the key file of a run of `name`.
+pub(super) fn is_file_of(file: &str, name: &str) -> bool {
+    (file.strip_suffix(".sock"))
+        .or_else(|| file.strip_suffix(".key"))
+        .is_some_and(|stem| is_stem_of(stem, name))
+}
+
+/// A connector `a-1` has the prefix of `a`, but no bare number after it.
+fn is_stem_of(stem: &str, name: &str) -> bool {
+    (stem.strip_prefix("paseka-connector-"))
+        .and_then(|rest| rest.strip_prefix(name)?.strip_prefix('-'))
+        .is_some_and(|at| !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The `systemd-run` options and properties of a run in `unit` that may last `timeout`
 /// seconds, gets the broker at `broker` as fd 3 and, when `direct`, its own `AF_INET` and
 /// `AF_INET6` sockets, in the background class (ADR-0103); the launcher's argv follows them

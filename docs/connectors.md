@@ -18,7 +18,8 @@ paseka-connectors run NAME [--config PATH]    # one run now
 paseka-connectors reset NAME [--config PATH]  # forget the stored cursor: the next run starts over
 ```
 
-`run` exits 0 when the run ended `ok` and 1 otherwise; `reset` refuses, exit 1, while a run of the
+`run` exits 0 when the run ended `ok` and 1 otherwise; Ctrl-C or SIGTERM stops the run, which is still
+recorded; `reset` refuses, exit 1, while a run of the
 connector is in flight. How the runner schedules, isolates and records a run:
 [docs/dev/connectors.md](dev/connectors.md).
 

@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, Read as _, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -68,6 +69,8 @@ const LIMIT: u64 = 100;
 const MAX_CONFLICT_IDS: usize = 16;
 /// Longest broker socket path in bytes: `sun_path` holds 108 bytes with the trailing NUL.
 const MAX_SOCKET_PATH: usize = 107;
+/// Exit status of `systemctl stop` for a unit the manager does not know, such as one that ended.
+const NOT_LOADED: i32 = 5;
 
 /// The places a run uses besides the connector's own directory.
 #[derive(Debug, Clone)]
@@ -448,6 +451,7 @@ fn begin(
             });
         }
     };
+    sweep(&paths.run_dir, &connector.name)?;
     let stored = cursor::read(&state_dir).map_err(|reason| Refusal {
         code: "state_unreadable",
         reason,
@@ -482,6 +486,52 @@ fn begin(
         .map(|key| KeyFile::write(&key))
         .transpose()?;
     Ok(Some((lock, key_file, prepared)))
+}
+
+/// Ends what a killed runner left of earlier runs of `name`: its key files and broker sockets in
+/// `run_dir` are removed and its units, found by their names, are stopped. The caller holds the
+/// connector's lock, so no runner drives them any more.
+fn sweep(run_dir: &Path, name: &str) -> Result<(), Refusal> {
+    // No directory yet, no files; the run itself fails on a directory it cannot use.
+    for entry in fs::read_dir(run_dir).into_iter().flatten().flatten() {
+        let left = entry.file_name();
+        if (left.to_str()).is_some_and(|file| unit::is_file_of(file, name))
+            && let Err(e) = fs::remove_file(entry.path())
+        {
+            say(&format!("{}: {e}", entry.path().display()));
+        }
+    }
+    let listed = Command::new("systemctl")
+        .args(["--user", "list-units", "--plain", "--no-legend"])
+        .arg(format!("paseka-connector-{name}-*.service"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let listed = match listed {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        // Without a manager to ask, `systemd-run` fails too and says why.
+        Err(e) => {
+            say(&format!("systemctl --user list-units: {e}"));
+            return Ok(());
+        }
+    };
+    for unit in (listed.lines())
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|unit| unit::is_unit_of(unit, name))
+    {
+        say(&format!("{name}: stopping {unit}, left by a killed runner"));
+        match systemctl_stop(unit) {
+            Ok(status) if status.success() || status.code() == Some(NOT_LOADED) => {}
+            ended => {
+                let why = ended.map_or_else(|e| e.to_string(), |status| status.to_string());
+                return Err(Refusal {
+                    code: "leftover_unit",
+                    reason: format!("{unit} of an earlier run still runs; its stop: {why}"),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The request without its cursor, the unit and the launch of a run of `connector` under the
@@ -1050,7 +1100,10 @@ fn drive(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
 fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
     let direct = prepared.launch.direct.is_some();
     let began = Instant::now();
+    // In a process group of its own: Ctrl-C ends this runner's run through `Runs::stop_all`, and
+    // must not kill `systemd-run` before the unit is stopped.
     let spawned = Command::new("systemd-run")
+        .process_group(0)
         .args(unit::systemd_run(
             &prepared.unit,
             prepared.timeout,
@@ -1154,17 +1207,21 @@ fn stop_unit(child: &mut Child, unit: &str) -> Option<String> {
 /// # Errors
 /// The stop failed; the text names the unit and why.
 fn stop(unit: &str) -> Result<(), String> {
-    match Command::new("systemctl")
+    match systemctl_stop(unit) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("systemctl --user stop {unit}: {status}")),
+        Err(e) => Err(format!("systemctl --user stop {unit}: {e}")),
+    }
+}
+
+/// The exit status of `systemctl --user stop unit`, which returns once the unit ended.
+fn systemctl_stop(unit: &str) -> io::Result<ExitStatus> {
+    Command::new("systemctl")
         .args(["--user", "stop", unit])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-    {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("systemctl --user stop {unit}: {status}")),
-        Err(e) => Err(format!("systemctl --user stop {unit}: {e}")),
-    }
 }
 
 /// The outcome, code and reason of a run that stopped as `stop`, whose `systemd-run` exited with

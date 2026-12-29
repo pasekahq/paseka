@@ -378,7 +378,8 @@ beside the broker socket: a new file, mode 0600, in the 0700 `run_dir`, one line
 name, `=` and its value as a JSON string (so a multi-line or JSON value stays on its line). Its
 path is `Request.key_file` and the launcher's `--key`. The runner removes it when the run ends,
 on every outcome (`refused` before the unit, `unit_start_failed`, `timeout`, `protocol` and a run
-`serve` stopped on SIGTERM included). Values never reach argv, the environment,
+stopped on SIGTERM or SIGINT included); after a runner that was killed, the connector's next run
+stops the unit left behind and removes its files (2026-12-29, #1181). Values never reach argv, the environment,
 `connectors.log`, stderr or the run record; no lasting env-file of stash secrets is written, and
 the manifest names no secrets.
 
