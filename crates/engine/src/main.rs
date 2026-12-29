@@ -22,7 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use paseka_civil::{self as civil, ZONEINFO_DIRS, Zone};
-use paseka_contracts::generated::c4g::{CacheMode, Role, RoutesAnswer};
+use paseka_contracts::generated::c4g::{BlockType, CacheMode, Role, RoutesAnswer};
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
@@ -1268,7 +1268,7 @@ fn journaled(
             });
         }
     }
-    let client = Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
+    let client = Client::new(&socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
     let template = Template {
         route: route.clone(),
         system: Some(system),
@@ -1325,11 +1325,7 @@ fn journaled(
     let full = window
         .filter(|window| attached && compressor.reached(window.threshold_tokens))
         .map(|_| session.id);
-    let signals = provider_signals::of(
-        &outcome,
-        route,
-        pins.lock().unwrap_or_else(PoisonError::into_inner).as_ref(),
-    );
+    let signals = signals(&outcome, route, &socket, pins);
     Ok(Ran {
         outcome,
         full,
@@ -1553,8 +1549,8 @@ fn with_background(
 }
 
 /// Removes the goal marker from every assistant text of `outcome`, keeping the first marked line
-/// of a turn with an offer (`offered`) and dropping every other one (ADR-0143 section 5);
-/// whether a goal line was kept.
+/// the owner gets in a turn with an offer (`offered`) and dropping every other one (ADR-0143
+/// section 5); whether a goal line was kept.
 fn strip_goal_marker(outcome: &mut Outcome, offered: bool) -> bool {
     let mut nudge = goals::Nudge::new(offered);
     strip_messages(&mut outcome.messages, &mut nudge);
@@ -1564,12 +1560,28 @@ fn strip_goal_marker(outcome: &mut Outcome, offered: bool) -> bool {
     nudge.used()
 }
 
-/// The texts of the assistant messages of `messages` through `nudge`, in order.
+/// The texts of the assistant messages of `messages` through `nudge`, in order. A message without
+/// a tool call that is not the last was held back, by a stop policy or for a steer: the owner never
+/// got it, so its marked lines are dropped and count nothing.
 fn strip_messages(
     messages: &mut [paseka_contracts::generated::c4g::Message],
     nudge: &mut goals::Nudge,
 ) {
-    for message in messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+    let last = messages.len().saturating_sub(1);
+    let mut unseen = goals::Nudge::new(false);
+    for (n, message) in messages.iter_mut().enumerate() {
+        if message.role != Role::Assistant {
+            continue;
+        }
+        let interim = message
+            .content
+            .iter()
+            .any(|b| b.r#type == BlockType::ToolUse);
+        let nudge = if interim || n == last {
+            &mut *nudge
+        } else {
+            &mut unseen
+        };
         for block in &mut message.content {
             if let Some(text) = block.text.as_mut()
                 && text.contains(goals::MARKER)
@@ -1725,6 +1737,23 @@ fn context_length(
         *pins = gateway_routes(socket).ok();
     }
     Ok(window::resolve(config, &env, route, pins.as_ref())?.map(|(tokens, _)| tokens))
+}
+
+/// The provider signals of `outcome`, run on `route`, against the routes `pins` holds. Before a
+/// model switch is told they are read again from the gateway at `socket`: a route may have got
+/// another model since. A failed read leaves them as they are.
+fn signals(outcome: &Outcome, route: &str, socket: &Path, pins: &Pins) -> Option<ProviderSignals> {
+    let of = |routes: Option<&RoutesAnswer>| provider_signals::of(outcome, route, routes);
+    let known = of(pins.lock().unwrap_or_else(PoisonError::into_inner).as_ref());
+    if known.as_ref().is_none_or(|s| s.model_switch.is_none()) {
+        return known;
+    }
+    let Ok(routes) = gateway_routes(socket) else {
+        return known;
+    };
+    let fresh = of(Some(&routes));
+    *pins.lock().unwrap_or_else(PoisonError::into_inner) = Some(routes);
+    fresh
 }
 
 /// The routes the gateway at `socket` lists.

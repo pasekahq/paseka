@@ -278,8 +278,10 @@ is it going" from it and steers the turn through the card (section 6).
 - The engine's side is one thin C6 method: it delivers a steer's text into a running turn by the
   turn's id, and the turn's next model request carries it after the results of the tool calls in
   flight, without interrupting the model call or tool call in flight; a model step that would end
-  the turn takes it as one more step instead. It answers once the text is queued; a turn that has
-  ended or not started refuses it. A text the turn already holds, queued or in its journaled
+  the turn takes it as one more step instead, also a step that would give up on empty replies. At
+  the step limit the request for the summary carries it, and from then on the turn refuses a steer
+  (amended 2026-12-29). It answers once the text is queued; a turn that has ended or not started refuses
+  it. A text the turn already holds, queued or in its journaled
   conversation (a turn run again after an overload stop), is acknowledged and not added again.
   The text lands in the turn's own journal session, a detached turn's background session.
 - The engine does not port the reference's own steer.

@@ -25,8 +25,8 @@ use c6_wire::{
 };
 use fake_gateway::{
     Answer, FakeGateway, LIVENESS, SUMMARY_REQUEST, Scratch, call, cancels, dead, empty,
-    error_event, gateway_error, pid_file, route, route_info, routes, stop, stop_of, text,
-    text_step, thinking, tool_step, turns, untagged, usage,
+    error_event, gateway_error, json_bytes, pid_file, route, route_info, routes, stop, stop_of,
+    text, text_step, thinking, tool_step, turns, untagged, usage,
 };
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::BUILD_VERSION;
@@ -3782,4 +3782,52 @@ fn a_turn_the_pinned_model_answers_has_no_signals() {
 
     assert_eq!(report.outcome, Some(TurnOutcome::Completed));
     assert_eq!((report.signals, end.signals), (None, None));
+}
+
+/// A route of the gateway gets another model while the engine runs: its first answer is no switch,
+/// and the routes read for it serve the turns after it.
+#[test]
+fn an_answer_of_the_model_a_route_got_since_the_start_is_no_model_switch() {
+    let fake = FakeGateway::start(vec![
+        text_step("Hi."),
+        text_step("Hi again."),
+        Answer::Events(vec![
+            route(),
+            text("Hello."),
+            usage(3),
+            stop_of(StopReason::End, None, Some("model-c")),
+        ]),
+    ]);
+    let listed = Arc::new(Mutex::new("model-b"));
+    let model = Arc::clone(&listed);
+    fake.respond(
+        "GET /v1/model/routes",
+        Box::new(move |_| {
+            let routes = main_pinned(Some(*model.lock().unwrap()));
+            json_bytes(200, &serde_json::to_vec(&routes).unwrap())
+        }),
+    );
+    let dir = Scratch::new();
+    let engine = start(&dir.0, &config(&dir.0, fake.socket(), &dir.path("c6.sock")));
+    let s = &engine.socket;
+    let signals = |said: &str| {
+        let turn = prompt(s, "chat", said);
+        ended(s, "chat", &turn).signals
+    };
+    let reads = || {
+        let requests = fake.requests();
+        let read = |r: &&fake_gateway::Request| r.target() == "GET /v1/model/routes";
+        requests.iter().filter(read).count()
+    };
+    *listed.lock().unwrap() = "model-a";
+
+    let before = reads();
+    assert_eq!(signals("hi"), None);
+    assert_eq!(signals("hi again"), None);
+    assert_eq!(reads(), before + 1);
+    let switch = signals("hello").unwrap().model_switch.unwrap();
+    assert_eq!(
+        (switch.requested.as_str(), switch.answered.as_str()),
+        ("model-a", "model-c")
+    );
 }

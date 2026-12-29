@@ -4,6 +4,7 @@
 
 use paseka_contracts::generated::c4g::Role;
 
+use super::steer::Steers;
 use super::{Agent, Ended, Kind, Live, Sleeper, Step, text, text_message, think};
 use crate::tools::{Interrupt, py_strip};
 
@@ -15,9 +16,9 @@ const NO_SUMMARY: &str = "I reached the iteration limit and couldn't generate a 
 const SUMMARY_TRIES: usize = 2;
 
 impl Agent<'_> {
-    /// Appends the summary request and the answer: the summary, or the reference text for a
-    /// summary without text or a failed request. An interrupt or an exhausted quota ends the
-    /// turn as on any other step.
+    /// Appends the steers that wait, the last the turn takes, the summary request and the answer:
+    /// the summary, or the reference text for a summary without text or a failed request. An
+    /// interrupt or an exhausted quota ends the turn as on any other step.
     pub(super) fn summarize(
         &self,
         live: &mut Live,
@@ -27,6 +28,7 @@ impl Agent<'_> {
         sleeper: &mut dyn Sleeper,
         max_steps: usize,
     ) -> Ended {
+        live.steer(self.steers.map(Steers::close_and_take));
         live.push(
             text_message(Role::User, MAX_ITERATIONS_SUMMARY_REQUEST),
             Kind::Kept,

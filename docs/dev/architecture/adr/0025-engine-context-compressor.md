@@ -213,7 +213,8 @@ The sections named below are those of the retired record, so an old reference st
   compacts only after `context_too_long`.
 - Decision 2: `serve` reads the routes once after it binds its socket and writes one stderr line
   with each alias, its window and the source of it. A turn reads them again only when that read
-  failed; each C6 `set_route` replaces them with its own read. `run` reads them only for a route
+  failed; each C6 `set_route` replaces them with its own read, and so does a turn whose answer would
+  be told as a model switch (ADR-0031), before it is told (amended 2026-12-29). `run` reads them only for a route
   without the setting. A failed read never fails a turn: the setting alone decides.
 - Decision 3: the table is the reference's at the pinned version without its nine keys that hold
   capitals, which a match against the lowercase id never reaches. A new model family gets a window

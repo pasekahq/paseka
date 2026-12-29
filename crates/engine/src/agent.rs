@@ -643,7 +643,9 @@ impl Agent<'_> {
     /// housekeeping as its reply, which the stop policies then see, else is nudged, kept as a
     /// prefill or retried; a `tool_use` reply without a call is nudged up to 3 times in a row;
     /// any other step ends the loop with its stop reason unless `end` or `tool_use` and a policy
-    /// continues. After `max_steps` steps one more request without tools asks for a summary.
+    /// continues. A steer that waits when the loop would end, also on empty replies, joins the turn
+    /// for one more step. After `max_steps` steps one more request without tools, with the steers
+    /// that wait, asks for a summary.
     /// With a compaction, a step whose prompt reached [`compress::Window::emergency_tokens`] is preceded
     /// by one, and a step answered `context_too_long` is compacted and retried;
     /// [`MAX_COMPRESSION_ATTEMPTS`] bounds both until a step's usage proves a compaction brought
@@ -724,10 +726,10 @@ impl Agent<'_> {
                     message = text_message(Role::Assistant, &answer);
                     dropped_call = false;
                 } else {
-                    let recovery =
+                    let next =
                         guard.recover(&message, &content, &live.request.messages, &step, reason);
                     steps.push(step);
-                    if recover(&mut live, recovery, message, (sleeper, interrupt)) {
+                    if self.recover(&mut live, &mut guard, next, message, (sleeper, interrupt)) {
                         continue;
                     }
                     break Ended::Stopped(reason);
@@ -756,6 +758,55 @@ impl Agent<'_> {
             }
         };
         self.finish(live, steps, ended)
+    }
+
+    /// Applies `recovery` from the empty `reply`; false when the turn ends with an `(empty)` answer,
+    /// which a steer that waits puts off ([`Agent::steer_instead`]).
+    fn recover(
+        &self,
+        live: &mut Live,
+        guard: &mut Guard,
+        recovery: Recovery,
+        reply: Message,
+        (sleeper, interrupt): (&mut dyn Sleeper, &Interrupt),
+    ) -> bool {
+        match recovery {
+            Recovery::Nudge => {
+                let mut stand_in = text_message(Role::Assistant, EMPTY_REPLY);
+                let thinking = reply
+                    .content
+                    .into_iter()
+                    .filter(|b| b.r#type == BlockType::Thinking);
+                stand_in.content.splice(0..0, thinking);
+                live.push(stand_in, Kind::Nudge);
+                live.push(
+                    text_message(Role::User, EMPTY_TOOL_RESPONSE_NUDGE),
+                    Kind::Nudge,
+                );
+            }
+            Recovery::Prefill => live.push(reply, Kind::Prefill),
+            Recovery::Retry(wait) => sleeper.sleep(wait, interrupt),
+            Recovery::GiveUp if self.steer_instead(live, guard) => {}
+            Recovery::GiveUp => {
+                live.push(text_message(Role::Assistant, EMPTY_REPLY), Kind::Kept);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Adds the steers that wait to a turn about to end on empty replies, whose prefills and nudges
+    /// are dropped, and starts its `guard` anew; whether there was one, else none joins the turn
+    /// any more.
+    #[cold]
+    fn steer_instead(&self, live: &mut Live, guard: &mut Guard) -> bool {
+        let steers = self.steers.map(Steers::close_or_take);
+        if steers.as_ref().is_none_or(Vec::is_empty) {
+            return false;
+        }
+        *guard = Guard::new(self.empty_guard);
+        live.drop_trailing(&[Kind::Prefill, Kind::Nudge]);
+        live.steer(steers)
     }
 
     /// The request the first step of [`Agent::run`] sends after `history` when no compaction or
@@ -1459,37 +1510,6 @@ fn nudge_dropped_call(live: &mut Live, reply: Message) {
         text_message(Role::User, DROPPED_TOOL_CALL_NUDGE),
         Kind::Nudge,
     );
-}
-
-/// Applies `recovery` from the empty `reply`; false when the turn ends with an `(empty)` answer.
-fn recover(
-    live: &mut Live,
-    recovery: Recovery,
-    reply: Message,
-    (sleeper, interrupt): (&mut dyn Sleeper, &Interrupt),
-) -> bool {
-    match recovery {
-        Recovery::Nudge => {
-            let mut stand_in = text_message(Role::Assistant, EMPTY_REPLY);
-            let thinking = reply
-                .content
-                .into_iter()
-                .filter(|b| b.r#type == BlockType::Thinking);
-            stand_in.content.splice(0..0, thinking);
-            live.push(stand_in, Kind::Nudge);
-            live.push(
-                text_message(Role::User, EMPTY_TOOL_RESPONSE_NUDGE),
-                Kind::Nudge,
-            );
-        }
-        Recovery::Prefill => live.push(reply, Kind::Prefill),
-        Recovery::Retry(wait) => sleeper.sleep(wait, interrupt),
-        Recovery::GiveUp => {
-            live.push(text_message(Role::Assistant, EMPTY_REPLY), Kind::Kept);
-            return false;
-        }
-    }
-    true
 }
 
 /// Collects the blocks of one stream in order; consecutive text deltas form one block.

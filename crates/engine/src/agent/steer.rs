@@ -64,6 +64,16 @@ impl Steers {
         pending
     }
 
+    /// Closes the queue and takes the texts that wait: a loop about to send its last request calls
+    /// it, so no later steer is accepted that nothing would read.
+    pub fn close_and_take(&self) -> Vec<String> {
+        let mut queue = self.lock();
+        queue.closed = true;
+        let pending = std::mem::take(&mut queue.pending);
+        queue.taken.extend(pending.iter().cloned());
+        pending
+    }
+
     /// Closes the queue; the texts queued and never taken.
     pub fn close(&self) -> Vec<String> {
         let mut queue = self.lock();

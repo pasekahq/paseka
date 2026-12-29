@@ -337,7 +337,8 @@ Phase 2 (`paseka-engine`, `src/goals.rs`) fits sections 5 and 6 to the engine:
    line that begins with the marker is dropped, so the quiet window, the limits and a pause are
    the gate's decision alone.
 4. **`used`** is true when the turn kept a marked line, interim or final; a turn that ends without
-   a reply reports false.
+   a reply reports false. A reply the owner never gets, held back by a stop policy or followed by a
+   steer, is neither: its marked line is dropped and counts nothing (amended 2026-12-29).
 5. **The prompt.** `goal_nudges` is a guidance text of the store (C6 kind `guidance`) that never
    reaches the system prompt (`prompt::core::TURN_ONLY`); the block takes its text in force when a
    turn has an offer. The web labels it in the secretary's settings (`core_goal_nudges`).

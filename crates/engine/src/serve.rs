@@ -1274,8 +1274,7 @@ impl Lanes {
                 return None;
             }
         }
-        let prompt = detached.input.request.prompt.clone();
-        Some(detached.again(&prompt))
+        Some(detached.again(None))
     }
 
     /// The state of the turn `request` names and its events after `after`; none while the
@@ -1703,11 +1702,18 @@ struct Rerun {
 }
 
 impl Detached {
-    /// The run again of this turn on `prompt` as a new turn of its background session, which
-    /// from now on its interrupt, progress and steers are.
-    fn again(&mut self, prompt: &str) -> Rerun {
+    /// The run again of this turn on `prompt`, or on the owner's message without one, as a new
+    /// turn of its background session, which from now on its interrupt, progress and steers are.
+    /// The message's times are those of the first run, and its id is not that of a new prompt. A
+    /// steer the last run never took is the hive's to hand over again: it does so for each run.
+    fn again(&mut self, prompt: Option<&str>) -> Rerun {
         let mut request = self.input.request.clone();
-        prompt.clone_into(&mut request.prompt);
+        if let Some(prompt) = prompt {
+            prompt.clone_into(&mut request.prompt);
+            request.message_id = None;
+        }
+        request.received_at = None;
+        request.stt_ms = None;
         request.new = None;
         request.images = None;
         let input = Input {
@@ -3235,7 +3241,7 @@ impl Server {
                 eprintln!("paseka-engine: run again of detached turn {turn} not journaled: {e}");
             }
         }
-        let rerun = detached.again(prompt);
+        let rerun = detached.again(Some(prompt));
         let (shared, id) = (Arc::clone(&self.shared), turn.to_owned());
         let spawned = std::thread::Builder::new().spawn(move || {
             let ending = run(
