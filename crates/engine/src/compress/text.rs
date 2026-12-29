@@ -16,7 +16,8 @@ use crate::images;
 use crate::journal::search::EVENT_PREFIX;
 use crate::tools::redact::{Flags, Redactor};
 use crate::tools::{
-    char_byte, is_py_space, last_chars, py_str, py_strip, re, repr, squeeze, thousands, truthy,
+    FORGET, char_byte, is_py_space, last_chars, py_str, py_strip, re, repr, squeeze, thousands,
+    truthy,
 };
 
 pub(super) const HISTORICAL_TASK_HEADING: &str = "## Historical Task Snapshot";
@@ -1003,17 +1004,28 @@ pub(super) fn structured_additions(
         added.owner.push(item);
     }
     let a = anchors(redactor, rows);
+    // A call of `forget` repeats what the owner wants forgotten, and the history holds no text of
+    // its answer to point at.
+    let forgets: Vec<&str> = rows
+        .iter()
+        .flat_map(Row::tool_uses)
+        .filter(|(_, name, _)| *name == FORGET)
+        .map(|(id, _, _)| id)
+        .collect();
+    let kept = |(_, id): &(&String, &String)| !forgets.contains(&id.as_str());
     added.files = a.relevant_files;
     added.blockers = a
         .blockers
         .iter()
         .zip(&a.blocker_ids)
+        .filter(kept)
         .map(|(text, id)| tagged(tool_id(id), &ellipsis(&squeeze(text), BLOCKER_MAX_CHARS)))
         .collect();
     added.actions = a
         .tool_actions
         .iter()
         .zip(&a.tool_ids)
+        .filter(kept)
         .map(|(text, id)| tagged(tool_id(id), text))
         .collect();
     added

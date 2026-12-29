@@ -18,7 +18,7 @@ use fake_gateway::{
     FakeGateway, Recorder, Scratch, request, search_step, text_block, text_step, turns,
 };
 use paseka_engine::agent::{Agent, Ended, Outcome, Step, Template};
-use paseka_engine::compress::{Compaction, Compressor, Prune, Settings};
+use paseka_engine::compress::{Compaction, Compressor, Prune, Settings, Superseded};
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::policy::Chain;
@@ -280,6 +280,36 @@ fn store(journal: &mut Journal, session: u64, from: usize, to: usize) {
         };
         journal.append(turn, &messages[..1], &outcome, NOW).unwrap();
     }
+}
+
+#[test]
+fn a_pruned_forget_answer_points_at_no_message() {
+    let dir = Scratch::new();
+    let path = dir.path("journal.sqlite3");
+    let mut journal = Journal::open(&path).unwrap();
+    let session = journal.session(KEY).unwrap().id;
+    let mut messages = exchanges(1, 10, BIG);
+    let call = messages[1].content.iter_mut().find(|b| b.name.is_some());
+    call.unwrap().name = Some("forget".into());
+    let turn = journal.next_turn(session).unwrap();
+    let outcome = Outcome {
+        messages: messages[1..].to_vec(),
+        steps: vec![],
+        ended: Ended::Stopped(StopReason::End),
+        compacted: None,
+    };
+    journal.append(turn, &messages[..1], &outcome, NOW).unwrap();
+
+    let fake = FakeGateway::start(vec![]);
+    let mut compressor = compressor(&fake, PRUNE).with_journal(path.clone(), Superseded::default());
+    compressor.bind(session);
+    let pruned = reading(compressor, 130_000)
+        .prune(&request_of(&messages), &messages)
+        .unwrap();
+    let (first, second) = (result_of(&pruned, 1), result_of(&pruned, 2));
+    assert!(first.starts_with("[forget]"), "{first}");
+    assert!(!first.contains("session_search("), "{first}");
+    assert!(second.contains("session_search("), "{second}");
 }
 
 /// Appends a short turn whose one step reported `input` prompt tokens.

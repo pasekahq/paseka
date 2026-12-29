@@ -366,11 +366,15 @@ fn a_compaction_stubs_old_tail_outputs_and_hive_events_with_pointers_search_open
 }
 
 #[test]
-fn a_stub_of_a_forget_answer_points_at_no_message() {
+fn no_stub_or_summary_points_at_a_forget_answer() {
     let dir = Scratch::new();
     let path = dir.path("journal.sqlite3");
-    let (mut journal, session) = long_session(&path, 1, 7);
     let query = json!({"query": "step"});
+    let (mut journal, session) = long_session(&path, 1, 2);
+    append_called(&mut journal, session, (3, "Forget it."), "forget", &query);
+    for n in 4..=7 {
+        append_turn(&mut journal, session, n);
+    }
     append_called(&mut journal, session, (8, "Forget it."), "forget", &query);
     for n in 9..=TURNS {
         append_turn(&mut journal, session, n);
@@ -388,6 +392,13 @@ fn a_stub_of_a_forget_answer_points_at_no_message() {
     assert!(stub("c7").contains("session_search("), "{}", stub("c7"));
     assert!(stub("c8").starts_with("[forget]"), "{}", stub("c8"));
     assert!(!stub("c8").contains("session_search("), "{}", stub("c8"));
+    let summary = summary_of(&messages);
+    let c2 = result_id(&journal, session, "c2");
+    assert!(
+        summary.contains(&format!("\n- [#{c2}] [terminal]")),
+        "{summary}"
+    );
+    assert!(!summary.contains("[forget]"), "{summary}");
 }
 
 fn sessions_found(out: &Output) -> usize {
