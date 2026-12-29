@@ -910,9 +910,7 @@ fn take_lock(state_dir: &Path) -> Result<File, String> {
 
 /// The Unix time of [`NIGHT_AT`] in the logical day of `t`.
 fn night_at(host: &Host, t: i64) -> i64 {
-    let begin = host.next_boundary(t) - DAY;
-    let start = i64::from(host.settings().day_start);
-    begin + (i64::from(NIGHT_AT) - start).rem_euclid(1_440) * 60
+    host.time_of(NIGHT_AT.into(), t)
 }
 
 /// The host's nightly pass: once a logical day at [`NIGHT_AT`] or, when the host was down then,
@@ -924,7 +922,7 @@ pub fn nightly(host: &Host, now: i64) -> Option<i64> {
     let skills_dir = host.settings().skills_dir.clone()?;
     let state_dir = host.settings().state.clone();
     let day = host.day_of(now);
-    let tomorrow = night_at(host, host.next_boundary(now) + 60);
+    let tomorrow = host.next_day_at(now, |day| Some(night_at(host, day)))?;
     let mut state = State::read(&state_dir);
     if state.last_day.as_deref().is_some_and(|d| d >= day.as_str()) {
         return Some(tomorrow);

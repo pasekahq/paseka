@@ -62,10 +62,7 @@ impl Host {
     /// The Unix time of the local time `hhmm` in the logical day of `now`; none when `hhmm` is
     /// not `HH:MM`.
     pub(super) fn time_at(&self, hhmm: &str, now: i64) -> Option<i64> {
-        let minutes = i64::from(parse_hhmm(hhmm)?);
-        let begin = self.next_boundary(now) - 86_400;
-        let start = i64::from(self.settings.day_start);
-        Some(begin + (minutes - start).rem_euclid(1_440) * 60)
+        Some(self.time_of(parse_hhmm(hhmm)?.into(), now))
     }
 
     /// Sends the evening summary of the logical day of `now` when its time has come and it was
@@ -77,7 +74,7 @@ impl Host {
         let (root, socket) = self.settings.inbox.clone()?;
         let at = self.summary_at(now)?;
         let day = self.day_of(now);
-        let tomorrow = self.summary_at(self.next_boundary(now) + 60)?;
+        let tomorrow = self.next_day_at(now, |day| self.summary_at(day))?;
         let last = lock(&self.registry).state(LAST_SUMMARY).ok().flatten();
         // Without a record the summary never ran, so it missed nothing.
         let before = self.day_before(now);
@@ -248,7 +245,7 @@ impl Host {
     /// the core's goals of the day ([`Host::aims_of_day`]): the turn of an event is not given them
     /// as an owner turn is.
     pub fn evening_payload(&self, day: &str, mut blocks: Vec<Value>, now: i64) -> String {
-        let from = self.next_boundary(now) - 86_400;
+        let from = self.day_begin(now);
         let by_assistant = self.summary_by_assistant();
         let goals = if by_assistant {
             self.aims_of_day(from).unwrap_or_else(|e| {

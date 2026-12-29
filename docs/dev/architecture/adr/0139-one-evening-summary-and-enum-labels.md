@@ -108,8 +108,9 @@ is shown as itself. Nutrition labels `fixed` "Fixed range" and its Russian trans
 - The summary costs one agent turn a day when at least one plugin with a block is on.
 - Quiet hours are not applied: the owner picks the time. The core's quiet hours (ADR-0143) are for
   goal nudges.
-- The time is the owner's local `HH:MM` on the day's offset; on a DST change day the summary may
-  come an hour early or late.
+- The time is the owner's local `HH:MM`, read in the zone on that date also when the clocks change
+  that day (2026-12-29; it was an hour early or late then): the first of two such moments, and the
+  moment of the change when the clock skips it.
 - The agent cannot set the core's `summary_time` yet; the owner sets it in the dashboard.
 - An install where the host may not read `inbox.root` or reach `inbox.socket` sends no summary
   and says why on stderr; the packaged unit `paseka-plugins.service` reads the home read-only and

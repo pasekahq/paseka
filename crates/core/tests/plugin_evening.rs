@@ -158,6 +158,125 @@ fn a_day_of_a_clock_change_gets_its_summary_in_the_evening_and_not_before() {
     }
 }
 
+/// Issue 1307: Berlin around 2026-10-25 and 2026-03-29, a pass every ten minutes. Midnight UTC of
+/// the Friday, then the UTC minutes from it to the three beginnings of a day after that morning.
+#[test]
+fn each_day_around_a_clock_change_ends_once_and_the_time_to_look_again_is_later_than_now() {
+    const DAY: i64 = 24 * 60;
+    for (friday, day_start, begins) in [
+        (
+            1_792_713_600,
+            0,
+            [22 * 60, DAY + 22 * 60, 2 * DAY + 23 * 60],
+        ),
+        (
+            1_792_713_600,
+            4 * 60,
+            [DAY + 2 * 60, 2 * DAY + 3 * 60, 3 * DAY + 3 * 60],
+        ),
+        // 02:30 comes twice on that Sunday, at 00:30 and 01:30 UTC: the day begins at the first.
+        (1_792_713_600, 150, [DAY + 30, 2 * DAY + 30, 3 * DAY + 90]),
+        (
+            1_774_569_600,
+            0,
+            [23 * 60, DAY + 23 * 60, 2 * DAY + 22 * 60],
+        ),
+        (
+            1_774_569_600,
+            4 * 60,
+            [DAY + 3 * 60, 2 * DAY + 2 * 60, 3 * DAY + 2 * 60],
+        ),
+        // The clock skips 02:30 on that Sunday: the day begins with the change, at 01:00 UTC.
+        (1_774_569_600, 150, [DAY + 90, 2 * DAY + 60, 3 * DAY + 30]),
+    ] {
+        let scratch = Scratch::new();
+        let mut settings = settings(&scratch);
+        settings.inbox = Some(serve_inbox(&scratch.0));
+        settings.timezone = Some("Europe/Berlin".to_owned());
+        settings.day_start = day_start;
+        let host = Host::open(settings).unwrap();
+        host.set_core_setting("summary_time", "09:00", "en")
+            .unwrap();
+        let state = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
+        let closed = || -> String {
+            state
+                .query_row(
+                    "SELECT value FROM core_state WHERE key = 'last_closed_day'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let begins = begins.map(|minute| friday + minute * 60);
+        let ends = |t: i64| begins.into_iter().filter(|b| *b <= t).count();
+
+        // Turned on now, it counts as handled up to yesterday.
+        let forget = "DELETE FROM core_state WHERE key = 'last_summary_day'";
+        assert_eq!(state.execute(forget, []).unwrap(), 1);
+
+        let start = friday + 6 * 3_600;
+        host.close_days(start).unwrap();
+        let mut last = closed();
+        let mut changes = Vec::new();
+        for t in (start..begins[2] + 6 * 3_600).step_by(600) {
+            let at = format!("day_start {day_start}, {t}");
+            host.close_days(t).unwrap();
+            if closed() != last {
+                assert!(closed() > last, "{at}");
+                last = closed();
+                changes.push(t);
+            }
+            assert_eq!(ends(t), changes.len(), "{at}");
+            assert!(host.next_boundary(t) > t, "{at}");
+            // Between the two 02:30 the clock is back on the day before.
+            let back = ends(t)
+                .checked_sub(1)
+                .is_some_and(|n| host.day_of(t) < host.day_of(begins[n]));
+            if let Some(next) = begins.get(ends(t))
+                && !back
+            {
+                assert_eq!(host.next_boundary(t), *next, "{at}");
+            }
+            // 09:00 by the clock, whatever its offset, and the next pass for it lies ahead.
+            let nine = host.summary_at(t).unwrap();
+            assert_eq!(host.moment(nine).minute, 9 * 60, "{at}");
+            assert_eq!(host.day_of(nine), host.day_of(t), "{at}");
+            assert!(host.evening(t).unwrap() > t, "{at}");
+        }
+        assert_eq!(changes, begins, "day_start {day_start}");
+    }
+}
+
+/// Issue 1307: Berlin, a pass a minute from Saturday 2026-10-24 09:00 to Monday. The clock goes
+/// back to the day before a minute after `day_start`, or between it and the messages' time.
+#[test]
+fn a_day_start_beside_the_clock_change_leaves_no_time_to_look_again_behind() {
+    for (day_start, time) in [(2 * 60 + 59, "09:00"), (2 * 60 + 30, "02:45")] {
+        let scratch = Scratch::new();
+        let mut settings = settings(&scratch);
+        settings.inbox = Some(serve_inbox(&scratch.0));
+        settings.timezone = Some("Europe/Berlin".to_owned());
+        settings.day_start = day_start;
+        let host = Host::open(settings).unwrap();
+        for key in ["summary_time", "morning_summary_time"] {
+            host.set_core_setting(key, time, "en").unwrap();
+        }
+        let state = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
+        let forget = "DELETE FROM core_state WHERE key = 'last_summary_day'";
+        assert_eq!(state.execute(forget, []).unwrap(), 1);
+
+        for t in (1_792_825_200..1_792_969_200).step_by(60) {
+            for next in [
+                host.evening(t),
+                host.morning_summary(t),
+                host.due_message(t),
+            ] {
+                assert!(next.unwrap() > t, "day_start {day_start}, {t}: {next:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_summary_holds_the_first_notify_of_each_evening_run_and_nothing_else() {
     let scratch = Scratch::new();

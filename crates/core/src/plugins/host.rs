@@ -7,12 +7,14 @@
 //! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
 //! types from their writers to their readers (`data`, ADR-0160, ADR-0167), the removal of a
 //! package with its types (`remove`, ADR-0167 section 9), the plugins' days of the
-//! dashboard's calendar (`days`, ADR-0187), the owner's plans for a coming day (`plan`, ADR-0203),
+//! dashboard's calendar (`days`, ADR-0187), the bounds of the logical day in the owner's zone
+//! (`clock`), the owner's plans for a coming day (`plan`, ADR-0203),
 //! and the client ops of the core's goals (`aim_ops`, ADR-0189 section 3).
 
 pub mod aim_agent;
 pub mod aim_feed;
 pub mod aim_ops;
+mod clock;
 pub mod connectors;
 pub mod core_settings;
 pub mod data;
@@ -241,20 +243,6 @@ impl Host {
     /// The host's settings.
     pub fn settings(&self) -> &Settings {
         &self.settings
-    }
-
-    /// The logical day of Unix time `t`: the local date of `t - engine.day_start`.
-    pub fn day_of(&self, t: i64) -> String {
-        let local = t + self.zone.offset_at(t) - i64::from(self.settings.day_start) * 60;
-        date_of_days(local.div_euclid(86_400))
-    }
-
-    /// The first Unix time after `t` at which the logical day changes.
-    pub fn next_boundary(&self, t: i64) -> i64 {
-        let offset = self.zone.offset_at(t);
-        let start = i64::from(self.settings.day_start) * 60;
-        let local = t + offset - start;
-        (local.div_euclid(86_400) + 1) * 86_400 - offset + start
     }
 
     /// The context of a request at `now` in `lang`.
@@ -919,7 +907,7 @@ impl Host {
     /// # Errors
     /// A registry error.
     pub fn close_days(&self, now: i64) -> Result<(), String> {
-        let ended = self.day_of(self.next_boundary(now) - 86_400 - 1);
+        let ended = self.day_before_that_of(now);
         let last = lock(&self.registry).state(LAST_CLOSED)?;
         if last.is_some_and(|last| last.as_str() >= ended.as_str()) {
             return Ok(());

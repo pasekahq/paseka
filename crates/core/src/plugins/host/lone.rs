@@ -217,9 +217,7 @@ impl Host {
     pub fn lone_at(&self, now: i64) -> i64 {
         let n = self.nudging();
         let minutes = (i64::from(n.quiet_start) - LONE_BEFORE_QUIET).rem_euclid(1_440);
-        let begin = self.next_boundary(now) - 86_400;
-        let start = i64::from(self.settings.day_start);
-        begin + (minutes - start).rem_euclid(1_440) * 60
+        self.time_of(minutes, now)
     }
 
     /// Decides and sends the lone evening goal nudge of the logical day of `now` when its check
@@ -325,7 +323,7 @@ impl Host {
         let (root, socket) = self.settings.inbox.clone()?;
         let at = self.message_at(message, now)?;
         let day = self.day_of(now);
-        let tomorrow = self.message_at(message, self.next_boundary(now) + 60)?;
+        let tomorrow = self.next_day_at(now, |day| self.message_at(message, day))?;
         let key = message.last_key();
         let name = message.name();
         let last = lock(&self.registry).state(key).ok().flatten();
