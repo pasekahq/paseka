@@ -128,8 +128,10 @@ the data types `data.<type>` (ADR-0160) go through them.
 The host takes `events` only from a successful `Response`, only names the plugin declares, and
 writes them to `outbox` with their deliveries to every enabled listener (`[[on]]`, and for another
 plugin's event only when the listener lists it under `[[uses]] events`). It delivers after each
-run and on a timer: one listener call per delivery, in outbox order per emitter, retried after
-1, 2, 4, ... minutes up to an hour and dropped after a day with one audit line. The listener's
+run and on a timer: one listener call per delivery, in outbox order per emitter and event name (one
+that waits for its retry holds back the later ones, so a retry never overtakes a newer value; a
+`notify` waits for none), retried after 1, 2, 4, ... minutes up to an hour and dropped after a day,
+but never at its first attempt, with one audit line. The listener's
 request carries `event` with the outbox id. The host emits `core.day_closed {day}` once per day at
 `engine.day_start` (and on start for the last ended day when it was missed), and
 `core.plugin_enabled` and `core.plugin_disabled {plugin}`. Nothing is queued for a disabled

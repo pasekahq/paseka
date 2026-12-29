@@ -29,7 +29,7 @@ pub mod plan;
 pub mod remove;
 pub mod waiting;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -829,7 +829,8 @@ impl Host {
         }
     }
 
-    /// Runs the deliveries due at `now`; answers how many succeeded.
+    /// Runs the deliveries due at `now`; answers how many succeeded. One that fails and is tried
+    /// again later holds back the later ones of its lane, so none overtakes it.
     pub fn deliver_due(&self, now: i64) -> usize {
         let due = match lock(&self.registry).due(now) {
             Ok(due) => due,
@@ -839,7 +840,12 @@ impl Host {
             }
         };
         let mut done = 0;
+        let mut waiting = HashSet::new();
         for d in due {
+            let lane = d.lane();
+            if lane.as_ref().is_some_and(|lane| waiting.contains(lane)) {
+                continue;
+            }
             let payload = serde_json::from_slice::<Map<String, Value>>(d.payload.as_bytes())
                 .unwrap_or_default();
             let event = Event {
@@ -861,7 +867,8 @@ impl Host {
             };
             let registry = lock(&self.registry);
             let next = match &outcome {
-                Err(_) if now - d.at < DELIVERY_LIFETIME => {
+                // One held back for that long by an earlier delivery still gets a retry.
+                Err(_) if now - d.at < DELIVERY_LIFETIME || d.attempts == 0 => {
                     let shift = u32::try_from(d.attempts.clamp(0, 6)).unwrap_or(6);
                     Some(now + (60_i64 << shift).min(MAX_BACKOFF))
                 }
@@ -889,8 +896,13 @@ impl Host {
             } else {
                 done += 1;
             }
-            if let Err(e) = registry.delivered(d.outbox_id, &d.listener, next) {
+            let recorded = registry.delivered(d.outbox_id, &d.listener, next);
+            if let Err(e) = &recorded {
                 eprintln!("paseka-plugins: {e}");
+            }
+            // One that could not be marked done is sent again too.
+            if next.is_some() || recorded.is_err() {
+                waiting.extend(lane);
             }
         }
         done

@@ -3,11 +3,14 @@
 //! plugins' last goal states, the goal-nudge offers with their items and each core goal's
 //! reminder state (ADR-0143). Only the process holding `host.lock` opens it.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use paseka_contracts::plugin_client::RemovedRows;
 use rusqlite::types::Value as Sql;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+
+use super::host::notify::INBOX;
 
 pub(super) const PRAGMAS: &str =
     "PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;";
@@ -154,6 +157,23 @@ pub struct Due {
     pub payload: String,
     /// When it was emitted, Unix seconds.
     pub at: i64,
+}
+
+/// The listener, the emitter and the name of an event, whose deliveries go one after another: each
+/// may carry a newer value of the same record.
+pub type Lane = (String, String, String);
+
+/// The lane of a delivery; none to the owner inbox, whose notices replace nothing.
+fn lane(listener: &str, emitter: String, name: String) -> Option<Lane> {
+    (listener != INBOX).then(|| (listener.to_owned(), emitter, name))
+}
+
+impl Due {
+    /// The lane it is in.
+    #[must_use]
+    pub fn lane(&self) -> Option<Lane> {
+        lane(&self.listener, self.emitter.clone(), self.name.clone())
+    }
 }
 
 /// One row of `series`: a plugin's schedule and the hive series that carries it.
@@ -474,50 +494,80 @@ impl Registry {
         Ok(ids)
     }
 
-    /// The deliveries due at `now`, in outbox order.
+    /// The deliveries due at `now`, in outbox order. One behind an earlier delivery of its
+    /// [`Lane`] that waits for its retry is not due: the listener would take the newer value first
+    /// and then overwrite it with the older one.
     ///
     /// # Errors
     /// A database error.
     pub fn due(&self, now: i64) -> Result<Vec<Due>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT d.outbox_id, d.listener, d.tool, d.attempts, o.emitter, o.name, o.day,
-                        o.payload, o.at
-                 FROM delivery d JOIN outbox o ON o.id = d.outbox_id
-                 WHERE d.done = 0 AND d.next_at <= ?1 ORDER BY d.outbox_id, d.listener",
-            )
-            .map_err(|e| sql(&e))?;
-        let rows = stmt
-            .query_map(params![now], |r| {
-                Ok(Due {
-                    outbox_id: r.get(0)?,
-                    listener: r.get(1)?,
-                    tool: r.get(2)?,
-                    attempts: r.get(3)?,
-                    emitter: r.get(4)?,
-                    name: r.get(5)?,
-                    day: r.get(6)?,
-                    payload: r.get(7)?,
-                    at: r.get(8)?,
-                })
-            })
-            .map_err(|e| sql(&e))?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| sql(&e))
+        let mut due = Vec::new();
+        let mut waiting: HashSet<Lane> = HashSet::new();
+        self.open_deliveries(|next_at, lane, row| {
+            if next_at > now {
+                waiting.extend(lane);
+            } else if lane.is_none_or(|lane| !waiting.contains(&lane)) {
+                due.push(Due {
+                    outbox_id: row.get(0)?,
+                    listener: row.get(1)?,
+                    emitter: row.get(2)?,
+                    name: row.get(3)?,
+                    tool: row.get(5)?,
+                    attempts: row.get(6)?,
+                    day: row.get(7)?,
+                    payload: row.get(8)?,
+                    at: row.get(9)?,
+                });
+            }
+            Ok(())
+        })?;
+        Ok(due)
     }
 
-    /// The earliest time a delivery is due, none when nothing waits.
+    /// The earliest time a delivery is due, none when nothing waits; one behind another of its
+    /// [`Lane`] waits for that one.
     ///
     /// # Errors
     /// A database error.
     pub fn next_due(&self) -> Result<Option<i64>, String> {
-        self.conn
-            .query_row(
-                "SELECT MIN(next_at) FROM delivery WHERE done = 0",
-                [],
-                |r| r.get(0),
+        let mut next: Option<i64> = None;
+        let mut seen: HashSet<Lane> = HashSet::new();
+        self.open_deliveries(|next_at, lane, _| {
+            if lane.is_none_or(|lane| seen.insert(lane)) {
+                next = Some(next.map_or(next_at, |at| at.min(next_at)));
+            }
+            Ok(())
+        })?;
+        Ok(next)
+    }
+
+    /// Calls `each` with the time, the lane and the row of every delivery not done, in outbox
+    /// order.
+    fn open_deliveries(
+        &self,
+        mut each: impl FnMut(i64, Option<Lane>, &Row<'_>) -> rusqlite::Result<()>,
+    ) -> Result<(), String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT d.outbox_id, d.listener, o.emitter, o.name, d.next_at, d.tool, d.attempts,
+                        o.day, o.payload, o.at
+                 FROM delivery d JOIN outbox o ON o.id = d.outbox_id
+                 WHERE d.done = 0 ORDER BY d.outbox_id, d.listener",
             )
-            .map_err(|e| sql(&e))
+            .map_err(|e| sql(&e))?;
+        let mut rows = stmt.query([]).map_err(|e| sql(&e))?;
+        while let Some(row) = rows.next().map_err(|e| sql(&e))? {
+            let read = || {
+                Ok((
+                    row.get(4)?,
+                    lane(&row.get::<_, String>(1)?, row.get(2)?, row.get(3)?),
+                ))
+            };
+            let (next_at, lane) = read().map_err(|e| sql(&e))?;
+            each(next_at, lane, row).map_err(|e| sql(&e))?;
+        }
+        Ok(())
     }
 
     /// Marks a delivery done (`next_at` none) or due again at `next_at` after one more attempt.

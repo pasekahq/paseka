@@ -259,8 +259,8 @@ schema = "schema/types/glucose.json"
   required for the delivered types, and so is a writer's `replay`. Every record is checked against
   its type; a record that does not validate is dropped and the rest are kept.
 - A delivered type's record reaches the `tool` of every enabled reader, as `Request.event`
-  `{id, name, emitter, day, at, payload}`: at least once and in order per emitter, so `id` is the
-  reader's idempotency key. Turning a reader on calls the `replay` of every enabled writer of its
+  `{id, name, emitter, day, at, payload}`: at least once and in order per emitter and type, so `id` is
+  the reader's idempotency key. Turning a reader on calls the `replay` of every enabled writer of its
   types. A kept type is filed into the layer; a reader asks for it with `data_query`, and a reader
   with a `tool` gets the changes as `data.<type>` from emitter `core`.
 - `Request.subscribed` tells a writer which of its types an enabled package reads.
