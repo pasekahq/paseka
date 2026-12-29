@@ -37,7 +37,7 @@ from upgrade_run import OWNER, TOKEN, BotApi, poll
 
 TITLE = "answer-latency"
 FIGURE = "answer_latency_ms"
-LIMIT_S = 10.0
+LIMIT_S = 3.0
 DETACH_AFTER_S = 1
 # The hive's poll of a turn card's run and the daemon's pass interval: longer than the run.
 POLL_S = 3600
