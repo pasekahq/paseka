@@ -22,7 +22,8 @@ const JOURNAL: &str = "journal";
 pub const MARK_WAIT_MS: i64 = 10 * 60 * 1000;
 /// How long a mark waits for any turn at all before it is dropped.
 pub const MARK_GIVE_UP_MS: i64 = DAY_MS;
-/// Cases and turns are kept this many days; aggregates and the sent log [`KEEP_DAYS`].
+/// Cases, turns, answered or expired reports and replaced documents are kept this many days;
+/// aggregates, answered or expired batches and the sent log [`KEEP_DAYS`].
 pub const KEEP_TURN_DAYS: u64 = 90;
 /// See [`KEEP_TURN_DAYS`].
 pub const KEEP_TURNS_MS: i64 = KEEP_TURN_DAYS as i64 * DAY_MS;
@@ -639,6 +640,15 @@ fn retention(tx: &Transaction<'_>, now_ms: i64) -> Result<(), String> {
     tx.execute(
         "DELETE FROM sent WHERE at_ms < ?1",
         [now_ms - KEEP_DAYS * DAY_MS],
+    )
+    .map_err(sql)?;
+    // A batch stays as long as the days it covers: the next one starts after the last answered.
+    // An approved document waits for its delivery, however long that takes.
+    tx.execute(
+        "DELETE FROM doc WHERE state IN ('sent', 'rejected', 'expired', 'replaced')
+         AND coalesce(decided_ms, created_ms) <
+             CASE WHEN kind = 'batch' AND state <> 'replaced' THEN ?1 ELSE ?2 END",
+        [now_ms - KEEP_DAYS * DAY_MS, cutoff],
     )
     .map_err(sql)?;
     Ok(())

@@ -1463,6 +1463,115 @@ fn an_approved_document_can_be_withdrawn_until_it_is_sent() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The files under `dir` that hold `word`.
+fn files_with(dir: &Path, word: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_with(&path, word));
+        } else if fs::read(&path)
+            .unwrap()
+            .windows(word.len())
+            .any(|w| w == word.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// `forget --all` leaves the owner's words in no file: not in the database, its WAL, an exported
+/// report or a mark that was not collected yet.
+#[test]
+fn forget_all_leaves_the_words_in_no_file_of_the_state() {
+    const WORD: &str = "CANARY-COMMENT";
+    let (dir, s, mut store) = store_with_cases("forget-files");
+    let input = report::Input {
+        words: Some(format!("{WORD} the answer was late")),
+        ..report::Input::default()
+    };
+    let (doc, _) = report::draft(&mut store, &s, "latest", &input, NOON).unwrap();
+    batch::answer(&mut store, &doc.sha256, Answer::Approve, NOON + 1_000).unwrap();
+    let (_, file) = batch::export(&mut store, &s, Some(&doc.sha256), None, NOON + 2_000).unwrap();
+    let late = Mark {
+        id: "bug2".to_owned(),
+        at_ms: NOON + 3_000,
+        kind: "bug".to_owned(),
+        turn: None,
+        comment: Some(format!("{WORD} again")),
+    };
+    let mark = spool::write(&s.spool(), &late).unwrap();
+    let before = files_with(&s.dir, WORD);
+    assert!(
+        before.contains(&file) && before.contains(&mark),
+        "{before:?}"
+    );
+    assert!(before.len() > 2, "the store holds the words: {before:?}");
+
+    batch::forget(&mut store, &s, true).unwrap();
+    assert_eq!(files_with(&s.dir, WORD), Vec::<PathBuf>::new());
+    // Again, with nothing left to remove.
+    batch::forget(&mut store, &s, true).unwrap();
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Without `--all` the exported files stay, and the deleted cases and pending report are gone from
+/// the store's files.
+#[test]
+fn forget_keeps_the_exported_files_and_scrubs_the_cases() {
+    const WORD: &str = "CANARY-COMMENT";
+    let (dir, s, mut store) = store_with_cases("forget-cases");
+    collect::collect(&mut store, &s, NOON).unwrap();
+    assert_ne!(files_with(&s.dir, WORD), Vec::<PathBuf>::new());
+    let kept = s.out().join("paseka-report.json");
+    fs::create_dir_all(s.out()).unwrap();
+    fs::write(&kept, "exported").unwrap();
+    batch::forget(&mut store, &s, false).unwrap();
+    assert_eq!(files_with(&s.dir, WORD), Vec::<PathBuf>::new());
+    assert!(kept.exists());
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Answered, expired and replaced documents go after their time; an approved one waits for its
+/// delivery, and a batch stays while a day it covers could be offered again.
+#[test]
+fn old_documents_are_removed_after_their_time_and_an_approved_one_is_not() {
+    let (dir, s, mut store) = store_with_cases("doc-retention");
+    let day = time::DAY_MS;
+    let old = |days: i64| NOON - days * day - 1;
+    let rows = [
+        ("report", "rejected", old(90), false),
+        ("report", "sent", old(90), false),
+        ("report", "expired", old(90), false),
+        ("report", "rejected", old(89), true),
+        ("report", "approved", old(500), true),
+        ("batch", "replaced", old(90), false),
+        ("batch", "sent", old(90), true),
+        ("batch", "rejected", old(399), true),
+        ("batch", "sent", old(400), false),
+    ];
+    for (n, (kind, state, at, _)) in rows.iter().enumerate() {
+        store
+            .conn
+            .execute(
+                "INSERT INTO doc(id, kind, created_ms, bytes, sha256, state, decided_ms)
+                 VALUES(?1, ?2, ?3, x'00', ?4, ?5, ?3)",
+                rusqlite::params![n as i64 + 1, kind, at, format!("{n:064}"), state],
+            )
+            .unwrap();
+    }
+    collect::collect(&mut store, &s, NOON).unwrap();
+    for (n, (kind, state, _, kept)) in rows.iter().enumerate() {
+        let found = batch::find(&store.conn, &format!("{n:064}")).unwrap();
+        assert_eq!(found.is_some(), *kept, "{n}: {kind} {state}");
+    }
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// A no to an older report of a turn leaves the case at its newer one, which still waits.
 #[test]
 fn a_no_to_an_older_report_leaves_the_newer_one_pending_in_its_case() {

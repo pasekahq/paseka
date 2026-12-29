@@ -653,10 +653,11 @@ pub fn sent(conn: &Connection) -> Result<Vec<String>, String> {
     .map_err(sql)
 }
 
-/// Deletes the cases and the pending documents; with `all` also the turns, the aggregates, the
-/// sent log, the marks, the offered unit failures and the install id. The cursors of the journal
-/// and the inbox stay, so nothing is read again.
-pub fn forget(store: &mut Store, all: bool) -> Result<(), String> {
+/// Deletes the cases, the marks and the pending documents; with `all` also the turns, the
+/// aggregates, every other document, the sent log, the offered unit failures, the install id, the
+/// marks not collected yet and the files in `out/`. The cursors of the journal and the inbox stay,
+/// so nothing is read again. What is deleted is gone from the store's files too.
+pub fn forget(store: &mut Store, settings: &Settings, all: bool) -> Result<(), String> {
     let tx = store.conn.transaction().map_err(sql)?;
     tx.execute_batch(
         "DELETE FROM \"case\"; DELETE FROM signal; DELETE FROM mark;
@@ -671,5 +672,36 @@ pub fn forget(store: &mut Store, all: bool) -> Result<(), String> {
         )
         .map_err(sql)?;
     }
-    tx.commit().map_err(sql)
+    tx.commit().map_err(sql)?;
+    // Each is tried, so a full disk or a reader of the database does not keep the files.
+    let mut left: Vec<String> = Vec::new();
+    if all {
+        left.extend(remove_files(&settings.spool()).err());
+        left.extend(remove_files(&settings.out()).err());
+    }
+    left.extend(store.scrub().err());
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(left.join("; "))
+    }
+}
+
+/// Removes every file in `dir`, also a temporary one an interrupted write left; a missing `dir`
+/// has none.
+fn remove_files(dir: &Path) -> Result<(), String> {
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(dir, e)),
+    };
+    for entry in entries {
+        let path = entry.map_err(|e| failed(dir, e))?.path();
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&path, e)),
+            _ => {}
+        }
+    }
+    Ok(())
 }

@@ -671,7 +671,10 @@ The whole record is in `archive/`; what holds of it:
   every command is one short process. The upload is a program of its own (ADR-0137).
 - Decision 2: the store is `<state>/paseka/feedback`: `feedback.sqlite`, mode 0600, under the lock
   file `feedback.lock`, which every writer holds; the spool of marks; `out/` with exported
-  documents. Turns are kept 90 days, the projected days and what left the host 400 days.
+  documents. Turns are kept 90 days, the projected days and what left the host 400 days. Since
+  2026-12-29 (#1164) a sent, rejected or expired report and a replaced document go 90 days after
+  that, such a batch after 400, and an approved document stays until it is sent; `forget` leaves
+  no deleted text in the store's files, and `forget --all` also empties the spool and `out/`.
 - Decision 3: `mark` writes one file and opens no database. `approve` and `reject` act only on a
   `pending` document whose sha256 starts with the given prefix of at least 8 hex digits; `reject`
   also takes back an `approved` one that is not sent yet (2026-12-29, #1214). `approve`

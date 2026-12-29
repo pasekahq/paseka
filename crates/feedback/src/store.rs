@@ -123,7 +123,8 @@ impl Store {
     fn init(mut conn: Connection, lock: File) -> Result<Self, String> {
         let sql = |e: rusqlite::Error| format!("feedback.sqlite: {e}");
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;
+             PRAGMA secure_delete = ON;",
         )
         .map_err(sql)?;
         let tx = conn.transaction().map_err(sql)?;
@@ -155,6 +156,24 @@ impl Store {
         }
         tx.commit().map_err(sql)?;
         Ok(Self { conn, _lock: lock })
+    }
+
+    /// Rewrites the database without its free pages and empties the WAL, so nothing deleted
+    /// stays in either file, also what a build without `secure_delete` deleted.
+    pub fn scrub(&self) -> Result<(), String> {
+        self.conn.execute_batch("VACUUM").map_err(sql)?;
+        let busy: bool = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .map_err(sql)?;
+        if busy {
+            return Err(
+                "feedback.sqlite is being read, so its -wal file still holds what was deleted: \
+                 run the same command again"
+                    .to_owned(),
+            );
+        }
+        Ok(())
     }
 
     /// A value of table `meta`.

@@ -43,7 +43,7 @@ paseka feedback approve SHA         # or reject SHA: your answer for exactly thi
 paseka feedback upload [SHA]        # send what you approved to the developers' intake
 paseka feedback export [--out FILE] # or write it to a file to forward yourself
 paseka feedback sent                # what has left this host
-paseka feedback forget [--all]      # delete the cases and the pending batches
+paseka feedback forget [--all]      # delete the cases and the pending batches; --all: everything collected and the exports in its out/
 ```
 
 The same from Telegram, and what a batch holds: [feedback](feedback.md). Nothing is sent before

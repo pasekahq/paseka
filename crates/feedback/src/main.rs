@@ -43,7 +43,7 @@ paseka-feedback: feedback and anonymous statistics; nothing leaves without your 
                           link of a new public GitHub issue
   sent                    what left this host
   forget [--all]          delete cases and pending batches; --all also the aggregates,
-                          the sent log and the install id
+                          the sent log, the exports in out/ and the install id
   insights [DAYS]         your own use of the last DAYS days (default 30, at most 90)
   cases [DAYS]            the local cases with their numbers (default 7)
   draft CASE [--words TEXT] [--story FILE] [--exact FILE] [--window FILE] [--no-error-texts]
@@ -341,7 +341,7 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
                 return Ok(None);
             }
             let mut store = Store::open(&settings.dir)?;
-            batch::forget(&mut store, all)?;
+            batch::forget(&mut store, settings, all)?;
             "forgotten\n".to_owned()
         }
         "insights" | "cases" if rest.len() <= 1 => {
