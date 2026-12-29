@@ -6,12 +6,15 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_fake_inbox import C1, violations
-from test_hive import env, fake_time, mk, record_spawns, run_heads_inline, tick_until_terminal, workers  # noqa: F401
-from hive import api, liveness, runner, store
+from test_hive import env, events_of, fake_time, mk, record_spawns, run_heads_inline, tick_until_terminal, workers  # noqa: F401
+from test_script_executor import create as script_card
+from hive import api, dispatcher, head_liveness, liveness, runner, store
 from hive.dispatcher import Dispatcher
 
 UNIT = 'hive-run-7'
@@ -139,9 +142,19 @@ def world(env, tmp_path, monkeypatch):  # noqa: F811
     d.cgroup_root = tmp_path / 'cgroup'
     d.proc_root = tmp_path / 'proc'
     manager(d.cgroup_root)
-    d.stopped = []
-    d.stop_unit = lambda r: d.stopped.append(r['unit'])
+    d.stopped, d.stubborn = [], False
+
+    def stop_unit(run):
+        d.stopped.append(run['unit'])
+        end_leftovers(d, run)
+    d.stop_unit = stop_unit
     return cfg, conn, d, now
+
+
+def end_leftovers(d, run):
+    """A stopped unit loses all but its runner at once, unless the test's processes are `stubborn`."""
+    if not d.stubborn and (unit_dir(d.cgroup_root, run['unit']) / 'cgroup.procs').exists():
+        hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID], {})
 
 
 def latest(conn, cid):
@@ -403,7 +416,7 @@ def test_a_steer_to_a_card_waiting_on_live_processes_stops_them_and_reaches_the_
 def test_a_failed_stop_keeps_the_card_waiting_until_a_later_stop_is_queued(world):
     _, conn, d, _ = world
     error = ['systemctl exit 1: bus gone']
-    d.stop_unit = lambda r: d.stopped.append(r['unit']) or error[0]
+    d.stop_unit = lambda r: d.stopped.append(r['unit']) or error[0] or end_leftovers(d, r)
     cid = mk(conn, '[ok] head leaves a loop polling a pull request')
     d.tick()
     run = leave(conn, d, claim(conn, d, cid), LOOP)
@@ -816,3 +829,330 @@ def test_cancel_after_a_steer_ended_the_wait_stops_what_the_later_round_left(wor
     assert (card['state'], later['round'], kinds_of(card, 'process_ended')) == ('check', 2, [])
     assert d.cancel(cid, 'not needed') is True
     assert stopped == [later['unit']]
+
+
+# ── stops that nobody waits for ──────────────────────────────────────────
+
+def test_a_timed_out_script_with_a_unit_ends_as_a_timeout_whatever_its_runner_records(world, tmp_path):
+    """It keeps its slot while it is being stopped; the exit its runner then records does not count."""
+    _, conn, d, now = world
+    cid = script_card(conn, tmp_path, script_timeout=42)
+    d.tick()
+    run = claim(conn, d, cid)
+    now[0] += 42 + 121
+    d.tick()
+    now[0] += 5
+    d.tick()
+    reason = 'timeout: running 163s > 42.0s'
+    assert [e['data'] for e in events_of(conn, cid, 'timeout_stop')] == [{'run': run['id'], 'reason': reason}]
+    assert (latest(conn, cid)['status'], events_of(conn, cid, 'run_reaped')) == ('running', [])
+    exited_with_report(conn, run)
+    d.tick()
+    ended = latest(conn, cid)
+    assert (ended['status'], ended['outcome'], ended['error'], ended['handled']) == ('timeout', 'timeout', reason, 1)
+    assert [e['data'] for e in events_of(conn, cid, 'run_reaped')] == [{'run': run['id'], 'role': 'worker', 'reason': reason}]
+    assert api.get(conn, cid)['state'] == 'blocked' and set(d.stopped) == {run['unit']}
+
+
+def test_a_timed_out_script_whose_runner_was_killed_ends_as_the_first_timeout(world, tmp_path):
+    _, conn, d, now = world
+    cid = script_card(conn, tmp_path, script_timeout=42)
+    d.tick()
+    run = claim(conn, d, cid)
+    now[0] += 42 + 121
+    assert d.reap() == 0
+    gone(d, run)
+    now[0] += 30
+    assert (d.reap(), d.reap()) == (1, 0)
+    assert latest(conn, cid)['error'] == 'timeout: running 163s > 42.0s'
+
+
+def test_the_next_worker_starts_only_when_nothing_of_the_one_stopped_for_a_steer_is_left(world):
+    _, conn, d, now = world
+    cid = mk(conn, '[ok] steered')
+    d.tick()
+    run = claim(conn, d, cid)
+    api.steer(conn, cid, 'smaller font', actor='owner')
+    now[0] += 91
+    d.stubborn = True
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, *LEFTOVERS], LEFTOVERS)
+    d.tick()
+    assert set(d.stopped) == {run['unit']}
+    exited_with_report(conn, run)
+    d.tick()
+    assert (len(api.get(conn, cid)['runs']), api.get(conn, cid)['state']) == (1, 'queued')
+    gone(d, run)
+    d.tick()
+    assert len(events_of(conn, cid, 'steer_handoff')) == 1 and len(api.get(conn, cid)['runs']) == 2
+
+
+@pytest.mark.parametrize('code', [1, -15])
+def test_the_next_round_waits_for_the_leftovers_of_a_failed_one(world, code):
+    _, conn, d, _ = world
+    d.stubborn = True
+    cid = mk(conn, '[ok] exits with leftovers')
+    d.tick()
+    run = leave(conn, d, claim(conn, d, cid), LEFTOVERS, report='RESULT: partial', code=code)
+    d.tick()
+    d.tick()
+    assert (len(api.get(conn, cid)['runs']), set(d.stopped)) == (1, {run['unit']})
+    gone(d, run)
+    d.tick()
+    assert len(api.get(conn, cid)['runs']) == 2
+
+
+def test_a_quiet_head_that_was_stopped_is_followed_only_when_it_is_gone(world, monkeypatch):
+    _, conn, d, _ = world
+    d.stubborn = True
+    cid = mk(conn, '[ok] quiet')
+    d.tick()
+    run = claim(conn, d, cid)
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, *LEFTOVERS], LEFTOVERS)
+    monkeypatch.setattr(head_liveness, 'due', lambda *args: True)
+    monkeypatch.setattr(head_liveness, 'sample', lambda *args: None)
+    monkeypatch.setattr(head_liveness, 'step', lambda *args: 'stop')
+    monkeypatch.setattr(head_liveness, 'state', lambda *args: {'active_at': 0, 'quiet_at': 0})
+    d.tick()
+    d.tick()
+    assert (latest(conn, cid)['status'], len(api.get(conn, cid)['runs'])) == ('crashed', 1)
+    gone(d, run)
+    d.tick()
+    assert len(api.get(conn, cid)['runs']) == 2
+
+
+def test_a_stop_that_was_lost_is_repeated_and_the_card_goes_on(world, monkeypatch):
+    """The dispatcher died between journaling the stop and asking for it; the head then ended and left a browser."""
+    cfg, conn, d, now = world
+    cid = mk(conn, '[ok] steered')
+    d.tick()
+    run = claim(conn, d, cid)
+    api.steer(conn, cid, 'smaller font', actor='owner')
+    now[0] += 91
+
+    def dies(run):
+        raise KeyboardInterrupt
+    with monkeypatch.context() as patch:
+        patch.setattr(d, 'kill', dies)
+        with pytest.raises(KeyboardInterrupt):
+            d.tick()
+    stale_unit(d, cfg['db'], run['id'])
+    with (unit_dir(d.cgroup_root, run['unit']) / 'cgroup.procs').open('a') as procs:
+        procs.write('4001\n')
+    (d.proc_root / '4001').mkdir()
+    (d.proc_root / '4001' / 'cmdline').write_bytes(LEFTOVERS[4001])
+    conn.execute("UPDATE runs SET status='interrupted', pid=? WHERE id=?", (RUNNER_PID, run['id']))
+    d.stubborn = True
+    for _ in range(4):
+        d.tick()
+        now[0] += 60
+    assert set(d.stopped) == {run['unit']} and len(api.get(conn, cid)['runs']) == 1
+    gone(d, run)
+    d.tick()
+    assert len(api.get(conn, cid)['runs']) == 2
+
+
+def test_the_members_of_a_panel_round_do_not_wait_for_each_other(world):
+    _, conn, d, _ = world
+    d.stubborn = True
+    cid = mk(conn, '[ok] panel')
+    d.tick()
+    run = claim(conn, d, cid)
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, *LEFTOVERS], LEFTOVERS)
+    exited_with_report(conn, run)
+    card = dict(api.card_row(conn, cid))
+    assert d.predecessor_lives(card) and not d.predecessor_lives(card, {'label': 'a'})
+    assert d.predecessor_lives({**card, 'state': 'queued'}, {'label': 'a'})
+    conn.execute('UPDATE runs SET pid=? WHERE id=?', (RUNNER_PID, run['id']))
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID], {RUNNER_PID: b'python3\x00'})
+    assert not d.predecessor_lives(card)
+
+
+def test_the_second_attempt_of_a_panel_member_waits_for_its_first(world):
+    _, conn, d, _ = world
+    d.stubborn = True
+    cid = mk(conn, '[ok] panel')
+    d.tick()
+    run = claim(conn, d, cid)
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, *LEFTOVERS], LEFTOVERS)
+    exited_with_report(conn, run)
+    conn.execute("UPDATE runs SET member='a' WHERE id=?", (run['id'],))
+    card = api.card_row(conn, cid)
+    assert (d.predecessor_lives(card, {'label': 'a'}), d.predecessor_lives(card, {'label': 'b'})) == (True, False)
+
+
+def test_a_steered_head_with_dying_children_hands_its_round_off_with_the_feedback(world):
+    """No RESULT line and a non-zero exit look like work handed to its children, but they are being stopped."""
+    _, conn, d, now = world
+    d.stubborn = True
+    cid = mk(conn, '[ok] steered mid-work')
+    conn.execute("UPDATE cards SET feedback='gate exit 1: fix the parser' WHERE id=?", (cid,))
+    d.tick()
+    run = claim(conn, d, cid)
+    api.steer(conn, cid, 'smaller font', actor='owner')
+    now[0] += 91
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, *LEFTOVERS], LEFTOVERS)
+    d.tick()
+    exited_with_report(conn, run, report='', code=-15)
+    d.tick()
+    card = api.get(conn, cid)
+    assert (card['state'], kinds_of(card, 'process_wait'), len(kinds_of(card, 'steer_handoff'))) == ('queued', [], 1)
+    gone(d, run)
+    d.tick()
+    assert 'gate exit 1: fix the parser' in latest(conn, cid)['prompt'] and len(api.get(conn, cid)['runs']) == 2
+
+
+def test_leftovers_nobody_stopped_are_stopped_by_the_run_that_waits_for_them(world):
+    _, conn, d, _ = world
+    cid, run = ended_run(conn, d, '[ok] left a browser', state='queued')
+    start_unit(d.cgroup_root, run['unit'])
+    hold(d.cgroup_root, d.proc_root, run['unit'], [RUNNER_PID, *LEFTOVERS], LEFTOVERS)
+    d.launch()
+    assert (d.stopped, len(api.get(conn, cid)['runs'])) == ([run['unit']], 1)
+    assert [e['run'] for e in kinds_of(api.get(conn, cid), 'process_stopped')] == [run['id']]
+    d.launch()
+    assert (d.stopped, len(api.get(conn, cid)['runs'])) == ([run['unit']], 2)
+
+
+def test_the_unit_of_another_hives_run_of_the_same_number_is_neither_waited_for_nor_stopped(world, tmp_path):
+    _, conn, d, _ = world
+    cid, run = ended_run(conn, d, '[ok] shares a run number', state='queued')
+    stale_unit(d, tmp_path / 'other.db', run['id'])
+    with (unit_dir(d.cgroup_root, run['unit']) / 'cgroup.procs').open('a') as procs:
+        procs.write('4001\n')
+    (d.proc_root / '4001').mkdir()
+    (d.proc_root / '4001' / 'cmdline').write_bytes(LEFTOVERS[4001])
+    assert d.stop_ended_units(cid) == []
+    d.launch()
+    assert (d.stopped, len(api.get(conn, cid)['runs'])) == ([], 2)
+
+
+def test_a_card_that_ran_in_a_unit_starts_on_a_host_without_a_user_manager(world):
+    _, conn, d, _ = world
+    cid, _ = ended_run(conn, d, '[ok] moved to another host', state='queued')
+    shutil.rmtree(d.cgroup_root)
+    d.launch()
+    assert len(api.get(conn, cid)['runs']) == 2
+
+
+@pytest.mark.parametrize('role', ['worker', 'reviewer'])
+def test_a_cancel_waits_for_a_unit_whose_runner_already_recorded_its_exit(world, monkeypatch, role):
+    """The head obeys the stop and its runner records that; a grandchild ignores it until systemd kills it."""
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] cancelled', review=True)
+    d.tick()
+    run = claim(conn, d, cid)
+    conn.execute('UPDATE runs SET role=? WHERE id=?', (role, run['id']))
+    d.stop_unit = lambda r: conn.execute("UPDATE runs SET status='exited' WHERE id=? AND status='running'", (r['id'],)) and None
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 3:
+            gone(d, run)
+    monkeypatch.setattr(dispatcher, 'time', SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=sleep))
+    assert d.cancel(cid) is True
+    assert not d.alive(run) and len(sleeps) == 3
+
+
+# ── units that outlived their run ────────────────────────────────────────
+
+def stale_unit(d, db, run_id, pid=RUNNER_PID, slice_=APP):
+    """A live unit of run `run_id` whose runner works on `db`."""
+    name = f'hive-run-{run_id}'
+    start_unit(d.cgroup_root, name, slice_=slice_)
+    argv = ['python3', '-m', 'hive.runner', '--db', str(db), '--run-id', str(run_id), '--config', 'c']
+    hold(d.cgroup_root, d.proc_root, name, [pid], {pid: '\0'.join(argv).encode() + b'\0'}, slice_)
+    return name
+
+
+def looks(d, now, *steps):
+    """What each look of stop_stale_units returns, `steps` seconds after the one before."""
+    found = []
+    for step in steps:
+        now[0] += step
+        found.append(d.stop_stale_units())
+    return found
+
+
+def ended_run(conn, d, title, **card):
+    """(card, run) of a card whose only worker run ended and was handled."""
+    cid = mk(conn, title)
+    d.tick()
+    run = claim(conn, d, cid)
+    gone(d, run)
+    conn.execute("UPDATE runs SET status='exited', exit_code=0, handled=1, ended_at=? WHERE id=?", (d.clock(), run['id']))
+    fields = {'state': 'done', 'wait_reason': None, **card}
+    conn.execute('UPDATE cards SET state=?, wait_reason=? WHERE id=?', (fields['state'], fields['wait_reason'], cid))
+    return cid, run
+
+
+@pytest.mark.parametrize('slice_', [APP, NESTED])
+def test_a_unit_that_outlived_its_run_is_stopped_after_the_grace_and_again_while_it_lives(world, slice_):
+    cfg, conn, d, now = world
+    cid, run = ended_run(conn, d, '[ok] its runner hangs')
+    unit = stale_unit(d, cfg['db'], run['id'], slice_=slice_)
+    assert looks(d, now, 60, 60, 59, 1, 60, 60) == [[], [], [], [unit], [], [unit]]
+    assert d.stopped == [unit, unit]
+    assert [e['data'] for e in events_of(conn, cid, 'stale_unit_stopped')] == [{'run': run['id'], 'unit': unit}]
+
+
+def test_a_tick_stops_the_unit_of_a_run_the_database_does_not_know(world):
+    cfg, conn, d, now = world
+    unit = stale_unit(d, cfg['db'], 987)
+    assert 'stale_units' not in d.tick()
+    now[0] += 120
+    assert d.tick()['stale_units'] == [unit] == d.stopped
+
+
+@pytest.mark.parametrize('case', ['running', 'unhandled', 'check', 'process', 'another-hive', 'ended-in-the-grace'])
+def test_a_unit_something_still_needs_is_left_alone(world, tmp_path, case):
+    cfg, conn, d, now = world
+    cid, run = ended_run(conn, d, '[ok] its unit is needed')
+    db = tmp_path / 'other.db' if case == 'another-hive' else cfg['db']
+    stale_unit(d, db, run['id'])
+    if case == 'running':
+        conn.execute("UPDATE runs SET status='running', handled=0 WHERE id=?", (run['id'],))
+    elif case == 'unhandled':
+        conn.execute('UPDATE runs SET handled=0 WHERE id=?', (run['id'],))
+    elif case == 'check':
+        conn.execute("UPDATE cards SET state='check' WHERE id=?", (cid,))
+    elif case == 'process':
+        conn.execute("UPDATE cards SET state='blocked', wait_reason='process' WHERE id=?", (cid,))
+        with store.tx(conn):
+            store.event(conn, cid, 'process_wait', {'run': run['id'], 'round': 1, 'processes': []})
+    first = looks(d, now, 60)
+    if case == 'ended-in-the-grace':
+        shutil.rmtree(unit_dir(d.cgroup_root, f"hive-run-{run['id']}"))
+    assert first + looks(d, now, 60, 120, 120) == [[]] * 4
+    assert d.stopped == []
+
+
+def test_a_unit_is_stopped_once_its_card_waits_on_a_later_run_or_is_in_a_later_round(world):
+    cfg, conn, d, now = world
+    cid, run = ended_run(conn, d, '[ok] moved on', state='check')
+    conn.execute('UPDATE cards SET round=2 WHERE id=?', (cid,))
+    unit = stale_unit(d, cfg['db'], run['id'])
+    assert looks(d, now, 60, 120) == [[], [unit]]
+
+
+def test_a_refused_stop_of_a_stale_unit_is_journaled_once_and_tried_again(world):
+    cfg, conn, d, now = world
+    cid, run = ended_run(conn, d, '[ok] its stop is refused')
+    unit = stale_unit(d, cfg['db'], run['id'])
+    tried = []
+    d.stop_unit = lambda r: tried.append(r['unit']) or 'systemctl exit 1: bus gone'
+    assert looks(d, now, 60, 120, 120) == [[], [], []]
+    assert tried == [unit, unit] and events_of(conn, cid, 'stale_unit_stopped') == []
+    assert [e['data'] for e in events_of(conn, cid, 'stale_unit_stop_failed')] == [
+        {'run': run['id'], 'unit': unit, 'error': 'systemctl exit 1: bus gone'}]
+
+
+def test_units_are_listed_by_name_and_without_a_runner_belong_to_no_database(tmp_path):
+    cgroup, proc = tmp_path / 'cgroup', tmp_path / 'proc'
+    assert liveness.run_units(cgroup) == {}
+    start_unit(cgroup, UNIT)  # no cgroup.procs: it ends while it is read
+    start_unit(cgroup, 'hive-run-8')
+    hold(cgroup, proc, 'hive-run-8', [4001, 4999], {4001: b'sleep\x00600\x00'})
+    units = liveness.run_units(cgroup)
+    assert units == {unit: unit_dir(cgroup, unit) for unit in (UNIT, 'hive-run-8')}
+    assert [liveness.runner_db(units[unit], proc) for unit in units] == [None, None]

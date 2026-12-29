@@ -7,7 +7,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from test_hive import Clock, before_next_lock, env, events_of, mk, kinds, ticks_before  # noqa: F401
+from test_hive import Clock, before_next_lock, env, events_of, mk, kinds, record_spawns, ticks_before  # noqa: F401
 from test_inspect import running
 from test_judge import in_check
 from test_queue_admission import live_runs
@@ -324,7 +324,7 @@ def test_a_head_that_exits_before_its_stop_does_not_keep_the_next_one_running(en
 def test_a_cancel_waits_60_seconds_for_the_head_to_exit_looking_every_tenth_of_one(env, monkeypatch):
     _, conn, d = env
     cid, rid = running_card(conn, '[ok] ignores its stop')
-    now, slept, looks = [1000.0], [], [1059.9, 1060.0]
+    now, slept, looks = [1000.0], [], [1000.0, 1059.9, 1060.0]  # the first look is the one under the lock
     monkeypatch.setattr(dispatcher, 'time', SimpleNamespace(time=time.time, monotonic=lambda: now[0], sleep=slept.append))
 
     def alive(run):
@@ -338,6 +338,50 @@ def test_a_cancel_waits_60_seconds_for_the_head_to_exit_looking_every_tenth_of_o
     assert str(gave_up.value) == f'cancelled {cid}; run {rid} has not exited; retry cancel'
     assert slept == [0.1]
     assert api.card_row(conn, cid)['state'] == 'cancelled'
+
+
+def test_other_cards_go_on_while_a_cancel_waits_for_its_head(env, monkeypatch):
+    """The tick that runs meanwhile claims another card and leaves the stopped run its slot; the next one sees the head
+    end first, and nothing is recorded twice."""
+    _, conn, d = env
+    cid, rid = running_card(conn, '[ok] ignores its stop')
+    other = mk(conn, '[ok] another card')
+    record_spawns(d)
+    asked, ticks, alive = [], [], [True]
+    d.alive, d.kill = lambda run: run['id'] == rid and alive[0], lambda run: asked.append(run['id'])
+
+    def sleep(_):
+        alive[0] = not ticks
+        ticks.append((d.tick(), status(conn, rid)))
+    monkeypatch.setattr(dispatcher, 'time', SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=sleep))
+    assert d.cancel(cid, 'obsolete') is True
+    assert 'skipped' not in ticks[0][0] and [t[1] for t in ticks] == ['running', 'interrupted']
+    assert api.get(conn, other)['runs'][0]['status'] == 'starting'
+    assert (status(conn, rid), set(asked)) == ('interrupted', {rid})
+    assert kinds(conn, cid).count('cancelled') == 1 and events_of(conn, cid, 'run_reaped') == []
+
+
+def test_a_dispatcher_started_while_a_cancel_waited_ends_the_run(env, monkeypatch):
+    """The cancel died in its wait: a later tick of a new dispatcher asks again and records the end."""
+    cfg, conn, d = env
+    cid, rid = running_card(conn, '[ok] its cancel dies')
+    d.alive, d.kill = lambda run: True, lambda run: None
+
+    def dies(run):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(d, 'await_exit', dies)
+    with pytest.raises(KeyboardInterrupt):
+        d.cancel(cid)
+    later = dispatcher.Dispatcher(cfg, conn, limits_fetcher=lambda c: {})
+    live, killed = live_runs(later, monkeypatch)
+    live.add(rid)
+    assert (api.card_row(conn, cid)['state'], status(conn, rid)) == ('cancelled', 'running')
+    later.tick()
+    assert (killed, status(conn, rid), events_of(conn, cid, 'run_reaped')) == ([rid], 'interrupted', [])
+
+
+def status(conn, rid):
+    return conn.execute('SELECT status FROM runs WHERE id=?', (rid,)).fetchone()['status']
 
 
 def test_a_cancel_does_not_signal_the_pid_of_an_exited_run_without_a_unit(env, monkeypatch):

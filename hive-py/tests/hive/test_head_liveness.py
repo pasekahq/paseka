@@ -26,7 +26,11 @@ def hive(env, tmp_path, monkeypatch):  # noqa: F811
     record_spawns(d)
     d.cgroup_root, d.proc_root = tmp_path / 'cg', tmp_path / 'proc'
     d.stopped, d.killed = [], []
-    d.stop_unit = lambda r: d.stopped.append(r['unit'])
+
+    def stop_unit(run):  # the head ends at once, its runner a little later
+        d.stopped.append(run['unit'])
+        unit(tmp_path, UNIT, [RUNNER])
+    d.stop_unit = stop_unit
     d.kill = lambda r: d.killed.append(r['id'])
     return cfg, conn, d, now
 
@@ -214,7 +218,14 @@ def test_the_runner_of_a_head_is_neither_activity_nor_a_command_of_its_head(hive
 def test_a_stop_that_cannot_be_queued_is_journaled_and_tried_at_the_next_check(hive, tmp_path):
     cfg, conn, d, now = hive
     errors = ['systemctl exit 1: bus gone', None]
-    d.stop_unit = lambda r: d.stopped.append(r['unit']) or errors[len(d.stopped) - 1]
+
+    def stop_unit(run):
+        d.stopped.append(run['unit'])
+        error = errors[len(d.stopped) - 1]
+        if error is None:
+            unit(tmp_path, UNIT, [RUNNER])
+        return error
+    d.stop_unit = stop_unit
     cid, run = started(conn, d, tmp_path, '[ok] head hangs, bus gone', argv=None)
     for at in range(0, 2401, 300):
         tick_at(d, now, tmp_path, at)

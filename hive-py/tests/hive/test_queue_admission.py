@@ -451,6 +451,25 @@ def reviewers(conn, cid):
         "SELECT id, round, status FROM runs WHERE card_id=? AND role='reviewer' ORDER BY id", (cid,))]
 
 
+def test_a_cancelled_run_that_is_still_exiting_counts_as_gone_for_the_overload(env, tmp_path, monkeypatch):
+    """Three urgent runs fill the lane, one is cancelled and takes its time, a registered turn is the fourth: no other
+    run is stopped for it."""
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['max_local_runs'] = cfg['concurrency'] = 1
+    live, killed = live_runs(d, monkeypatch)
+    d.kill = lambda run: killed.append(run['id'])
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {n}', URGENT_OWNER) for n in range(3)]
+    d.tick()
+    runs = launched(conn)
+    live.update(runs.values())
+    conn.execute("UPDATE runs SET status='running'")
+    conn.execute("UPDATE cards SET state='cancelled' WHERE id=?", (urgent[0],))
+    register(conn, cfg, tmp_path, live, 'registered')
+    d.tick()
+    assert set(killed) == {runs[urgent[0]]}
+    assert conn.execute("SELECT count(*) FROM events WHERE kind='overload_stop'").fetchone()[0] == 0
+
+
 def test_a_reviewer_stopped_for_overload_is_replaced_in_its_round_every_time(env, tmp_path, monkeypatch):
     cfg, conn, d = shared_pool(env, monkeypatch)
     cfg['resources']['max_local_runs'] = cfg['concurrency'] = 1

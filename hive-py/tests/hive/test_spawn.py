@@ -33,7 +33,7 @@ def test_the_unit_of_a_run_is_started_with_its_whole_command(env, monkeypatch, u
     assert argv == [
         'systemd-run', '--user', '--quiet', '--collect', f"--unit=hive-run-{run['id']}", *lane,
         f"--working-directory={api.card_row(conn, run['card_id'])['workdir']}", f'--setenv=PYTHONPATH={ROOT}',
-        '-p', 'KillMode=control-group', '-p', 'MemoryHigh=768M', '-p', 'MemoryMax=1280M',
+        '-p', 'KillMode=control-group', '-p', 'TimeoutStopSec=30', '-p', 'MemoryHigh=768M', '-p', 'MemoryMax=1280M',
         '-p', 'IOReadIOPSMax=/dev/vdz 40', '-p', 'IOWriteIOPSMax=/dev/vdz 20',
         '--', sys.executable, *runner_args(cfg, run)]
 

@@ -162,8 +162,9 @@ no unit and ends only when its process is gone. A watch tick (`hive/watch.py`) w
 past its lease keeps waiting while the child's worker run is running and the last check did not
 find its head quiet `quiet_s`; a child with no running worker run or a quiet head is cancelled and
 its items stay owed, so the dead-head stop bounds the wait. A script run `heartbeat_stale_s` (at least
-120 s) past its `script_timeout` is killed and ended as a `timeout` without a result, even when
-its runner caught the stop and recorded an exit; a script the runner itself stopped at its
+120 s) past its `script_timeout` is stopped (a `timeout_stop` event when its unit does not end at
+once) and ends as a `timeout` without a result when its runner has recorded an exit, whatever
+that exit was, or its processes are gone; a script the runner itself stopped at its
 `script_timeout` (status `timeout`) has no result either. Such a run fails its round through
 the normal retry path, and the next worker's feedback is the break context: the reason, the run id and the last 20
 lines (at most 2000 characters each) of its `head.log` and of its last message. The second
@@ -191,6 +192,8 @@ dispatcher handles a run's exit record while the unit's `cgroup.procs` lists oth
   event; `AGENTS.md`, Provider failures), whatever its report: the unit is stopped (`gate_passed` null)
   and the run is handled as a provider failure or a failed exit, a failed round getting the run's break
   context as feedback; such a head never hands its work off;
+- a run stopped for a steer, whatever its report: the unit is stopped (`gate_passed` null) and the
+  round goes on to its handoff;
 - a report with a `RESULT:` first line: the unit is stopped (`gate_passed` null) and the round
   goes on as if none were left: exit 0 to the gate, any other exit to the retry path;
 - no `RESULT:` first line and exit 0: the card goes on to its gate, which reads the leftovers
@@ -217,6 +220,23 @@ that child still works: only the named pids hold the card. That
 round spends no `max_rounds`, takes no backoff, and the stuck count skips the waited run. Cancel of a waiting card, or of a card whose last worker run
 exited and still has its unit, stops the unit and with it the processes. The popen launcher
 has no unit, so its heads' processes are neither waited on nor stopped.
+
+No head's exit is waited for under the dispatch lock: a stop is queued with `--no-block` and other cards
+go on meanwhile. The card's next run (a round, a reviewer, a script) starts only once no unit of an
+ended run of the card holds processes besides its runner, so nothing works beside it; only different members of one panel
+round run side by side. A unit it waits for whose stop is not journaled yet is stopped then
+(`process_stopped`, or `process_stop_failed` and another try on the next tick). A slot is free as soon as the run is recorded as ended, which may be some seconds
+before its unit is empty. `hive.py cancel` still returns only after the heads are gone, up to 60 s for each, but it
+waits without the lock. A run's unit has `TimeoutStopSec=30`: systemd kills what ignores SIGTERM
+that long.
+
+Once a minute the hive daemon also looks for units that outlived their run, those of an older
+release included: a `hive-run-<id>.service` whose runner works on this hive's database, while the
+run has ended and been handled or is not in the database, and whose processes no card waits on or
+decides about. Seen so for 120 s, the unit is stopped, with one `stale_unit_stopped` event on the
+card (`stale_unit_stop_failed` with the error when the stop could not be queued), and again every
+120 s while it lives. A run that is not in the database has no card: its stop shows only in the
+tick's summary (`stale_units`). The units of another hive of the same account are left alone.
 
 A script run's exit code is its result. Exit 0 moves the card to `check`, where
 the acceptance command, if any, decides; the placeholder check of the gate does not read the
@@ -270,7 +290,7 @@ the headroom both kinds share, whatever the number of urgent cards (`Dispatcher.
 Urgent-lane runs therefore fill free ordinary slots first, and ordinary cards never use the
 headroom. A count above `concurrency` plus the headroom (a run that took its slot outside
 this admission) stops the newest urgent-lane head run before the next launch
-(`Dispatcher.shed_overload`, event `overload_stop`, the run `interrupted`). When that run
+(`Dispatcher.shed_overload`, event `overload_stop`). When that run
 ends its card goes back to the queue with its workspace, round and feedback (event
 `overload_requeue`): a worker's card to `queued` for a worker of the same round, whose
 prompt says an earlier head of the round was stopped, a reviewer's card staying in `review`
