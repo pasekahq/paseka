@@ -1142,7 +1142,9 @@ Then as `<PASEKA_USER>`:
 ```
 
 Expected: one line `paseka-priv run <id> [<arg>]` per call the policy allows, 17 with the example.
-As another account it prints `paseka-priv: refused: uid_not_allowed` and exits 77.
+As another account it prints `paseka-priv: refused: uid_not_allowed` and exits 77. Ten such refusals
+of an account within a minute get an audit line each; the others are one line with their number
+under `repeated` (ADR-0073 section 5), so a loop of connects adds about 3 kB a minute to the file.
 
 ### 5.3 Root commands inside the engine
 

@@ -22,8 +22,12 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   line of at most 4 KiB per connection, for `run` with the client's stdout as one `SCM_RIGHTS`
   descriptor, a JSON header line back, then for `run` the raw stdout (none for `"caller"`) and
   stderr bytes. No other module may speak it; if one must, it becomes a contract first.
-- Every call, allowed or refused, writes one audit line (`src/audit.rs`) to the audit file and to
-  stderr before the reply. No audit file, no command: `audit_failed`.
+- Every call of an allowed uid, run or refused, writes one audit line (`src/audit.rs`) to the audit
+  file and to stderr before the reply. No audit file, no command: `audit_failed`.
+- Any local user may connect, so the lines of refused uids are bounded (`src/refusals.rs`): ten a
+  minute for each uid, then one line with the count of the others when the minute ends. Only a due
+  count makes the main thread wake up by itself.
+- A request line has one deadline, `serve::READ_TIMEOUT` from the accept on, not one for each read.
 - One command at a time (`busy`), at most `serve::MAX_CONNECTIONS` connections handled at once.
   The main thread blocks in `accept`: 0 wake-ups idle, checked by `ci/budgets.sh`.
 - Client exit codes: the child's (128 + signal when killed), 77 refused, 69 daemon unreachable,

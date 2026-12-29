@@ -61,6 +61,17 @@ impl Record {
         Self { fields }
     }
 
+    /// A record stamped now for `count` more calls of `uid` since `since` that all got `decision`.
+    pub fn repeated(uid: Option<u32>, decision: &str, count: u64, since: SystemTime) -> Self {
+        let mut fields = Map::new();
+        fields.insert("time".into(), rfc3339(SystemTime::now()).into());
+        fields.insert("uid".into(), uid.into());
+        fields.insert("decision".into(), decision.into());
+        fields.insert("repeated".into(), count.into());
+        fields.insert("since".into(), rfc3339(since).into());
+        Self { fields }
+    }
+
     /// Sets `key`.
     pub fn set(&mut self, key: &str, value: impl Into<Value>) {
         self.fields.insert(key.into(), value.into());

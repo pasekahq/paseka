@@ -51,14 +51,16 @@ and a rule's wildcard or a command with a shell escape (`journalctl` runs a page
 3. **Socket** `/run/ulei-priv/priv.sock` (`--socket`, the unit's `RuntimeDirectory`), mode 0666;
    the peer's uid from `SO_PEERCRED` must be in `allowed_uids`, checked in the accept thread
    before anything is read, so no other local user can hold a slot. One JSON request line per
-   connection, at most 4 KiB, within 5 s; at most 4 connections handled at once; one command at a
+   connection, at most 4 KiB, within 5 s of the accept for the whole line, however slowly its bytes
+   arrive (amended 2026-12-29: before, each read had 5 s of its own), else `malformed`; at most 4
+   connections handled at once; one command at a
    time, a second caller gets `busy`. The main thread blocks in `accept`: 0 wake-ups when idle.
 4. **Child**: `execve` of the policy's argv in a process group of its own, stdin `/dev/null`,
    environment exactly `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LANG=C.UTF-8`, cwd `/`. stdout and
    stderr are captured up to `max_output_bytes` each; past it the pipe is closed, the child gets
    `EPIPE` or `SIGPIPE` as under `| head -c`, and the reply says `truncated`. At `timeout_s` the
    group gets SIGTERM, 2 s later SIGKILL. The reply carries the exit code or signal.
-5. **Audit**: every call, allowed or refused, is one JSON line appended to
+5. **Audit**: every call, allowed or refused (but see the bound below), is one JSON line appended to
    `/var/log/ulei-priv/audit.jsonl` (`--audit`; directory 0700, file 0600) and the same line on
    stderr for the journal, prefixed `ulei-priv: audit `, keys sorted: RFC 3339 UTC time, peer pid, uid, gid and systemd unit (best effort from
    `/proc/<pid>/cgroup`), operation, command id, the arguments asked for (none for a uid off the
@@ -69,6 +71,15 @@ and a rule's wildcard or a command with a shell escape (`journalctl` runs a page
    and the line is written before the reply: a file that cannot be opened refuses the call without
    running it, a line that cannot be written withholds the output and refuses with
    `audit_failed`.
+   Refusals of uids off the list are bounded (amended 2026-12-29), since any local user may connect:
+   a uid gets at most 10 lines within 60 s of its first refusal; the refusals past them are answered
+   the same and counted, and when the 60 s end one line with `time`, `uid`, `decision`, `repeated`
+   (how many) and `since` stands for them, in the file and on stderr. So one uid adds at most 11
+   lines per 60 s window, about 3 kB, or 4 MB a day. At most 64 uids are counted apart; the others
+   share one count, whose line has `uid` null, so all of them together add at most 715 lines a
+   window. The daemon wakes up by itself only when such a line is due; a count not yet written is
+   lost when it stops, and one the file does not take is on stderr alone. The file is not rotated,
+   and the calls of an allowed uid are not bounded.
 6. **Client**: `ulei-priv list` prints the ids and argument choices the daemon serves to this
    caller; `ulei-priv run <id> [<arg>]` prints the child's stdout and stderr and exits with its
    exit code (128 + signal when killed); a refusal is one stderr line `ulei-priv: refused:

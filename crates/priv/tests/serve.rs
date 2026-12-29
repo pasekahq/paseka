@@ -509,6 +509,85 @@ fn refuses_a_uid_off_the_list() {
 }
 
 #[test]
+fn a_request_sent_byte_by_byte_is_refused_at_the_deadline_of_the_whole_line() {
+    let d = Daemon::start(uid());
+    let started = Instant::now();
+    let mut s = UnixStream::connect(d.socket()).expect("connect");
+    let reader = s.try_clone().expect("clone");
+    let sender = std::thread::spawn(move || {
+        while s.write_all(b" ").is_ok() && started.elapsed() < Duration::from_secs(12) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+    let mut reply = String::new();
+    BufReader::new(reader).read_line(&mut reply).expect("reply");
+    let took = started.elapsed();
+    let reply: Value = serde_json::from_str(&reply).expect("reply JSON");
+    assert_eq!(reply["reason"], "malformed");
+    assert!(took >= Duration::from_secs(4), "{took:?}");
+    assert!(took < Duration::from_secs(9), "{took:?}");
+    assert_eq!(d.last_audit()["decision"], "refused:malformed");
+    sender.join().expect("sender");
+}
+
+#[test]
+fn a_burst_of_refused_connections_leaves_ten_lines_and_one_count() {
+    let dir = Dir::new();
+    let window = Duration::from_secs(4);
+    let opts = paseka_priv::serve::Options {
+        policy: write_policy(&dir.0, &policy_text(&dir.0, uid() + 1)),
+        socket: dir.0.join("priv.sock"),
+        audit: dir.0.join("audit.jsonl"),
+        refusal_window: window,
+    };
+    let (socket, audit) = (opts.socket.clone(), opts.audit.clone());
+    // Serves until the test's process ends.
+    std::thread::spawn(move || paseka_priv::serve::serve(&opts));
+    wait_until("the daemon listening", || {
+        UnixStream::connect(&socket).is_ok()
+    });
+    let refused = |times: usize| {
+        for _ in 0..times {
+            let mut reply = String::new();
+            let s = UnixStream::connect(&socket).expect("connect");
+            BufReader::new(s).read_line(&mut reply).expect("reply");
+            assert!(reply.contains("uid_not_allowed"), "{reply}");
+        }
+    };
+    refused(49);
+    let lines = || -> Vec<Value> {
+        let text = fs::read_to_string(&audit).expect("audit file");
+        let lines = text.lines().map(serde_json::from_str);
+        lines
+            .collect::<Result<_, _>>()
+            .expect("audit lines are JSON")
+    };
+    // Nobody connects any more: the daemon writes the count on its own.
+    wait_until("the count of the others", || lines().len() > 10);
+    let burst = lines();
+    assert_eq!(burst.len(), 11, "{burst:?}");
+    for line in &burst {
+        assert_eq!(line["decision"], "refused:uid_not_allowed");
+        assert_eq!(line["uid"], uid());
+    }
+    assert_eq!(burst[10]["repeated"], 40);
+    let text = |line: usize, key: &str| burst[line][key].as_str().expect(key).to_owned();
+    let since = text(10, "since");
+    assert!(
+        text(0, "time") <= since && since < text(10, "time"),
+        "{burst:?}"
+    );
+    // A window that used up its lines and nothing more wakes nobody; the refusal after it has a
+    // line of its own.
+    refused(10);
+    std::thread::sleep(window);
+    refused(1);
+    let all = lines();
+    assert_eq!(all.len(), 22, "{all:?}");
+    assert!(all[21]["pid"].is_i64(), "{all:?}");
+}
+
+#[test]
 fn refuses_when_the_audit_cannot_be_written() {
     if uid() == 0 {
         return; // root writes a 0400 file.

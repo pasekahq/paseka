@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use paseka_priv::{DEFAULT_AUDIT, DEFAULT_POLICY, DEFAULT_SOCKET, client, serve};
+use paseka_priv::{DEFAULT_AUDIT, DEFAULT_POLICY, DEFAULT_SOCKET, client, refusals, serve};
 
 const HELP: &str = "\
 paseka-priv: run a root command from the host's fixed list, without sudo.
@@ -65,6 +65,7 @@ fn main() -> ExitCode {
                 policy,
                 socket,
                 audit,
+                refusal_window: refusals::WINDOW,
             };
             match serve::serve(&opts) {
                 Ok(()) => ExitCode::SUCCESS,
