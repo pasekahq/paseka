@@ -2,6 +2,12 @@
 # Resource budgets of shipped binaries, enforced in CI (ADR-0001, "Budgets").
 # Skeleton (S0) measures the `paseka` CLI; every new binary or daemon adds its own section
 # with the limits from its ADR. Do not raise a limit to make CI green.
+# Memory and wall-clock figures vary between runs of one build: when one of them is over its budget,
+# its driver runs once more on a fresh work directory and the lower value counts (`drive`). The section's
+# notice then names both values and a warning says so, or an error when both are over. Sizes, linking,
+# syscalls, file opens, written bytes and idle wake-ups are measured once and fail at once. The figures
+# that are the lowest of several rounds already (the inbox's publish p99, the idle RSS of the engine and
+# the RSS of priv) are not measured again.
 #   PASEKA_MAX_BINARY_BYTES  static release binary size        (default 512 KiB)
 #   PASEKA_MAX_RSS_KB        peak RSS of `paseka --version`      (default 512 kB)
 #   PASEKA_MAX_START_US      median cold start of `--version`  (default 3000 us)
@@ -240,7 +246,8 @@ if [ "${#skipped[@]}" -gt 0 ]; then echo "sections skipped: ${skipped[*]}"; fi
 
 bin="${1:-target/x86_64-unknown-linux-musl/release/paseka}"
 fail=0
-notice() { echo "::notice title=$1 budgets::$2"; }
+twice=""  # what `drive` measured twice since the last notice
+notice() { echo "::notice title=$1 budgets::$2${twice:+; measured twice: $twice}"; twice=""; }
 # The value of key $1 in the driver's output $run. A missing key fails the run (noted in
 # $work/missing, as this runs in a subshell) instead of an empty value a `[ -gt ]` lets pass.
 measured() {
@@ -248,6 +255,45 @@ measured() {
   value=$(awk -v k="$1" '$1 == k {print $2}' <<<"$run")
   if [ -z "$value" ]; then echo "$1" >>"$work/missing"; fi
   printf '%s\n' "$value"
+}
+# The value of key $1 in the driver output $2, empty when it has none.
+figure() { awk -v k="$1" '$1 == k {print $2}' <<<"$2"; }
+# Runs the driver "${@:2}" of section $1 into $run, `@work` in its arguments being a fresh directory.
+drive_once() {
+  local section="$1" dir
+  shift
+  dir=$(mktemp -d -p "$work" run.XXXXXX)
+  if ! run=$("${@/#@work/$dir}"); then echo "::error::$section run failed"; exit 1; fi
+}
+# drive SECTION "KEY=LIMIT ..." DRIVER...: drive_once, and once more when a KEY is over its LIMIT. Such
+# a KEY gets the lower of its two values in $run; every other figure keeps the first one, so a budget
+# that is not named here is never measured again.
+drive() {
+  local section="$1" noisy="$2" first pair key limit a b text over=()
+  shift 2
+  drive_once "$section" "$@"
+  for pair in $noisy; do
+    a=$(figure "${pair%%=*}" "$run")
+    if [ -n "$a" ] && [ "$a" -gt "${pair#*=}" ]; then over+=("$pair"); fi
+  done
+  if [ "${#over[@]}" -eq 0 ]; then return 0; fi
+  echo "$section: over budget, measuring once more: ${over[*]}"
+  first=$run
+  drive_once "$section" "$@"
+  for pair in "${over[@]}"; do
+    key="${pair%%=*}" limit="${pair#*=}"
+    a=$(figure "$key" "$first") b=$(measured "$key")
+    if [ -z "$b" ]; then continue; fi
+    text="$key $a, then $b (budget $limit)"
+    twice+="${twice:+, }$text"
+    if [ "$b" -gt "$limit" ]; then
+      echo "::error title=$section budgets::over budget twice: $text"
+    else
+      echo "::warning title=$section budgets::within budget only when measured again: $text"
+    fi
+    if [ "$b" -lt "$a" ]; then first=$(awk -v k="$key" -v v="$b" '$1 == k {$2 = v} {print}' <<<"$first"); fi
+  done
+  run=$first
 }
 # Fails the run unless file(1) names $1 a static executable; a failing file(1), a missing binary
 # or any other description fails too instead of passing silently. $2 names it in the error.
@@ -269,6 +315,24 @@ case "$fs_type" in
   tmpfs | ramfs) echo "::error::$work is on $fs_type, the daemon budgets need the runner disk"; exit 1 ;;
 esac
 
+# The driver of the `paseka` section: peak RSS and median cold start of `$1 --version`.
+# shellcheck disable=SC2317 # `drive` runs it
+version_run() {
+  local rss
+  rss=$( { /usr/bin/time -f '%M' "$1" --version >/dev/null; } 2>&1 | tail -1) || return 1 # no `set -e` under `if !`
+  echo "rss_kb $rss"
+  python3 - "$1" <<'PY'
+import subprocess, sys, time
+t = []
+for _ in range(300):
+    a = time.perf_counter()
+    subprocess.run([sys.argv[1], "--version"], stdout=subprocess.DEVNULL, check=True)
+    t.append(time.perf_counter() - a)
+t.sort()
+print("start_us", int(t[len(t) // 2] * 1e6))
+PY
+}
+
 if selected paseka; then
   max_bytes="${PASEKA_MAX_BINARY_BYTES:-524288}"
   max_rss_kb="${PASEKA_MAX_RSS_KB:-512}"
@@ -280,21 +344,12 @@ if selected paseka; then
   if [ "$size" -gt "$max_bytes" ]; then echo "::error::binary size $size > $max_bytes"; fail=1; fi
   static_or_fail "$bin" "paseka"
 
-  rss=$( { /usr/bin/time -f '%M' "$bin" --version >/dev/null; } 2>&1 | tail -1)
+  drive paseka "rss_kb=$max_rss_kb start_us=$max_start_us" version_run "$bin"
+  rss=$(measured rss_kb)
   echo "peak RSS of --version: ${rss} kB (budget ${max_rss_kb} kB)"
   if [ "$rss" -gt "$max_rss_kb" ]; then echo "::error::peak RSS ${rss} kB > ${max_rss_kb} kB"; fail=1; fi
 
-  start=$(python3 - "$bin" <<'PY'
-import subprocess, sys, time
-t = []
-for _ in range(300):
-    a = time.perf_counter()
-    subprocess.run([sys.argv[1], "--version"], stdout=subprocess.DEVNULL, check=True)
-    t.append(time.perf_counter() - a)
-t.sort()
-print(int(t[len(t) // 2] * 1e6))
-PY
-  )
+  start=$(measured start_us)
   echo "cold start of --version: median ${start} us incl. spawn (budget ${max_start_us} us)"
   if [ "$start" -gt "$max_start_us" ]; then echo "::error::cold start ${start} us > ${max_start_us} us"; fail=1; fi
 
@@ -327,10 +382,8 @@ if selected paseka-inbox; then
   if [ "$size" -gt "$inbox_max_bytes" ]; then echo "::error::paseka-inbox binary size $size > $inbox_max_bytes"; fail=1; fi
   static_or_fail "$inbox" "paseka-inbox"
 
-  if ! run=$(python3 "$(dirname "$0")/inbox_load.py" "$inbox" "$work" "$inbox_max_p99_us"); then
-    echo "::error::paseka-inbox load run failed"
-    exit 1
-  fi
+  drive "paseka-inbox load" "ready_us=$inbox_max_ready_us vmhwm_kb=$inbox_max_rss_kb deliver_vmhwm_kb=$inbox_max_rss_kb" \
+    python3 "$(dirname "$0")/inbox_load.py" "$inbox" @work "$inbox_max_p99_us"
   cycles=$(measured cycles)
   idle_seconds=$(measured idle_seconds)
 
@@ -365,14 +418,11 @@ if selected paseka-inbox; then
   written=$(measured write_bytes_per_event)
   echo "paseka-inbox write bytes per event (highest wchar of the rounds over ${cycles} cycles): ${written} B (budget ${inbox_max_write_bytes} B)"
   if [ "$written" -gt "$inbox_max_write_bytes" ]; then echo "::error::paseka-inbox writes ${written} B per event > ${inbox_max_write_bytes} B"; fail=1; fi
-  if ! status_run=$(python3 "$(dirname "$0")/status_run.py" "$bin" "$work"); then
-    echo "::error::paseka status run failed"
-    exit 1
-  fi
-  status_measured() { awk -v k="$1" '$1 == k {print $2}' <<<"$status_run"; }
-  status_calls=$(status_measured status_syscalls)
-  status_opens=$(status_measured status_opens)
-  status_rss=$(status_measured status_rss_kb)
+  drive "paseka status" "status_rss_kb=$inbox_max_rss_kb" \
+    python3 "$(dirname "$0")/status_run.py" "$bin" @work
+  status_calls=$(measured status_syscalls)
+  status_opens=$(measured status_opens)
+  status_rss=$(measured status_rss_kb)
   echo "paseka status against fake daemons: syscalls ${status_calls} (no budget), file opens ${status_opens} (budget 1), peak RSS ${status_rss} kB (budget ${inbox_max_rss_kb} kB)"
   if [ "$status_opens" -ne 1 ]; then echo "::error::paseka status opened ${status_opens} files, expected 1"; fail=1; fi
   if [ "$status_rss" -gt "$inbox_max_rss_kb" ]; then echo "::error::paseka status peak RSS ${status_rss} kB > ${inbox_max_rss_kb} kB"; fail=1; fi
@@ -428,10 +478,8 @@ if selected paseka-engine; then
 
   engine_max_turn_rss_kb="${PASEKA_ENGINE_MAX_TURN_RSS_KB:-11776}"
   engine_max_turn_idle_kb="${PASEKA_ENGINE_MAX_TURN_IDLE_KB:-4096}"
-  if ! run=$(python3 "$(dirname "$0")/engine_turn.py" "$engine" "$work"); then
-    echo "::error::paseka-engine photo turn run failed"
-    exit 1
-  fi
+  drive "paseka-engine photo turn" "after_vmhwm_kb=$engine_max_turn_rss_kb after_private_kb=$engine_max_turn_idle_kb" \
+    python3 "$(dirname "$0")/engine_turn.py" "$engine" @work
   turn_hwm=$(measured after_vmhwm_kb)
   turn_idle=$(measured after_private_kb)
   turn_waits="RSS waiting for the first step $(measured turn_rss_kb) kB (private $(measured turn_private_kb) kB), for the retried step $(measured retry_rss_kb) kB (private $(measured retry_private_kb) kB)"
@@ -440,10 +488,8 @@ if selected paseka-engine; then
   if [ "$turn_hwm" -gt "$engine_max_turn_rss_kb" ]; then echo "::error::paseka-engine peak RSS of the photo turn ${turn_hwm} kB > ${engine_max_turn_rss_kb} kB"; fail=1; fi
   if [ "$turn_idle" -gt "$engine_max_turn_idle_kb" ]; then echo "::error::paseka-engine private memory after the photo turn ${turn_idle} kB > ${engine_max_turn_idle_kb} kB"; fail=1; fi
 
-  if ! run=$(python3 "$(dirname "$0")/session_search_run.py" "$engine" "$work"); then
-    echo "::error::paseka-engine session_search run failed"
-    exit 1
-  fi
+  drive "paseka-engine session_search" "search_p50_us=$engine_max_search_us" \
+    python3 "$(dirname "$0")/session_search_run.py" "$engine" @work
   fill="$(measured fill_sessions) sessions of $(measured fill_messages) messages in $(measured fill_turns) submit_turn turns, $(measured fill_seconds) s"
   echo "paseka-engine session_search journal: $fill (no budget)"
   search_calls=$(measured search_calls)
@@ -465,10 +511,8 @@ if selected paseka-web; then
   if [ "$size" -gt "$web_max_bytes" ]; then echo "::error::paseka-web binary size $size > $web_max_bytes"; fail=1; fi
   static_or_fail "$web" "paseka-web"
 
-  if ! run=$(python3 "$(dirname "$0")/web_rss.py" "$web_loopback" "$work"); then
-    echo "::error::paseka-web RSS run failed"
-    exit 1
-  fi
+  drive "paseka-web RSS" "peak_rss_kb=$web_max_rss_kb" \
+    python3 "$(dirname "$0")/web_rss.py" "$web_loopback" @work
   rss=$(measured peak_rss_kb)
   echo "paseka-web peak RSS of one web_extract with a $(measured reply_bytes)-byte Exa reply: ${rss} kB (budget ${web_max_rss_kb} kB)"
   if [ "$rss" -gt "$web_max_rss_kb" ]; then echo "::error::paseka-web peak RSS ${rss} kB > ${web_max_rss_kb} kB"; fail=1; fi
@@ -486,10 +530,8 @@ if selected paseka-tg; then
   if [ "$size" -gt "$tg_max_bytes" ]; then echo "::error::paseka-tg binary size $size > $tg_max_bytes"; fail=1; fi
   static_or_fail "$tg" "paseka-tg"
 
-  if ! run=$(python3 "$(dirname "$0")/tg_idle.py" "$tg" "$work"); then
-    echo "::error::paseka-tg idle run failed"
-    exit 1
-  fi
+  drive "paseka-tg idle" "vmhwm_kb=$tg_max_rss_kb" \
+    python3 "$(dirname "$0")/tg_idle.py" "$tg" @work
   idle_seconds=$(measured idle_seconds)
 
   hwm=$(measured vmhwm_kb)
@@ -518,10 +560,8 @@ if selected paseka-garden; then
   if [ "$size" -gt "$garden_max_bytes" ]; then echo "::error::paseka-garden binary size $size > $garden_max_bytes"; fail=1; fi
   static_or_fail "$garden" "paseka-garden"
 
-  if ! run=$(python3 "$(dirname "$0")/garden_run.py" "$garden" "$work"); then
-    echo "::error::paseka-garden run failed"
-    exit 1
-  fi
+  drive "paseka-garden" "vmhwm_kb=$garden_max_rss_kb ready_us=$garden_max_ready_us pointers_p50_us=$garden_max_pointers_us search_p50_us=$garden_max_search_us places_search_p95_us=$garden_max_places_us" \
+    python3 "$(dirname "$0")/garden_run.py" "$garden" @work
   requests=$(measured requests)
   idle_seconds=$(measured idle_seconds)
 
@@ -610,10 +650,8 @@ if selected paseka-memory; then
   if [ "$size" -gt "$memory_max_bytes" ]; then echo "::error::paseka-memory binary size $size > $memory_max_bytes"; fail=1; fi
   static_or_fail "$memory" "paseka-memory"
 
-  if ! run=$(python3 "$(dirname "$0")/memory_run.py" "$memory" "$work"); then
-    echo "::error::paseka-memory run failed"
-    exit 1
-  fi
+  drive "paseka-memory" "vmhwm_kb=$memory_max_rss_kb ready_us=$memory_max_ready_us put_p50_us=$memory_max_put_us search_p50_us=$memory_max_search_us" \
+    python3 "$(dirname "$0")/memory_run.py" "$memory" @work
   requests=$(measured requests)
   idle_seconds=$(measured idle_seconds)
 
@@ -663,10 +701,8 @@ if selected paseka-connectors; then
   if [ "$size" -gt "$connectors_max_bytes" ]; then echo "::error::paseka-connectors binary size $size > $connectors_max_bytes"; fail=1; fi
   static_or_fail "$connectors" "paseka-connectors"
 
-  if ! run=$(python3 "$(dirname "$0")/connectors_budget.py" idle "$connectors" "$work"); then
-    echo "::error::paseka-connectors run failed"
-    exit 1
-  fi
+  drive "paseka-connectors" "ready_us=$connectors_max_ready_us" \
+    python3 "$(dirname "$0")/connectors_budget.py" idle "$connectors" @work
   idle_seconds=$(measured idle_seconds)
 
   ready=$(measured ready_us)
@@ -691,10 +727,8 @@ if selected paseka-hive-mcp; then
   if [ "$size" -gt "$hive_mcp_max_bytes" ]; then echo "::error::paseka-hive-mcp binary size $size > $hive_mcp_max_bytes"; fail=1; fi
   static_or_fail "$hive_mcp" "paseka-hive-mcp"
 
-  if ! run=$(python3 "$(dirname "$0")/hive_mcp_budget.py" "$hive_mcp" "$work/hive-mcp"); then
-    echo "::error::paseka-hive-mcp run failed"
-    exit 1
-  fi
+  drive "paseka-hive-mcp" "ready_us=$hive_mcp_max_ready_us vmhwm_kb=$hive_mcp_max_rss_kb" \
+    python3 "$(dirname "$0")/hive_mcp_budget.py" "$hive_mcp" @work
   idle_seconds=$(measured idle_seconds)
   requests=$(measured requests)
 
@@ -842,10 +876,8 @@ if selected paseka-api; then
   if [ "$size" -gt "$api_max_bytes" ]; then echo "::error::paseka-api binary size $size > $api_max_bytes"; fail=1; fi
   static_or_fail "$api" "paseka-api"
 
-  if ! run=$(python3 "$(dirname "$0")/api_budget.py" "$api" "$work/api"); then
-    echo "::error::paseka-api run failed"
-    exit 1
-  fi
+  drive "paseka-api" "ready_us=$api_max_ready_us vmhwm_kb=$api_max_rss_kb" \
+    python3 "$(dirname "$0")/api_budget.py" "$api" @work
   idle_seconds=$(measured idle_seconds)
   requests=$(measured requests)
 

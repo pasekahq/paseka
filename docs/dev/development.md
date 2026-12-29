@@ -21,7 +21,8 @@ cargo run -p paseka-core --bin paseka -- contracts
 Release build and budgets: `ci/budgets.sh` holds the release builds to their limits; its header names
 each binary, its limits and the path it is read from. Every build it needs is in the jobs `budgets-1`
 and `budgets-2` of [`ci.yml`](../../.github/workflows/ci.yml); `PASEKA_BUDGETS_ONLY` runs only the
-sections it names. What to run before a push: [AGENTS.md, Commands](../../AGENTS.md#commands).
+sections it names. A memory or time figure over its budget is measured once more, unless it is the
+lowest of several rounds already, and the lower value counts; the section's notice names both. What to run before a push: [AGENTS.md, Commands](../../AGENTS.md#commands).
 
 ## Tooling
 
