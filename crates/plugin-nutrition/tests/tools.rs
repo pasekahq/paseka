@@ -170,6 +170,108 @@ fn weighed_soup(energy: f64) -> Value {
         "free_sugar_g": 4, "fibre_g": 5}}]})
 }
 
+/// A free item of `description` with guessed values, and what `extra` adds to it.
+fn guessed(description: &str, extra: &Value) -> Value {
+    let mut item = json!({"description": description, "estimate": true, "values": {
+        "energy_kcal": 90, "protein_g": 1, "fat_g": 0, "carbs_g": 20, "sat_fat_g": 0,
+        "free_sugar_g": 9, "fibre_g": 1}});
+    let more = extra.as_object().unwrap().clone();
+    item.as_object_mut().unwrap().extend(more);
+    item
+}
+
+#[test]
+fn a_guessed_item_that_names_a_catalogue_product_is_refused_with_it() {
+    let store = Store::new("named-guess");
+    let added = store.ok(
+        "nutrition_product_upsert",
+        json!({"name": "Lychee, canned", "aliases": ["odd fruit from a can"], "per_100": {
+            "energy_kcal": 80, "protein_g": 1, "fat_g": 0, "carbs_g": 18, "sat_fat_g": 0,
+            "free_sugar_g": 8, "fibre_g": 1}}),
+    );
+    let id = value(&added, "/product/product_id");
+    let log = |items: Value| json!({"words": "a snack", "force": true, "items": items});
+    let few = "A few pieces of the odd fruit from the can";
+
+    let soup = guessed("soup", &json!({}));
+    let (code, message) = store.refused(
+        "nutrition_log",
+        log(json!([
+            soup,
+            guessed(few, &json!({})),
+            guessed("apple", &json!({}))
+        ])),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    let found = format!("item 2: product_id {id} \"Lychee, canned\" (by \"odd fruit from a can\")");
+    assert!(message.contains(&found), "{message}");
+    // One word is enough when it is the whole description, and every item is named at once.
+    assert!(
+        message.contains("item 3: ") && message.contains("\"Apple\""),
+        "{message}"
+    );
+    assert!(!message.contains("item 1"), "{message}");
+    assert_eq!(store.count("SELECT COUNT(*) FROM meal"), 0);
+    let dish = json!({"name": "a dessert", "ingredients": [guessed(few, &json!({}))]});
+    assert!(
+        store
+            .refused("nutrition_dish", dish)
+            .1
+            .contains(&found["item 2: ".len()..])
+    );
+
+    for item in [
+        guessed("150 g of buckwheat", &json!({})),
+        guessed("гречка 150 г", &json!({})),
+        guessed(
+            "chicken breast 120g",
+            &json!({"estimate": false, "source": "estimate"}),
+        ),
+    ] {
+        let (_, message) = store.refused("nutrition_log", log(json!([item])));
+        assert!(message.contains("item 1: product_id"), "{message}");
+    }
+
+    // Of two variants the one with the described number comes first.
+    store.ok(
+        "nutrition_product_upsert",
+        json!({"name": "Cottage cheese 9%", "aliases": ["cottage cheese"], "per_100": {
+            "energy_kcal": 160, "protein_g": 17, "fat_g": 9, "carbs_g": 3, "sat_fat_g": 5,
+            "free_sugar_g": 0, "fibre_g": 0}}),
+    );
+    for (described, first) in [("9%", "Cottage cheese 9%"), ("5%", "Cottage cheese 5%")] {
+        let item = guessed(&format!("cottage cheese {described} 200 g"), &json!({}));
+        let (_, message) = store.refused("nutrition_log", log(json!([item])));
+        let named = message.split("product_id").nth(1).unwrap();
+        assert!(named.contains(first), "{message}");
+    }
+
+    // The owner's own numbers are no guess, and `free` says that it is another food.
+    for extra in [
+        json!({"free": true}),
+        json!({"source": "label"}),
+        json!({"estimate": false}),
+    ] {
+        let logged = store.ok("nutrition_log", log(json!([guessed(few, &extra)])));
+        assert_eq!(value(&logged, "/meal/items/0/product_id"), Value::Null);
+    }
+    // A part of a name, a word inside another food and an archived product are not offered.
+    for other in [
+        "a can of fruit",
+        "coffee with milk",
+        "cola 0% 330 ml",
+        "milk 0.5% 200 ml",
+        "щи и рис",
+    ] {
+        store.ok("nutrition_log", log(json!([guessed(other, &json!({}))])));
+    }
+    store.ok(
+        "nutrition_product_upsert",
+        json!({"name": "Lychee, canned", "archived": true}),
+    );
+    store.ok("nutrition_log", log(json!([guessed(few, &json!({}))])));
+}
+
 #[test]
 fn migrate_is_forward_and_idempotent_and_seed_loads_once() {
     let store = Store::new("migrate");

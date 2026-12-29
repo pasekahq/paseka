@@ -48,7 +48,11 @@ program speaks. This record fixes the crate and the choices ADR-0126 leaves to i
    Unix time `at - utc_offset` with the offset of `now` (an `at` across a change of the offset
    may be off by that change).
 6. **The tools** are those of ADR-0126 section 11.2. `nutrition_log` refuses (`duplicate`) a meal
-   whose items equal those of a meal logged in the last hour unless `force` is set.
+   whose items equal those of a meal logged in the last hour unless `force` is set. Since
+   2026-12-29 (#893) an item with a description and guessed values is refused with the candidates
+   when the description holds every word of a product's name or alias of two words or more, or
+   tells nothing but a name and an amount in grams, ml or pieces; inflected forms are not matched. `free` on the item
+   stores it as described.
    `nutrition_correct` edits in place and writes one `meal_revision` with the previous version.
    `nutrition_product_upsert` starts a new version when the brand or a value changes, and keeps a
    value whose source ranks higher (owner over label over Open Food Facts over estimate); old

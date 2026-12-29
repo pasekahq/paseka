@@ -312,6 +312,10 @@
               "source": {
                 "type": "string",
                 "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              },
+              "free": {
+                "type": "boolean",
+                "description": "Store a free item as described although the catalogue has a product of that name; only after the tool named the product and it is another food or a part of this one."
               }
             }
           },
@@ -492,6 +496,10 @@
               "source": {
                 "type": "string",
                 "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              },
+              "free": {
+                "type": "boolean",
+                "description": "Store a free item as described although the catalogue has a product of that name; only after the tool named the product and it is another food or a part of this one."
               }
             }
           },
@@ -652,6 +660,10 @@
               "source": {
                 "type": "string",
                 "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              },
+              "free": {
+                "type": "boolean",
+                "description": "Store a free item as described although the catalogue has a product of that name; only after the tool named the product and it is another food or a part of this one."
               }
             }
           },

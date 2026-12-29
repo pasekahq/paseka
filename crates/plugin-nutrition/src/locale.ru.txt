@@ -16,3 +16,4 @@ piece.two = 2 шт.
 portion.half = ½ порции
 portion.one = 1 порция
 portion.two = 2 порции
+amount.units = г гр кг мл л шт

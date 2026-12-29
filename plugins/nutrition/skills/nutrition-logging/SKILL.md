@@ -34,7 +34,9 @@ Write to the owner in the owner's language; the replies quoted below show only t
 
 1. **The catalogue is the default.** A name or alias the owner uses for a product in the
    catalogue takes the catalogue's portion and values without asking. Find it first with
-   `nutrition_find` when unsure.
+   `nutrition_find` when unsure. A guessed free item whose description names a catalogue product
+   is refused with that product: log it by its `product_id` and an amount, or, when it is another
+   food or the product is only a part of the dish, send the same item with `free`.
 2. **The owner's number wins.** A value the owner names goes into the item's `values` and
    overrides the catalogue.
 3. **A brand change goes to the catalogue first** (`nutrition_product_upsert`), then log.
