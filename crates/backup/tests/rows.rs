@@ -259,6 +259,157 @@ fn rows_written_once_keep_their_bytes_in_the_next_copy() {
     assert!(next.contains("INSERT INTO \"items\" VALUES(2010,'body-2010');\n"));
 }
 
+/// The `body` of every row of `notes` in the database `path`.
+fn notes(path: &Path) -> Vec<String> {
+    let conn = Connection::open(path).expect("open");
+    let mut stmt = conn
+        .prepare("SELECT body FROM notes ORDER BY rowid")
+        .expect("select");
+    stmt.query_map([], |row| row.get(0))
+        .expect("query")
+        .map(|body| body.expect("body"))
+        .collect()
+}
+
+/// A text of `breaks` line breaks with the characters a quoted literal has to escape.
+fn broken(breaks: usize) -> String {
+    let mut text = String::from("it's '||char(10)||' as text");
+    for n in 0..breaks {
+        let _ = write!(text, "\n{}", ["", "'", "''", "\u{0436} \"x\""][n % 4]);
+    }
+    text
+}
+
+#[test]
+fn a_text_with_any_number_of_line_breaks_comes_back() {
+    let root = Root::new();
+    let db = root.srv.join("notes.db");
+    let texts: Vec<String> = [0, 1, 400, 401, 499, 500, 10_000]
+        .into_iter()
+        .map(broken)
+        .chain(["\n".repeat(400), "\n".repeat(500)])
+        .collect();
+    let conn = Connection::open(&db).expect("open");
+    conn.execute_batch("CREATE TABLE notes (body TEXT)")
+        .expect("table");
+    for text in &texts {
+        conn.execute("INSERT INTO notes VALUES (?1)", [text])
+            .expect("insert");
+    }
+    let copy = root.path.join("notes.sql");
+    dump(&db, &copy).expect("dump");
+    assert!(
+        notes(&rebuilt(&copy)) == texts,
+        "the texts came back changed"
+    );
+}
+
+#[test]
+fn a_copy_of_the_older_form_with_many_line_breaks_is_rebuilt() {
+    let root = Root::new();
+    let quoted = |text: &str| {
+        format!(
+            "'{}'",
+            text.replace('\'', "''").replace('\n', "'||char(10)||'")
+        )
+    };
+    let texts = [broken(1000), broken(3), "\n".repeat(500), String::new()];
+    let copy = root.path.join("old.sql");
+    write(
+        &copy,
+        format!(
+            "{HEADER}\nBEGIN TRANSACTION;\nCREATE TABLE notes (body TEXT, \"o\"\"d'd\", b);\n{}COMMIT;\n",
+            texts.iter().fold(String::new(), |mut rows, text| {
+                let _ = writeln!(
+                    rows,
+                    "INSERT INTO \"notes\"(rowid,body,\"o\"\"d'd\",b) VALUES(NULL,{0},{0},X'00ff');",
+                    quoted(text)
+                );
+                rows
+            })
+        ),
+    );
+    let db = rebuilt(&copy);
+    assert!(notes(&db) == texts, "the texts came back changed");
+    let same: i64 = Connection::open(&db)
+        .and_then(|c| {
+            c.query_row(
+                "SELECT count(*) FROM notes WHERE body IS \"o\"\"d'd\" AND b = X'00ff'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("count");
+    assert_eq!(same, 4);
+}
+
+#[test]
+fn a_database_whose_autoincrement_table_was_dropped_is_rebuilt() {
+    let root = Root::new();
+    let db = root.srv.join("notes.db");
+    Connection::open(&db)
+        .and_then(|c| {
+            c.execute_batch(
+                "CREATE TABLE gone (id INTEGER PRIMARY KEY AUTOINCREMENT);
+                 INSERT INTO gone VALUES (1);
+                 DROP TABLE gone;
+                 CREATE TABLE notes (body TEXT);
+                 INSERT INTO notes VALUES ('AUTOINCREMENT');",
+            )
+        })
+        .expect("database");
+    let copy = root.path.join("notes.sql");
+    dump(&db, &copy).expect("dump");
+    let text = fs::read_to_string(&copy).expect("copy");
+    assert!(!text.contains("sqlite_sequence"), "{text}");
+    assert_eq!(notes(&rebuilt(&copy)), ["AUTOINCREMENT"]);
+
+    // The copy as it was written before.
+    let old = root.path.join("old.sql");
+    write(
+        &old,
+        text.replace(
+            "PRAGMA user_version",
+            "DELETE FROM sqlite_sequence;\nPRAGMA user_version",
+        ),
+    );
+    assert_eq!(notes(&rebuilt(&old)), ["AUTOINCREMENT"]);
+}
+
+#[test]
+fn a_copy_that_cannot_be_rebuilt_leaves_the_previous_one() {
+    let root = Root::new();
+    let db = root.srv.join("notes.db");
+    let conn = Connection::open(&db).expect("open");
+    conn.execute_batch(
+        "CREATE TABLE notes (body TEXT CHECK (body <> 'odd'));
+         INSERT INTO notes VALUES ('kept');",
+    )
+    .expect("database");
+    let copy = root.path.join("spool/notes.db.sql");
+    dump(&db, &copy).expect("dump");
+    let before = fs::read(&copy).expect("copy");
+    conn.execute_batch(
+        "PRAGMA ignore_check_constraints = ON;
+         INSERT INTO notes VALUES ('odd');",
+    )
+    .expect("a row its own schema refuses");
+    match dump(&db, &copy) {
+        Err(CopyError::Failed(reason)) => assert!(
+            reason.starts_with("the copy cannot be rebuilt: line ")
+                && reason.contains("CHECK constraint failed"),
+            "{reason}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(fs::read(&copy).expect("copy"), before);
+    let names: Vec<_> = fs::read_dir(copy.parent().expect("spool"))
+        .expect("spool")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["notes.db.sql"]);
+}
+
 #[test]
 fn a_virtual_table_or_another_encoding_is_refused_and_leaves_nothing() {
     let root = Root::new();

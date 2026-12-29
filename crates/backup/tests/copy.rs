@@ -321,9 +321,13 @@ fn stale_temporaries_and_a_large_previous_copy_are_removed_before_the_copy() {
     assert_eq!(copies(&root, &large).failures, Vec::<String>::new());
     let copy = root.spool().join("example/app.db");
     let dir = copy.parent().expect("dir");
-    let stale = ["", "-journal", "-wal", "-shm"]
+    let stale = ["", "-journal", "-wal", "-shm", "-check", "-check-journal"]
         .map(|suffix| dir.join(format!(".app.db.tmp-4000000{suffix}")));
-    let kept = [dir.join(".other.db.tmp-4000000"), dir.join(".app.db.tmp-x")];
+    let kept = [
+        dir.join(".other.db.tmp-4000000"),
+        dir.join(".app.db.tmp-x"),
+        dir.join(".app.db.tmp-4000000-checked"),
+    ];
     for path in stale.iter().chain(&kept) {
         write(path, "left by another run");
     }

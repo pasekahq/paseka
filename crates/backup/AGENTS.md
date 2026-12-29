@@ -78,8 +78,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   file, keeps the previous copy or output (and a copy's fingerprint entry), and fails the run.
   The one exception: a previous copy above 1 GiB is removed with its fingerprint entry, as are the
   copy's stale temporary files of any pid, before its database is copied, so the spool never holds
-  two full copies of a large database (ADR-0118 section 7.1). A rows copy is whole when its read
-  transaction ends and gets no check until `restore` rebuilds it (section 7.5).
+  two full copies of a large database (ADR-0118 section 7.1). A rows copy replaces the
+  previous one once a database was built from it; `integrity_check` runs only in `restore` (section
+  7.5).
 - The password file's contents are never read; restic gets its path as `RESTIC_PASSWORD_FILE`
   and loses the parent's `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and
   `RESTIC_REPOSITORY_FILE`. Tests run the fake restic of `tests/common`, a POSIX sh script that

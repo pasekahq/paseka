@@ -298,6 +298,14 @@ fn place(
             ));
             continue;
         }
+        if let Err(reason) = stays(target, &copy).and_then(|()| stays(target, &dest)) {
+            report.fail(format_args!(
+                "paseka-backup: restore: {} -> {}: {reason}",
+                shown(&copy),
+                shown(&dest)
+            ));
+            continue;
+        }
         let (done, verb) = match file.copy.as_deref() {
             None | Some("pages") => (move_checked(&copy, &dest, budget), "moved"),
             Some("rows") => (rebuild(&copy, &dest, budget), "rebuilt"),
@@ -653,6 +661,36 @@ fn inside(base: &Path, path: &Path) -> Option<PathBuf> {
         && segments.all(|s| s != b"." && s != b"..")
         && bytes.iter().any(|b| *b != b'/');
     named.then(|| base.join(path))
+}
+
+/// Refuses `path`, a path under `target`, when a symbolic link among its directories leads out of
+/// `target`: restic restores a link as it was, so an absolute one leads to the live files. A link at
+/// `path` itself is replaced, never followed.
+///
+/// # Errors
+/// The line's reason.
+fn stays(target: &Path, path: &Path) -> Result<(), String> {
+    let resolved = |dir: &Path| {
+        fs::canonicalize(dir).map_err(|e| format!("{} cannot be resolved: {e}", shown(dir)))
+    };
+    // The deepest directory that is there: the ones below it are made in it.
+    let Some(dir) = path
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.symlink_metadata().is_ok())
+    else {
+        return Err("it has no directory".into());
+    };
+    let real = resolved(dir)?;
+    if real.starts_with(resolved(target)?) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is {}, outside the target; the copy is not moved",
+            shown(dir),
+            shown(&real)
+        ))
+    }
 }
 
 /// The sha256 of the file at `path` in hex.

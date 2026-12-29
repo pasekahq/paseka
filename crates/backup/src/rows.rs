@@ -7,16 +7,17 @@
 //! only a schema statement can, follows a comment line that gives its length in bytes, so that
 //! [`load`] reads statement by statement without parsing SQL.
 
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
-use crate::spool::{replace, temporary};
+use crate::spool::{CHECK, replace, temporary};
 use crate::sqlite::{CopyError, bounded, gone, remove};
 
 /// The first line of every rows copy; its number changes with the format.
@@ -25,25 +26,44 @@ pub const HEADER: &str = "-- paseka-backup rows 1";
 const SPANS: &str = "-- next statement bytes ";
 /// SQLite's default limit on the length of one statement, which the rebuild must stay within.
 const MAX_STATEMENT: usize = 1_000_000_000;
+/// The most line breaks of a TEXT written as a quoted literal. Each adds two levels to the
+/// expression, whose depth SQLite limits to 1000 by default: 499 pass and 500 fail.
+const MAX_BREAKS: usize = 400;
+/// A line break within a quoted literal: the literal closed, the character, the literal opened.
+const BREAK: &str = "'||char(10)||'";
+/// The statement before the rows of `sqlite_sequence`, a table that exists only once a table with
+/// `AUTOINCREMENT` was made.
+const CLEAR_SEQUENCE: &str = "DELETE FROM sqlite_sequence;";
 /// The names SQLite accepts for the rowid of a table, in the order tried.
 const ROWID_NAMES: [&str; 3] = ["rowid", "_rowid_", "oid"];
 
-/// Writes the rows copy of the database `source` over `dest` through a temporary file beside it.
+/// Writes the rows copy of the database `source` over `dest` through a temporary file beside it,
+/// once a database was built from it with [`load`] and removed again.
 ///
 /// # Errors
 /// [`CopyError::Gone`] when `source` does not exist when it is opened, else the failure of the
-/// open, the read, the write or the rename.
+/// open, the read, the write, the rebuild or the rename.
 pub fn dump(source: &Path, dest: &Path) -> Result<(), CopyError> {
     let (Some(dir), Some(tmp)) = (dest.parent(), temporary(dest)) else {
         return Err(CopyError::Failed("the copy has no file name".into()));
     };
     fs::create_dir_all(dir)
         .map_err(|e| CopyError::Failed(format!("the spool directory cannot be made: {e}")))?;
+    let mut check = tmp.clone().into_os_string();
+    check.push(CHECK);
+    let check = PathBuf::from(check);
     remove(&tmp);
-    let result = dump_into(source, &tmp).and_then(|()| {
-        replace(&tmp, dest)
-            .map_err(|e| CopyError::Failed(format!("the copy cannot be put in place: {e}")))
-    });
+    remove(&check);
+    let result = dump_into(source, &tmp)
+        .and_then(|()| {
+            load(&tmp, &check)
+                .map_err(|e| CopyError::Failed(format!("the copy cannot be rebuilt: {e}")))
+        })
+        .and_then(|()| {
+            replace(&tmp, dest)
+                .map_err(|e| CopyError::Failed(format!("the copy cannot be put in place: {e}")))
+        });
+    remove(&check);
     if result.is_err() {
         remove(&tmp);
     }
@@ -124,6 +144,7 @@ fn schema_and_rows(conn: &Connection, out: &mut Out) -> Result<(), String> {
     out.line(&format!("PRAGMA page_size={};", pragma("page_size")?))?;
     out.line(&format!("PRAGMA auto_vacuum={};", pragma("auto_vacuum")?))?;
     out.line("BEGIN TRANSACTION;")?;
+    let mut sequence = false;
     for table in objects
         .iter()
         .filter(|o| o.kind == "table" && !o.internal())
@@ -131,9 +152,11 @@ fn schema_and_rows(conn: &Connection, out: &mut Out) -> Result<(), String> {
         let Some(sql) = &table.sql else { continue };
         out.statement(&format!("{sql};"))?;
         rows(conn, &table.name, out)?;
+        sequence = sequence || autoincrement(conn, &table.name).map_err(read)?;
     }
-    if objects.iter().any(|o| o.name == "sqlite_sequence") {
-        out.line("DELETE FROM sqlite_sequence;")?;
+    // The table outlives the last table with AUTOINCREMENT, but the rebuild then has none.
+    if sequence {
+        out.line(CLEAR_SEQUENCE)?;
         rows(conn, "sqlite_sequence", out)?;
     }
     for object in objects.iter().filter(|o| o.kind != "table") {
@@ -177,6 +200,20 @@ fn objects(conn: &Connection) -> rusqlite::Result<Vec<Object>> {
         })
     })?
     .collect()
+}
+
+/// Whether the primary key of `table` is `AUTOINCREMENT`.
+fn autoincrement(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let key: Option<String> = conn
+        .query_row(
+            "SELECT name FROM pragma_table_xinfo(?1) WHERE pk > 0",
+            [table],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(key) = key else { return Ok(false) };
+    let (.., auto) = conn.column_metadata(None, table, key.as_str())?;
+    Ok(auto)
 }
 
 /// One column of `PRAGMA table_xinfo`.
@@ -284,21 +321,76 @@ fn real(r: f64) -> String {
 }
 
 /// TEXT in single quotes, with each line break as `char(10)` so that the statement stays on one
-/// line; text that is not UTF-8 or holds NUL, which a quoted literal cannot carry, as its bytes.
+/// line; text that is not UTF-8 or holds NUL, which a quoted literal cannot carry, or that has more
+/// than [`MAX_BREAKS`] line breaks, as its bytes.
 fn text(out: &mut String, bytes: &[u8]) {
     match std::str::from_utf8(bytes) {
-        Ok(s) if !s.contains('\0') => {
+        Ok(s) if !s.contains('\0') && s.bytes().filter(|b| *b == b'\n').count() <= MAX_BREAKS => {
             out.push('\'');
             for c in s.chars() {
                 match c {
                     '\'' => out.push_str("''"),
-                    '\n' => out.push_str("'||char(10)||'"),
+                    '\n' => out.push_str(BREAK),
                     c => out.push(c),
                 }
             }
             out.push('\'');
         }
-        _ => hex(out, "CAST(X'", bytes, "' AS TEXT)"),
+        _ => text_bytes(out, bytes),
+    }
+}
+
+/// TEXT as its bytes in hex.
+fn text_bytes(out: &mut String, bytes: &[u8]) {
+    hex(out, "CAST(X'", bytes, "' AS TEXT)");
+}
+
+/// The row statement `statement` with each quoted literal of more than [`MAX_BREAKS`] line breaks,
+/// which copies made before that limit hold and SQLite refuses, as its bytes.
+fn shallow(statement: &str) -> Cow<'_, str> {
+    if !statement.starts_with("INSERT INTO ") || statement.matches(BREAK).count() <= MAX_BREAKS {
+        return Cow::Borrowed(statement);
+    }
+    let mut out = String::with_capacity(statement.len());
+    let mut rest = statement;
+    while let Some(open) = rest.find(['\'', '"']) {
+        out.push_str(&rest[..open]);
+        rest = &rest[open..];
+        // Two halves of a name around a doubled quote are two names here, each kept as it is.
+        let quoted = match rest.strip_prefix('"') {
+            Some(name) => name.find('"').map(|end| (end + 2, None)),
+            None => literal(rest),
+        };
+        let Some((end, long)) = quoted else { break };
+        match long {
+            Some(value) => text_bytes(&mut out, value.as_bytes()),
+            None => out.push_str(&rest[..end]),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// The length of the quoted literal `sql` starts with, its line breaks included, and its value when
+/// it has more than [`MAX_BREAKS`] of them; none when it is not closed.
+fn literal(sql: &str) -> Option<(usize, Option<String>)> {
+    let mut value = String::new();
+    let mut breaks = 0;
+    let mut at = 1;
+    loop {
+        let quote = at + sql[at..].find('\'')?;
+        value.push_str(&sql[at..quote]);
+        if sql[quote..].starts_with("''") {
+            value.push('\'');
+            at = quote + 2;
+        } else if sql[quote..].starts_with(BREAK) {
+            value.push('\n');
+            breaks += 1;
+            at = quote + BREAK.len();
+        } else {
+            return Some((quote + 1, (breaks > MAX_BREAKS).then_some(value)));
+        }
     }
 }
 
@@ -353,7 +445,8 @@ impl Out {
 }
 
 /// Builds the database `dest`, which must not exist, from the rows copy `copy`, statement by
-/// statement in the one transaction the copy opens and commits.
+/// statement in the one transaction the copy opens and commits. The file is not synced: the caller
+/// that keeps it does so.
 ///
 /// # Errors
 /// One line's reason: the copy cannot be read, is not a rows copy, ends before its `COMMIT`, or a
@@ -372,7 +465,9 @@ pub fn load(copy: &Path, dest: &Path) -> Result<(), String> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("the database cannot be opened: {e}"))?;
-    bounded(&conn).map_err(|e| format!("the database cannot be opened: {e}"))?;
+    bounded(&conn)
+        .and_then(|()| conn.pragma_update(None, "synchronous", "OFF"))
+        .map_err(|e| format!("the database cannot be opened: {e}"))?;
     let mut line = Vec::new();
     if !next_line(&mut reader, &mut line, 1)? || line != HEADER.as_bytes() {
         return Err(format!(
@@ -405,8 +500,15 @@ pub fn load(copy: &Path, dest: &Path) -> Result<(), String> {
             &line
         };
         let text = std::str::from_utf8(statement).map_err(|_| format!("line {at} is not UTF-8"))?;
-        conn.execute_batch(text)
-            .map_err(|e| format!("line {at}: {}", failed(&e)))?;
+        // A copy made before the dump looked for AUTOINCREMENT clears a table that is not there.
+        let absent = text == CLEAR_SEQUENCE
+            && !conn
+                .table_exists(None, "sqlite_sequence")
+                .map_err(|e| format!("line {at}: {}", failed(&e)))?;
+        if !absent {
+            conn.execute_batch(&shallow(text))
+                .map_err(|e| format!("line {at}: {}", failed(&e)))?;
+        }
         at += text.bytes().filter(|b| *b == b'\n').count();
     }
     if !conn.is_autocommit() {

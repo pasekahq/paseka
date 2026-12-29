@@ -422,8 +422,8 @@ in `manifest.json` and go to restic: an unreadable subtree never removes its cop
 #### 7.4 Free space
 
 Before the first copy, the spool's file system must have free blocks for this run's copies: over
-the databases to copy, the size of the database and its `-wal`, twice that for a rows copy (its
-text holds each blob in hex), plus `max_mb` MiB of each due command state; the files removed before
+the databases to copy, the size of the database and its `-wal`, three times that for a rows
+copy (its text holds each blob in hex, and a database is built from it, 7.5), plus `max_mb` MiB of each due command state; the files removed before
 the copies (7.1) count as free. With fewer, the run stops before any copy and restic call with
 `paseka-backup: spool: <spool> has <free> MiB free, the copies of this run need up to <need> MiB`,
 exit 1, rather than leave a half-written copy.
@@ -448,21 +448,28 @@ The text is a script that `sqlite3 new.db < copy` also runs:
   tables: its `CREATE TABLE`, then its rows read `NOT INDEXED`, one `INSERT` each; a rowid table
   without an `INTEGER PRIMARY KEY` keeps each rowid under the first of `rowid`, `_rowid_` and
   `oid` no column takes (as the shell's `--preserve-rowids`); generated columns are left to SQLite;
-- `sqlite_sequence`'s rows, then the indexes, views and triggers in `rowid` order, so indexes are
+- `sqlite_sequence`'s rows when a table has `AUTOINCREMENT` (2026-12-29; the table outlives the
+  last such one, but the rebuild has none then), then the indexes, views and triggers in `rowid` order, so indexes are
   built once and triggers do not fire on the rows;
 - `user_version`, `application_id` and `COMMIT;`.
 
 Values keep their storage class and bits: an INTEGER in decimal; a REAL as Rust's shortest text
 that reads back to the same bits (always with a `.` or an exponent), infinities as `9.0e999`
 (SQLite stores no NaN); TEXT in single quotes with each line break as `'||char(10)||'`, TEXT that
-is not UTF-8 or holds NUL as `CAST(X'..' AS TEXT)`; a BLOB as `X'..'`. A schema statement that
+is not UTF-8, holds NUL or has more than 400 line breaks (2026-12-29) as `CAST(X'..' AS TEXT)`,
+since each break adds two levels to the expression and SQLite refuses a depth above 1000; a BLOB as `X'..'`. A schema statement that
 spans lines follows the line `-- next statement bytes <n>`, so the rebuild reads it without parsing
 SQL. A database whose encoding is not UTF-8, or that holds a virtual table (its shadow tables would
 not rebuild it), is refused at copy time naming the reason and `copy = "pages"`, keeps the previous
 copy and fails the run. The journal mode is not written: the rebuilt database is in rollback mode.
 
-A rows copy gets no check at copy time: corrupt table pages fail the read, and restore rebuilds
-the indexes and runs `integrity_check` (section 10). Reuse (7.2), gone databases (7.3) and the
+Before the text replaces the previous copy, a database is built from it into
+`.<name>.sql.tmp-<pid>-check` and removed (2026-12-29): a copy that restore could not build again is
+the failure `the copy cannot be rebuilt: line <n>: <reason>` of the run and keeps the previous copy.
+Until then a rows copy had no check at copy time, and a store with a text of 500 line breaks was
+copied every night into a text SQLite refuses. The build writes the database once more, in the order
+of its tables; it runs no `integrity_check`: corrupt table pages fail the read, and restore rebuilds
+the indexes and runs it (section 10). Reuse (7.2), gone databases (7.3) and the
 removal of a previous copy above 1 GiB (7.1) apply as to a pages copy. A database found by
 `scan_sqlite` is always copied as pages.
 
@@ -524,9 +531,14 @@ process group SIGKILL 10 s later.
   TARGET, checks it with `PRAGMA integrity_check`, renames it to the source path and removes the
   text (`rebuilt <copy> -> <path>: integrity_check ok`). A text that is not a rows copy, ends before
   its `COMMIT` or holds a statement SQLite refuses is a failure naming its line; the text stays and
-  no database is put in place. Another `copy` value is the failure `its copy <value> is unknown`.
+  no database is put in place. A quoted text of more than 400 line breaks, and the clearing of a
+  `sqlite_sequence` that is not there, both from copies before 2026-12-29, are read as 7.5 writes
+  them now. Another `copy` value is the failure `its copy <value> is unknown`.
 - That `integrity_check` (2026-12-17) stops at the copies' budget of 1800 s (7.1); a moved
   database then stays at its path, a rebuilt one is not put in place.
+- restic restores a symbolic link as it was, so a linked directory with an absolute target leads
+  from TARGET to the live files. A copy whose directory under TARGET, links followed, lies outside
+  TARGET is a failure naming both paths (2026-12-29); it stays in the restored spool.
 - `restore-test REPO PATH DEST`: PATH an absolute file path inside the snapshot, DEST absent or
   empty. It restores PATH alone from the latest snapshot of the host and tag, prints the sha256 and
   compares it with the live PATH: equal is `restore-test: ok`, exit 0; different is exit 1 naming

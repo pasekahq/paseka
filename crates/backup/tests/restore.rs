@@ -4,6 +4,7 @@
 mod common;
 
 use std::fs::{self, File};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,6 +13,7 @@ use common::{
     Root, SNAPSHOT, SNAPSHOT_TIME, SNAPSHOT_UTC, make_db, s, state, stderr, stdout, write,
 };
 use paseka_backup::restore::{Utc, parse_restic_time};
+use paseka_backup::rows::dump;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
@@ -499,6 +501,85 @@ fn a_manifest_path_that_leaves_the_target_is_refused() {
         refused(&out),
         "paseka-backup: restore: manifest.json lists ../x.db for /srv/x.db, which leaves the target"
     );
+}
+
+#[test]
+fn a_linked_directory_that_leaves_the_target_keeps_the_live_databases() {
+    let root = account("");
+    let live = root.path.join("big/state");
+    let srv = root.stored(Path::new("/srv/example"));
+    fs::create_dir_all(&live).expect("mkdir");
+    fs::create_dir_all(srv.join("inside")).expect("mkdir");
+    symlink(&live, srv.join("linked")).expect("symlink");
+    symlink(root.path.join("absent"), srv.join("dangling")).expect("symlink");
+    symlink("inside", srv.join("near")).expect("symlink");
+    let spool = root.stored(&root.spool());
+    write(
+        &spool.join("manifest.json"),
+        r#"{"files":[
+            {"spool":"example/pages.db","source":"/srv/example/linked/pages.db","kind":"sqlite","module":"example"},
+            {"spool":"example/rows.db.sql","source":"/srv/example/linked/rows.db","kind":"sqlite","module":"example","copy":"rows"},
+            {"spool":"example/deep.db","source":"/srv/example/linked/new/deep.db","kind":"sqlite","module":"example"},
+            {"spool":"example/lost.db","source":"/srv/example/dangling/lost.db","kind":"sqlite","module":"example"},
+            {"spool":"example/near.db","source":"/srv/example/near/near.db","kind":"sqlite","module":"example"}
+        ]}"#,
+    );
+    for name in ["pages.db", "deep.db", "lost.db", "near.db"] {
+        make_db(&spool.join("example").join(name), "DELETE", 1);
+    }
+    dump(
+        &spool.join("example/pages.db"),
+        &spool.join("example/rows.db.sql"),
+    )
+    .expect("rows copy");
+    for name in ["pages.db", "rows.db"] {
+        write(&live.join(name), "the live database\n");
+    }
+
+    let target = root.path.join("target");
+    let out = root.run(&["restore", "local", &s(&target)]);
+    assert_eq!(out.status.code(), Some(1), "{:?}", stdout(&out));
+    let restored = under(&target, &root.spool()).join("example");
+    let srv = target.join("srv/example");
+    let outside = |copy: &str, dest: &str| {
+        format!(
+            "paseka-backup: restore: {} -> {}: {} is {}, outside the target; the copy is not moved",
+            s(&restored.join(copy)),
+            s(&srv.join(dest)),
+            s(&srv.join("linked")),
+            s(&fs::canonicalize(&live).expect("live"))
+        )
+    };
+    let lines = stderr(&out);
+    let lines: Vec<&str> = lines.lines().collect();
+    assert_eq!(
+        lines[..3],
+        [
+            outside("pages.db", "linked/pages.db"),
+            outside("rows.db.sql", "linked/rows.db"),
+            outside("deep.db", "linked/new/deep.db"),
+        ]
+    );
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert!(
+        lines[3].contains(&format!(
+            "{} cannot be resolved: ",
+            s(&srv.join("dangling"))
+        )),
+        "{lines:?}"
+    );
+    for name in ["pages.db", "rows.db"] {
+        assert_eq!(
+            fs::read_to_string(live.join(name)).expect("live"),
+            "the live database\n"
+        );
+    }
+    assert_eq!(fs::read_dir(&live).expect("live").count(), 2);
+    for name in ["pages.db", "rows.db.sql", "deep.db", "lost.db"] {
+        assert!(restored.join(name).exists(), "{name}");
+    }
+    assert!(srv.join("inside/near.db").is_file());
+    assert!(stdout(&out).contains(&"restore: 1 of 5 databases moved and checked".to_owned()));
 }
 
 #[test]

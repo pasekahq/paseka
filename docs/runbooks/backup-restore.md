@@ -262,7 +262,19 @@ the databases, and the live databases' `-wal` and `-shm` files, which a snapshot
 Pass: exit 0 and every path present. Fail: `paseka-backup: restore: ...` with the reason: a
 directory that is not empty, an unknown repository, a failed restic restore, a database copy
 whose `integrity_check` fails, or a rows copy that cannot be built again, named by its line
-(choose an older snapshot).
+(choose an older snapshot). `<dir> is <other dir>, outside the target; the copy is not moved` means
+that a directory of the snapshot is a symbolic link to a place outside `<RESTORE_DIR>`, usually the
+live files: nothing there was changed and the copy stays at the path the line names. Put its
+database where step 6 looks for it, then add `<other dir>/<database>` to `<PATHS>`:
+
+```sh
+mkdir -p "<RESTORE_DIR><other dir>"
+mv <copy>.db "<RESTORE_DIR><other dir>/<database>"                    # a .db copy
+sqlite3 -bail "<RESTORE_DIR><other dir>/<database>" < <copy>.sql      # a .sql copy
+```
+
+`sqlite3` must exit 0. Without `-bail` it leaves out a row it refuses, such as a text of 500 or more
+line breaks in a copy made before 2026-12-29; for such a copy choose a newer snapshot.
 
 Roll back: `rm -r <RESTORE_DIR>`.
 
