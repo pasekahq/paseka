@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 /// How far a run got in one source.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Reach {
-    /// The run stopped before the source, or stage c did not run.
+    /// The run stopped before the source.
     #[default]
     NotReached,
     /// The run left entries of the source for a later one.

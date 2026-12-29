@@ -278,7 +278,7 @@ Expected: `active`; `health` answers
 `model_check` in `health` passes once the worker has verified the file after the start. From then
 on a `search` without `lexical_only` comes from both sides; one with `"lexical_only":true` means the
 helper is down, which `health` shows as `"dense":"down"` with the reason in `dense_error` until the
-daemon restarts it. `vectors_missing` in `health` falls to 0 as the worker embeds the stored facts,
+daemon restarts it, or refused this one query while `dense` stays `ready`. `vectors_missing` in `health` falls to 0 as the worker embeds the stored facts,
 one per tick while no query arrives. `MemoryPeak` stays below the unit's `MemoryMax=3G` (ADR-0075
 section 3).
 

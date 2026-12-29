@@ -166,7 +166,7 @@ fn garden_search_returns_full_facts_with_provenance_and_passes_k_and_as_of() {
                     "score": 0.5
                 }
             ],
-            "note": "the garden's dense side is down: these facts are lexical matches only"
+            "note": "the garden answered without its dense side: these facts are lexical matches only"
         })
     );
     assert_eq!(

@@ -6,6 +6,11 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C7 0.38.1
+- Descriptions of `SearchResponse.lexical_only` and `PointersResponse.lexical_only`: an answer is also lexical only
+  when the embedder helper refused the one query, not only while the dense side is down. Description only: no field,
+  value or method changes.
+
 ## C7 0.38.0
 - `Fact` gains the optional `statements` (additive, ADR-0046): who stated a written fact, a new `FactStatements` with
   the kind of its `first` source and the observations of the `owner`, of `agents`, of `other` sources and of `unknown`

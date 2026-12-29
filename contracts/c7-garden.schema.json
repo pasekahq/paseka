@@ -413,7 +413,7 @@
         },
         "lexical_only": {
           "type": "boolean",
-          "description": "True when the dense side is down and the facts come from the lexical side alone; absent = false."
+          "description": "True when the facts come from the lexical side alone, because the dense side is down or the embedder helper refused this query; absent = false."
         }
       },
       "required": [
@@ -738,7 +738,7 @@
         },
         "lexical_only": {
           "type": "boolean",
-          "description": "True when the dense side is down and the pointers come from the lexical side alone; absent = false."
+          "description": "True when the pointers come from the lexical side alone, because the dense side is down or the embedder helper refused this query; absent = false."
         }
       },
       "required": [

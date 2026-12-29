@@ -84,7 +84,7 @@ impl GardenSearch {
         if found.lexical_only == Some(true) {
             fields.push((
                 "note",
-                json_str("the garden's dense side is down: these facts are lexical matches only"),
+                json_str("the garden answered without its dense side: these facts are lexical matches only"),
             ));
         }
         Ok(Output::ok(json_object(fields)))
