@@ -223,7 +223,8 @@ last `total` line:
   source, group, first unit (`session`), messages, the id of its first forest record (`forest`),
   candidates and their outcomes; `left` with `why` when its answer was malformed twice. A `left`
   unit does not stop the run: the night goes on with the next one, and the unit stays in the queue
-  and is tried again on each later run.
+  and is tried again on each later run. `rest` `queued` on a line of a unit too long for one call:
+  the next calls of the run send what is left of it.
 - `card`: a window of a person's card stage h checked, with counts only (section 6e).
 - `summary`: a call of stage g (section 6d).
 - `dropped` on a `seedbed` or `session` line: the candidates of its answer dropped for breaking

@@ -173,7 +173,12 @@ bounds what a night reads and changes nothing else. The template of a new instal
    group of the same source, up to 8,000 estimated tokens and 16 units a call, each opened by
    an unnumbered line `Unit: ...`, so the system prompt is paid once per pack rather than per
    unit; every unit of a pack the transcript holds whole is done, a later one the transcript cut
-   stays in the queue. A pack also holds no more units than `night.max_tokens` over 3,500
+   stays in the queue. A unit that alone passes `night.max_prompt_tokens`, or the 1,000 entries
+   a forest record links, goes on in further calls of the same run from the first message not sent,
+   each with a forest record of the messages it held, and is done after the last; a run that stops
+   between them leaves the whole unit in the queue (issue #1239). Such a call ends where an entry
+   ends unless one entry alone is too long, and has room for 1,000 estimated tokens of messages
+   however small the setting. A pack also holds no more units than `night.max_tokens` over 3,500
    (`PACK_ANSWER_TOKENS`), two at the default 8,192, and a pack whose answer hits `max_tokens`
    is not asked again as it was: its units go back in the queue and are sent one call each in
    the same run (hotfix of 2026-12-24, issue #1097). Measured on paseka-evals `gardener-schema`

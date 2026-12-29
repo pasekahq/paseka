@@ -2099,6 +2099,164 @@ fn a_pack_whose_answer_hits_max_tokens_is_split_into_its_units() {
     assert_eq!(lines.iter().filter(|l| l["outcome"] == "done").count(), 4);
 }
 
+/// The lines of messages in `prompt`, by the number their text opens with.
+fn sent_messages(prompt: &str) -> Vec<u32> {
+    prompt
+        .lines()
+        .filter_map(|l| l.split("message ").nth(1)?.split(':').next()?.parse().ok())
+        .collect()
+}
+
+/// A unit longer than `night.max_prompt_tokens` goes in as many calls as it takes, in one run,
+/// each with a forest record of what it held, and is done only when all of it was sent (#1239).
+#[test]
+fn a_unit_cut_to_the_prompt_budget_is_sent_to_its_end() {
+    let entries = (1..=20_u32)
+        .map(|n| {
+            let text = format!("message {n}: {}", "long words of a talk ".repeat(70));
+            let at = 1_700_000_000.0 + f64::from(n);
+            entry(n.into(), &format!("c-1/s-1/m-{n}"), "user", at, &text)
+        })
+        .collect();
+    let rig = Rig::new(Vec::new(), entries);
+    answering(&rig.gateway, 8_000, |_| {
+        one_fact("Ada Example lives in Town 1.")
+    });
+    let mut settings = rig.settings();
+    settings.max_prompt_tokens = 8_000;
+    let prompts = |rig: &Rig| -> Vec<Vec<u32>> {
+        let turns = rig.gateway.requests();
+        turns
+            .iter()
+            .filter(|r| r.target() == "POST /v1/model/turn")
+            .map(|r| sent_messages(&turn_texts(r).1))
+            .collect()
+    };
+    // The budget holds one call, so the first run stops inside the unit, which stays in the queue
+    // whole.
+    settings.max_usd = Some(0.012);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::SpendLimit);
+    let first = prompts(&rig).len();
+    assert_eq!((first, totals.sessions), (1, 0), "{:?}", prompts(&rig));
+    settings.max_usd = Some(1.0);
+    let options = Options {
+        dry_run: true,
+        stages: vec![Stage::History],
+        limit_sessions: None,
+    };
+    let mut out = Vec::new();
+    night::run(&settings, &options, None, &mut out);
+    let dry: Value = serde_json::from_slice(&out).unwrap();
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    let sent = prompts(&rig).split_off(first);
+    assert_eq!(dry["calls"], sent.len(), "{dry}");
+    assert_eq!(
+        (&dry["sessions"], &dry["messages"]),
+        (&json!(1), &json!(20))
+    );
+    let rests: Vec<bool> = report(path.as_ref().unwrap())
+        .iter()
+        .filter(|l| l["type"] == "session")
+        .map(|l| l["rest"] == "queued")
+        .collect();
+    assert_eq!(rests, [true, false], "the last call ends the unit");
+    assert!(sent.len() > 1, "{sent:?}");
+    assert_eq!(sent.concat(), (1..=20).collect::<Vec<_>>());
+    assert_eq!((totals.sessions, totals.messages), (1, 20));
+    let linked: Vec<u64> = forest_puts(&rig.archive)
+        .iter()
+        .skip(first)
+        .flat_map(|p| p.links.iter().map(|l| l.seq))
+        .collect();
+    assert_eq!(linked, (1..=20).collect::<Vec<_>>());
+    let calls = rig.turns();
+    rig.run(&settings, &[Stage::History], None);
+    assert_eq!(rig.turns(), calls, "the unit is done");
+}
+
+/// A session of more short messages than a forest record links goes in two calls, each with a
+/// record `forest_put` takes.
+#[test]
+fn a_unit_of_more_entries_than_a_record_links_goes_in_two_calls() {
+    let entries = (1..=1_200_u32)
+        .map(|n| {
+            let at = 1_700_000_000.0 + f64::from(n);
+            entry(n.into(), &format!("c-1/s-1/m-{n}"), "user", at, "yes")
+        })
+        .collect();
+    let rig = Rig::new(Vec::new(), entries);
+    answering(&rig.gateway, 2_000, |_| {
+        one_fact("Ada Example lives in Town 1.")
+    });
+    let mut settings = rig.settings();
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.sessions, totals.messages), (1, 1_200));
+    let links: Vec<usize> = forest_puts(&rig.archive)
+        .iter()
+        .map(|p| p.links.len())
+        .collect();
+    assert_eq!(links, [1_000, 200]);
+}
+
+/// Two short sessions that together pass what one call holds are no pack: each is done whole.
+#[test]
+fn a_pack_holds_no_more_entries_than_one_call() {
+    let entries = (0..1_200_u32)
+        .map(|n| {
+            let id = format!("c-1/s-{}/m-{n}", n / 600);
+            let at = 1_700_000_000.0 + f64::from(n);
+            entry(u64::from(n) + 1, &id, "user", at, "yes")
+        })
+        .collect();
+    let rig = Rig::new(Vec::new(), entries);
+    answering(&rig.gateway, 2_000, |_| {
+        one_fact("Ada Example lives in Town 1.")
+    });
+    let mut settings = rig.settings();
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.sessions, totals.messages), (2, 1_200));
+}
+
+/// An archive that fails while a call is in flight ends the stage only after that call answered
+/// and was charged (#1239).
+#[test]
+fn a_call_in_flight_is_charged_when_the_archive_fails() {
+    let entries = fake_archive::entries("old-runtime", conversations(2, 1));
+    let archive = FakeGateway::start(vec![]);
+    let listed = Arc::clone(&entries);
+    // The first list takes stock and the second reads the unit of the first call.
+    let lists = std::sync::atomic::AtomicU32::new(0);
+    archive.respond(
+        "POST /v1/list",
+        Box::new(move |request| {
+            if lists.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                return fake_archive::list(&listed, &request.body);
+            }
+            let error = json!({"code": "internal", "message": "synthetic failure"});
+            json_bytes(500, error.to_string().as_bytes())
+        }),
+    );
+    fake_archive::serve(&archive, &entries);
+    let rig = Rig::with_archive(Vec::new(), archive);
+    parallel_model(&rig.gateway, 2_000, 1, town_of);
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.concurrency = 2;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    let Stop::Failed(why) = stop else {
+        panic!("{stop:?}")
+    };
+    assert!(why.contains("synthetic failure"), "{why}");
+    assert_eq!(rig.turns(), 1);
+    assert_eq!((totals.calls, totals.tokens_in), (1, 2_000));
+}
+
 /// Two parallel callers propose the same fact in different words: the callers only call the
 /// model, both proposals reach the garden through the night's one thread, and the judge of
 /// stage d finds the second a duplicate of the first, so the garden keeps one.
@@ -3299,6 +3457,32 @@ fn a_close_person_gets_a_card_at_once_from_the_owners_line_and_not_from_the_assi
     let state = rig.state.lock().unwrap();
     let carded: Vec<_> = state.proposed.iter().map(|p| p.entity.as_deref()).collect();
     assert_eq!(carded, [Some("Cy Example")]);
+}
+
+/// A close fact in the words of a held one gives the person the card all the same: the held fact
+/// goes to the garden, once.
+#[test]
+fn a_close_fact_that_repeats_a_held_one_gives_the_person_a_card() {
+    let mut close = ada("Ada Example is the owner's cousin.", Some(3));
+    close["matters"] = 3.into();
+    let held = close.clone();
+    close["close"] = true.into();
+    let answer = json!({"summary": "Cousins.", "candidates": [held, close]}).to_string();
+    let entries = confirmed_answer("Ada Example is your cousin.");
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.person_min_facts = 3;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(
+        (
+            totals.people_cards,
+            totals.people_held,
+            totals.people_released
+        ),
+        (1, 2, 1)
+    );
+    assert_eq!(rig.state.lock().unwrap().proposed.len(), 1);
 }
 
 /// Seconds from an old statement of a changing state to the end the night gives it.
