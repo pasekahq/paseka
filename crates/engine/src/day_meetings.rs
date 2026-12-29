@@ -134,9 +134,9 @@ impl Failure {
         match self {
             Self::Settings(_) => "the engine's calendar or time zone settings are invalid",
             Self::Unanswered(Unanswered::NotRunning(_)) => "the connectors runner is not running",
-            Self::Unanswered(Unanswered::Broken(_)) => {
-                "the connection to the connectors runner failed"
-            }
+            Self::Unanswered(
+                Unanswered::Unsent(_) | Unanswered::Broken(_) | Unanswered::Stopped,
+            ) => "the connection to the connectors runner failed",
             Self::Unanswered(Unanswered::Late) => "the calendar did not answer in time",
             Self::Unanswered(Unanswered::OutOfContract(_)) | Self::OutOfContract => {
                 "the connectors runner answered out of contract"
@@ -183,7 +183,7 @@ fn listed(
         turn: NO_TURN.to_owned(),
         confirm: None,
     };
-    let reply = exchange(socket, &call, settings.deadline).map_err(Failure::Unanswered)?;
+    let reply = exchange(socket, &call, settings.deadline, None).map_err(Failure::Unanswered)?;
     match (reply.result, reply.error) {
         (_, Some(_)) if reply.no_grant == Some(true) => Ok(None),
         (_, Some(error)) => Err(Failure::Refused(error)),

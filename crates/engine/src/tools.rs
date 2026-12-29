@@ -278,6 +278,11 @@ pub trait Tool: Send + Sync {
     fn detach(&self, _input: &Map<String, Value>, _cwd: &Path) -> Option<Detached> {
         None
     }
+    /// What the model must know when this call was stopped before its answer although another
+    /// program may still carry it out; `None`: what the call did is known or changes nothing.
+    fn outcome_unknown(&self, _input: &Map<String, Value>) -> Option<String> {
+        None
+    }
 }
 
 /// A second tool was registered under a name already taken.
@@ -496,6 +501,12 @@ impl Registry {
         let redacted: Detached =
             Box::new(move |interrupt: &Interrupt| stash.redact(detached(interrupt)));
         Some(redacted)
+    }
+
+    /// [`Tool::outcome_unknown`] of a call of the tool `name`.
+    pub(crate) fn outcome_unknown(&self, name: &str, input: &Map<String, Value>) -> Option<String> {
+        let (_, tool) = self.entries.iter().find(|(held, _)| held == name)?;
+        tool.outcome_unknown(input)
     }
 
     /// Where a background job started from this registry saves its result.

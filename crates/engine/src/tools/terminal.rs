@@ -18,6 +18,7 @@ use std::fs;
 use std::io::{self, PipeReader, Read as _};
 use std::net::{Shutdown, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -96,12 +97,41 @@ struct State {
     finished: bool,
     /// The supervisors of the processes running now, each under its [`Running`] token.
     running: Vec<(u64, Sender<Event>)>,
-    /// The sockets of the MCP calls running now, each under its [`Running`] token.
-    sockets: Vec<(u64, TcpStream)>,
+    /// The sockets of the MCP and connector calls running now, each under its [`Running`] token.
+    sockets: Vec<(u64, Socket)>,
     /// The handles of the calls running under this one, each under its [`Running`] token.
     children: Vec<(u64, Interrupt)>,
     next: u64,
     stream: Option<CancelHandle>,
+}
+
+/// The socket of a running call.
+#[derive(Debug)]
+pub(crate) enum Socket {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+impl Socket {
+    fn shut(&self) {
+        // A socket the call closed already needs no shutdown.
+        let _ = match self {
+            Self::Tcp(stream) => stream.shutdown(Shutdown::Both),
+            Self::Unix(stream) => stream.shutdown(Shutdown::Both),
+        };
+    }
+}
+
+impl From<TcpStream> for Socket {
+    fn from(stream: TcpStream) -> Self {
+        Self::Tcp(stream)
+    }
+}
+
+impl From<UnixStream> for Socket {
+    fn from(stream: UnixStream) -> Self {
+        Self::Unix(stream)
+    }
 }
 
 /// The registration of one running supervisor, returned by [`Interrupt::attach`].
@@ -129,8 +159,7 @@ impl Interrupt {
                 let _ = wake.send(Event::Interrupted);
             }
             for (_, socket) in state.sockets.drain(..) {
-                // A socket the call closed already needs no shutdown.
-                let _ = socket.shutdown(Shutdown::Both);
+                socket.shut();
             }
             (state.stream.take(), std::mem::take(&mut state.children))
         };
@@ -184,14 +213,14 @@ impl Interrupt {
 
     /// Registers the socket of a running call, which an interrupt shuts down; `None` when
     /// already interrupted.
-    pub(crate) fn attach_socket(&self, socket: TcpStream) -> Option<Running> {
+    pub(crate) fn attach_socket(&self, socket: impl Into<Socket>) -> Option<Running> {
         let mut state = self.lock();
         if state.interrupted {
             return None;
         }
         let token = state.next;
         state.next += 1;
-        state.sockets.push((token, socket));
+        state.sockets.push((token, socket.into()));
         Some(Running(token))
     }
 

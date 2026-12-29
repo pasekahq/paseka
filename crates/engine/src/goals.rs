@@ -383,6 +383,6 @@ mod tests {
     #[test]
     fn a_host_that_is_absent_fails_fast() {
         let client = Client::new("/nonexistent/plugins.sock");
-        assert!(matches!(client.context(), Err(Error::Io(_))));
+        assert!(matches!(client.context(), Err(Error::Connect(_))));
     }
 }

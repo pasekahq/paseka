@@ -319,7 +319,7 @@ pub(crate) fn owner_call(
         return tools.execute(&call.name, &call.input, ctx);
     }
     if Instant::now() >= deadline {
-        return over_budget(&call.name, budget.limit, Stop::NotStarted);
+        return over_budget(&call.name, budget.limit, Stop::NotStarted, None);
     }
     let interrupt = Interrupt::new();
     let Some(link) = ctx.interrupt.link(&interrupt) else {
@@ -408,7 +408,7 @@ fn offloadable(
     drop(state);
     interrupt.interrupt();
     drop(slot.wait_until_done());
-    Ok(over_budget(&call.name, budget.limit, stop))
+    Ok(over_budget(&call.name, budget.limit, stop, None))
 }
 
 /// Runs `call` in `cwd` under `interrupt` on a scoped thread and waits for it until `deadline`;
@@ -439,7 +439,8 @@ fn stoppable(
                 .unwrap_or_else(|_| Output::error("no result")),
             Err(RecvTimeoutError::Timeout) => {
                 interrupt.interrupt();
-                over_budget(&call.name, budget.limit, Stop::Stopped)
+                let unknown = tools.outcome_unknown(&call.name, &call.input);
+                over_budget(&call.name, budget.limit, Stop::Stopped, unknown.as_deref())
             }
             // The thread panicked; the scope carries the panic on.
             Err(RecvTimeoutError::Disconnected) => Output::error("no result"),
@@ -526,16 +527,23 @@ enum Stop {
     NotStarted,
 }
 
-/// The `timeout` result of a call of `tool` that ended at the budget `limit` for `stop`.
-fn over_budget(tool: &str, limit: Duration, stop: Stop) -> Output {
-    let (reason, error) = match stop {
-        Stop::Stopped => (
+/// The `timeout` result of a call of `tool` that ended at the budget `limit` for `stop`, with
+/// what [`crate::tools::Tool::outcome_unknown`] says of a stopped one.
+fn over_budget(tool: &str, limit: Duration, stop: Stop, unknown: Option<&str>) -> Output {
+    let (reason, error) = match (stop, unknown) {
+        (Stop::Stopped, Some(unknown)) => (
+            "stopped",
+            format!(
+                "The call ran past the owner call budget, so its answer was not awaited. {unknown}"
+            ),
+        ),
+        (Stop::Stopped, None) => (
             "stopped",
             "The call ran past the owner call budget and was stopped before it finished; \
              whatever it did before it stopped stays done. Tell the owner it did not finish."
                 .to_owned(),
         ),
-        Stop::JobsFull => (
+        (Stop::JobsFull, _) => (
             "jobs_full",
             format!(
                 "The call ran past the owner call budget while {MAX_JOBS} background jobs \
@@ -543,7 +551,7 @@ fn over_budget(tool: &str, limit: Duration, stop: Stop) -> Output {
                  Tell the owner it did not finish."
             ),
         ),
-        Stop::NotStarted => (
+        (Stop::NotStarted, _) => (
             "not_started",
             "The owner call budget ran out before this call started; it was not run.".to_owned(),
         ),

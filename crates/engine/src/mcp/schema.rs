@@ -5,6 +5,8 @@
 use serde_json::{Map, Value, json};
 
 const META_KEYS: [&str; 4] = ["title", "description", "default", "examples"];
+/// The keywords whose schemas apply to the same value as the schema around them.
+const BRANCH_KEYS: [&str; 7] = ["anyOf", "oneOf", "allOf", "not", "if", "then", "else"];
 
 /// `schema` normalized for tool calling; a missing or empty one is an object without
 /// properties.
@@ -18,9 +20,10 @@ pub(crate) fn normalize(schema: Option<&Value>) -> Map<String, Value> {
     let Some(schema) = schema.filter(|s| crate::tools::truthy(s)) else {
         return empty();
     };
-    let normalized = repair_object_shape(collapse_const_unions(strip_nullable_unions(
-        rewrite_local_refs(schema),
-    )));
+    let normalized = repair_object_shape(
+        collapse_const_unions(strip_nullable_unions(rewrite_local_refs(schema))),
+        false,
+    );
     match normalized {
         Value::Object(mut object) => {
             if object.get("type").and_then(Value::as_str) == Some("object")
@@ -187,17 +190,45 @@ fn collapse_const_unions(node: Value) -> Value {
     Value::Object(out)
 }
 
-/// Objects given their `type` and `properties`, and `required` pruned to their properties.
-fn repair_object_shape(node: Value) -> Value {
+/// Objects given their `type` and `properties`, and `required` pruned to their properties. A
+/// branch of a combined schema without `properties` of its own speaks of those around it, so its
+/// `required` stays; maps of names and plain data hold no schema of their own and stay as they are.
+fn repair_object_shape(node: Value, branch: bool) -> Value {
     let mut repaired = match node {
         Value::Array(items) => {
-            return Value::Array(items.into_iter().map(repair_object_shape).collect());
+            return Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| repair_object_shape(item, branch))
+                    .collect(),
+            );
         }
         Value::Object(object) => object,
         scalar => return scalar,
     };
-    for value in repaired.values_mut() {
-        *value = repair_object_shape(value.take());
+    for (key, value) in &mut repaired {
+        match (key.as_str(), &mut *value) {
+            (
+                "properties" | "patternProperties" | "$defs" | "dependentSchemas" | "dependencies",
+                Value::Object(named),
+            ) => {
+                let branch = matches!(key.as_str(), "dependentSchemas" | "dependencies");
+                for schema in named.values_mut() {
+                    *schema = repair_object_shape(schema.take(), branch);
+                }
+            }
+            ("default" | "const" | "enum" | "examples" | "dependentRequired", _) => {}
+            (key, value) => {
+                let branch = BRANCH_KEYS.contains(&key);
+                *value = repair_object_shape(value.take(), branch);
+            }
+        }
+    }
+    if branch && !repaired.contains_key("properties") {
+        if repaired.get("type").and_then(Value::as_str) == Some("object") {
+            repaired.insert("properties".into(), json!({}));
+        }
+        return Value::Object(repaired);
     }
     if !repaired.get("type").is_some_and(crate::tools::truthy)
         && (repaired.contains_key("properties") || repaired.contains_key("required"))
@@ -228,4 +259,44 @@ fn repair_object_shape(node: Value) -> Value {
         }
     }
     Value::Object(repaired)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parameters_named_like_keywords_and_branches_of_required_keep_their_meaning() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "required": {"type": "boolean"},
+                "properties": {"properties": {"a": {"type": "string"}}, "required": ["a", "b"]},
+                "rule": {"type": "object", "default": {"required": true}}
+            },
+            "required": ["properties", "missing"],
+            "anyOf": [{"required": ["required"]}, {"required": ["rule"]}],
+            "not": {"type": "object", "required": ["required", "rule"]},
+            "dependencies": {"required": {"required": ["rule"]}, "rule": ["required"]}
+        });
+        assert_eq!(
+            Value::Object(normalize(Some(&schema))),
+            json!({
+                "type": "object",
+                "properties": {
+                    "required": {"type": "boolean"},
+                    "properties": {
+                        "type": "object",
+                        "properties": {"a": {"type": "string"}},
+                        "required": ["a"]
+                    },
+                    "rule": {"type": "object", "properties": {}, "default": {"required": true}}
+                },
+                "required": ["properties"],
+                "anyOf": [{"required": ["required"]}, {"required": ["rule"]}],
+                "not": {"type": "object", "properties": {}, "required": ["required", "rule"]},
+                "dependencies": {"required": {"required": ["rule"]}, "rule": ["required"]}
+            })
+        );
+    }
 }

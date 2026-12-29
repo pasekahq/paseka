@@ -72,7 +72,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the runner builds the Google requests and holds the grant, the engine never, which also keeps
   the engine within its binary budget. `mail_send`, `mail_trash` and `calendar_delete` come back
   `awaiting_confirmation` with a one-time token; the tool passes it back only on a turn of
-  `Origin::TopLevelOwner` and refuses it on any other turn before it connects. Tests:
+  `Origin::TopLevelOwner` and refuses it on any other turn before it connects. An interrupt closes
+  the socket; a call that changes something and got no answer, also one stopped at the owner call
+  budget, says that its outcome is unknown and where to check it (`check` of `DEFINITIONS`). Tests:
   `tests/connectors.rs` and the replayed eval
   `tests/mail_eval.rs` on the fake socket `tests/fake_assistant/` (`mod fake_assistant;`).
 - The day's meetings (`src/day_meetings.rs`, ADR-0194 section 3) are an owner-designed addition, not
