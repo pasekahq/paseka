@@ -113,6 +113,7 @@ impl Request {
     /// # Errors
     /// A directory whose path is not UTF-8, which JSON cannot carry unchanged. The settings
     /// refuse such a `stash.dir` or `engine.web_store` at load.
+    #[cold]
     pub fn to_json(&self) -> Result<Value, String> {
         let timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
         let mut out = json!({
@@ -308,6 +309,7 @@ pub(super) enum Failure {
 }
 
 /// Runs the helper on `op`; a failure of the run is a tool error after `prefix`.
+#[cold]
 fn call(web: &Web, op: Op, interrupt: &Interrupt, prefix: &str) -> Output {
     let request = Request {
         base_url: web.base_url.clone(),

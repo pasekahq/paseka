@@ -92,6 +92,7 @@ impl ArchiveSearch {
         }
     }
 
+    #[cold]
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
         let text = args.str("query")?.trim();
         if text.is_empty() {
@@ -388,6 +389,7 @@ impl ArchiveRead {
         Self { archive }
     }
 
+    #[cold]
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
         // The refs that archive_search shows are `archive:<id>`; the archive takes the bare id.
         let id = args.str("id")?;

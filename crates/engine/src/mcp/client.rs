@@ -812,6 +812,7 @@ fn whole_body(conn: &mut Conn<TcpStream>, head: &Head) -> Result<Vec<u8>, gatewa
 
 /// Reads server-sent events until the JSON-RPC response of the request, skipping
 /// notifications, requests, priming events and events other than `message`.
+#[cold]
 fn event_stream(conn: &mut Conn<TcpStream>, head: &Head, id: u64) -> Result<Value, Failure> {
     if head.length.is_some() && !head.chunked {
         return Err(Failure::protocol("event stream with a Content-Length"));

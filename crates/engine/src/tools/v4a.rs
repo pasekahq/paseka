@@ -694,6 +694,7 @@ fn apply_update(op: &Operation) -> Result<String, String> {
 /// regular or binary; empty for an image. A file over `max` bytes refuses an edit and is
 /// empty otherwise, unread but for its first bytes. Bytes that are not UTF-8 refuse the read when
 /// the text is to be edited and written back, and read as U+FFFD otherwise.
+#[cold]
 fn read_raw(path: &str, edit: bool, max: u64) -> Result<String, String> {
     let not_found = || format!("File not found: {path}");
     let meta = fs::metadata(path).map_err(|_| not_found())?;

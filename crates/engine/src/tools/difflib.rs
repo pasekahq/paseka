@@ -186,6 +186,7 @@ pub(super) fn opcodes(a: &[char], b: &[char]) -> Vec<Opcode> {
 
 /// `difflib.unified_diff(a, b, fromfile, tofile)` of lines that keep their line ends, joined;
 /// empty when the lines are equal.
+#[cold]
 pub(super) fn unified_diff(a: &[&str], b: &[&str], fromfile: &str, tofile: &str) -> String {
     let mut out = String::new();
     for (n, group) in grouped_opcodes(Matcher::new(a, b).opcodes(), 3)

@@ -69,6 +69,7 @@ impl SetModel {
         }
     }
 
+    #[cold]
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
         let current = self.current()?;
         let routes = self.gateway.routes().map_err(|e| {

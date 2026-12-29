@@ -437,6 +437,7 @@ struct Discovery<'a> {
 
 /// The scroll answer of the window of `window` messages around message `n` of `session`,
 /// `anchor` as given; an error when `n` is not one of its visible messages.
+#[cold]
 fn view(
     journal: &Journal,
     session: u64,
@@ -655,6 +656,7 @@ fn focus_start(content: &[char], terms: &[String], max: usize) -> usize {
 /// A message as the shapes return it, flagged when it is `anchor`, its text cut to `max`
 /// characters when longer: around the query `terms` when they occur (`…` marks each cut end and
 /// `content_offset` its start), else its head followed by `…`.
+#[cold]
 fn shape(
     m: &Entry,
     anchor: Option<u64>,

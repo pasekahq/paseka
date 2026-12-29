@@ -192,6 +192,7 @@ impl Tool for Patch {
 }
 
 impl Patch {
+    #[cold]
     fn replace(&self, path: &str, edit: (&str, &str, bool), ctx: Context<'_>) -> Output {
         let resolved = realpath(&resolve(ctx.cwd, path));
         let shown = resolved.display().to_string();
@@ -229,6 +230,7 @@ impl Patch {
 
     /// Applies the V4A patch `body` whose header paths resolve against `cwd`; `path`, when
     /// given, counts among the files it reports.
+    #[cold]
     fn v4a(&self, path: Option<&str>, body: &str, cwd: &Path) -> Output {
         let mut paths: Vec<(&str, bool)> = path.into_iter().map(|path| (path, false)).collect();
         for (header, entry) in v4a::header_paths(body) {

@@ -168,6 +168,11 @@ The gap closed again by 2026-12-29: `main` measured 4,052 to 4,060 kB and the ne
 engine 4,120 kB. The largest functions of the tools, of the compaction and of `serve` that a turn
 waiting for its first step has not run, 27 of them, are `#[cold]` too.
 
+It closed once more the same day: `main` measured 4,068 kB, a change of the night alone 4,120 kB.
+A list of the functions such a turn runs, taken with a breakpoint on every function over 1,500 B of
+a debug build, showed which large ones it never enters; 43 more of them, of the tools, the
+policies, the MCP client and the night, are `#[cold]`.
+
 ## Consequences
 
 - The musl `ulei-engine` measures 2,276,096 B in the `budgets` job, leaving 345,344 B

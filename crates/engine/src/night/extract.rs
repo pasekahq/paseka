@@ -426,6 +426,7 @@ fn date(text: &str, end_of_day: bool) -> Option<f64> {
 /// the date of its section, and its text with what the record already types; a given `valid_from`
 /// later than the section's date is left out.
 #[must_use]
+#[cold]
 pub fn seed_line(record: &SeedRecord) -> String {
     let c = &record.candidate;
     let mut line = Map::new();
@@ -552,6 +553,7 @@ const CANDIDATE_KEYS: [&str; 18] = [
 /// A candidate of `value`; `messages` is the number of transcript messages in stage c, `None` in
 /// stage a. An unknown `ttl_kind` is absent, and so is a `valid_from` or `valid_to` that is no
 /// full date, such as a day without its year.
+#[cold]
 fn candidate(value: &Value, messages: Option<usize>) -> Result<Candidate, Dropped> {
     let map = value
         .as_object()
@@ -681,6 +683,7 @@ fn none_reason(record: &Map<String, Value>) -> Option<&'static str> {
 ///
 /// # Errors
 /// [`Malformed`] when the answer breaks the schema.
+#[cold]
 pub fn parse_seed(text: &str, refs: &[String]) -> Result<Seed, Malformed> {
     let map = object(text)?;
     only(&map, &["records"], "answer has an unknown key")?;

@@ -518,6 +518,7 @@ struct Finished {
 }
 
 impl Finished {
+    #[cold]
     fn into_output(self, command: &str, redactor: Redactor, bound: &[Bound]) -> Output {
         let output = scrub(&self.rendered, command, true, (redactor, bound));
         let mut fields = vec![

@@ -150,6 +150,9 @@ struct SliceRow {
     at: f64,
 }
 
+/// People whose held facts may fail to reach the garden before a run stops trying the rest.
+const RELEASE_FAILURES: usize = 3;
+
 /// The stock of the archive.
 #[derive(Default)]
 struct Stock {
@@ -250,10 +253,9 @@ impl Night<'_> {
             Ok(_) => self.release_people(&garden),
             Err(_) => Ok(()),
         };
+        // First the ledger: its facts are nowhere else, and the queue is made anew each night.
+        self.write_people(&dir)?;
         write_queue(&stock, &order, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        self.people
-            .write(&dir)
-            .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
         self.count_sources(&stock);
         let stop = stop?;
         released?;
@@ -267,6 +269,12 @@ impl Night<'_> {
             Stop::Done if waiting > 0 => Ok(Stop::DoneWithFailures),
             stop => Ok(stop),
         }
+    }
+
+    fn write_people(&self, dir: &Path) -> Result<(), Fail> {
+        self.people
+            .write(dir)
+            .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))
     }
 
     /// The dry run of [`Night::queue`]: the same stock, then the calls of every pending unit by
@@ -862,6 +870,7 @@ impl Night<'_> {
         clippy::too_many_arguments,
         reason = "the stage's clients, stock and state with the pool and one answer"
     )]
+    #[cold]
     fn settle(
         &mut self,
         garden: &Garden,
@@ -969,9 +978,67 @@ impl Night<'_> {
         Some(request)
     }
 
+    /// Proposes `candidates`, the facts of `job`'s answer; one about a person without a card goes
+    /// to the ledger of people.
+    #[cold]
+    fn propose_candidates(
+        &mut self,
+        garden: &Garden,
+        job: &Job,
+        candidates: &[Candidate],
+        seeded: &mut Vec<String>,
+        refused: &mut u64,
+    ) -> Result<(), Fail> {
+        let messages = &job.messages[..job.kept];
+        let now = crate::journal::unix_now() as f64;
+        for candidate in candidates {
+            let Some(message) = candidate.message.and_then(|n| messages.get(n - 1)) else {
+                continue;
+            };
+            let retold = candidate.retold || job.retelling;
+            let stated = message.observed();
+            let Some(mut request) = self.request(job, candidate, message, retold) else {
+                continue;
+            };
+            self.totals.retold += u64::from(retold);
+            self.totals.age_owner(candidate, &mut request, stated, now);
+            if candidate.about == About::Person {
+                let topic = candidate.topic.unwrap_or("other");
+                if matches!(topic, "preference" | "state") && people::age(&mut request, stated, now)
+                {
+                    self.totals.people_aged += 1;
+                }
+                if self.settings.person_min_facts > 1 {
+                    // Only a first-hand fact that matters most gives a card at once.
+                    let close = candidate.close
+                        && request.source_kind != Some(SourceKind::Agent)
+                        && candidate.matters.unwrap_or(3) >= 3;
+                    let admitted = self.people.admit(&candidate.entity, topic, close, request);
+                    match admitted {
+                        people::Admitted::Propose(fact) => request = *fact,
+                        people::Admitted::Due => {
+                            let key = people::key(&candidate.entity);
+                            let took = self.propose_held(garden, &key, seeded, refused)?;
+                            // The fact itself is new, not released.
+                            self.totals.people_released -= u64::from(took > 0);
+                            continue;
+                        }
+                        people::Admitted::Held | people::Admitted::Repeated => {
+                            self.totals.people_held += 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            self.propose_one(garden, &request, seeded, refused)?;
+        }
+        Ok(())
+    }
+
     /// Proposes the candidates of `job`'s answer, hands the seeded ones to `seedbed_done`, and
     /// writes a forest record of each unit the transcript held whole (the first always), each
     /// unit then done.
+    #[cold]
     fn store(
         &mut self,
         garden: &Garden,
@@ -988,61 +1055,18 @@ impl Night<'_> {
         } = history;
         let mut line = call_line(stock, job);
         let kept = job.kept;
-        let messages = &job.messages[..kept];
         let mut seeded: Vec<String> = Vec::new();
         let mut refused = 0u64;
-        let now = crate::journal::unix_now() as f64;
-        for candidate in &candidates {
-            let Some(message) = candidate.message.and_then(|n| messages.get(n - 1)) else {
-                continue;
-            };
-            let retold = candidate.retold || job.retelling;
-            let stated = message.observed();
-            let Some(mut request) = self.request(job, candidate, message, retold) else {
-                continue;
-            };
-            self.totals.retold += u64::from(retold);
-            self.totals.age_owner(candidate, &mut request, stated, now);
-            let requests = if candidate.about == About::Person {
-                let topic = candidate.topic.unwrap_or("other");
-                if matches!(topic, "preference" | "state") && people::age(&mut request, stated, now)
-                {
-                    self.totals.people_aged += 1;
-                }
-                if self.settings.person_min_facts > 1 {
-                    let had_card = self
-                        .people
-                        .people
-                        .get(&people::key(&candidate.entity))
-                        .is_some_and(|p| p.card);
-                    // Only a first-hand fact that matters most gives a card at once.
-                    let close = candidate.close
-                        && request.source_kind != Some(SourceKind::Agent)
-                        && candidate.matters.unwrap_or(3) >= 3;
-                    match self.people.admit(&candidate.entity, topic, close, request) {
-                        people::Admitted::Propose(requests) => {
-                            if !had_card {
-                                self.totals.people_cards += 1;
-                                self.totals.people_released += requests.len() as u64 - 1;
-                            }
-                            requests
-                        }
-                        people::Admitted::Held | people::Admitted::Repeated => {
-                            self.totals.people_held += 1;
-                            continue;
-                        }
-                    }
-                } else {
-                    vec![request]
-                }
-            } else {
-                vec![request]
-            };
-            for request in &requests {
-                self.propose_one(garden, request, &mut seeded, &mut refused)?;
-            }
+        let proposed = self.propose_candidates(garden, job, &candidates, &mut seeded, &mut refused);
+        // Also after a failure: what the garden took is a fact only once its record is done.
+        let stats = self.seeded_done(garden, &seeded);
+        proposed?;
+        let stats = stats?;
+        // Before a unit is done: a done unit is never read again, so its facts must be on disk.
+        if self.settings.person_min_facts > 1 && candidates.iter().any(|c| c.about == About::Person)
+        {
+            self.write_people(dir)?;
         }
-        let stats = self.seeded_done(garden, &seeded)?;
         let mut forest = None;
         let mut start = 0;
         let mut whole = 0u64;
@@ -1088,21 +1112,40 @@ impl Night<'_> {
         seeded: &mut Vec<String>,
         refused: &mut u64,
     ) -> Result<(), Fail> {
+        match self.try_propose(garden, request, seeded, refused)? {
+            None => Ok(()),
+            Some(unfit) => Err(self.failure(&unfit, 1)),
+        }
+    }
+
+    /// [`Night::propose_one`], with the garden's answer when it takes the request in no form.
+    #[cold]
+    fn try_propose(
+        &mut self,
+        garden: &Garden,
+        request: &ProposeRequest,
+        seeded: &mut Vec<String>,
+        refused: &mut u64,
+    ) -> Result<Option<client::Error>, Fail> {
+        let send = |night: &mut Self, request: &ProposeRequest| {
+            night.send(Repeat::Busy, || match garden.propose(request) {
+                Err(e) if e.status() == Some(400) => Ok(Err(e)),
+                answer => answer.map(Ok),
+            })
+        };
         let identified = request.identifiers.is_some();
-        let unfit = |e: &client::Error| identified && e.status() == Some(400);
-        let told = self.send(Repeat::Busy, || match garden.propose(request) {
-            Err(e) if unfit(&e) => Ok(None),
-            answer => answer.map(Some),
-        })?;
-        let answer = if let Some(answer) = told {
-            self.totals.identified += u64::from(identified);
-            answer
-        } else {
+        let mut told = send(self, request)?;
+        self.totals.identified += u64::from(identified && told.is_ok());
+        if identified && told.is_err() {
             let bare = ProposeRequest {
                 identifiers: None,
                 ..request.clone()
             };
-            self.send(Repeat::Busy, || garden.propose(&bare))?
+            told = send(self, &bare)?;
+        }
+        let answer = match told {
+            Ok(answer) => answer,
+            Err(unfit) => return Ok(Some(unfit)),
         };
         if answer.status == ProposalStatus::Seeded {
             if !seeded.contains(&answer.proposal_id) {
@@ -1113,7 +1156,32 @@ impl Night<'_> {
             self.totals.count(&answer);
             *refused += 1;
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// Proposes the held facts of the person `key`, each leaving the ledger, counted as released,
+    /// only when the garden took it, so a failure loses none; how many it took. One the garden
+    /// refuses as no proposal stays held, with a line, and stops neither the others nor the run.
+    fn propose_held(
+        &mut self,
+        garden: &Garden,
+        key: &str,
+        seeded: &mut Vec<String>,
+        refused: &mut u64,
+    ) -> Result<u64, Fail> {
+        let (mut at, mut took) = (0, 0);
+        while let Some(held) = self.people.held(key, at).cloned() {
+            if let Some(unfit) = self.try_propose(garden, &held.request, seeded, refused)? {
+                at += 1;
+                self.line(&json!({"type": "people_unfit", "topic": held.topic,
+                    "why": unfit.to_string()}))?;
+            } else {
+                self.totals.people_cards += u64::from(self.people.took(key, at));
+                self.totals.people_released += 1;
+                took += 1;
+            }
+        }
+        Ok(took)
     }
 
     /// `seedbed_done` of the records `seeded`, with their counts; nothing when there are none.
@@ -1133,24 +1201,35 @@ impl Night<'_> {
     }
 
     /// Counts the ledger of people again at the end of the walk: every person whose held facts
-    /// reached `night.person_min_facts` gets a card, and their facts go to the garden.
+    /// reached `night.person_min_facts` gets a card, and their facts go to the garden, with those
+    /// an earlier try left behind. A failure leaves only its person to the next run, and
+    /// [`RELEASE_FAILURES`] of them the rest too; the first one is the answer.
+    #[cold]
     fn release_people(&mut self, garden: &Garden) -> Result<(), Fail> {
-        let released = self.people.release(self.settings.person_min_facts);
         let mut seeded = Vec::new();
         let mut refused = 0u64;
-        let mut facts = 0u64;
-        for (_, requests) in &released {
-            for request in requests {
-                self.propose_one(garden, request, &mut seeded, &mut refused)?;
-                facts += 1;
+        let (mut released, mut facts) = (0u64, 0u64);
+        let mut failed = Vec::new();
+        for key in self.people.due(self.settings.person_min_facts) {
+            match self.propose_held(garden, &key, &mut seeded, &mut refused) {
+                Ok(took) => {
+                    released += u64::from(took > 0);
+                    facts += took;
+                }
+                Err(e) => failed.push(e),
+            }
+            if failed.len() == RELEASE_FAILURES {
+                break;
             }
         }
-        let stats = self.seeded_done(garden, &seeded)?;
-        self.totals.people_cards += released.len() as u64;
-        self.totals.people_released += facts;
+        let stats = self.seeded_done(garden, &seeded);
+        if let Some(first) = failed.into_iter().next() {
+            return Err(first);
+        }
+        let stats = stats?;
         let (cards, waiting, held) = self.people.counts();
         self.line(
-            &json!({"type": "people", "released": released.len(), "facts": facts,
+            &json!({"type": "people", "released": released, "facts": facts,
             "refused_at_propose": refused, "outcomes": stats, "cards": cards,
             "waiting": waiting, "held": held}),
         )

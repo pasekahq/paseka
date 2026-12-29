@@ -187,6 +187,7 @@ impl ConnectorTool {
         self.definition["name"].as_str().unwrap_or_default()
     }
 
+    #[cold]
     fn call(&self, input: &Map<String, Value>, interrupt: &Interrupt) -> Result<Output, String> {
         let unknown = super::Tool::outcome_unknown(self, input);
         let mut args = input.clone();

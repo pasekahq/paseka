@@ -99,6 +99,7 @@ impl Stash {
     /// The input `tool` runs with: the references of its fields resolved, or the refusal of a
     /// call naming an unknown secret, which then runs nothing. A [`BOUND_FIELD`] the model wrote
     /// is dropped.
+    #[cold]
     pub(crate) fn resolve<'a>(
         &self,
         tool: &str,

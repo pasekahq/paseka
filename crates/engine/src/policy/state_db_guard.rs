@@ -270,6 +270,7 @@ pub(super) struct Word {
 
 /// Simple commands of `command`, split at operators, newlines, subshells and command
 /// substitutions; `None` on an unterminated quote.
+#[cold]
 pub(super) fn lex(command: &str) -> Option<Vec<Vec<Word>>> {
     let mut segments = Vec::new();
     let mut segment: Vec<Word> = Vec::new();

@@ -343,6 +343,7 @@ impl SkillView {
 
     /// The answer to a view and, when it served a file, the name to record it under and the
     /// file.
+    #[cold]
     fn view(
         &self,
         name: &str,
@@ -396,6 +397,7 @@ impl SkillView {
 
     /// The one skill `name` names, with its directory unless it is a flat `<name>.md`, or the
     /// refusal of the name: outside the skills directory, missing or ambiguous.
+    #[cold]
     fn find(&self, name: &str) -> Result<Located, Output> {
         if let Some(error) = lookup_error(name) {
             return Err(failure([

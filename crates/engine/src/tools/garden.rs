@@ -127,6 +127,7 @@ impl GardenPropose {
         Self { garden, origin }
     }
 
+    #[cold]
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
         let text = |name: &str| -> Result<String, String> {
             let value = args.str(name)?.trim();
@@ -833,6 +834,7 @@ fn unix(at: i64) -> f64 {
 }
 
 /// A garden fact or seedbed record with its provenance as the answer shows it.
+#[cold]
 fn fact(fact: &c7::Fact) -> String {
     let flag = |on: Option<bool>| on == Some(true);
     let mut fields = Vec::new();

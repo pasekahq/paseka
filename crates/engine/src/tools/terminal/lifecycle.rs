@@ -324,6 +324,7 @@ struct Scan<'a> {
 impl Scan<'_> {
     /// The command, a shell payload or a script it runs, to [`MAX_REFERENCED_SCRIPT_DEPTH`]
     /// levels, may end the unit; deeper nesting and an unreadable special file count as such.
+    #[cold]
     fn unsafe_action(
         &self,
         command: &str,
@@ -480,6 +481,7 @@ impl Scan<'_> {
     /// `text` with every argument of a data-sink command replaced by `arg`; a line that pipes
     /// into an interpreter, does not tokenize, or whose sink takes an execution-capable argument
     /// stays as it is.
+    #[cold]
     fn mask_data_sink_arguments<'t>(&self, text: &'t str) -> Cow<'t, str> {
         let mut changed = false;
         let mut lines_out = Vec::new();

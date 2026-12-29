@@ -265,6 +265,7 @@ impl<'a> Request<'a> {
     }
 
     /// Files whose name matches the pattern, newest first.
+    #[cold]
     fn find(
         &self,
         root: &Path,
@@ -420,6 +421,7 @@ impl<'a> Request<'a> {
         Ok(found)
     }
 
+    #[cold]
     fn render(&self, found: &Found, omitted: usize, warning: Option<&str>) -> Output {
         let mut fields = vec![("total_count", found.total.to_string())];
         if found.matches.len() >= DENSIFY_MIN_MATCHES {
@@ -613,6 +615,7 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     /// Scans one file; the outer `Err` is a read failure, `Some` ends the whole search.
+    #[cold]
     fn file(&mut self, path: &Path, display: &str) -> io::Result<Option<Halt>> {
         let mut reader = BufReader::with_capacity(BLOCK, File::open(path)?);
         let block = reader.fill_buf()?;

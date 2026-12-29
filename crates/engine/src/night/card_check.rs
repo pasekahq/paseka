@@ -244,6 +244,7 @@ pub fn homes(card: &PersonCard) -> Vec<&CardFact> {
 /// The prompt that compares the places `homes` of `card` on the date `today`, each with the lines of
 /// its source.
 #[must_use]
+#[cold]
 pub fn render_homes(today: &str, card: &PersonCard, homes: &[(&CardFact, Vec<String>)]) -> String {
     let mut out = object_of(&[("today", text(today))]);
     out.push('\n');
@@ -302,6 +303,7 @@ impl Home {
 /// # Errors
 ///
 /// [`Malformed`] when the answer holds no `{"homes": [...]}`.
+#[cold]
 pub fn parse_homes<'a>(answer: &str, homes: &[&'a CardFact]) -> Result<Vec<Found<'a>>, Malformed> {
     let root = answer_object(answer)?;
     only(&root, &["homes"], "answer has keys other than homes")?;

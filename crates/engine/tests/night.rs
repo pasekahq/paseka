@@ -3053,6 +3053,197 @@ fn a_person_gets_a_card_when_close_or_when_enough_facts_gathered() {
     assert_eq!(people["di example"]["proposed"]["preference"], 1);
 }
 
+/// The ledger of people in the state directory of `rig`.
+fn ledger(rig: &Rig) -> Value {
+    serde_json::from_slice(&std::fs::read(rig.dir.path("night").join("people.json")).unwrap())
+        .unwrap()
+}
+
+/// The texts of the facts held about the person `key`.
+fn held(ledger: &Value, key: &str) -> Vec<String> {
+    let facts = ledger["people"][key]["held"].as_array().unwrap();
+    let text = |h: &Value| h["request"]["fact"].as_str().unwrap().to_owned();
+    facts.iter().map(text).collect()
+}
+
+/// The garden's answer that it broke while it took a proposal.
+fn broken() -> Vec<u8> {
+    let error = json!({"code": "internal", "message": "disk I/O error"});
+    json_bytes(500, error.to_string().as_bytes())
+}
+
+/// A rig over one session whose answer states `facts` about Ada, held until there are `least`.
+fn holding(facts: &[&str], close: bool, least: usize) -> (Rig, Settings) {
+    let candidates: Vec<Value> = facts
+        .iter()
+        .map(|fact| {
+            let mut fact = ada(fact, Some(1));
+            fact["matters"] = 3.into();
+            fact["close"] = close.into();
+            fact
+        })
+        .collect();
+    let answer = json!({"summary": "Ada.", "candidates": candidates}).to_string();
+    let entries = history().into_iter().take(4).collect();
+    // The second answer is for a run that sends the unit again.
+    let rig = Rig::new(
+        vec![turn(&answer, 500, 80), turn(&answer, 500, 80)],
+        entries,
+    );
+    let mut settings = rig.settings();
+    settings.person_min_facts = least;
+    (rig, settings)
+}
+
+const THREE: [&str; 3] = [
+    "Ada Example works at Acme.",
+    "Ada Example studied in Town 1.",
+    "Ada Example has a brother.",
+];
+
+/// The forest record of a unit is written right before the unit is done, so what the state
+/// directory holds at that call is what a kill at the worst moment leaves.
+#[test]
+fn a_held_fact_is_on_disk_before_its_unit_is_done() {
+    let answer = |n: usize| {
+        let fact = ada(THREE[n], Some(1));
+        json!({"summary": "Ada.", "candidates": [fact]}).to_string()
+    };
+    let script = (0..3).map(|n| turn(&answer(n), 500, 80)).collect();
+    let mut rig = Rig::new(script, Vec::new());
+    let dir = rig.dir.path("night");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let puts = Arc::clone(&seen);
+    let archive = FakeGateway::start(Vec::new());
+    archive.respond(
+        "POST /v1/forest_put",
+        Box::new(move |_| {
+            let text = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+            let done = text("queue-done.txt").lines().count();
+            let held = text("people.json").matches("\"fact\": \"Ada").count();
+            let mut puts = puts.lock().unwrap();
+            puts.push((done, held));
+            let answer = c10::ForestPutResponse {
+                id: puts.len() as u64,
+                status: c10::PutStatus::Stored,
+                replaced: None,
+            };
+            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
+        }),
+    );
+    let synced = json!({"put": 0, "synced": true}).to_string();
+    archive.respond(
+        "POST /v1/sync",
+        Box::new(move |_| json_bytes(200, synced.as_bytes())),
+    );
+    fake_archive::serve(&archive, &fake_archive::entries("old-runtime", history()));
+    rig.archive = archive;
+    let mut settings = rig.settings();
+    settings.person_min_facts = 9;
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.people_held), (Stop::Done, 3));
+    assert_eq!(*seen.lock().unwrap(), [(0, 1), (1, 2), (2, 3)]);
+}
+
+#[test]
+fn the_ledger_is_written_when_the_queue_cannot_be() {
+    let (rig, settings) = holding(&THREE, false, 9);
+    // A directory in the place of the queue's temporary file fails its write.
+    std::fs::create_dir_all(rig.dir.path("night").join("queue.json.tmp")).unwrap();
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(held(&ledger(&rig), "ada example"), THREE);
+}
+
+#[test]
+fn a_held_fact_the_garden_did_not_take_waits_for_the_next_night() {
+    let (rig, settings) = holding(&THREE, false, 3);
+    seed(&rig.state, "The record of the first fact.", "c8:1");
+    let taken = json!({"proposal_id": "seed:1", "status": "seeded"});
+    let taken = json_bytes(200, taken.to_string().as_bytes());
+    rig.garden.answer_once("POST /v1/propose", taken);
+    rig.garden.answer_once("POST /v1/propose", broken());
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!((totals.people_cards, totals.people_released), (1, 1));
+    assert!(
+        rig.state.lock().unwrap().seeds[0].done.is_some(),
+        "the fact the garden took is done, not left for the model to read again"
+    );
+    let left = ledger(&rig);
+    assert_eq!(left["people"]["ada example"]["card"], true);
+    assert_eq!(held(&left, "ada example"), THREE[1..]);
+
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!((totals.people_cards, totals.people_released), (0, 2));
+    assert_eq!(held(&ledger(&rig), "ada example"), Vec::<String>::new());
+    let state = rig.state.lock().unwrap();
+    let proposed: Vec<&str> = state.proposed.iter().map(|p| p.fact.as_str()).collect();
+    assert_eq!(proposed, THREE[1..]);
+}
+
+#[test]
+fn a_failed_proposal_leaves_only_its_person_to_the_next_night() {
+    let mut facts: Vec<Value> = THREE[..2].iter().map(|f| ada(f, Some(1))).collect();
+    for fact in ["Bo Example works at Initech.", "Bo Example has a sister."] {
+        let mut fact = ada(fact, Some(1));
+        fact["entity"] = "Bo Example".into();
+        facts.push(fact);
+    }
+    let answer = json!({"summary": "Two people.", "candidates": facts}).to_string();
+    let entries = history().into_iter().take(4).collect();
+    let rig = Rig::new(vec![turn(&answer, 500, 80)], entries);
+    let mut settings = rig.settings();
+    settings.person_min_facts = 2;
+    rig.garden.answer_once("POST /v1/propose", broken());
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!((totals.people_cards, totals.people_released), (1, 2));
+    let left = ledger(&rig);
+    assert_eq!(held(&left, "ada example"), THREE[..2]);
+    assert_eq!(held(&left, "bo example"), Vec::<String>::new());
+}
+
+/// The unit is not done, so it is sent again; its fact, a repeat by then, still gives the card.
+#[test]
+fn a_close_person_gets_the_card_the_night_after_a_failed_proposal() {
+    let (rig, settings) = holding(&THREE[..1], true, 3);
+    rig.garden.answer_once("POST /v1/propose", broken());
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert!(matches!(stop, Stop::Failed(_)), "{stop:?}");
+    assert_eq!(totals.people_cards, 0);
+    let left = ledger(&rig);
+    assert_eq!(left["people"]["ada example"]["card"], false);
+    assert_eq!(held(&left, "ada example"), THREE[..1]);
+
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.people_cards), (Stop::Done, 1));
+    let left = ledger(&rig);
+    assert_eq!(left["people"]["ada example"]["why"], "close");
+    assert_eq!(held(&left, "ada example"), Vec::<String>::new());
+    assert_eq!(rig.state.lock().unwrap().proposed.len(), 1);
+}
+
+/// One proposal the garden never takes must not end every night from now on.
+#[test]
+fn a_held_fact_the_garden_refuses_stays_held_and_stops_nothing() {
+    let (rig, settings) = holding(&THREE, false, 3);
+    let refusal = json!({"code": "invalid_request", "message": "no such field"});
+    let refusal = json_bytes(400, refusal.to_string().as_bytes());
+    rig.garden.answer_once("POST /v1/propose", refusal);
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.people_released), (Stop::Done, 2));
+    assert_eq!(held(&ledger(&rig), "ada example"), THREE[..1]);
+    let lines = report(path.as_ref().unwrap());
+    let unfit = lines.iter().find(|l| l["type"] == "people_unfit").unwrap();
+    assert!(unfit["why"].as_str().unwrap().contains("no such field"));
+
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.people_released), (Stop::Done, 1));
+    assert_eq!(held(&ledger(&rig), "ada example"), Vec::<String>::new());
+}
+
 /// The owner's statement takes the place of the assistant's in the ledger, and a later repeat by
 /// the assistant does not take it back.
 #[test]

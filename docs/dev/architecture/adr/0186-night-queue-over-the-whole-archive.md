@@ -245,9 +245,12 @@ bounds what a night reads and changes nothing else. The template of a new instal
      once when a first-hand fact of `matters` 3, one not proposed as `agent`, marks them `close`
      (the model marked 97 of 98 people close on any fact), else when `night.person_min_facts` facts
      about them gathered (C9 0.35.0, default 3); until then their facts wait in `people.json` of the
-     state directory, a repeat in nearly the same words with the same identifiers once (60% of the
-     word stems and at least four in common), kept from the source that ranks highest in the
-     garden's order, the first of equal ones, and every run counts them again at its end. The ledger
+     state directory, a repeat in nearly the same words with the same identifiers once (the
+     same words of one message, or 60% of the word stems and at least four in common), kept from the source that ranks highest in the
+     garden's order, the first of equal ones, and every run counts them again at its end. A held
+     fact leaves the ledger, and the person has the card, only when the garden took the proposal;
+     one left behind by a failure goes with the next run. The ledger is written before the units of
+     an answer count as done, so a stopped run still holds them. The ledger
      keeps each person's proposed facts by type: the dossier's split. Duplicates and changes within
      a dossier then go to the judge like any other entity's.
    - *The owner's changing state.* A fact about the owner is lasting or a changing state by the
