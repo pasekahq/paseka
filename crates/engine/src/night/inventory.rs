@@ -30,6 +30,8 @@ pub const HEAD_CHARS: u64 = 400;
 pub const DOC_CHARS: u64 = 16_384;
 /// Bytes of one part of a longer text document, read by range.
 pub const PART_BYTES: u64 = 40_000;
+/// Most bytes past its end a part reads on to finish its last line; less than [`PART_BYTES`].
+pub const PART_LINE_BYTES: u64 = 32_768;
 /// Most estimated tokens of one unit of messages or slices.
 pub const UNIT_TOKENS: u64 = 10_000;
 /// Samples of a group the label call shows.
@@ -461,6 +463,36 @@ pub fn texty(kind: &str, path: &str) -> bool {
         || [".md", ".txt", ".jsonl", ".json", ".csv"]
             .iter()
             .any(|e| path.to_ascii_lowercase().ends_with(e))
+}
+
+/// The lines of a part of a longer text in `bytes`, read from one byte before the part when it is
+/// not the first (`later`) to [`PART_LINE_BYTES`] past its end. A line belongs to the part it
+/// starts in; one that goes on more than [`PART_LINE_BYTES`] past the border is cut there, at a
+/// character. Two parts that meet find the same place, so every byte is in exactly one.
+#[must_use]
+pub fn part_lines(bytes: &[u8], later: bool) -> &[u8] {
+    let start = usize::from(later);
+    let from = if later { border(bytes, start) } else { 0 };
+    let to = border(bytes, start + PART_BYTES as usize);
+    &bytes[from..to.max(from)]
+}
+
+/// Where the part before the byte `at` of `bytes` ends: after the first line end from the byte
+/// before `at` on, within [`PART_LINE_BYTES`], else at the first character from `at` on.
+fn border(bytes: &[u8], at: usize) -> usize {
+    if at >= bytes.len() {
+        return bytes.len();
+    }
+    let most = bytes.len().min(at + PART_LINE_BYTES as usize);
+    if let Some(n) = bytes[at - 1..most].iter().position(|&b| b == b'\n') {
+        return at + n;
+    }
+    // The text ends within reach: its last line has no line end.
+    if most < at + PART_LINE_BYTES as usize {
+        return most;
+    }
+    let inside = |b: &&u8| **b & 0b1100_0000 == 0b1000_0000;
+    at + bytes[at..].iter().take(3).take_while(inside).count()
 }
 
 /// Estimated tokens of a text of `len` characters whose head is `head`.
@@ -1401,6 +1433,51 @@ mod tests {
         let compact = compact_chat(&part).expect("a part of a chat export");
         assert_eq!(compact[0], line(1_641_910_994.0, "", "ld place\"}"));
         assert_eq!(compact[1..], messages);
+    }
+
+    /// The parts of `text` as the queue reads them.
+    fn parts_of(text: &str) -> Vec<&[u8]> {
+        let (bytes, part) = (text.as_bytes(), PART_BYTES as usize);
+        (0..bytes.len().div_ceil(part))
+            .map(|n| {
+                let start = n * part;
+                let end = bytes.len().min(start + part + PART_LINE_BYTES as usize);
+                part_lines(&bytes[start.saturating_sub(1)..end], start > 0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_parts_of_a_text_hold_each_line_and_each_byte_once() {
+        let (part, reach) = (PART_BYTES as usize, PART_LINE_BYTES as usize);
+        let wide = |bytes: usize| "\u{f6}".repeat(bytes / 2);
+        let texts = [
+            format!("{}\n", wide(98)).repeat(1_300),
+            // Line ends just before, at and just after a border.
+            format!("{}\n{}\nend", wide(part - 2), wide(part)),
+            format!("{}\n{}\nend", wide(part), wide(part)),
+            format!("a{}\n{}\nend", wide(part - 2), wide(part)),
+            // The end of a line, and of the text, at the last byte in reach and one past it.
+            format!("{}\nend", "a".repeat(part + reach - 1)),
+            format!("{}\nend", "a".repeat(part + reach)),
+            "a".repeat(part + reach - 1),
+            "a".repeat(part + reach),
+            "a".repeat(part + reach + 1),
+            // One line of several parts, with a character over each border.
+            format!("a{}", wide(4 * part)),
+            format!("a{}", "\u{1f600}".repeat(part)),
+        ];
+        for (n, text) in texts.iter().enumerate() {
+            let parts = parts_of(text);
+            assert_eq!(parts.concat(), text.as_bytes(), "text {n}");
+            for (part, next) in parts.iter().zip(parts.iter().skip(1)) {
+                assert!(std::str::from_utf8(part).is_ok(), "text {n}");
+                let cut = !part.is_empty() && !part.ends_with(b"\n") && !next.is_empty();
+                assert!(!cut || text.lines().any(|l| l.len() > reach), "text {n}");
+            }
+        }
+        let lines = parts_of(&texts[0]);
+        assert!(lines.iter().all(|part| part.ends_with(b"\n")));
     }
 
     #[test]

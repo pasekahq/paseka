@@ -49,7 +49,7 @@ mod fake_gateway;
 mod fake_limits;
 mod real_garden;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -8233,4 +8233,120 @@ fn an_answer_of_the_garden_lets_the_night_go_on_and_a_failure_ends_the_stage() {
     assert_eq!((stop, totals.sessions), (Stop::Done, 1));
     assert_eq!((totals.repeated, totals.accounts_written), (1, 0));
     assert_eq!(told(&rig), [telling("sasha", "1000001", 1)]);
+}
+
+/// `count` numbered lines of 2-byte characters, about 100 bytes each.
+fn wide_lines(count: usize) -> Vec<String> {
+    (1..=count)
+        .map(|n| format!("Line {n} {}.", "\u{f6}".repeat(43)))
+        .collect()
+}
+
+/// How often each of `lines` is a line of its own in the prompts of `rig`, past its number, date
+/// and author.
+fn told_lines(rig: &Rig, lines: &[String]) -> Vec<usize> {
+    let prompts = prompts(rig).join("\n");
+    let mut told: HashMap<&str, usize> = HashMap::new();
+    for line in prompts.lines() {
+        let line = line.find("Line ").map_or(line, |at| &line[at..]);
+        *told.entry(line).or_default() += 1;
+    }
+    lines
+        .iter()
+        .map(|line| told.get(line.as_str()).copied().unwrap_or(0))
+        .collect()
+}
+
+/// The number of parts comes from the original: the head of the first file has characters half as
+/// wide as its body's, and the archive's index holds only the start of the second. Every line is
+/// read once and whole, also the one at the border of two parts, and the last night's parts are
+/// not read again.
+#[test]
+fn every_line_of_a_long_document_is_read_once() {
+    let file = |seq, id, text: &str| of_kind("text/markdown", seq, id, None, 1_700_000_000.0, text);
+    for indexed in [usize::MAX, 20_000] {
+        let lines = wide_lines(1_100);
+        let text = format!("{}\n{}", "Head. ".repeat(100), lines.join("\n"));
+        let head: String = text.chars().take(indexed).collect();
+        let entries = fake_archive::entries("notes", vec![file(1, "diary/long.md", &head)]);
+        let (rig, settings) = chat_rig(&entries, vec![(1, text)]);
+        let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+        assert_eq!((stop, totals.sessions), (Stop::Done, 3), "{indexed}");
+        assert_eq!(told_lines(&rig, &lines), vec![1; lines.len()], "{indexed}");
+        let asked = prompts(&rig).len();
+        rig.run(&settings, &[Stage::History], None);
+        assert_eq!(prompts(&rig).len(), asked, "{indexed}");
+    }
+}
+
+/// The last line of a document starts before the border of its last part, which then has no line
+/// of its own: it asks for no call and is not read again.
+#[test]
+fn a_last_part_without_a_line_of_its_own_is_done_for_good() {
+    let text = format!("{}\n{}", "Head. ".repeat(6_650), "x".repeat(200));
+    assert_eq!(text.len(), 40_101);
+    let at = 1_700_000_000.0;
+    let listed = of_kind("text/markdown", 1, "diary/long.md", None, at, &text);
+    let entries = fake_archive::entries("notes", vec![listed]);
+    let (rig, settings) = chat_rig(&entries, vec![(1, text)]);
+    let night = || {
+        let before = sent(&rig.archive, "POST /v1/read");
+        let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+        let reads = sent(&rig.archive, "POST /v1/read") - before;
+        (stop, totals.sessions, reads)
+    };
+    // One read of the length each night, then of each part left.
+    assert_eq!(night(), (Stop::Done, 1, 3));
+    assert_eq!(night(), (Stop::Done, 0, 1));
+}
+
+/// An earlier night took the document for one of two parts and marked both done.
+#[test]
+fn the_parts_an_earlier_night_did_not_know_of_are_read() {
+    let lines = wide_lines(1_100);
+    let text = format!("{}\n{}", "Head. ".repeat(100), lines.join("\n"));
+    let at = 1_700_000_000.0;
+    let listed = of_kind("text/markdown", 1, "diary/long.md", None, at, &text);
+    let entries = fake_archive::entries("notes", vec![listed]);
+    let (rig, settings) = chat_rig(&entries, vec![(1, text)]);
+    done_file(
+        &rig,
+        "notes\tdiary/long.md#p1\t1\nnotes\tdiary/long.md#p2\t1\n",
+        at,
+    );
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.sessions), (Stop::Done, 1));
+    let told = told_lines(&rig, &lines);
+    let first = told.iter().position(|&n| n == 1).unwrap();
+    assert!((700..900).contains(&first), "{first}");
+    assert_eq!(told[first..], vec![1; lines.len() - first]);
+}
+
+/// A chat export of several parts: each message is a line of its own with its time and author, the
+/// one at a border too.
+#[test]
+fn every_message_of_a_long_chat_export_is_read_as_one() {
+    let lines = wide_lines(900);
+    let export: Vec<String> = lines
+        .iter()
+        .map(|t| json!({"d": "2023-02-11T09:30:00", "from": "Ada", "t": t}).to_string())
+        .collect();
+    let text = export.join("\n");
+    let listed = of_kind(
+        "application/x-ndjson",
+        1,
+        "chats/7/2023-02.jsonl",
+        None,
+        1_700_000_000.0,
+        &text,
+    );
+    let entries = fake_archive::entries("exports", vec![listed]);
+    let (rig, settings) = chat_rig(&entries, vec![(1, text)]);
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.sessions), (Stop::Done, 4));
+    assert_eq!(told_lines(&rig, &lines), vec![1; lines.len()]);
+    let prompts = prompts(&rig).join("\n");
+    assert!(!prompts.contains("\"from\""), "{prompts}");
+    let messages = prompts.matches("] 2023-02-11 09:30 Ada: Line ").count();
+    assert_eq!(messages, lines.len());
 }

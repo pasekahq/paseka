@@ -81,7 +81,12 @@ bounds what a night reads and changes nothing else. The template of a new instal
    of their times, so that any first share of them spreads over the group's whole span.
 5. **Units and extraction.** A unit is a run of a session's messages (a chat session's, a mail
    thread's, a calendar day's) of at most 10,000 estimated tokens, a whole document (a chat export read as one line per message), a 40,000-byte part of
-   a longer text document read by range, or a run of a file's slices. The night
+   a longer text document read by range, or a run of a file's slices. The number of parts comes from
+   the length of the original, which the stock asks the archive for on every night, and a line
+   belongs whole to the part it starts in, unless it goes on more than 32,768 bytes past its end
+   (amended 2026-12-29: until then the indexed text and its first 400 characters gave the number, so
+   the end of some documents was never read, and a border cut its line in two; the line at the
+   border after a part done before that date is not read whole). The night
    dates each fact by its message. A line of a chat export, JSON or `YYYY-MM-DD HH:MM who: text`, has its own time (without an offset it is
    read as UTC); a line without one takes the start of the month or day its file is named for
    (`2023-02.jsonl`), unless a dated line of the file lies outside that period; else it has no

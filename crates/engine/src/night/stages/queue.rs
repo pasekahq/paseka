@@ -169,9 +169,39 @@ struct Stock {
     messages: Vec<MessageRow>,
     /// What tells whom a private chat is with.
     chats: Chats,
+    /// The long document just taken, until [`Stock::cut_parts`].
+    long: Option<LongText>,
+}
+
+/// A text document too long for one unit, not cut into its parts yet.
+struct LongText {
+    row: usize,
+    /// The unit each part is made from: the document's key, item and entry, and the estimated
+    /// tokens of one part.
+    base: Unit,
+    /// The bytes its indexed text and the characters of its head suggest.
+    guess: u64,
 }
 
 impl Stock {
+    /// Makes the units of the parts of `long`, whose original holds `bytes`.
+    fn cut_parts(&mut self, long: LongText, bytes: u64, cover: &Cover) {
+        let LongText { row, base, .. } = long;
+        let parts = bytes.div_ceil(PART_BYTES).max(1) as u32;
+        self.rows[row].unit = self.units.len() as u32;
+        self.rows[row].parts = parts;
+        for part in 1..=parts {
+            let key = format!("{}#p{part}", base.key);
+            let state = cover.state(&key, self.rows[row].seq);
+            self.unit(Unit {
+                key,
+                part,
+                state,
+                ..base.clone()
+            });
+        }
+    }
+
     fn unit(&mut self, unit: Unit) -> u32 {
         self.units.push(unit);
         (self.units.len() - 1) as u32
@@ -386,6 +416,10 @@ impl Night<'_> {
                         message_chars,
                         &cover,
                     );
+                    if let Some(long) = stock.long.take() {
+                        let bytes = self.length(archive, &long)?;
+                        stock.cut_parts(long, bytes, &cover);
+                    }
                 }
                 if !page.more || page.entries.is_empty() {
                     break;
@@ -686,7 +720,9 @@ impl Night<'_> {
                     stop = Some(Stop::SessionLimit);
                     break;
                 }
-                let Some(job) = self.prepare(archive, stock, &units)? else {
+                let job = self.prepare(archive, stock, &units)?;
+                blank_parts_done(stock, &units, dir)?;
+                let Some(job) = job else {
                     continue;
                 };
                 if !self.budget.allows(job.cost) {
@@ -1235,6 +1271,21 @@ impl Night<'_> {
         )
     }
 
+    /// The bytes of the original of `long`: the index may hold less of it, and its head may be of
+    /// other characters than the rest. The guess when the archive cannot give the item.
+    fn length(&mut self, archive: &Archive, long: &LongText) -> Result<u64, Fail> {
+        let request = ReadRequest {
+            id: long.base.id.clone(),
+            offset: Some(0),
+            length: Some(1),
+        };
+        let answer = self.send(Repeat::Always, || match archive.read(&request) {
+            Err(e) if counterpart::unreadable(&e) => Ok(None),
+            answer => answer.map(Some),
+        })?;
+        Ok(answer.map_or(long.guess, |original| original.len))
+    }
+
     /// The messages of `unit`: its entries' texts, a document's lines, or a part's lines.
     fn read_unit(
         &mut self,
@@ -1243,11 +1294,13 @@ impl Night<'_> {
         unit: &Unit,
     ) -> Result<Vec<Message>, Fail> {
         if unit.part > 0 && unit.shape == Shape::Document {
-            let offset = u64::from(unit.part - 1) * PART_BYTES;
+            let start = u64::from(unit.part - 1) * PART_BYTES;
+            // The byte before the part tells whether a line starts with it.
+            let offset = start.saturating_sub(1);
             let request = ReadRequest {
                 id: unit.id.clone(),
                 offset: Some(offset),
-                length: Some(PART_BYTES),
+                length: Some(start - offset + PART_BYTES + inventory::PART_LINE_BYTES),
             };
             let answer = match self.send(Repeat::Always, || archive.read(&request)) {
                 Ok(answer) => answer,
@@ -1257,7 +1310,7 @@ impl Night<'_> {
             };
             let bytes = crate::tools::archive::decode(&answer.bytes_b64)
                 .ok_or("archive: bytes_b64 is not base64")?;
-            let text = String::from_utf8_lossy(&bytes);
+            let text = String::from_utf8_lossy(inventory::part_lines(&bytes, start > 0));
             let seq = unit.seqs.first().copied().unwrap_or_default();
             return Ok(lines_of(&text, seq, &unit.id, Some(unit.at), &unit.key));
         }
@@ -1614,24 +1667,17 @@ fn take(
             if texty && len > DOC_CHARS {
                 let head_chars = entry.text.chars().count().max(1) as f64;
                 let per_char = entry.text.len() as f64 / head_chars;
-                let bytes = (len as f64 * per_char) as u64;
-                let parts = bytes.div_ceil(PART_BYTES).max(1) as u32;
-                let first = stock.units.len() as u32;
-                for part in 1..=parts {
-                    let name = format!("{}#p{part}", key.unit);
-                    let state = cover.state(&name, entry.seq);
-                    stock.unit(Unit {
-                        key: name,
+                let guess = (len as f64 * per_char) as u64;
+                stock.long = Some(LongText {
+                    row,
+                    base: Unit {
                         seqs: vec![entry.seq],
                         id: entry.id.clone(),
-                        part,
-                        tokens: tokens / u64::from(parts),
-                        state,
-                        ..base.clone()
-                    });
-                }
-                stock.rows[row].unit = first;
-                stock.rows[row].parts = parts;
+                        tokens: tokens / guess.div_ceil(PART_BYTES).max(1),
+                        ..base
+                    },
+                    guess,
+                });
             } else {
                 let u = stock.unit(Unit {
                     seqs: vec![entry.seq],
@@ -2271,6 +2317,18 @@ fn read_done(dir: &Path) -> std::io::Result<Done> {
             .extend(bare.into_iter().map(|key| (key, written)));
     }
     Ok(done)
+}
+
+/// Appends the blank ones of `units` that are parts of a document to [`DONE`]: the text of such a
+/// part belongs to the part before it, on every later night too.
+fn blank_parts_done(stock: &Stock, units: &[usize], dir: &Path) -> Result<(), Fail> {
+    for unit in units.iter().map(|&u| &stock.units[u]) {
+        if unit.state == State::Blank && unit.part > 0 && unit.shape == Shape::Document {
+            append_done(dir, &stock.sources[unit.source as usize], unit)
+                .map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Appends `unit` of `source` to [`DONE`] with the highest `seq` it covers.
