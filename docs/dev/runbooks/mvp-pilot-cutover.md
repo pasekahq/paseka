@@ -1129,11 +1129,15 @@ systemctl is-active paseka-priv.service && journalctl -u paseka-priv.service -n 
 
 Expected: `active`, and the journal line `paseka-priv: ready: /run/paseka-priv/priv.sock with 11
 commands`. A refused policy exits 2 with one line naming the file and the
-line (not root's, writable by group or others, a relative `argv[0]`, a placeholder left) and the
-unit does not restart. The binary stays root's in `/usr/local/lib/paseka`: never point the unit or
+line (not root's, writable by group or others, a relative `argv[0]`, a placeholder left) or the
+command whose program another account could replace, with the directory, link or file at fault, and
+the unit does not restart. The helper checks only the program: in a `[[command]]` of your own no
+argument may name a path `<PASEKA_USER>` can write or swap, and a script needs an interpreter and
+files that are root's too. The binary stays root's in `/usr/local/lib/paseka`: never point the unit or
 the engine at a copy in `<PASEKA_USER>`'s home, which that account could swap. `deploy/install.sh`
 does not install or upgrade it; after a release with a new `paseka-priv`, repeat the second line and
-`systemctl restart paseka-priv.service`.
+`systemctl restart paseka-priv.service`, then look for `ready` in its journal: a newer helper may
+refuse a policy the older one took, and then runs none of its commands.
 
 Then as `<PASEKA_USER>`:
 

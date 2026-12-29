@@ -226,7 +226,8 @@ stdout = "caller"
 ```
 
 `argv` is the program and the fixed arguments that followed `sudo -n` on the old state's line,
-`argv[0]` absolute; `timeout_s` is at most 3600 and bounds a command whose client went away;
+`argv[0]` absolute, and that program with every directory on its path root's and not writable by
+group or others, else the helper does not start (ADR-0073 section 2); `timeout_s` is at most 3600 and bounds a command whose client went away;
 `max_output_bytes` caps only its stderr, `max_mb` of the state its stdout. Then:
 
 ```sh

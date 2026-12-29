@@ -653,6 +653,17 @@ fn serve_refuses_a_bad_policy_or_socket() {
         "not an absolute path",
     );
     check(&good.replace("echo-arg", "<PASEKA_USER>"), 0o644, "id");
+    // A directory anyone may write in: they could put their own program in the place of this one.
+    let shared = Dir::new();
+    let tool = shared.0.join("tool");
+    fs::copy("/bin/true", &tool).expect("program");
+    fs::set_permissions(&shared.0, fs::Permissions::from_mode(0o777)).expect("chmod");
+    let tool = tool.display().to_string();
+    check(
+        &good.replace("/bin/sleep", &tool),
+        0o644,
+        &format!(": sleep: argv[0] {tool:?}: "),
+    );
     check("allowed_uids = [<PASEKA_UID>]\n", 0o644, "line 1");
     let dir = Dir::new();
     let policy = dir.0.join("priv.toml");
@@ -712,9 +723,9 @@ fn shipped_example_parses_once_filled() {
     );
 }
 
-/// Commands whose stdout is the caller's, under the daemon's directory `dir`. `caller-fail` is the
-/// client without arguments: its usage in one write longer than the cap, then exit 2, so closing
-/// the pipe at the cap cannot meet a later write.
+/// Commands whose stdout is the caller's, under the daemon's directory `dir`. `caller-fail` writes
+/// more than the cap to its stderr in one write, then exits 2, so closing the pipe at the cap
+/// cannot meet a later write.
 fn caller_commands(dir: &Path) -> String {
     format!(
         r#"
@@ -731,7 +742,7 @@ stdout = "caller"
 
 [[command]]
 id = "caller-fail"
-argv = ["{bin}"]
+argv = ["/bin/sh", "-c", "echo more than ten bytes >&2; exit 2"]
 stdout = "caller"
 max_output_bytes = 10
 
@@ -747,7 +758,6 @@ stdout = "caller"
 timeout_s = 20
 "#,
         big = dir.join("big").display(),
-        bin = BIN,
         touched = dir.join("caller-touched").display(),
     )
 }

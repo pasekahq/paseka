@@ -18,6 +18,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The policy file and its directory must be owned by the daemon's own euid (root in the unit) and
   not writable by group or others; `policy::check_owner` takes the owner as an argument so the
   tests run as a normal user. Every `argv[0]` is absolute; a `<PLACEHOLDER>` left is refused.
+- Nobody but root and the daemon's euid may be able to replace a program: `policy::check_program`
+  walks to each `argv[0]` link by link at start and again before each run. So a test runs programs of `/bin` and `/usr/bin`,
+  not of a temporary or build directory.
 - The wire is module-internal (ADR-0073 section 7), documented in `src/wire.rs`: one JSON request
   line of at most 4 KiB per connection, for `run` with the client's stdout as one `SCM_RIGHTS`
   descriptor, a JSON header line back, then for `run` the raw stdout (none for `"caller"`) and

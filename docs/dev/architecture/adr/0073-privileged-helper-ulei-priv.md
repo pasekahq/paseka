@@ -44,7 +44,13 @@ and a rule's wildcard or a command with a shell escape (`journalctl` runs a page
    No value from the client reaches `argv` except one equal to an entry of `arg`; no shell, no
    glob, no client environment. It refuses to start when the policy file or its directory is not
    owned by the daemon's own user (root in the unit) or is writable by group or others, when an
-   `argv[0]` is not absolute or a `<PLACEHOLDER>` is left. The format is a strict TOML subset
+   `argv[0]` is not absolute or a `<PLACEHOLDER>` is left. Amended 2026-12-29: it also refuses to
+   start when another account could put its own program in the place of an `argv[0]`: when a
+   directory on the way to it, a symbolic link followed there or the file is not root's (or the
+   daemon's own user's), when such a directory or the file is writable by group or others, or when
+   it is no executable regular file. A program that is not installed is no reason to refuse while
+   only root can put it there; the check runs again before each command, and one that fails it
+   answers `exec_failed`. The format is a strict TOML subset
    written in the crate (top-level `allowed_uids`, `[[command]]` tables, one-line arrays, basic
    strings with `\t \n \" \\`), since the workspace has no TOML crate and C9's decoder holds only
    `ulei.toml`'s catalogue.

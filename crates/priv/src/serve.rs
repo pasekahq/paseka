@@ -264,12 +264,15 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
             return refuse(rec, "audit_failed");
         }
     };
-    let outcome = match child::run(
-        &command_line,
-        Duration::from_secs(cmd.timeout_s),
-        cmd.max_output_bytes,
-        stdout,
-    ) {
+    // Checked again: a program installed after the start was not there then.
+    let owner = rustix::process::geteuid().as_raw();
+    let ran = policy::check_command(&command_line, owner)
+        .map_err(io::Error::other)
+        .and_then(|()| {
+            let timeout = Duration::from_secs(cmd.timeout_s);
+            child::run(&command_line, timeout, cmd.max_output_bytes, stdout)
+        });
+    let outcome = match ran {
         Ok(o) => o,
         Err(e) => {
             eprintln!("paseka-priv: {}: {e}", cmd.id);
@@ -370,4 +373,41 @@ fn line(value: &Value) -> Vec<u8> {
     let mut bytes = value.to_string().into_bytes();
     bytes.push(b'\n');
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// A program put there after the start was not there to be checked then.
+    #[test]
+    fn a_program_another_account_can_replace_does_not_run() {
+        let dir = std::env::temp_dir().join(format!("paseka-priv-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let (tool, ran) = (dir.join("tool"), dir.join("ran"));
+        std::fs::copy("/usr/bin/touch", &tool).expect("program");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+        let text = format!(
+            "allowed_uids = [1]\n[[command]]\nid = \"late\"\nargv = [{:?}, {:?}]\n",
+            tool.display().to_string(),
+            ran.display().to_string()
+        );
+        let shared = Shared {
+            policy: policy::parse(&text).expect("policy"),
+            audit: dir.join("audit.jsonl"),
+            running: Mutex::new(()),
+            active: AtomicUsize::new(0),
+        };
+        let (mut client, mut stream) = UnixStream::pair().expect("pair");
+        client
+            .write_all(b"{\"op\":\"run\",\"id\":\"late\",\"args\":[]}\n")
+            .expect("request");
+        let mut rec = Record::new(1, 1, 1);
+        let reply = answer(&shared, &mut stream, &mut rec, Instant::now());
+        assert_eq!(reply.header, wire::refused("exec_failed"));
+        assert!(!ran.exists(), "it ran");
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
 }
