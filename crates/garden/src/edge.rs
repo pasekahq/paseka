@@ -1241,7 +1241,16 @@ impl<'a> Edge<'a> {
         match action {
             c7::ResolveAction::Reject => self.retract(written, rival, false, now)?,
             c7::ResolveAction::Accept => {
+                let current = |store: &Store, id| -> Result<bool, StoreError> {
+                    let fact = store.fact(id)?;
+                    Ok(fact.is_some_and(|f| f.superseded_at.is_none()))
+                };
+                // The pin of a fact closed since is not the owner's word any more.
+                let both = current(self.store, rival)? && current(self.store, written)?;
                 self.retract(rival, written, true, now)?;
+                if both && self.carry_pin(rival, written)? {
+                    crate::judge::keep_pin(self.store, written)?;
+                }
                 self.close(id, "accepted", None, Some(written), now)?;
                 self.owner_decided(id)?;
                 return Ok(Some(Outcome::Accepted {
@@ -1279,6 +1288,24 @@ impl<'a> Edge<'a> {
         };
         self.store.supersede_by(&old.id, now, by, &keep)?;
         Ok(())
+    }
+
+    /// Pins `to`, which stands for the retracted `from`, as first pinned when `from` was (ADR-0047
+    /// section 3a); whether the pin of `to` is a carried one, also from an earlier change. A secret
+    /// pointer takes none, and a pin of its own stays its own.
+    pub(crate) fn carry_pin(&mut self, from: &FactId, to: &FactId) -> Result<bool, EdgeError> {
+        let Some(at) = self.store.pinned_at(from)? else {
+            return Ok(false);
+        };
+        if self.store.pinned_at(to)?.is_some() {
+            return Ok(crate::judge::pin_is_carried(self.store, to)?);
+        }
+        let secret = |f: &Fact| matches!(f.sensitivity, Sensitivity::Secret { .. });
+        let takes = self.store.fact(to)?.is_some_and(|f| !secret(&f));
+        if takes {
+            self.store.pin(to, at)?;
+        }
+        Ok(takes)
     }
 
     /// Refusal checks that need no history: the reason to refuse `c`, if any.
@@ -1619,7 +1646,8 @@ impl<'a> Edge<'a> {
         Ok(())
     }
 
-    /// Marks row `id` a duplicate of `fact` by the statement `c` ([`Edge::state`]).
+    /// Marks row `id` a duplicate of `fact` by the statement `c` ([`Edge::state`]). One that asks
+    /// for the pin the fact has makes it the owner's own.
     fn repeat(
         &mut self,
         id: i64,
@@ -1629,6 +1657,9 @@ impl<'a> Edge<'a> {
         now: UnixTime,
     ) -> Result<(), EdgeError> {
         self.close(id, "duplicate", None, Some(fact), now)?;
+        if c.pin == Some(true) {
+            crate::judge::keep_pin(self.store, fact)?;
+        }
         self.state(id, c, said)
     }
 

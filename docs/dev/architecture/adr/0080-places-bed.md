@@ -166,7 +166,8 @@ CREATE TABLE bed_dup_pair (
   `count` and the low end for `range`, so SQL filters on it; `due_at` is `checked_at` plus
   `ttl_days` days, absent for a key without a TTL, so the stale queue is one indexed range.
 - A write of a key moves the row it replaces into `bed_attr_history` with `replaced_at`. An
-  observation older than the current `checked_at` goes into the history only.
+  observation older than the current `checked_at` goes into the history only. Of two sources with
+  one `checked_at` the one written last stands, and the replaced one, written again, changes nothing.
 - A write of a place already in the bed never demotes it: `candidate` leaves its status as it
   is, `active` sets `active`, and only `gone`, from a write or from grooming (section 6), sets
   `gone`; a change sets `status_at`. `source` stays the one of the write that created the row.

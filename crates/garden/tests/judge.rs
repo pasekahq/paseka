@@ -9,7 +9,7 @@ mod support;
 use std::collections::HashMap;
 
 use paseka_garden::api::{ApiError, Garden};
-use paseka_garden::edge::{Edge, EdgeConfig, Hinted, proof_count};
+use paseka_garden::edge::{Edge, EdgeConfig, Hinted, Outcome, proof_count};
 use paseka_garden::model::FactId;
 use paseka_garden::wire::c7;
 use support::{
@@ -866,4 +866,197 @@ fn the_counters_count_hints_verdicts_undos_the_judge_and_the_wait() {
         [0, 1, 0, 0, 0, 0],
         "judged two hours after the fact"
     );
+}
+
+/// The texts of the core profile of `g` at `now`.
+fn core(g: &Garden, now: i64) -> Vec<String> {
+    let pinned = g.store().pinned(now).unwrap();
+    pinned.into_iter().map(|(_, text)| text).collect()
+}
+
+/// A pinned fact the judge replaces hands its pin to the fact that stands, so the statement stays
+/// in the core profile; the undo gives the pin back to the restored fact alone.
+#[test]
+fn a_verdict_carries_the_pin_to_the_fact_that_stands_and_its_undo_takes_it_back() {
+    let mut g = lexical_garden(&[], &[]);
+    let pinned = c7::ProposeRequest {
+        pin: Some(true),
+        ..candidate("Ada lives in Riga.", c7::SourceKind::Owner, T0, None)
+    };
+    let riga = accept(&mut g, &pinned, T0);
+    settle(&mut g.store_mut(), T0);
+    let moved = "Ada moved to Porto.";
+    let porto = write(&mut g, moved, c7::SourceKind::Owner, T0 + DAY);
+    hint(&mut g, &porto, T0 + DAY + 1);
+    let at = T0 + 2 * DAY;
+    let verdicts = vec![verdict(&riga, c7::ReconcileRelation::Supersedes, "moved")];
+    let items = done(&mut g, vec![(porto.clone(), verdicts)], at);
+    assert_eq!(core(&g, at), [moved]);
+    assert_eq!(
+        g.store().pinned_at(&FactId(porto.clone())).unwrap(),
+        Some(T0),
+        "as first pinned"
+    );
+    let change_id = items[0].outcomes[0].change_id.unwrap();
+    g.garden_reconcile_undo(&c7::ReconcileUndoRequest { change_id }, at + 10)
+        .unwrap();
+    assert_eq!(core(&g, at + 10), ["Ada lives in Riga."]);
+
+    // A pin of its own outlives the undo.
+    let mut g = lexical_garden(&[], &[]);
+    let riga = accept(&mut g, &pinned, T0);
+    settle(&mut g.store_mut(), T0);
+    let own = c7::ProposeRequest {
+        pin: Some(true),
+        ..candidate(moved, c7::SourceKind::Owner, T0, None)
+    };
+    let porto = accept(&mut g, &own, T0);
+    hint(&mut g, &porto, T0 + 1);
+    let verdicts = vec![verdict(&riga, c7::ReconcileRelation::Supersedes, "moved")];
+    let items = done(&mut g, vec![(porto, verdicts)], at);
+    assert_eq!(core(&g, at), [moved]);
+    let change_id = items[0].outcomes[0].change_id.unwrap();
+    g.garden_reconcile_undo(&c7::ReconcileUndoRequest { change_id }, at + 10)
+        .unwrap();
+    assert_eq!(core(&g, at + 10).len(), 2);
+}
+
+/// The owner who asks for the pin a fact already has from a verdict keeps it past the undo.
+#[test]
+fn a_carried_pin_the_owner_asks_for_outlives_the_undo() {
+    let mut g = lexical_garden(&[], &[]);
+    let pinned = |text, from| c7::ProposeRequest {
+        pin: Some(true),
+        ..candidate(text, c7::SourceKind::Owner, from, None)
+    };
+    let riga = accept(&mut g, &pinned("Ada lives in Riga.", T0), T0);
+    settle(&mut g.store_mut(), T0);
+    let moved = "Ada moved to Porto.";
+    let porto = write(&mut g, moved, c7::SourceKind::Owner, T0 + DAY);
+    hint(&mut g, &porto, T0 + DAY + 1);
+    let at = T0 + 2 * DAY;
+    let verdicts = vec![verdict(&riga, c7::ReconcileRelation::Supersedes, "moved")];
+    let items = done(&mut g, vec![(porto.clone(), verdicts)], at);
+    let said = Edge::new(&mut g.store_mut(), EdgeConfig::default())
+        .propose(&pinned(moved, T0 + DAY), at + 1)
+        .unwrap();
+    assert!(
+        matches!(&said, Outcome::Duplicate { fact, .. } if fact.0 == porto),
+        "{said:?}"
+    );
+    let change_id = items[0].outcomes[0].change_id.unwrap();
+    g.garden_reconcile_undo(&c7::ReconcileUndoRequest { change_id }, at + 10)
+        .unwrap();
+    assert_eq!(core(&g, at + 10).len(), 2);
+}
+
+/// The earlier fact a pinned repeat merges into takes the pin, and gives it back at the undo.
+#[test]
+fn a_pinned_repeat_hands_its_pin_to_the_fact_it_merges_into_until_the_undo() {
+    let mut g = lexical_garden(&[], &[]);
+    let dog = "Ada has a dog called Biscuit.";
+    let first = write(&mut g, dog, c7::SourceKind::Owner, T0);
+    settle(&mut g.store_mut(), T0);
+    let repeat = c7::ProposeRequest {
+        pin: Some(true),
+        ..candidate(
+            "Ada keeps a dog named Biscuit.",
+            c7::SourceKind::Owner,
+            T0 + DAY,
+            None,
+        )
+    };
+    let repeat = accept(&mut g, &repeat, T0 + DAY);
+    hint(&mut g, &repeat, T0 + DAY + 1);
+    let at = T0 + 2 * DAY;
+    let verdicts = vec![verdict(
+        &first,
+        c7::ReconcileRelation::Duplicate,
+        "same dog",
+    )];
+    let items = done(&mut g, vec![(repeat, verdicts)], at);
+    assert_eq!(items[0].outcomes[0].applied, c7::ReconcileApplied::Merged);
+    assert_eq!(core(&g, at), [dog]);
+    let change_id = items[0].outcomes[0].change_id.unwrap();
+    g.garden_reconcile_undo(&c7::ReconcileUndoRequest { change_id }, at + 10)
+        .unwrap();
+    assert_eq!(core(&g, at + 10), ["Ada keeps a dog named Biscuit."]);
+}
+
+/// A fact that stands for two pinned ones keeps the pin until both changes are undone.
+#[test]
+fn a_fact_that_stands_for_two_pinned_ones_keeps_the_pin_while_one_is_retracted() {
+    let mut g = lexical_garden(&[], &[]);
+    let mut replaced = Vec::new();
+    for (n, text) in ["Ada lives in Riga.", "Ada lives in a flat."]
+        .iter()
+        .enumerate()
+    {
+        let at = T0 + i64::try_from(n).unwrap();
+        let pinned = c7::ProposeRequest {
+            pin: Some(true),
+            ..candidate(text, c7::SourceKind::Owner, at, None)
+        };
+        replaced.push(accept(&mut g, &pinned, at));
+        settle(&mut g.store_mut(), at);
+    }
+    let house = "Ada lives in a house in Porto.";
+    let porto = write(&mut g, house, c7::SourceKind::Owner, T0 + DAY);
+    assert_eq!(hint(&mut g, &porto, T0 + DAY + 1).len(), 2);
+    let at = T0 + 2 * DAY;
+    let verdicts = replaced
+        .iter()
+        .map(|id| verdict(id, c7::ReconcileRelation::Supersedes, "moved"))
+        .collect();
+    let items = done(&mut g, vec![(porto, verdicts)], at);
+    assert_eq!(core(&g, at), [house]);
+    let mut left = 3;
+    for outcome in &items[0].outcomes {
+        let change_id = outcome.change_id.unwrap();
+        left -= 1;
+        g.garden_reconcile_undo(&c7::ReconcileUndoRequest { change_id }, at + 10 - left)
+            .unwrap();
+        let shown = core(&g, at + 10);
+        assert_eq!(shown.contains(&house.to_owned()), left == 2, "{shown:?}");
+        assert_eq!(shown.len(), 2, "{shown:?}");
+    }
+}
+
+/// The owner who accepts the new fact of a contradiction keeps the pin of the one it replaces,
+/// unless they took that pin off meanwhile.
+#[test]
+fn a_contradiction_the_owner_accepts_carries_the_pin_that_still_stands() {
+    for unpinned in [false, true] {
+        let mut g = lexical_garden(&[], &[]);
+        let tea = |pin| c7::ProposeRequest {
+            pin: Some(pin),
+            ..candidate("Ada drinks only tea.", c7::SourceKind::Owner, T0, None)
+        };
+        let id = accept(&mut g, &tea(true), T0);
+        settle(&mut g.store_mut(), T0);
+        let now_coffee = "Ada now drinks coffee.";
+        let coffee = write(&mut g, now_coffee, c7::SourceKind::Agent, T0 + DAY);
+        hint(&mut g, &coffee, T0 + DAY + 1);
+        let at = T0 + 2 * DAY;
+        let verdicts = vec![verdict(&id, c7::ReconcileRelation::Contradiction, "tea?")];
+        done(&mut g, vec![(coffee, verdicts)], at);
+        let digest = g
+            .garden_digest(&c7::DigestRequest { limit: None })
+            .unwrap()
+            .items;
+        if unpinned {
+            accept(&mut g, &tea(false), at + 1);
+            assert_eq!(core(&g, at + 1), Vec::<String>::new());
+        }
+        let accepted = Edge::new(&mut g.store_mut(), EdgeConfig::default()).resolve(
+            &digest[0].proposal_id,
+            c7::ResolveAction::Accept,
+            None,
+            None,
+            at + 2,
+        );
+        accepted.unwrap();
+        let pinned: &[&str] = if unpinned { &[] } else { &[now_coffee] };
+        assert_eq!(core(&g, at + 2), pinned);
+    }
 }

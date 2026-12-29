@@ -426,11 +426,6 @@ pub fn apply(
             } else {
                 v
             };
-            let Did {
-                applied,
-                proposal,
-                linked,
-            } = did;
             let change = record(
                 edge.store().conn(),
                 &Judged {
@@ -441,14 +436,14 @@ pub fn apply(
                     now,
                 },
                 v,
-                applied,
-                proposal,
+                &did,
             )?;
+            let applied = did.applied;
             outcomes.push(c7::ReconcileOutcome {
                 hint: v.hint.clone(),
                 relation: v.relation,
                 applied,
-                change_id: is_change(applied, linked).then(|| change.unsigned_abs()),
+                change_id: is_change(applied, did.linked).then(|| change.unsigned_abs()),
             });
         }
         settle(
@@ -471,6 +466,8 @@ struct Did {
     applied: c7::ReconcileApplied,
     /// The digest item of a contradiction, the proof of a merge.
     proposal: Option<i64>,
+    /// The fact that stands took the pin of the retracted one.
+    pinned: bool,
     /// The pair is linked instead, for its different visibility.
     linked: bool,
 }
@@ -480,14 +477,20 @@ impl Did {
         Self {
             applied,
             proposal,
+            pinned: false,
             linked: false,
         }
+    }
+
+    fn pinned(self, pinned: bool) -> Self {
+        Self { pinned, ..self }
     }
 
     fn linked() -> Self {
         Self {
             applied: c7::ReconcileApplied::NotApplied,
             proposal: None,
+            pinned: false,
             linked: true,
         }
     }
@@ -558,7 +561,7 @@ pub(crate) fn apply_pair(
         now,
     };
     let v = if did.linked { &linked } else { v };
-    let change = record(edge.store().conn(), &judged, v, did.applied, did.proposal)?;
+    let change = record(edge.store().conn(), &judged, v, &did)?;
     Ok(Paired {
         applied: did.applied,
         change: is_change(did.applied, did.linked).then_some(change),
@@ -646,8 +649,9 @@ impl Applied {
                     || (self.rests == Rests::Sources && said_later(fact, &hint))
                 {
                     edge.retract(&hint_id, id, true, now)?;
+                    let pinned = edge.carry_pin(&hint_id, id)?;
                     self.superseded = true;
-                    Did::of(c7::ReconcileApplied::Superseded, None)
+                    Did::of(c7::ReconcileApplied::Superseded, None).pinned(pinned)
                 } else {
                     self.disputed = true;
                     let row = dispute(edge, candidate, id, &hint_id, now)?;
@@ -659,10 +663,11 @@ impl Applied {
             }
             c7::ReconcileRelation::Duplicate => {
                 edge.retract(id, &hint_id, false, now)?;
+                let pinned = edge.carry_pin(id, &hint_id)?;
                 add_sources(edge.store().conn(), &hint_id, id)?;
                 self.merged = true;
                 let row = proof(edge, &hint_id, fact, now)?;
-                Did::of(c7::ReconcileApplied::Merged, Some(row))
+                Did::of(c7::ReconcileApplied::Merged, Some(row)).pinned(pinned)
             }
         })
     }
@@ -718,6 +723,7 @@ pub(crate) fn supersede_for_merge(
     now: UnixTime,
 ) -> Result<(), EdgeError> {
     edge.retract(&loser.id, &winner.id, true, now)?;
+    let pinned = edge.carry_pin(&loser.id, &winner.id)?;
     record(
         edge.store().conn(),
         &Judged {
@@ -732,8 +738,7 @@ pub(crate) fn supersede_for_merge(
             relation: c7::ReconcileRelation::Supersedes,
             note: Some(note.to_owned()),
         },
-        c7::ReconcileApplied::Superseded,
-        None,
+        &Did::of(c7::ReconcileApplied::Superseded, None).pinned(pinned),
     )?;
     Ok(())
 }
@@ -747,36 +752,36 @@ struct Judged<'a> {
     now: UnixTime,
 }
 
-/// Records verdict `v` of `j` with what was `applied` and its proposal row as an audit row and
-/// in the counters; the row's id.
+/// Records verdict `v` of `j` with what it `did` as an audit row and in the counters; the row's
+/// id.
 fn record(
     conn: &Connection,
     j: &Judged<'_>,
     v: &c7::ReconcileVerdict,
-    applied: c7::ReconcileApplied,
-    proposal: Option<i64>,
+    did: &Did,
 ) -> Result<i64, rusqlite::Error> {
     conn.execute(
         "INSERT INTO reconcile_judgement (fact, hint, entity, relation, applied, note,
-             judge, basis, embedder, at, proposal)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             judge, basis, embedder, at, proposal, pinned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             j.fact.id.0,
             v.hint,
             j.fact.entity.0,
             v.relation.as_str(),
-            applied.as_str(),
+            did.applied.as_str(),
             v.note.as_deref().map(|n| clip(n, MAX_NOTE)),
             j.judge,
             j.basis.as_str(),
             j.model,
             j.now,
-            proposal
+            did.proposal,
+            did.pinned
         ],
     )?;
     let change = conn.last_insert_rowid();
     bump(conn, &format!("verdict_{}", v.relation.as_str()), 1)?;
-    let counter = match applied {
+    let counter = match did.applied {
         c7::ReconcileApplied::Merged => "applied_duplicate",
         c7::ReconcileApplied::Superseded => "applied_supersedes",
         c7::ReconcileApplied::Contradiction => "applied_contradiction",
@@ -1167,11 +1172,62 @@ fn put_back(
     Ok(Some(back))
 }
 
+/// The rows of `reconcile_judgement` in force, but the change `?2`, that carry a pin to the
+/// statement `?1` or to a copy of it ([`Edge::carry_pin`]).
+const CARRIED: &str = "pinned = 1 AND undone_at IS NULL AND id <> ?2
+    AND (CASE applied WHEN 'merged' THEN hint ELSE fact END = ?1
+      OR (CASE applied WHEN 'merged' THEN hint ELSE fact END > ?1 || '~'
+        AND CASE applied WHEN 'merged' THEN hint ELSE fact END < ?1 || char(127)))";
+
+/// The id of the statement the version `id` carries on, whose copies are named after it.
+fn first_id(id: &FactId) -> &str {
+    id.0.split('~').next().unwrap_or(&id.0)
+}
+
+/// Whether a change in force but `except` carries a pin to the statement of `id`.
+fn carried_but(store: &Store, id: &FactId, except: i64) -> Result<bool, StoreError> {
+    let sql = format!("SELECT 1 FROM reconcile_judgement WHERE {CARRIED}");
+    let mut found = store.conn().prepare(&sql)?;
+    Ok(found.exists(params![first_id(id), except])?)
+}
+
+/// Whether the pin of `id` is one a change in force carried to it.
+pub(crate) fn pin_is_carried(store: &Store, id: &FactId) -> Result<bool, StoreError> {
+    carried_but(store, id, 0)
+}
+
+/// Makes the pin of `id` its own, which no undo takes back.
+pub(crate) fn keep_pin(store: &Store, id: &FactId) -> Result<(), StoreError> {
+    let sql = format!("UPDATE reconcile_judgement SET pinned = 0 WHERE {CARRIED}");
+    store.conn().execute(&sql, params![first_id(id), 0])?;
+    Ok(())
+}
+
+/// Takes the pin off the statement of `standing` when the change `change` carried it there and no
+/// other in force did; a later statement that inherited it keeps it.
+fn unpin_carried(store: &Store, change: i64, standing: &FactId) -> Result<(), StoreError> {
+    let conn = store.conn();
+    let carried = conn
+        .prepare("SELECT 1 FROM reconcile_judgement WHERE id = ?1 AND pinned = 1")?
+        .exists([change])?;
+    if !carried || carried_but(store, standing, change)? {
+        return Ok(());
+    }
+    let first = FactId(first_id(standing).to_owned());
+    let mut unpin = conn.prepare("DELETE FROM pins WHERE fact = ?1")?;
+    unpin.execute([&first.0])?;
+    for copy in store.current_copies(&first)? {
+        unpin.execute([&copy.id.0])?;
+    }
+    Ok(())
+}
+
 /// Reverses the change `change_id` at `now` in one unit of work (ADR-0096 section 4): a merge
 /// writes the retracted new fact back as a current copy and withdraws its proof row; a
 /// supersede writes the retracted earlier fact back as a current copy and closes the parts of
 /// it the retraction kept, however often they were cut or moved since; neither writes a copy
-/// beside the whole fact an earlier undo wrote back; a contradiction withdraws its open digest
+/// beside the whole fact an earlier undo wrote back, and both take back the pin the other fact got
+/// with the change; a contradiction withdraws its open digest
 /// item; a link of a pair of different visibility is removed, which alone marks it undone. The
 /// pair, and the version that stands with the other fact, are then kept apart from the judge.
 /// Returns the change as it now stands.
@@ -1224,6 +1280,7 @@ pub fn undo(
                         [p],
                     )?;
                 }
+                unpin_carried(store, r.id, &r.hint)?;
                 keep(store.conn(), &copy, &r.hint, now)?;
                 restored = Some(copy);
             }
@@ -1232,6 +1289,7 @@ pub fn undo(
                     return Err(cannot());
                 }
                 let copy = put_back(store, &r.hint, now)?.ok_or_else(cannot)?;
+                unpin_carried(store, r.id, &r.fact)?;
                 keep(store.conn(), &copy, &r.fact, now)?;
                 restored = Some(copy);
             }

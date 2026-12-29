@@ -169,7 +169,8 @@ line in place of the ready line (section 2) and exit 1; it exits 0 when its stdi
   `source_kind: owner`; from any other source, and on a secret-pointer fact, the candidate is
   `invalid`. A version without `pin` that closes a pinned version of the same entity and
   attribute (none for both) inherits the pin, so a new address stays in the core; a secret
-  pointer never does. The owner unpins with a propose of the same entity and attribute and
+  pointer never does. So does the fact that stands when the night's judge, a merge of entities or the
+  owner's answer to a contradiction retracts a pinned one, until the undo of that change. The owner unpins with a propose of the same entity and attribute and
   `pin: false`: a pin change is an update, never a `duplicate`, and a restatement with the pin
   the fact already has is one.
 - The store keeps the pins in the table `pins`, one row per pinned version with the time its

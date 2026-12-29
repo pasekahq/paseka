@@ -413,6 +413,25 @@ fn every_attribute_keeps_its_check_source_number_and_due_time() {
 }
 
 #[test]
+fn two_sources_of_one_date_written_again_change_nothing() {
+    let mut s = Store::open_in_memory().unwrap();
+    let id = place(&mut s, "Lantern Noodle Bar", NOW);
+    let maps = obs("rating", "4.4", T0, "fixture-maps");
+    let listing = obs("rating", "4.6", T0, "fixture-listing");
+    assert_eq!(observe(&mut s, &id, &maps).unwrap(), Observed::Written);
+    assert_eq!(observe(&mut s, &id, &listing).unwrap(), Observed::Replaced);
+    for again in [&maps, &listing] {
+        assert_eq!(observe(&mut s, &id, again).unwrap(), Observed::Unchanged);
+    }
+    assert_eq!(attr(&s, &id, "rating").0, "4.6");
+    assert_eq!(count(&s, "SELECT count(*) FROM bed_attr_history"), 1);
+    // The standing source corrects itself on the same date, there and back.
+    let typo = obs("rating", "4.5", T0, "fixture-listing");
+    assert_eq!(observe(&mut s, &id, &typo).unwrap(), Observed::Replaced);
+    assert_eq!(observe(&mut s, &id, &listing).unwrap(), Observed::Replaced);
+}
+
+#[test]
 fn a_newer_observation_replaces_and_an_older_one_goes_into_history_only() {
     let mut s = Store::open_in_memory().unwrap();
     let id = place(&mut s, "Lantern Noodle Bar", NOW);

@@ -21,7 +21,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
@@ -504,6 +504,8 @@ pub struct Helper {
     child: Mutex<Child>,
     link: Link,
     broken: Mutex<Option<String>>,
+    /// The daemon killed the helper while it ran, so its SIGKILL is not one from outside.
+    killed: AtomicBool,
     file: Option<FileId>,
 }
 
@@ -689,6 +691,7 @@ impl Helper {
             child: Mutex::new(child),
             link,
             broken: Mutex::new(None),
+            killed: AtomicBool::new(false),
             file: None,
         })
     }
@@ -820,12 +823,16 @@ impl Helper {
     /// The error of a call whose pipe broke for `why`, after the helper is killed and reaped:
     /// down for a helper killed with SIGKILL by someone else (the OOM killer, an operator) while the call
     /// was in flight, which did not fail on this text, so the worker does not count it toward
-    /// `PASSAGE_TRIES` (ADR-0087 E12a, F3); down when `ambiguous`; else a crash of its own, a
-    /// garbled answer or a missed deadline, the text's failure. True with the first.
+    /// `PASSAGE_TRIES` (ADR-0087 E12a, F3); down when `ambiguous` or when the daemon killed it for
+    /// a call on the other lane; else a crash of its own, a garbled answer or a missed deadline,
+    /// the text's failure. True with the first.
     fn broke(&self, why: String, ambiguous: bool) -> (EmbedError, bool) {
         if let Some(status) = self.exited_within(EXIT_GRACE)
             && killed_from_outside(status)
         {
+            if self.killed.load(Ordering::SeqCst) {
+                return (EmbedError::Down(why), false);
+            }
             let why = format!("the helper was killed ({status}): {why}");
             *lock(&self.broken) = Some(why.clone());
             self.kill(&why);
@@ -867,7 +874,11 @@ impl Helper {
 
     fn kill(&self, why: &str) {
         lock(&self.broken).get_or_insert_with(|| why.to_owned());
-        let _ = reap(&mut lock(&self.child));
+        let mut child = lock(&self.child);
+        if matches!(child.try_wait(), Ok(None)) {
+            self.killed.store(true, Ordering::SeqCst);
+        }
+        let _ = reap(&mut child);
     }
 }
 

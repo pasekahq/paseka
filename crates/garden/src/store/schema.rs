@@ -13,12 +13,12 @@ pub(super) const MEMORY_BOUND: &str =
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
 /// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, `SCHEMA_24`, `SCHEMA_25`,
-/// `SCHEMA_26`, `SCHEMA_27`, `SCHEMA_28`, `SCHEMA_29`, `SCHEMA_30`, then `SCHEMA_31`. A
-/// store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
+/// `SCHEMA_26`, `SCHEMA_27`, `SCHEMA_28`, `SCHEMA_29`, `SCHEMA_30`, `SCHEMA_31`, then
+/// `SCHEMA_32`. A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
 /// `LINKS_VERSION`, `MARKS_VERSION`, `SAID_AT_VERSION`, `SPLITS_VERSION`, `SUMMARIES_VERSION`,
-/// `CARDS_VERSION`, `HOMES_VERSION`, `IDENTIFIERS_VERSION`, `ANSWERS_VERSION` or
-/// `NOTES_VERSION` is upgraded to it at open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 31;
+/// `CARDS_VERSION`, `HOMES_VERSION`, `IDENTIFIERS_VERSION`, `ANSWERS_VERSION`,
+/// `NOTES_VERSION` or `KINDS_VERSION` is upgraded to it at open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -74,6 +74,10 @@ const ANSWERS_VERSION: i64 = 29;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_30`, which added the index by
 /// which a digest item finds its note.
 const NOTES_VERSION: i64 = 30;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_31`, which added the kinds
+/// of the sources of decided proposals.
+const KINDS_VERSION: i64 = 31;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -741,14 +745,25 @@ UPDATE edge_proposal SET takes_back = 1 WHERE status = 'accepted' AND id IN (
 const HAS_OWNER_DECIDED: &str =
     "SELECT 1 FROM pragma_table_info('edge_proposal') WHERE name = 'owner_decided'";
 
+/// What schema 32 adds: whether a change of the judge carries the pin of the retracted fact to the
+/// one that stands, which the undo of the last such change takes back.
+const SCHEMA_32: &str = "
+ALTER TABLE reconcile_judgement ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0
+    CHECK (pinned IN (0, 1));
+";
+
+/// Finds the column of [`SCHEMA_32`], which SQLite cannot add only where it is missing.
+const HAS_CARRIED_PIN: &str =
+    "SELECT 1 FROM pragma_table_info('reconcile_judgement') WHERE name = 'pinned'";
+
 /// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`],
 /// [`SCHEMA_22`], [`SCHEMA_23`], [`SCHEMA_24`], [`SCHEMA_25`], [`SCHEMA_26`], [`SCHEMA_27`],
-/// [`SCHEMA_28`], [`SCHEMA_29`], [`SCHEMA_30`] and [`SCHEMA_31`] in an empty database
-/// (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
+/// [`SCHEMA_28`], [`SCHEMA_29`], [`SCHEMA_30`], [`SCHEMA_31`] and [`SCHEMA_32`] in an
+/// empty database (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
 /// [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`], [`JOURNAL_VERSION`], [`LINKS_VERSION`],
 /// [`MARKS_VERSION`], [`SAID_AT_VERSION`], [`SPLITS_VERSION`], [`SUMMARIES_VERSION`],
-/// [`CARDS_VERSION`], [`HOMES_VERSION`], [`IDENTIFIERS_VERSION`], [`ANSWERS_VERSION`] or
-/// [`NOTES_VERSION`], each in one immediate transaction, so a failed change leaves the store as
+/// [`CARDS_VERSION`], [`HOMES_VERSION`], [`IDENTIFIERS_VERSION`], [`ANSWERS_VERSION`],
+/// [`NOTES_VERSION`] or [`KINDS_VERSION`], each in one immediate transaction, so a failed change leaves the store as
 /// it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
@@ -781,6 +796,7 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         IDENTIFIERS_VERSION,
         ANSWERS_VERSION,
         NOTES_VERSION,
+        KINDS_VERSION,
     ]
     .contains(&have)
     {
@@ -812,6 +828,9 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(SCHEMA_30)?;
     if !tx.prepare(HAS_OWNER_DECIDED)?.exists([])? {
         tx.execute_batch(SCHEMA_31)?;
+    }
+    if !tx.prepare(HAS_CARRIED_PIN)?.exists([])? {
+        tx.execute_batch(SCHEMA_32)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;

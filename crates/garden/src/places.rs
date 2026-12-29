@@ -610,7 +610,8 @@ impl<'a> Bed<'a> {
 
     /// Writes an observation of an attribute of `place` at `now`: the first value of its key,
     /// a newer one replacing the current row (moved into `bed_attr_history` with
-    /// `replaced_at`), or an older one into the history only. `num` and `due_at` follow the
+    /// `replaced_at`), or an older one into the history only. Of two sources with one date the
+    /// one written last stands, and what it replaced changes nothing when it comes again. `num` and `due_at` follow the
     /// key's form and TTL; a current `location` sets the place's `lat` and `lon` and a current
     /// `location` or `osm_id` the entity's place attributes.
     ///
@@ -655,12 +656,17 @@ impl<'a> Bed<'a> {
             if current.as_ref() == Some(&new) {
                 return Ok(Observed::Unchanged);
             }
+            // A source may take its own word of the same date back.
+            if let Some(cur) = &current
+                && (checked_at < cur.checked_at
+                    || (checked_at == cur.checked_at && new.source != cur.source))
+                && in_history(s.conn(), place, o.key, &new)?
+            {
+                return Ok(Observed::Unchanged);
+            }
             if let Some(cur) = &current
                 && checked_at < cur.checked_at
             {
-                if in_history(s.conn(), place, o.key, &new)? {
-                    return Ok(Observed::Unchanged);
-                }
                 into_history(s.conn(), place, o.key, &new, now)?;
                 return Ok(Observed::History);
             }
