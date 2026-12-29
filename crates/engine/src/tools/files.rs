@@ -386,6 +386,7 @@ fn entry_path(path: &Path) -> PathBuf {
 /// Makes the edit, `old` replaced by `new` once or everywhere, in the file at `resolved`, shown to
 /// the model as `shown`, keeping its byte order mark and line endings, and checks what landed;
 /// writes nothing once `interrupt` fired.
+#[cold]
 fn patch_replace(
     resolved: &Path,
     shown: &str,
@@ -504,6 +505,7 @@ pub(super) struct Written {
 /// keeps its mode and is gone after an error; a link stays, and its target is made when it is
 /// missing. Writes in CRLF and with a byte order mark when the file it replaces has them, and checks
 /// the bytes that landed. `pre_content` is the text the caller read from that file.
+#[cold]
 pub(super) fn write(
     path: &Path,
     content: &str,

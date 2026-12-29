@@ -655,6 +655,7 @@ fn slash(rel: &[String]) -> String {
 }
 
 /// One linked file of the skill in `skill_dir`, refused when the path climbs out of it.
+#[cold]
 fn linked_file(
     name: &str,
     file_path: &str,
@@ -757,6 +758,7 @@ fn available_files(skill_dir: &Path) -> String {
 }
 
 /// The `SKILL.md` of a skill with its frontmatter fields and linked files.
+#[cold]
 fn main_view(
     found: &Found<'_>,
     fm: &Mapping,

@@ -164,6 +164,10 @@ Measured in CI on test builds with that job's driver, `run` blocked on the gatew
 The `budgets-1` job of the change itself measured 3,884 kB (3,884, 3,884, 3,888): builds that differ
 by 160 B of `.text` still differ by one window.
 
+The gap closed again by 2026-12-29: `main` measured 4,052 to 4,060 kB and the next change of the
+engine 4,120 kB. The largest functions of the tools, of the compaction and of `serve` that a turn
+waiting for its first step has not run, 27 of them, are `#[cold]` too.
+
 ## Consequences
 
 - The musl `ulei-engine` measures 2,276,096 B in the `budgets` job, leaving 345,344 B

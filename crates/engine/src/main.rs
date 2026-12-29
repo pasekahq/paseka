@@ -1342,6 +1342,7 @@ fn journaled(
 /// on (its own, else the journal's default, else `configured`); the summary turn carries `cache`
 /// and stops at `interrupt`, and the route's window comes from `pins`. None when nothing is
 /// due, the route has no window, the compaction was skipped or the interrupt fired.
+#[cold]
 fn idle_compaction(
     config: &Config,
     (configured, cache, pins): (&str, Option<CacheMode>, &Pins),

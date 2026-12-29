@@ -315,6 +315,7 @@ impl Summaries {
     /// # Errors
     /// `bad_request` for a day that is not a date before the logical today, `internal` when
     /// the store cannot be read.
+    #[cold]
     pub fn answer(
         &self,
         request: &DaySummaryRequest,
@@ -428,6 +429,7 @@ struct Record {
 /// # Errors
 /// Why no summary was written: no source is set, the archive failed, the plugin host failed on
 /// a day the archive has nothing of, or the model failed or answered malformed twice.
+#[cold]
 pub fn generate(settings: &Settings, day: &str, now: i64) -> Result<DaySummary, String> {
     let range = window(&settings.zone, settings.day_start, day)
         .ok_or_else(|| "the day is not a date YYYY-MM-DD".to_owned())?;
@@ -679,6 +681,7 @@ fn flat(text: &str) -> String {
 
 /// One line per layer of each plugin's cell of `day`, from the host's `days` of ADR-0187; a
 /// layer without data that day gives none.
+#[cold]
 fn plugin_records(socket: &Path, day: &str, language: Language) -> Result<Vec<Record>, String> {
     let lang = match language {
         Language::Ru => "ru",

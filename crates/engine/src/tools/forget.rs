@@ -143,6 +143,7 @@ impl Forget {
     }
 
     /// The history candidates of `query` within the filters of `args`, then the seedbed's.
+    #[cold]
     fn candidates(&self, args: &Args<'_>, query: &str) -> Result<Output, String> {
         let search = Search {
             query,
@@ -364,6 +365,7 @@ impl Forget {
     /// Sends the seedbed refs of `refs`, each once, then `c8:<n>` of each of `messages`, to C7 `forget`
     /// with `reason`, or with `undo` when `reason` is `None`, in requests of at most
     /// [`MAX_REFS`]. A failure before the seedbed refs were taken refuses the call.
+    #[cold]
     fn send(&self, refs: &[Ref], messages: &[u64], reason: Option<&str>) -> Result<Sent, String> {
         let mut seen = HashSet::new();
         let seeds: Vec<String> = refs

@@ -361,6 +361,7 @@ pub struct Exported {
 /// [`ExportError::NoJournal`] when neither file exists; [`ExportError::OutIsJournal`] when `out`
 /// resolves to either, before anything is opened for writing; [`ExportError::Io`] when one cannot
 /// be read or `out` cannot be written.
+#[cold]
 pub fn export(events: &Path, out: &Path) -> Result<Exported, ExportError> {
     let journal = [trace::rotated(events), events.to_path_buf()];
     let real = |path: &Path| {

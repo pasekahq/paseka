@@ -193,6 +193,7 @@ pub(crate) fn header_paths(text: &str) -> Vec<(&str, bool)> {
 
 /// The operations between the last `Begin Patch` marker before the first `End Patch` marker
 /// and that marker, their paths passed through `resolve` as [`patch_v4a`] says.
+#[cold]
 fn parse(text: &str, resolve: &dyn Fn(&str, bool) -> String) -> Result<Vec<Operation>, String> {
     let lines: Vec<&str> = text
         .split('\n')
@@ -288,6 +289,7 @@ fn finish(
 /// Applies the V4A patch `text` whose header paths `resolve` turns into the paths of the files,
 /// following links in the last component too unless its second argument is set, as for a Delete and
 /// the source of a Move: every operation is validated before the first one is applied.
+#[cold]
 pub(super) fn patch_v4a(text: &str, resolve: &dyn Fn(&str, bool) -> String) -> PatchResult {
     let operations = match parse(text, resolve) {
         Ok(operations) => operations,
@@ -399,6 +401,7 @@ impl Overlay {
 
 /// The errors of every operation checked against the contents the earlier ones leave, hunks of
 /// an Update in order; empty when the whole patch can be applied.
+#[cold]
 fn validate(operations: &[Operation]) -> Vec<String> {
     let mut errors = Vec::new();
     let mut changes = 0;
@@ -608,6 +611,7 @@ fn rename_new(src: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// The hunks applied in order to the file, written in its line endings; the unified diff.
+#[cold]
 fn apply_update(op: &Operation) -> Result<String, String> {
     // The validation refused a file over the limit; only this patch's own text can have taken the
     // file past it since.

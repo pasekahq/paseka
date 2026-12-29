@@ -2020,6 +2020,7 @@ impl Server {
     ///
     /// # Errors
     /// Those of [`Journal::untold_events`], [`Journal::detached`] and [`Journal::tell_event`].
+    #[cold]
     pub fn resume_events(&self) -> Result<Vec<TurnId>, journal::Error> {
         let mut resumed = Vec::new();
         let mut lanes = lock(&self.shared.lanes);
@@ -2878,6 +2879,7 @@ impl Server {
     /// the owner session is free, the delivery is recorded and committed, then its turn starts
     /// as an event's prompt and wakes the held `inbox_turns`. Journal reads and writes are given
     /// up at `deadline` and never wait under the lanes' lock.
+    #[cold]
     fn inject(&self, event: InjectRequest, deadline: Instant) -> Result<InjectResponse, Reply> {
         let accepted = |turn: TurnId| InjectResponse {
             accepted: true,

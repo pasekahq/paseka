@@ -315,6 +315,7 @@ impl Journal {
     ///
     /// # Errors
     /// [`Error::Json`] for a stored message that is not a C4G `Message`, or [`Error::Sqlite`].
+    #[cold]
     pub fn lose_detached(&mut self, text: &str, ended: f64, at: i64) -> Result<Vec<String>, Error> {
         let tx = self
             .conn

@@ -538,6 +538,7 @@ fn str_arg(args: &Map<String, Value>, key: &str, default: &str) -> String {
 }
 
 /// The one-line description of a tool call and its result that replaces an old tool result.
+#[cold]
 pub(super) fn summarize_tool_result(
     name: &str,
     args: &Map<String, Value>,
@@ -698,6 +699,7 @@ struct Anchors {
     last_dropped: Vec<String>,
 }
 
+#[cold]
 fn anchors(redactor: Redactor, rows: &[Row]) -> Anchors {
     let p = patterns();
     let compact_turn = |text: &str| {
@@ -952,6 +954,7 @@ pub(super) struct Added {
 
 /// The owner's messages and the anchors of `rows`, an item of a row prefixed with `[#N] ` when
 /// `tool_id` (by call id) or `message_id` (by user row) knows its message id `N`.
+#[cold]
 pub(super) fn structured_additions(
     redactor: Redactor,
     rows: &[Row],

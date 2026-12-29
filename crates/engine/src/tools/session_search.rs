@@ -214,6 +214,7 @@ impl SessionSearch {
             .unwrap_or_else(|e| failure(format!("Search failed: {e}")))
     }
 
+    #[cold]
     fn discover(&self, journal: &Journal, d: &Discovery<'_>) -> Result<Output, Error> {
         let detail = if d.full { "full" } else { "adaptive" };
         let hits = if d.roles.is_empty() || d.void {
@@ -516,6 +517,7 @@ fn read(journal: &Journal, session_id: &str) -> Output {
 /// every message of the window but tool and system ones and up to [`OTHER_MATCHES`] of the further
 /// hits `more` of its session outside the window when `full`, only the hit otherwise; the
 /// matched messages cut around the query `terms`.
+#[cold]
 fn result(
     journal: &Journal,
     hit: &Hit,

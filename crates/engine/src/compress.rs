@@ -891,6 +891,7 @@ impl Compressor {
     /// The compacted form of `messages` at unix time `now`; `None` when the interrupt fired
     /// during the summary turn. `messages` are only borrowed: while the summary turn waits, no
     /// copy of them stands beside them.
+    #[cold]
     pub fn compress<M: Borrow<Message>>(
         &mut self,
         messages: &[M],

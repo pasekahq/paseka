@@ -327,6 +327,7 @@ impl<'a> Request<'a> {
     }
 
     /// Lines matching the pattern, as the output mode asks.
+    #[cold]
     fn grep(
         &self,
         root: &Path,

@@ -596,6 +596,7 @@ impl GardenAnswer {
 
     /// The answer to a question of `who_question`; every argument is checked before the garden
     /// is asked for the person of a name.
+    #[cold]
     fn who(&self, args: &Args<'_>) -> Result<Output, String> {
         use c7::WhoAnswerKind::{Different, Name, Person, Same, Unknown};
         let people = asked_about(args)?;

@@ -143,6 +143,7 @@ pub fn story_of(answer: &str) -> Option<BugStory> {
 /// `draft_bug_report`, ADR-0127 section 8.3): its last messages from the journal at `journal`,
 /// background events left out, then one request through the gateway at `socket` with no tools,
 /// retried once. Not a turn: nothing is journaled, remembered or sent to the channel.
+#[cold]
 pub fn draft_bug_report(
     journal: &Path,
     socket: &Path,
