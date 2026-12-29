@@ -805,6 +805,23 @@ struct Shared {
     holder: Mutex<Option<Child>>,
 }
 
+impl Shared {
+    /// Ends the run: its holder is killed, which ends a call waiting for the holder's answer, and
+    /// no other one starts.
+    fn end(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let holder = self
+            .holder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(mut holder) = holder {
+            let _ = holder.kill();
+            let _ = holder.wait();
+        }
+    }
+}
+
 /// A run's broker: its socket file until the manager connects, then the thread answering on
 /// that connection. Dropping it ends the broker, a connect in flight included, and removes the
 /// socket file.
@@ -870,16 +887,7 @@ impl Drop for Broker {
         if let Some(conn) = conn {
             let _ = conn.shutdown(Shutdown::Both);
         }
-        let holder = self
-            .shared
-            .holder
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(mut holder) = holder {
-            let _ = holder.kill();
-            let _ = holder.wait();
-        }
+        self.shared.end();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -921,20 +929,27 @@ fn accept_and_serve(
 
 /// Serves one connection of the assistant's socket (ADR-0194 section 3) until it closes: its
 /// calls go out under `grant`, the assistant's, answering a `gate` verdict through `gate`, and
-/// its holder, started at the first allowed call, is stopped at the end.
+/// its holder, started at the first allowed call, is stopped at the end. The end is the moment the
+/// tool closes its side, also while a call waits for the holder: a tool that gave up waits no
+/// longer, and a call the holder has not sent by then does not go out.
 pub(crate) fn serve_assistant(conn: &UnixStream, grant: Grant, gate: &Gate) {
     let shared = Shared::default();
-    serve_gated(conn, grant, gate, |grant: &Grant| spawn(grant, &shared));
-    shared.stop.store(true, Ordering::SeqCst);
-    let holder = shared
-        .holder
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
-    if let Some(mut holder) = holder {
-        let _ = holder.kill();
-        let _ = holder.wait();
-    }
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            wait_closed(conn);
+            shared.end();
+        });
+        serve_gated(conn, grant, gate, |grant: &Grant| spawn(grant, &shared));
+        // Wakes the wait when the serving ended first; what was answered stays readable.
+        let _ = conn.shutdown(Shutdown::Both);
+    });
+}
+
+/// Waits until `conn` is shut down in both directions, by its peer or on this side.
+fn wait_closed(conn: &UnixStream) {
+    // A hang-up is reported without being asked for; a request that waits to be read is not.
+    let mut fds = [PollFd::new(conn, PollFlags::empty())];
+    while let Err(rustix::io::Errno::INTR) = rustix::event::poll(&mut fds, None) {}
 }
 
 /// Serves the calls of `conn` under `grant` and `gate` with the holder `start` starts. A

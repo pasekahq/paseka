@@ -22,6 +22,8 @@ use serde_json::{Map, Value, json};
 /// How long one tool call may take, all its broker calls together; within the engine's own
 /// deadline of a call, so that the engine reads this answer rather than its own timeout.
 const DEADLINE: Duration = Duration::from_secs(50);
+/// The error of a call that got no answer by the deadline.
+const LATE: &str = "Google did not answer in time";
 /// Bytes of the broker's answer line, newline included.
 const MAX_ANSWER: u64 = 8 * 1024;
 /// Most bytes of a response body the broker passes, C11 `BrokerCallReply.length`.
@@ -120,6 +122,16 @@ pub(super) fn run(
     zone: &Zone,
     serve: impl FnOnce(&UnixStream) + Send,
 ) -> AssistantReply {
+    run_within(DEADLINE, call, zone, serve)
+}
+
+/// [`run`] for a call that may take `most`.
+fn run_within(
+    most: Duration,
+    call: &AssistantCall,
+    zone: &Zone,
+    serve: impl FnOnce(&UnixStream) + Send,
+) -> AssistantReply {
     let Some(kind) = Kind::of(&call.tool) else {
         return failure(format!("the runner has no tool {:?}", call.tool));
     };
@@ -129,7 +141,7 @@ pub(super) fn run(
     };
     thread::scope(|scope| {
         let served = scope.spawn(move || serve(&runner));
-        let answer = Session::over(&engine, &call.turn).and_then(|session| {
+        let answer = Session::over(&engine, &call.turn, most).and_then(|session| {
             Tool {
                 kind,
                 session,
@@ -232,15 +244,15 @@ struct Session<'s> {
 }
 
 impl<'s> Session<'s> {
-    /// The session over `stream` for the calls of `turn`.
-    fn over(stream: &'s UnixStream, turn: &str) -> Result<Self, String> {
+    /// The session over `stream` for the calls of `turn`, all within `most`.
+    fn over(stream: &'s UnixStream, turn: &str, most: Duration) -> Result<Self, String> {
         let reader = stream
             .try_clone()
             .map_err(|e| format!("the broker's socket: {e}"))?;
         Ok(Self {
             reader: BufReader::new(reader),
             writer: stream,
-            deadline: Instant::now() + DEADLINE,
+            deadline: Instant::now() + most,
             turn: turn.to_owned(),
         })
     }
@@ -250,7 +262,7 @@ impl<'s> Session<'s> {
         self.deadline
             .checked_duration_since(Instant::now())
             .filter(|d| !d.is_zero())
-            .ok_or_else(|| "Google did not answer in time".to_owned())
+            .ok_or_else(|| LATE.to_owned())
     }
 
     /// `method` `path` on `host` with `body` and `confirm`, and its answer; a refusal other than
@@ -278,6 +290,28 @@ impl<'s> Session<'s> {
             .map_err(failed)?;
         writer.write_all(&line).map_err(failed)?;
         writer.flush().map_err(failed)?;
+        // From here on the call may have gone out: without an answer only a read surely did nothing.
+        let (reply, body) = self
+            .receive()
+            .map_err(|why| if method == "GET" { why } else { unknown(&why) })?;
+        match (reply.status, reply.error) {
+            (Some(status), _) => Ok(Answer::Response { status, body }),
+            (None, Some(BrokerCallError::Gated)) => Ok(Answer::Gated {
+                token: reply.confirm,
+                message: reply.message.unwrap_or_default(),
+            }),
+            (None, Some(error)) => Err(refusal(error, &reply)),
+            (None, None) => Err("the broker answered out of contract".to_owned()),
+        }
+    }
+
+    /// The broker's answer to the call just written: a response's with its whole body, or an
+    /// error's.
+    fn receive(&mut self) -> Result<(BrokerCallReply, Vec<u8>), String> {
+        let failed = |e: io::Error| match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => LATE.to_owned(),
+            _ => format!("the broker's socket: {e}"),
+        };
         self.reader
             .get_ref()
             .set_read_timeout(Some(self.left()?))
@@ -292,29 +326,24 @@ impl<'s> Session<'s> {
             .ok_or("the broker closed the call without an answer")?;
         let reply: BrokerCallReply = serde_json::from_slice(answer)
             .map_err(|e| format!("the broker answered out of contract: {e}"))?;
-        match (reply.status, reply.length, reply.error) {
-            (Some(status), Some(length), None) if length <= MAX_BODY => {
-                let mut body = Vec::new();
-                self.reader
-                    .get_ref()
-                    .set_read_timeout(Some(self.left()?))
-                    .map_err(failed)?;
-                (&mut self.reader)
-                    .take(length)
-                    .read_to_end(&mut body)
-                    .map_err(failed)?;
-                if u64::try_from(body.len()).is_ok_and(|n| n == length) {
-                    Ok(Answer::Response { status, body })
-                } else {
-                    Err("the broker's answer ended early".to_owned())
-                }
-            }
-            (None, None, Some(BrokerCallError::Gated)) => Ok(Answer::Gated {
-                token: reply.confirm,
-                message: reply.message.unwrap_or_default(),
-            }),
-            (None, None, Some(error)) => Err(refusal(error, &reply)),
-            _ => Err("the broker answered out of contract".to_owned()),
+        let length = match (reply.status, reply.length, reply.error) {
+            (Some(_), Some(length), None) if length <= MAX_BODY => length,
+            (None, None, Some(_)) => return Ok((reply, Vec::new())),
+            _ => return Err("the broker answered out of contract".to_owned()),
+        };
+        let mut body = Vec::new();
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(self.left()?))
+            .map_err(failed)?;
+        (&mut self.reader)
+            .take(length)
+            .read_to_end(&mut body)
+            .map_err(failed)?;
+        if u64::try_from(body.len()).is_ok_and(|n| n == length) {
+            Ok((reply, body))
+        } else {
+            Err("the broker's answer ended early".to_owned())
         }
     }
 
@@ -388,16 +417,21 @@ fn refusal(error: BrokerCallError, reply: &BrokerCallReply) -> String {
              dashboard (Settings, Connectors)"
         ),
         BrokerCallError::SourceUnavailable => format!("Google could not be reached: {message}"),
-        BrokerCallError::OutcomeUnknown => format!(
-            "the outcome is unknown: Google got the call and may have done it, but its answer did \
-             not arrive: {message}; do not repeat it and do not say that it failed before you \
-             checked (mail_search with in:sent or in:drafts, calendar_events) and told the owner"
-        ),
+        BrokerCallError::OutcomeUnknown => unknown(&message),
         BrokerCallError::TooLarge => format!("Google's answer is over 16 MiB: {message}"),
         BrokerCallError::Gated | BrokerCallError::Internal => {
             format!("the connectors runner failed: {message}")
         }
     }
+}
+
+/// The error of a write whose answer did not arrive, for `why`.
+fn unknown(why: &str) -> String {
+    format!(
+        "the outcome is unknown: Google may have got the call and done it, but its answer did not \
+         arrive: {why}; do not repeat it and do not say that it failed before you checked \
+         (mail_search with in:sent or in:drafts, calendar_events) and told the owner"
+    )
 }
 
 /// `path` without its query.
@@ -831,14 +865,8 @@ impl Tool<'_> {
         let message = self.session.json(("GET", GMAIL, path.as_str()), None)?;
         let payload = message.get("payload").unwrap_or(&Value::Null);
         let field = |name: &str| header(payload, name);
-        let text = plain_text(payload)
-            .or_else(|| html_text(payload))
-            .or_else(|| {
-                message
-                    .get("snippet")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
+        let text = text_of(payload)
+            .or_else(|| snippet(&message))
             .unwrap_or_default();
         let mut attachments = Vec::new();
         attachments_of(payload, &mut attachments);
@@ -992,8 +1020,8 @@ impl Tool<'_> {
             return Err("to must be after from".to_owned());
         }
         let n = limit(args, DEFAULT_EVENTS, MAX_EVENTS)?;
-        let mut path = format!(
-            "{EVENTS}?timeMin={}&timeMax={}&singleEvents=true&orderBy=startTime&maxResults={n}",
+        let mut search = format!(
+            "{EVENTS}?timeMin={}&timeMax={}&singleEvents=true&orderBy=startTime",
             quote(&rfc3339(from)),
             quote(&rfc3339(to))
         );
@@ -1002,17 +1030,33 @@ impl Tool<'_> {
             .map(str::trim)
             .filter(|q| !q.is_empty())
         {
-            let _ = write!(path, "&q={}", quote(query));
+            let _ = write!(search, "&q={}", quote(query));
         }
-        let listed = self.session.json(("GET", CALENDAR, path.as_str()), None)?;
-        let events: Vec<Value> = (listed.get("items").and_then(Value::as_array))
-            .map_or_else(Vec::new, |items| items.iter().map(event).collect());
+        let mut events: Vec<Value> = Vec::new();
+        let mut next: Option<String> = None;
+        // Google may answer a page shorter than asked for, even an empty one, with more behind it.
+        loop {
+            let mut path = format!("{search}&maxResults={}", n - events.len());
+            if let Some(token) = &next {
+                let _ = write!(path, "&pageToken={}", quote(token));
+            }
+            let listed = self.session.json(("GET", CALENDAR, path.as_str()), None)?;
+            if let Some(items) = listed.get("items").and_then(Value::as_array) {
+                events.extend(items.iter().take(n - events.len()).map(event));
+            }
+            next = (listed.get("nextPageToken").and_then(Value::as_str))
+                .filter(|token| !token.is_empty())
+                .map(str::to_owned);
+            if next.is_none() || events.len() >= n {
+                break;
+            }
+        }
         Ok(json!({
             "from": rfc3339(from),
             "to": rfc3339(to),
             "count": events.len(),
             "events": events,
-            "more": listed.get("nextPageToken").is_some(),
+            "more": next.is_some(),
         }))
     }
 
@@ -1094,37 +1138,70 @@ fn summary(message: &Value) -> Value {
         "subject": header(payload, "Subject"),
         "date": header(payload, "Date"),
         "labels": message.get("labelIds"),
-        "snippet": message.get("snippet"),
+        "snippet": snippet(message),
     })
 }
 
-/// The decoded `body.data` of the first part of `mime` that is not an attachment.
-fn first_part(part: &Value, mime: &str) -> Option<String> {
+/// Gmail's `snippet` of a message, which comes with the HTML entities of its special characters.
+fn snippet(message: &Value) -> Option<String> {
+    let text = message.get("snippet")?.as_str()?;
+    Some(without_entities(text))
+}
+
+/// `text` with the HTML entities of a space and of the special characters decoded once.
+fn without_entities(text: &str) -> String {
+    text.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The text of a Gmail `payload`: its first plain part; its HTML when that part is blank or there
+/// is none; else the first plain part that is not blank. None when every part is blank.
+fn text_of(payload: &Value) -> Option<String> {
+    let mut plain = Vec::new();
+    parts_of(payload, "text/plain", &mut plain);
+    let written = |text: &String| !text.trim().is_empty();
+    let html = || html_text(payload).filter(written);
+    if !plain.first().is_some_and(written)
+        && let Some(html) = html()
+    {
+        return Some(html);
+    }
+    let plain = plain.into_iter().find(written)?;
+    Some(plain.replace("\r\n", "\n"))
+}
+
+/// The decoded `body.data` of every part of `mime` that is not an attachment, in order.
+fn parts_of(part: &Value, mime: &str, out: &mut Vec<String>) {
     let is_attachment = part
         .get("filename")
         .and_then(Value::as_str)
         .is_some_and(|f| !f.is_empty());
     let ty = part.get("mimeType").and_then(Value::as_str).unwrap_or("");
     if ty.eq_ignore_ascii_case(mime) && !is_attachment {
-        let data = part.pointer("/body/data").and_then(Value::as_str)?;
-        let bytes = decode_base64url(data)?;
-        return Some(String::from_utf8_lossy(&bytes).into_owned());
+        let data = part.pointer("/body/data").and_then(Value::as_str);
+        if let Some(bytes) = data.and_then(decode_base64url) {
+            out.push(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        return;
     }
-    part.get("parts")?
-        .as_array()?
-        .iter()
-        .find_map(|p| first_part(p, mime))
-}
-
-/// The plain text of a Gmail `payload`.
-fn plain_text(payload: &Value) -> Option<String> {
-    first_part(payload, "text/plain").map(|t| t.replace("\r\n", "\n"))
+    for inner in (part.get("parts").and_then(Value::as_array))
+        .into_iter()
+        .flatten()
+    {
+        parts_of(inner, mime, out);
+    }
 }
 
 /// The text of the first HTML part of a Gmail `payload`: its scripts and styles dropped, a line
 /// break for each break, paragraph, division, row and item end, the other tags dropped.
 fn html_text(payload: &Value) -> Option<String> {
-    let html = first_part(payload, "text/html")?;
+    let mut parts = Vec::new();
+    parts_of(payload, "text/html", &mut parts);
+    let html = parts.into_iter().next()?;
     let mut text = String::with_capacity(html.len());
     let mut rest = html.as_str();
     while let Some(open) = rest.find('<') {
@@ -1157,13 +1234,7 @@ fn html_text(payload: &Value) -> Option<String> {
         }
     }
     text.push_str(rest);
-    let text = text
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&");
+    let text = without_entities(&text);
     let mut out = String::with_capacity(text.len());
     let mut blank = 0;
     for line in text.lines().map(str::trim) {
@@ -1505,6 +1576,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_listing_of_events_follows_short_pages_up_to_its_limit() {
+        let google = FakeGoogle::start();
+        let gate = Gate::default();
+        let page = |ids: &[&str], next: Option<&str>| {
+            let items: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+            let mut page = json!({"items": items});
+            if let Some(token) = next {
+                page["nextPageToken"] = json!(token);
+            }
+            page
+        };
+        let list = |pages: &[Value], limit: u64| {
+            google.pages(EVENTS, pages);
+            let args = json!({"from": "2026-12-16", "limit": limit});
+            let listed = result(&ask(
+                &google,
+                &gate,
+                ("calendar_events", &args, "0:0"),
+                None,
+            ));
+            let events = listed["events"].as_array().expect("events").iter();
+            let ids: Vec<Value> = events.map(|e| e["id"].clone()).collect();
+            assert_eq!(listed["count"], ids.len());
+            let asked: Vec<String> = google
+                .take_lines()
+                .iter()
+                .filter_map(|line| Some(line.split_once("&maxResults=")?.1.to_owned()))
+                .collect();
+            (json!(ids), listed["more"].clone(), asked)
+        };
+
+        let pages = [page(&[], Some("p=2")), page(&["evt1"], None)];
+        let (ids, more, asked) = list(&pages, 25);
+        assert_eq!((ids, more), (json!(["evt1"]), json!(false)));
+        assert_eq!(asked, ["25", "25&pageToken=p%3D2"]);
+
+        let pages = [page(&["evt1"], Some("p2")), page(&["evt2"], Some("p3"))];
+        let (ids, more, asked) = list(&pages, 2);
+        assert_eq!((ids, more), (json!(["evt1", "evt2"]), json!(true)));
+        assert_eq!(asked, ["2", "1&pageToken=p2"]);
+    }
+
     /// The zone of the POSIX rule `rule`, standard time `offset` seconds from UTC.
     fn zone_of(rule: &str, offset: i32) -> Zone {
         let mut block = b"TZif2".to_vec();
@@ -1674,6 +1788,78 @@ mod tests {
             html_text(&payload).as_deref(),
             Some("Dear owner,\nTotal: 10 & more\nBye")
         );
+    }
+
+    #[test]
+    fn a_blank_plain_part_does_not_hide_the_html_or_the_snippet() {
+        let part = |mime: &str, text: &str| json!({"mimeType": mime, "body": {"data": base64url(text.as_bytes())}});
+        let blank = || part("text/plain", " \r\n\r\n");
+        let html = || part("text/html", "<p>The whole letter</p>");
+        let of =
+            |parts: Vec<Value>| text_of(&json!({"mimeType": "multipart/mixed", "parts": parts}));
+        let letter = Some("The whole letter".to_owned());
+        assert_eq!(of(vec![blank(), html()]), letter);
+        let footer = || part("text/plain", "A list's footer\r\n");
+        assert_eq!(of(vec![blank(), html(), footer()]), letter);
+        let kept = Some("A list's footer\n".to_owned());
+        assert_eq!(of(vec![footer(), html()]), kept);
+        assert_eq!(of(vec![blank(), footer()]), kept);
+        assert_eq!(of(vec![blank(), part("text/html", "<br/>")]), None);
+
+        let google = FakeGoogle::start();
+        let message = json!({
+            "id": "18c0000000000001",
+            "snippet": "Don&#39;t &amp;amp; Tom &amp; Ann",
+            "payload": {"mimeType": "multipart/alternative", "parts": [blank()]}
+        });
+        google.route("GET", &format!("{MESSAGE}/18c0000000000001"), 200, &message);
+        google.route(
+            "GET",
+            MESSAGE,
+            200,
+            &json!({"messages": [{"id": "18c0000000000001"}]}),
+        );
+        let gate = Gate::default();
+        let read = json!({"id": "18c0000000000001"});
+        let read = result(&ask(&google, &gate, ("mail_read", &read, "1:1"), None));
+        assert_eq!(read["text"], "Don't &amp; Tom & Ann");
+        let search = json!({"query": "tom"});
+        let found = result(&ask(&google, &gate, ("mail_search", &search, "1:1"), None));
+        assert_eq!(found["messages"][0]["snippet"], "Don't &amp; Tom & Ann");
+    }
+
+    #[test]
+    fn a_holder_that_never_answers_is_killed_at_the_tools_deadline() {
+        let letter = json!({"to": ["ann@example.invalid"], "subject": "Hi", "text": "Hello"});
+        for (tool, args, unknown) in [
+            ("mail_search", json!({"query": "bank"}), false),
+            ("mail_draft", letter, true),
+        ] {
+            let call = AssistantCall {
+                tool: tool.to_owned(),
+                args: object(args),
+                turn: "1:1".to_owned(),
+                confirm: None,
+            };
+            // It reads the call and the end of its input, which only the broker's end would bring.
+            let silent = Grant {
+                holder: PathBuf::from("/usr/bin/tail"),
+                ..grant()
+            };
+            let (done, answered) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let reply = run_within(Duration::from_millis(500), &call, &Zone::utc(), |runner| {
+                    broker::serve_assistant(runner, silent, &Gate::default());
+                });
+                let _ = done.send(reply);
+            });
+            let reply = answered.recv_timeout(Duration::from_secs(10));
+            let reply = reply.expect("an answer soon after the deadline");
+            let error = reply.error.expect("an error");
+            assert!(error.contains(LATE), "{error}");
+            // A write may have reached Google before the deadline; a read did nothing.
+            assert_eq!(error.contains("the outcome is unknown"), unknown, "{error}");
+        }
     }
 
     #[test]

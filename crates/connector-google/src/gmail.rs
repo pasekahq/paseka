@@ -1,7 +1,8 @@
 //! `paseka-connector-gmail` (ADR-0191): the owner's Gmail messages newer than the cursor, each
 //! put as one C11 item, oldest first and at most the request's `limit` a run, read with the
 //! registry's operations `gmail.messages.list` and `gmail.messages.get` through the broker. A
-//! message whose answer is over the broker's cap is a `too_large` line, dated by its metadata.
+//! message whose answer is over the broker's cap is a `too_large` line, dated by its metadata; an
+//! unsent draft is no message, and one gone since it was listed is passed over.
 
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
@@ -10,7 +11,7 @@ use paseka_contracts::generated::c11::{BrokerCallError, Error, ErrorCode, Item, 
 use paseka_stash::oauth::form;
 use serde_json::Value;
 
-use crate::broker::{Broker, Refused, json, unusable};
+use crate::broker::{Broker, Refused, Response, json, unusable};
 use crate::stdio::{self, Out, fail};
 use crate::{b64, mime};
 
@@ -20,6 +21,8 @@ pub const HOST: &str = "gmail.googleapis.com";
 pub const MESSAGES: &str = "/gmail/v1/users/me/messages";
 /// The search of a first run: the messages of the last 30 days.
 const FIRST_RUN: &str = "newer_than:30d";
+/// What every search leaves out: Gmail lists the owner's unsent drafts among the messages.
+const NO_DRAFTS: &str = "-in:drafts";
 /// Ids a list page asks for, Gmail's most.
 const LIST_PAGE: &str = "500";
 /// Most bytes of a message id.
@@ -48,8 +51,11 @@ fn run(request: &Request, out: &mut Out<impl Write>) -> Result<Option<String>, E
     let mut broker = Broker::take()?;
     let limit = usize::try_from(request.limit).unwrap_or(usize::MAX);
     let ids = newer(&mut broker, cursor.as_ref())?;
-    let mut last = None;
-    for id in ids.iter().take(limit) {
+    let (mut last, mut put) = (None, 0);
+    for id in &ids {
+        if put == limit {
+            break;
+        }
         let cursor = match message(&mut broker, id)? {
             Fetched::Item(item, ms) => {
                 let cursor = Cursor { ms, id: id.clone() }.text();
@@ -61,13 +67,15 @@ fn run(request: &Request, out: &mut Out<impl Write>) -> Result<Option<String>, E
                 out.too_large(id.clone(), cursor.clone())?;
                 cursor
             }
+            Fetched::Gone => continue,
         };
         last = Some(cursor);
+        put += 1;
     }
     eprintln!(
         "paseka-connector-gmail: {} messages newer than the cursor, {} read",
         ids.len(),
-        ids.len().min(limit)
+        put
     );
     Ok(last)
 }
@@ -99,13 +107,14 @@ impl Cursor {
 }
 
 /// The ids of the messages newer than `cursor`, oldest first: the list pages of the search
-/// `after:` one second before the cursor's message (the last 30 days on a first run), newest
-/// first, up to the cursor's message.
+/// `after:` one second before the cursor's message (the last 30 days on a first run) without the
+/// drafts, newest first, up to the cursor's message.
 fn newer(broker: &mut Broker, cursor: Option<&Cursor>) -> Result<Vec<String>, Error> {
     let search = cursor.map_or_else(
         || FIRST_RUN.to_owned(),
         |c| format!("after:{}", (c.ms / 1000).saturating_sub(1)),
     );
+    let search = format!("{search} {NO_DRAFTS}");
     let mut ids = Vec::new();
     let mut page: Option<String> = None;
     loop {
@@ -146,6 +155,8 @@ enum Fetched {
     Item(Item, u64),
     /// Its internal date in milliseconds: its answer is over the broker's cap.
     TooLarge(u64),
+    /// Deleted since it was listed, as a draft that was changed or sent is: Gmail answers 404.
+    Gone,
 }
 
 /// The message `id`: its item with its id, date, sender, subject, plain text and the original;
@@ -159,8 +170,15 @@ fn message(broker: &mut Broker, id: &str) -> Result<Fetched, Error> {
     }) = raw
     {
         let path = format!("{MESSAGES}/{id}?format=minimal");
-        let minimal = json(broker.call("GET", HOST, &path), &what)?;
+        let minimal = broker.call("GET", HOST, &path);
+        if is_gone(&minimal) {
+            return Ok(Fetched::Gone);
+        }
+        let minimal = json(minimal, &what)?;
         return date(&minimal, &what).map(|(ms, _)| Fetched::TooLarge(ms));
+    }
+    if is_gone(&raw) {
+        return Ok(Fetched::Gone);
     }
     let answer = json(raw, &what)?;
     let raw = answer["raw"]
@@ -170,7 +188,8 @@ fn message(broker: &mut Broker, id: &str) -> Result<Fetched, Error> {
     let (ms, at) = date(&answer, &what)?;
     let subject = mime::header(&raw, "Subject").unwrap_or_default();
     let body = mime::plain_text(&raw)
-        .or_else(|| answer["snippet"].as_str().map(str::to_owned))
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| answer["snippet"].as_str().map(unescaped))
         .unwrap_or_default();
     let body = body.trim_end();
     let text = match (subject.is_empty(), body.trim_start().is_empty()) {
@@ -187,6 +206,21 @@ fn message(broker: &mut Broker, id: &str) -> Result<Fetched, Error> {
         bytes_b64: b64::encode(&raw),
     };
     Ok(Fetched::Item(item, ms))
+}
+
+/// Whether Gmail has no such message.
+fn is_gone(response: &Result<Response, Refused>) -> bool {
+    response.as_ref().is_ok_and(|r| r.status == 404)
+}
+
+/// The text of a Gmail `snippet`, which comes with the HTML entities of its special characters.
+fn unescaped(snippet: &str) -> String {
+    snippet
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 }
 
 /// The `internalDate` of a message's `answer` in milliseconds, as an integer and as a float.

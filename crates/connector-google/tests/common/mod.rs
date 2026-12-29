@@ -103,6 +103,21 @@ pub(crate) fn multipart_mail(n: u32) -> Mail {
     mail
 }
 
+/// The message `n` with only an HTML part, or beside it a plain part of blank lines.
+pub(crate) fn html_mail(n: u32, blank_plain: bool) -> Mail {
+    let plain = if blank_plain {
+        format!("--b{n}\r\nContent-Type: text/plain\r\n\r\n \r\n\r\n")
+    } else {
+        String::new()
+    };
+    mail_of(
+        n,
+        &format!("MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b{n}\"\r\n"),
+        &format!("Plan {n}"),
+        &format!("{plain}--b{n}\r\nContent-Type: text/html\r\n\r\n<p>HTML {n}</p>\r\n--b{n}--\r\n"),
+    )
+}
+
 /// The messages `1..=n`, oldest first.
 pub(crate) fn mails(n: u32) -> Vec<Mail> {
     (1..=n).map(mail).collect()
@@ -160,6 +175,12 @@ pub(crate) struct Gmail {
     page: usize,
     list: Option<(u16, String)>,
     failing: Option<String>,
+    /// The id listed as an unsent draft.
+    draft: Option<String>,
+    /// The id listed but gone when it is fetched.
+    gone: Option<String>,
+    /// The `snippet` of every message.
+    snippet: Option<String>,
     oversize: Option<String>,
     refusal: Option<(BrokerCallError, String)>,
 }
@@ -172,6 +193,9 @@ impl Gmail {
             page: 2,
             list: None,
             failing: None,
+            draft: None,
+            gone: None,
+            snippet: None,
             oversize: None,
             refusal: None,
         }
@@ -186,6 +210,24 @@ impl Gmail {
     /// The message `id` answers HTTP 500.
     pub(crate) fn fail_message(mut self, id: &str) -> Self {
         self.failing = Some(id.to_owned());
+        self
+    }
+
+    /// The message `id` is an unsent draft, listed unless the search leaves the drafts out.
+    pub(crate) fn draft(mut self, id: &str) -> Self {
+        self.draft = Some(id.to_owned());
+        self
+    }
+
+    /// The message `id` is deleted after it was listed.
+    pub(crate) fn gone(mut self, id: &str) -> Self {
+        self.gone = Some(id.to_owned());
+        self
+    }
+
+    /// Every message has the snippet `text`.
+    pub(crate) fn snippet(mut self, text: &str) -> Self {
+        self.snippet = Some(text.to_owned());
         self
     }
 
@@ -207,7 +249,9 @@ impl Gmail {
             .split('&')
             .find_map(|pair| pair.strip_prefix("pageToken=page-"))
             .map_or(0, |n| n.parse::<usize>().expect("page token"));
-        let newest: Vec<&Mail> = self.mails.iter().rev().collect();
+        let no_drafts = query.contains("-in%3Adrafts");
+        let listed = |m: &&Mail| !no_drafts || self.draft.as_ref() != Some(&m.id);
+        let newest: Vec<&Mail> = self.mails.iter().rev().filter(listed).collect();
         let page: Vec<Value> = newest
             .iter()
             .skip(offset)
@@ -232,7 +276,8 @@ impl Gmail {
                 json!({"error": {"code": 500, "message": "synthetic", "status": "INTERNAL"}});
             return (500, error.to_string());
         }
-        let Some(m) = self.mails.iter().find(|m| m.id == id) else {
+        let there = |m: &&Mail| m.id == id && self.gone.as_deref() != Some(id);
+        let Some(m) = self.mails.iter().find(there) else {
             return (404, "{}".to_owned());
         };
         let mut answer = json!({
@@ -241,6 +286,9 @@ impl Gmail {
             "internalDate": m.ms.to_string(),
             "sizeEstimate": m.raw.len(),
         });
+        if let Some(text) = &self.snippet {
+            answer["snippet"] = json!(text);
+        }
         if query == "format=raw" {
             answer["raw"] = json!(base64(&m.raw, true));
         }

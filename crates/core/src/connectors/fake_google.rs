@@ -1,7 +1,7 @@
 //! A fake of Google's token endpoint and Gmail on loopback for the tests of the broker and the
 //! holder, with the synthetic grant it accepts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,8 @@ struct State {
     oversize: Option<String>,
     /// Answers set by a test, by method and route, before the fake's own.
     routes: BTreeMap<(String, String), (u16, String)>,
+    /// Bodies set by a test for one request each, in order, before `routes`.
+    pages: BTreeMap<(String, String), VecDeque<String>>,
     /// The methods and routes whose requests are read and answered by a close alone.
     hung_up: BTreeSet<(String, String)>,
     seen: Vec<Seen>,
@@ -99,6 +101,13 @@ impl FakeGoogle {
         let key = (method.to_owned(), route.to_owned());
         let answer = (status, body.to_string());
         self.state.lock().expect("state").routes.insert(key, answer);
+    }
+
+    /// `GET` on `route` answers 200 with each of `pages` once, in order.
+    pub(crate) fn pages(&self, route: &str, pages: &[serde_json::Value]) {
+        let key = ("GET".to_owned(), route.to_owned());
+        let pages = pages.iter().map(ToString::to_string).collect();
+        self.state.lock().expect("state").pages.insert(key, pages);
     }
 
     /// `method` on `route` is read whole, then its connection closes without an answer.
@@ -207,7 +216,10 @@ fn answer(state: &Mutex<State>, seen: Seen) -> Option<(u16, Vec<u8>)> {
         state.seen.push(seen);
         return None;
     }
-    let set = state.routes.get(&key).cloned();
+    let page = state.pages.get_mut(&key).and_then(VecDeque::pop_front);
+    let set = page
+        .map(|body| (200, body))
+        .or_else(|| state.routes.get(&key).cloned());
     let own = match (seen.method.as_str(), route) {
         ("POST", "/token") => {
             let granted = json!({
