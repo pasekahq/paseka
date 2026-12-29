@@ -14,6 +14,7 @@ pub mod time;
 pub mod tools;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c12::{
     ContextLang, DataType, EventOut, Op, Refusal, RefusalCode, Request, Response, ResponseType,
@@ -25,6 +26,11 @@ use tools::{Ctx, Fail};
 
 /// The stash's name of the owner's Personal API key (`rights.secrets`).
 pub const KEY_SECRET: &str = "GARMIN_API_KEY";
+
+/// How long after its start a run still begins a request for an older night. The host ends a run
+/// at 30 s, and what it stored is gone; one read of an answer may wait [`paseka_https::TIMEOUT`]
+/// (15 s), and a closed connection is dialed again first.
+const OLDER_NIGHTS: Duration = Duration::from_secs(10);
 
 fn refused(fail: Fail) -> Response {
     Response {
@@ -164,7 +170,18 @@ pub fn handle(request: &Request) -> Response {
 /// The response to `request`, reaching the network through `connect` (the broker's socket path
 /// to a client); the tests pass a scripted one.
 pub fn handle_with(request: &Request, connect: &mut tools::Connect<'_>) -> Response {
-    match run(request, connect) {
+    let started = Instant::now();
+    handle_timed(request, connect, &mut || started.elapsed() < OLDER_NIGHTS)
+}
+
+/// [`handle_with`], where `time_left` says before each request for an older night whether the run
+/// still has the time for it.
+pub fn handle_timed(
+    request: &Request,
+    connect: &mut tools::Connect<'_>,
+    time_left: &mut tools::TimeLeft<'_>,
+) -> Response {
+    match run(request, connect, time_left) {
         Ok((result, events)) => answered(result, events),
         Err(fail) => refused(fail),
     }
@@ -173,6 +190,7 @@ pub fn handle_with(request: &Request, connect: &mut tools::Connect<'_>) -> Respo
 fn run(
     request: &Request,
     connect: &mut tools::Connect<'_>,
+    time_left: &mut tools::TimeLeft<'_>,
 ) -> Result<(Value, Vec<EventOut>), Fail> {
     let ctx = context(request)?;
     let mut conn = store::open(Path::new(&request.store)).map_err(tools::internal)?;
@@ -194,12 +212,14 @@ fn run(
                     message: "the store is not migrated; enable the plugin again".to_owned(),
                 });
             }
-            store::current(&conn).map_err(|message| Fail {
+            // The host asks for a migration only when the plugin is turned on: after an upgrade of
+            // one that is on, its first call brings the store to the package's last migration.
+            store::migrate(&mut conn, package).map_err(|message| Fail {
                 code: RefusalCode::Unavailable,
                 message,
             })?;
             let args = request.args.clone().unwrap_or_default();
-            tools::call(&mut conn, &ctx, tool, &args, connect)
+            tools::call(&mut conn, &ctx, tool, &args, connect, time_left)
         }
     }
 }

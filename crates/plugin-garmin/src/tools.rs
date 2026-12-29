@@ -107,6 +107,9 @@ impl Ctx {
 /// How a run reaches the network: the broker's socket path to a client.
 pub type Connect<'a> = dyn FnMut(&str) -> Result<Box<dyn Https>, String> + 'a;
 
+/// Whether the run still has the time for one more request for an older night.
+pub type TimeLeft<'a> = dyn FnMut() -> bool + 'a;
+
 type Answer = (Value, Vec<EventOut>);
 /// The sync row: last try, last success, trouble code and the history's state.
 type SyncRow = (Option<i64>, Option<i64>, Option<String>, Option<String>);
@@ -121,12 +124,13 @@ pub fn call(
     tool: &str,
     args: &Map<String, Value>,
     connect: &mut Connect<'_>,
+    time_left: &mut TimeLeft<'_>,
 ) -> Result<Answer, Fail> {
     match tool {
         "garmin_status" => Ok((status(conn, ctx)?, Vec::new())),
-        "garmin_sync" => sync_now(conn, ctx, args, connect),
-        "garmin_history" => history(conn, ctx, args, connect),
-        "garmin_waiting" => waiting(conn, ctx, args, connect),
+        "garmin_sync" => sync_now(conn, ctx, args, connect, time_left),
+        "garmin_history" => history(conn, ctx, args, connect, time_left),
+        "garmin_waiting" => waiting(conn, ctx, args, connect, time_left),
         "garmin_replay" => replay(conn, args),
         other => Err(Fail {
             code: RefusalCode::UnknownTool,
@@ -227,6 +231,7 @@ fn sync_now(
     ctx: &Ctx,
     args: &Map<String, Value>,
     connect: &mut Connect<'_>,
+    time_left: &mut TimeLeft<'_>,
 ) -> Result<Answer, Fail> {
     let days = match args.get("days") {
         None | Some(Value::Null) => sync::RECENT_DAYS,
@@ -268,8 +273,12 @@ fn sync_now(
             weigh_ins(&tx, ctx, &mut source, reached, &mut found)?;
         }
         asked = ask_history(&tx, ctx, &wanted, &mut source)?;
+        if wanted.contains(&DataType::Sleep) {
+            older_nights(&tx, ctx, &mut source, &mut found, time_left)?;
+        }
         tx.commit()?;
     }
+    let (nights_left, _) = sync::nights_left(conn).map_err(internal)?;
     let (sent, events) = data::send_found(conn, &found)?;
     Ok((
         json!({
@@ -279,6 +288,7 @@ fn sync_now(
             "activities": found.activities,
             "weigh_ins": found.weigh_ins,
             "nights": found.nights,
+            "nights_left": nights_left,
             "history_asked": asked,
             "sent": sent,
         }),
@@ -286,24 +296,65 @@ fn sync_now(
     ))
 }
 
-/// Reads and stores the nights of `from` to `to` (day counts) and answers whether all were read.
-/// A failure is recorded as the nights' trouble and stops nothing else: the nights read before it
-/// are kept, and the next sync tries again.
+/// Reads and stores the nights of `recent` to `today` (day counts), leaves those from `from` to
+/// the day before `recent` to [`older_nights`], and records the nights as fetched, with their
+/// history when `history`. A failure is recorded as the nights' trouble and stops nothing else:
+/// the nights read before it are kept, and the next sync tries again.
 fn nights(
     conn: &Connection,
     ctx: &Ctx,
     source: &mut Source<'_>,
-    from: i64,
-    to: i64,
+    (from, history): (i64, bool),
+    recent: i64,
     found: &mut Found,
-) -> Result<bool, Trouble> {
-    let outcome = sync::sync_sleep(conn, source, ctx.now, from, to, found);
+) -> Result<(), Trouble> {
+    let today = parse_date(&ctx.day).ok_or_else(|| Trouble::Failed("context.day".to_owned()))?;
+    let recent = recent.max(from);
+    let outcome = sync::sync_sleep(conn, source, ctx.now, recent, today, found);
     sync::record_sleep(conn, outcome.as_ref().err()).map_err(Trouble::Failed)?;
-    Ok(outcome.is_ok())
+    if outcome.is_err() {
+        return Ok(());
+    }
+    sync::nights_read(conn, recent, today).map_err(Trouble::Failed)?;
+    let state = sync::fetched(conn, DataType::Sleep).map_err(Trouble::Failed)?;
+    let fetched = state.last_day.unwrap_or(from);
+    sync::leave_nights(conn, from, recent - 1, fetched).map_err(Trouble::Failed)?;
+    sync::mark_fetched(conn, DataType::Sleep, &ctx.day, history).map_err(Trouble::Failed)
+}
+
+/// Reads and stores the older nights still to read, the newest first, while `time_left` says so,
+/// and leaves the rest to the next run: the last thing a run asks Garmin, so a long history of
+/// nights (one request each) never costs the other types their run. After a
+/// failure of this run's own days it asks nothing; its own failure is recorded as the nights'
+/// trouble, and the next run goes on from that date.
+fn older_nights(
+    conn: &Connection,
+    ctx: &Ctx,
+    source: &mut Source<'_>,
+    found: &mut Found,
+    time_left: &mut TimeLeft<'_>,
+) -> Result<(), Fail> {
+    let failed: bool = conn.query_row(
+        "SELECT sleep_trouble IS NOT NULL FROM sync WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    loop {
+        let (_, newest) = sync::nights_left(conn).map_err(internal)?;
+        let Some(day) = newest.filter(|_| !failed && time_left()) else {
+            return Ok(());
+        };
+        if let Err(t) = sync::sync_sleep(conn, source, ctx.now, day, day, found) {
+            sync::record_sleep(conn, Some(&t)).map_err(internal)?;
+            return Ok(());
+        }
+        sync::nights_read(conn, day, day).map_err(internal)?;
+    }
 }
 
 /// Reads and stores the steps, workouts and nights a sync wants, each from its [`reach`] to
-/// today, and records each as fetched.
+/// today (the nights before the sync's days are left to [`older_nights`]), and records each as
+/// fetched.
 fn read_days(
     conn: &Connection,
     ctx: &Ctx,
@@ -323,9 +374,8 @@ fn read_days(
         match ty {
             DataType::StepsDay => sync::sync_steps(conn, source, ctx.now, from, today, &mut found)?,
             DataType::Sleep => {
-                if !nights(conn, ctx, source, from, today, &mut found)? {
-                    continue;
-                }
+                nights(conn, ctx, source, (from, history), span_from, &mut found)?;
+                continue;
             }
             _ => sync::sync_activities(
                 conn,
@@ -527,8 +577,8 @@ fn preview_of(
 }
 
 /// Imports the history of the wanted steps, workouts and nights: the steps and the nights of the
-/// last `history_days` and every workout Garmin lists; records each as fetched with its history
-/// read.
+/// last `history_days` (the older nights are left to [`older_nights`]) and every workout Garmin
+/// lists; records each as fetched with its history read.
 fn import(
     conn: &Connection,
     ctx: &Ctx,
@@ -555,9 +605,9 @@ fn import(
             }
             DataType::Sleep => {
                 let from = today - ctx.history_days + 1;
-                if !nights(conn, ctx, source, from, today, &mut found)? {
-                    continue;
-                }
+                let recent = today - sync::RECENT_DAYS + 1;
+                nights(conn, ctx, source, (from, true), recent, &mut found)?;
+                continue;
             }
             DataType::Weight | DataType::Meal => continue,
         }
@@ -574,6 +624,7 @@ fn history(
     ctx: &Ctx,
     args: &Map<String, Value>,
     connect: &mut Connect<'_>,
+    time_left: &mut TimeLeft<'_>,
 ) -> Result<Answer, Fail> {
     let action = args
         .get("action")
@@ -626,6 +677,9 @@ fn history(
         if wanted.contains(&DataType::Weight) {
             weigh_ins(&tx, ctx, source, (0, true), &mut found)?;
         }
+        if wanted.contains(&DataType::Sleep) {
+            older_nights(&tx, ctx, source, &mut found, time_left)?;
+        }
     }
     tx.execute("UPDATE sync SET history = 'imported' WHERE id = 1", [])?;
     tx.execute(
@@ -634,6 +688,7 @@ fn history(
         params![ctx.now],
     )?;
     tx.commit()?;
+    let (nights_left, _) = sync::nights_left(conn).map_err(internal)?;
     let (sent, events) = data::send_found(conn, &found)?;
     Ok((
         json!({
@@ -642,6 +697,7 @@ fn history(
             "step_days": found.step_days,
             "weigh_ins": found.weigh_ins,
             "nights": found.nights,
+            "nights_left": nights_left,
             "sent": sent,
         }),
         events,
@@ -767,6 +823,7 @@ fn waiting(
     ctx: &Ctx,
     args: &Map<String, Value>,
     connect: &mut Connect<'_>,
+    time_left: &mut TimeLeft<'_>,
 ) -> Result<Answer, Fail> {
     let Some(answer) = args.get("answer") else {
         return Ok((json!({"open": open(conn, ctx)?}), Vec::new()));
@@ -818,7 +875,7 @@ fn waiting(
     }
     let mut history_args = Map::new();
     history_args.insert("action".to_owned(), Value::String("import".to_owned()));
-    let (result, events) = history(conn, ctx, &history_args, connect)?;
+    let (result, events) = history(conn, ctx, &history_args, connect, time_left)?;
     if result["imported"] != json!(true) {
         // The question stays open: the owner may answer again once Garmin answers.
         return Err(Fail {
@@ -874,6 +931,17 @@ fn kept_apart(ctx: &Ctx, weight: Option<&str>, sleep: Option<&str>) -> Vec<Value
         }));
     }
     items
+}
+
+/// The status line of the older nights still to read, none when all were read.
+fn older_left(ctx: &Ctx, count: i64) -> Option<Value> {
+    (count > 0).then(|| {
+        json!({"text": ctx.say_with(
+            "status.nights_left",
+            "Older nights still to read: {n}.",
+            &[("n", &count.to_string())],
+        )})
+    })
 }
 
 /// `garmin_status`: whether the key is saved, the last sync and what is stored, as fields and
@@ -949,6 +1017,8 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
             ("weigh_ins", &weighs.to_string()),
         ],
     )}));
+    let (nights_left, _) = sync::nights_left(conn).map_err(internal)?;
+    items.extend(older_left(ctx, nights_left));
     items.extend(kept_apart(
         ctx,
         weight_trouble.as_deref(),
@@ -967,6 +1037,7 @@ fn status(conn: &Connection, ctx: &Ctx) -> Result<Value, Fail> {
         "weight": ctx.weight,
         "weight_trouble": weight_trouble,
         "sleep_trouble": sleep_trouble,
+        "nights_left": nights_left,
         "latest_day": latest,
         "history": history,
         "today": date(parse_date(&ctx.day).unwrap_or(0)),

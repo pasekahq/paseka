@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use paseka_contracts::generated::c12::{Request, Response, Sleep, StepsDay, Weight, Workout};
 use paseka_https::{Https, Reply};
-use paseka_plugin_garmin::handle_with;
 use paseka_plugin_garmin::time::{date, parse_date};
+use paseka_plugin_garmin::{handle_timed, handle_with};
 use serde_json::{Value, json};
 
 /// The parts of a fictional unsigned token: `{"alg":"none"}` and `{"exp":1764633600}`, joined
@@ -946,7 +946,7 @@ fn with_nothing_subscribed_no_request_is_made_and_the_counts_are_zero() {
     assert_eq!(
         ok(&synced),
         json!({"synced": true, "days": 3, "step_days": 0, "activities": 0, "weigh_ins": 0,
-               "nights": 0, "history_asked": false, "sent": zero})
+               "nights": 0, "nights_left": 0, "history_asked": false, "sent": zero})
     );
     assert_eq!(synced.events, None);
     let preview = ok(&call_on(
@@ -972,7 +972,7 @@ fn with_nothing_subscribed_no_request_is_made_and_the_counts_are_zero() {
     assert_eq!(
         imported,
         json!({"imported": true, "activities": 0, "step_days": 0, "weigh_ins": 0, "nights": 0,
-               "sent": zero})
+               "nights_left": 0, "sent": zero})
     );
     assert_eq!(g.borrow().seen, Vec::<String>::new());
     let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
@@ -1167,6 +1167,228 @@ fn sleep_requests(from: &str, to: &str) -> Vec<String> {
         .collect()
 }
 
+/// The daily sleep request of each date `to` back to `from`, as the older nights are read.
+fn older_requests(from: &str, to: &str) -> Vec<String> {
+    let mut out = sleep_requests(from, to);
+    out.reverse();
+    out
+}
+
+/// A call `ago` days before NOW whose run has the time for `most` requests, the token's included:
+/// the host would end a run that made more, and what it stored would be gone.
+fn call_within(
+    garmin: &Rc<RefCell<Garmin>>,
+    s: &Store,
+    (tool, args): (&str, Value),
+    subscribed: &[&str],
+    most: usize,
+    ago: u16,
+) -> Response {
+    garmin.borrow_mut().seen.clear();
+    let mut r = request(s, "call", Some(tool), args, true);
+    r.subscribed = Some(serde_json::from_value(json!(subscribed)).unwrap());
+    r.context.now = NOW - u64::from(ago) * 86_400;
+    r.context.day = date(parse_date("2026-11-30").unwrap() - i64::from(ago));
+    let shared = Rc::clone(garmin);
+    let mut connect = move |_: &str| -> Result<Box<dyn Https>, String> {
+        Ok(Box::new(Scripted(Rc::clone(&shared))))
+    };
+    let response = handle_timed(&r, &mut connect, &mut || garmin.borrow().seen.len() < most);
+    let made = garmin.borrow().seen.len();
+    assert!(
+        made <= most,
+        "{made} requests in a run with the time for {most}"
+    );
+    response
+}
+
+#[test]
+fn a_long_history_of_nights_goes_on_over_the_next_runs_and_holds_up_nothing() {
+    let s = store("sleep-pieces");
+    let g = scripted_nights();
+    // An old night, 2026-11-03, beside the two recent ones.
+    g.borrow_mut().nights["2026-11-03"] = daily_sleep(
+        "2026-11-03",
+        ("2026-11-02 23:10", 7_200),
+        ("2026-11-03 06:50", 7_200),
+        Some(75),
+    );
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let steps_only = Some(&["steps_day"][..]);
+    ok(&call_on(&g, &s, "garmin_sync", json!({}), steps_only, 0));
+    let import = json!({"action": "import"});
+    ok(&call_on(&g, &s, "garmin_history", import, steps_only, 0));
+    // Workouts and nights gain a reader. A run has the time for 12 requests, the nights' history
+    // alone needs 30.
+    let all = ["sleep", "steps_day", "workout"];
+    let sync = || ("garmin_sync", json!({}));
+    let first = call_within(&g, &s, sync(), &all, 12, 0);
+    assert_eq!(records(&first, "workout"), fixture_workouts());
+    assert_eq!(records(&first, "sleep"), nights());
+    // 3 recent nights, the steps and the workouts, then 7 older nights: 2026-11-27 to 11-21.
+    assert_eq!(ok(&first)["nights_left"], json!(20));
+    assert_eq!(
+        requests(&g).last(),
+        sleep_requests("2026-11-21", "2026-11-21").last()
+    );
+    // The next runs go on where the last one stopped, and read their own days first.
+    let second = call_within(&g, &s, sync(), &all, 12, 0);
+    assert_eq!(ok(&second)["nights_left"], json!(13));
+    let mut expected = sleep_requests("2026-11-28", "2026-11-30");
+    expected.push(steps("2026-11-28", "2026-11-30"));
+    expected.push(activities("2026-11-27", "2026-11-30"));
+    expected.extend(older_requests("2026-11-14", "2026-11-20"));
+    assert_eq!(requests(&g), expected);
+    let third = call_within(&g, &s, sync(), &all, 12, 0);
+    assert_eq!(ok(&third)["nights_left"], json!(6));
+    assert_eq!(third.events, None);
+    let last = call_within(&g, &s, sync(), &all, 12, 0);
+    assert_eq!(ok(&last)["nights_left"], json!(0));
+    assert_eq!(records(&last, "sleep")[0]["day"], json!("2026-11-03"));
+    assert_eq!(
+        requests(&g).last(),
+        sleep_requests("2026-11-01", "2026-11-01").last()
+    );
+    // Nothing is left: a sync reads its days only.
+    ok(&call_within(&g, &s, sync(), &["sleep"], 12, 0));
+    assert_eq!(requests(&g), sleep_requests("2026-11-28", "2026-11-30"));
+}
+
+#[test]
+fn an_import_leaves_its_older_nights_to_the_syncs_and_a_failed_one_is_tried_again() {
+    let s = store("sleep-import-pieces");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let import = ("garmin_history", json!({"action": "import"}));
+    // Ten days before NOW: 3 recent nights and 5 older ones, 2026-11-17 to 11-13.
+    let imported = call_within(&g, &s, import, &["sleep"], 9, 10);
+    assert_eq!(ok(&imported)["imported"], json!(true));
+    assert_eq!(ok(&imported)["nights_left"], json!(22));
+    // While sleep has no reader its older nights wait too.
+    ok(&call_within(
+        &g,
+        &s,
+        ("garmin_sync", json!({})),
+        &["steps_day"],
+        9,
+        10,
+    ));
+    assert!(
+        requests(&g)
+            .iter()
+            .all(|r| !r.contains("/wellness-service/")),
+        "nights asked for without a reader"
+    );
+    // Read again ten days later: the days missed (2026-11-20 on) join those left.
+    g.borrow_mut().failing_night = "2026-11-25".to_owned();
+    let sync = || ("garmin_sync", json!({}));
+    let failed = call_within(&g, &s, sync(), &["sleep"], 40, 0);
+    assert_eq!(records(&failed, "sleep"), nights());
+    // The 22 left by the import, and 2026-11-20 to 2026-11-25, the date that failed.
+    assert_eq!(ok(&failed)["nights_left"], json!(28));
+    let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
+    assert_eq!(status["sleep_trouble"], json!("data: HTTP 500"));
+    assert_eq!(status["nights_left"], json!(28));
+    assert!(status["items"].to_string().contains("28"), "{status}");
+    g.borrow_mut().failing_night = String::new();
+    let after = call_within(&g, &s, sync(), &["sleep"], 40, 0);
+    assert_eq!(ok(&after)["nights_left"], json!(0));
+    let mut expected = sleep_requests("2026-11-28", "2026-11-30");
+    // What the import read (2026-11-13 to 11-19) is not asked for again.
+    expected.extend(older_requests("2026-11-20", "2026-11-25"));
+    expected.extend(older_requests("2026-10-22", "2026-11-12"));
+    assert_eq!(requests(&g), expected);
+    let status = ok(&call(&g, &s, "garmin_status", json!({}), true));
+    assert_eq!(status["sleep_trouble"], Value::Null);
+}
+
+#[test]
+fn a_repeated_import_asks_for_no_older_night_it_has() {
+    let s = store("sleep-import-again");
+    let g = scripted_nights();
+    g.borrow_mut().nights["2026-11-20"] = daily_sleep(
+        "2026-11-20",
+        ("2026-11-19 23:10", 7_200),
+        ("2026-11-20 06:50", 7_200),
+        None,
+    );
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let import = || ("garmin_history", json!({"action": "import"}));
+    ok(&call_within(&g, &s, import(), &["sleep"], 40, 0));
+    ok(&call_within(&g, &s, import(), &["sleep"], 40, 0));
+    let mut expected = sleep_requests("2026-11-28", "2026-11-30");
+    expected.extend(older_requests("2026-11-21", "2026-11-27"));
+    expected.extend(older_requests("2026-11-01", "2026-11-19"));
+    assert_eq!(requests(&g), expected);
+}
+
+#[test]
+fn an_import_reads_the_last_fetched_night_again() {
+    let s = store("sleep-last-again");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    // The last sync, ten days before NOW, stored a night Garmin had not scored yet.
+    let mut night = daily_sleep(
+        "2026-11-20",
+        ("2026-11-19 23:10", 7_200),
+        ("2026-11-20 06:50", 7_200),
+        None,
+    );
+    g.borrow_mut().nights["2026-11-20"] = night.clone();
+    ok(&call_on(
+        &g,
+        &s,
+        "garmin_sync",
+        json!({}),
+        Some(&["sleep"]),
+        10,
+    ));
+    night["sleepScores"] = json!({"overall": {"value": 77, "qualifierKey": "GOOD"}});
+    g.borrow_mut().nights["2026-11-20"] = night;
+    let import = json!({"action": "import"});
+    let imported = call_on(&g, &s, "garmin_history", import, Some(&["sleep"]), 0);
+    let sent = records(&imported, "sleep");
+    assert!(
+        sent.iter()
+            .any(|r| r["day"] == "2026-11-20" && r["score"] == 77),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_longer_sync_reads_no_date_left_twice() {
+    let s = store("sleep-longer");
+    let g = scripted_nights();
+    ok(&run(&g, &request(&s, "migrate", None, json!({}), true)));
+    let import = ("garmin_history", json!({"action": "import"}));
+    let imported = call_within(&g, &s, import, &["sleep"], 4, 0);
+    assert_eq!(ok(&imported)["nights_left"], json!(27));
+    // Without a reader of sleep the count stays as it is.
+    let other = call_within(&g, &s, ("garmin_sync", json!({})), &["steps_day"], 4, 0);
+    assert_eq!(ok(&other)["nights_left"], json!(27));
+    let longer = ("garmin_sync", json!({"days": 14}));
+    let synced = call_within(&g, &s, longer, &["sleep"], 15, 0);
+    assert_eq!(ok(&synced)["nights_left"], json!(15));
+    let mut expected = sleep_requests("2026-11-17", "2026-11-30");
+    expected.extend(older_requests("2026-11-16", "2026-11-16"));
+    assert_eq!(requests(&g), expected);
+}
+
+#[test]
+fn a_store_of_an_earlier_release_is_brought_forward_by_the_first_call() {
+    let s = store("upgrade");
+    let g = scripted_nights();
+    // The store as v0.1.0-alpha.9 left it, with the plugin on: an upgrade asks for no migration.
+    let mut old = request(&s, "migrate", None, json!({}), true);
+    old.package = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/alpha9")
+        .display()
+        .to_string();
+    ok(&run(&g, &old));
+    let synced = call_on(&g, &s, "garmin_sync", json!({}), Some(&["sleep"]), 0);
+    assert_eq!(records(&synced, "sleep"), nights());
+}
+
 #[test]
 fn a_subscribed_sync_sends_each_night_once_with_its_offsets() {
     let s = store("sleep-sync");
@@ -1300,9 +1522,10 @@ fn sleep_first_subscribed_after_the_import_reads_its_history_once() {
     requests(&g);
     let both = Some(&["steps_day", "sleep"][..]);
     let first = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
-    // One request per day of `history_days` (30).
+    // One request per day of `history_days` (30): the sync's days, then the older ones back.
     let mut expected = vec![steps("2026-11-28", "2026-11-30")];
-    expected.extend(sleep_requests("2026-11-01", "2026-11-30"));
+    expected.extend(sleep_requests("2026-11-28", "2026-11-30"));
+    expected.extend(older_requests("2026-11-01", "2026-11-27"));
     assert_eq!(requests(&g), expected);
     assert_eq!(records(&first, "sleep"), nights());
     let next = call_on(&g, &s, "garmin_sync", json!({}), both, 0);
@@ -1323,7 +1546,9 @@ fn sleep_subscribed_again_reads_the_dates_it_missed_within_the_history_days() {
     requests(&g);
     // Last fetched on 2026-11-20: that date again, to today.
     let again = call_on(&g, &s, "garmin_sync", json!({}), only, 0);
-    assert_eq!(requests(&g), sleep_requests("2026-11-20", "2026-11-30"));
+    let mut expected = sleep_requests("2026-11-28", "2026-11-30");
+    expected.extend(older_requests("2026-11-20", "2026-11-27"));
+    assert_eq!(requests(&g), expected);
     assert_eq!(records(&again, "sleep"), nights());
     // A gap longer than `history_days` (30) reaches back 30 days.
     let long = store("sleep-gap-long");
@@ -1331,7 +1556,9 @@ fn sleep_subscribed_again_reads_the_dates_it_missed_within_the_history_days() {
     ok(&call_on(&g, &long, "garmin_sync", json!({}), only, 60));
     requests(&g);
     ok(&call_on(&g, &long, "garmin_sync", json!({}), only, 0));
-    assert_eq!(requests(&g), sleep_requests("2026-11-01", "2026-11-30"));
+    let mut expected = sleep_requests("2026-11-28", "2026-11-30");
+    expected.extend(older_requests("2026-11-01", "2026-11-27"));
+    assert_eq!(requests(&g), expected);
 }
 
 #[test]

@@ -393,7 +393,9 @@ after the change. Activity's `activity_weight_correct` keeps its name and argume
   catalogue, dishes, portions and items stay in its store; only meals are published.
 - Garmin writes `weight` (renamed) and `sleep` nights only, fetched only while `sleep` is
   subscribed: `GET /wellness-service/wellness/dailySleep?date=YYYY-MM-DD`, one request per date
-  (a history read is one request per day), answers one flat night object. Its record:
+  (a history read is one request per day, spread over as many runs as it needs: a run reads the
+  sync's days of every type first, then older nights while it has time), answers one flat night
+  object. Its record:
   `source_ref` `garmin:sleep:<calendarDate>`, `kind` `night`, the interval from
   `sleepStartTimestampGMT` and `sleepEndTimestampGMT` (epoch milliseconds) with each offset from
   the matching `...Local` value, `asleep_s` from `sleepTimeSeconds`, the four stages from

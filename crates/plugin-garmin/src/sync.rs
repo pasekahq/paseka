@@ -620,6 +620,54 @@ pub fn record_sleep(conn: &Connection, trouble: Option<&Trouble>) -> Result<(), 
     .map_err(|e| sql(&e))
 }
 
+/// Notes the dates `from` to `to` (day counts) as older nights still to read, but none before
+/// `fetched` whose night is stored: the night of the last day fetched may have changed since.
+///
+/// # Errors
+/// A database error.
+pub fn leave_nights(conn: &Connection, from: i64, to: i64, fetched: i64) -> Result<(), String> {
+    let mut note = conn
+        .prepare(
+            "INSERT OR IGNORE INTO night_left (day)
+             SELECT ?1 WHERE NOT (?2 AND EXISTS (SELECT 1 FROM night WHERE day = ?1))",
+        )
+        .map_err(|e| sql(&e))?;
+    for day in from..=to {
+        note.execute(params![date(day), day < fetched])
+            .map_err(|e| sql(&e))?;
+    }
+    Ok(())
+}
+
+/// How many older nights are still to read, and the newest of them as a day count.
+///
+/// # Errors
+/// A database error, or a stored day that is not `YYYY-MM-DD`.
+pub fn nights_left(conn: &Connection) -> Result<(i64, Option<i64>), String> {
+    let (count, newest): (i64, Option<String>) = conn
+        .query_row("SELECT count(*), max(day) FROM night_left", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| sql(&e))?;
+    let newest = newest
+        .map(|day| parse_date(&day).ok_or_else(|| format!("store: a night left on {day}")))
+        .transpose()?;
+    Ok((count, newest))
+}
+
+/// Records that the nights of `from` to `to` (day counts) were read.
+///
+/// # Errors
+/// A database error.
+pub fn nights_read(conn: &Connection, from: i64, to: i64) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM night_left WHERE day BETWEEN ?1 AND ?2",
+        params![date(from), date(to)],
+    )
+    .map(|_| ())
+    .map_err(|e| sql(&e))
+}
+
 /// Records the outcome of a sync try.
 ///
 /// # Errors
