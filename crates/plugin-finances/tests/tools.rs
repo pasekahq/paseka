@@ -423,6 +423,8 @@ fn amounts_are_exact_decimals_in_their_currency() {
         json!("-5"),
         json!("0"),
         json!("1 200"),
+        json!("35.000"),
+        json!("4,500"),
         json!(true),
     ] {
         let (code, _) = store.refused(
@@ -441,6 +443,29 @@ fn amounts_are_exact_decimals_in_their_currency() {
         json!({"words": "x", "amount": 12.5, "currency": "EUR", "category": "прочее"}),
     );
     assert_eq!(value(&logged, "/logged/amount_minor"), json!(1250));
+    // Without a currency too: no question offers it in one that refuses it.
+    let (code, message) = store.refused(
+        "finances_log",
+        json!({"words": "обед 4.500", "amount": "4.500", "category": "прочее"}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    assert!(message.contains("thousands"), "{message}");
+    let (code, _) = store.refused(
+        "finances_log",
+        json!({"words": "x", "amount": "5000", "currency": "RSD", "category": "прочее",
+               "items": [{"name": "сыр", "amount": "1.000"}]}),
+    );
+    assert_eq!(code, RefusalCode::Invalid);
+    // An amount of three decimals keeps its value when only its currency was wrong.
+    let dinar = store.ok(
+        "finances_log",
+        json!({"words": "k", "amount": "35", "currency": "KWD", "category": "прочее"}),
+    );
+    let fixed = store.ok(
+        "finances_correct",
+        json!({"id": value(&dinar, "/logged/id"), "reason": "евро", "currency": "EUR"}),
+    );
+    assert_eq!(value(&fixed, "/record/amount"), json!("35.00"));
     let yen = store.ok(
         "finances_log",
         json!({"words": "y", "amount": "1000", "currency": "JPY", "category": "прочее"}),
@@ -1257,6 +1282,275 @@ fn a_bare_time_that_fixes_an_import_line_stays_on_the_lines_day() {
         assert_eq!(record["at"], json!(moment));
         assert_eq!(record["day"], json!("2026-01-10"));
     }
+}
+
+#[test]
+fn two_equal_lines_of_a_ledger_are_two_records_when_the_owner_says_so_and_only_once() {
+    let store = Store::new("import-equal");
+    let line = "- 2026-01-10 | расход | 3 | кафе | кофе | кофе 3 евро";
+    let text = format!("{line}\n{line}\n");
+    let import = |fixes: Value| {
+        let mut args = json!({"text": text, "categories": {"кафе": "прочее"}, "fixes": fixes});
+        let preview = store.ok("finances_import", args.clone());
+        args["confirm"] = json!(true);
+        args["digest"] = preview["digest"].clone();
+        store.ok("finances_import", args)
+    };
+    let both = json!({"2": {"force": true}});
+
+    let first = import(json!({}));
+    assert_eq!(first["records"].as_array().map(Vec::len), Some(1));
+    assert_eq!(first["already_imported"], json!([]));
+    assert_eq!(value(&first, "/possible_duplicates/0/line"), json!(2));
+    assert_eq!(
+        value(&first, "/possible_duplicates/0/repeats_line"),
+        json!(1)
+    );
+
+    // Held out also when the first record no longer looks like the line.
+    store.ok(
+        "finances_correct",
+        json!({"id": 1,
+               "reason": "это еда", "category": "еда вне дома", "at": "20:00"}),
+    );
+    let corrected = import(json!({}));
+    assert_eq!(corrected["records"], json!([]));
+    assert_eq!(
+        value(&corrected, "/possible_duplicates/0/repeats_line"),
+        json!(1)
+    );
+
+    let second = import(both.clone());
+    assert_eq!(value(&second, "/records/0/line"), json!(2));
+    assert_eq!(value(&second, "/already_imported/0/line"), json!(1));
+    assert_eq!(store.count("SELECT SUM(amount_minor) FROM txn"), 600);
+
+    for fixes in [json!({}), both] {
+        let again = import(fixes);
+        assert_eq!(again["already_imported"].as_array().map(Vec::len), Some(2));
+    }
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn"), 2);
+}
+
+#[test]
+fn a_skipped_line_does_not_hold_out_its_equal_one() {
+    let store = Store::new("import-skip-equal");
+    let line = "- 2026-01-10 | расход | 3 | прочее | кофе | кофе 3 евро";
+    let preview = store.ok(
+        "finances_import",
+        json!({"text": format!("{line}\n{line}\n"), "fixes": {"1": {"skip": true}}}),
+    );
+    assert_eq!(value(&preview, "/records/0/line"), json!(2));
+    assert_eq!(preview["possible_duplicates"], json!([]));
+}
+
+#[test]
+fn what_an_older_version_stored_with_a_thousands_amount_stays_usable() {
+    let store = Store::new("old-thousands");
+    let ledger = |amount: &str| json!({"text": format!("- 2026-01-10 | расход | {amount} | прочее | обед | обед")});
+    let mut args = ledger("4.50");
+    let preview = store.ok("finances_import", args.clone());
+    args["confirm"] = json!(true);
+    args["digest"] = preview["digest"].clone();
+    store.ok("finances_import", args);
+    let asked = store.ok(
+        "finances_log",
+        json!({"words": "обед", "amount": "4.50", "category": "прочее"}),
+    );
+    let question = value(&asked, "/asked/id");
+
+    // The older version took 4.500 for 4.50 in both.
+    let refused = store.ok("finances_import", ledger("4.500"));
+    assert_eq!(value(&refused, "/unread/0/line"), json!(1));
+    let raw = ledger("4.500")["text"].as_str().unwrap().to_owned();
+    let hash = raw.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let conn = rusqlite::Connection::open(store.dir.0.join("store.sqlite")).unwrap();
+    conn.execute(
+        "UPDATE txn SET source_ref = ?1 WHERE origin = 'import'",
+        [format!("ledger:{hash:016x}")],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE waiting SET draft = replace(draft, '4.50', '4.500'),
+                            options = replace(options, '4.50', '4.500')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let again = store.ok("finances_import", ledger("4.500"));
+    assert_eq!(value(&again, "/already_imported/0/line"), json!(1));
+    assert_eq!(again["unread"], json!([]));
+    let (_, message) = store.refused(
+        "finances_waiting",
+        json!({"answer": {"id": question, "option": "4.500 EUR"}}),
+    );
+    assert!(message.contains("thousands"), "{message}");
+    let done = store.ok(
+        "finances_waiting",
+        json!({"answer": {"id": question, "text": "4500 EUR"}}),
+    );
+    assert_eq!(value(&done, "/answered/logged/amount"), json!("4500.00"));
+}
+
+#[test]
+fn a_record_and_a_question_keep_a_category_renamed_or_archived_since() {
+    let store = Store::new("category-kept");
+    let logged = store.ok("finances_log", taxi());
+    let id = value(&logged, "/logged/id");
+    let ask = || {
+        let asked = store.ok(
+            "finances_log",
+            json!({"words": "такси 9", "amount": "9", "category": "такси"}),
+        );
+        value(&asked, "/asked/id")
+    };
+    let answer = |question: &Value| {
+        store.ok(
+            "finances_waiting",
+            json!({"answer": {"id": question, "text": "9 евро", "force": true}}),
+        )
+    };
+    let (renamed, archived, old) = (ask(), ask(), ask());
+    let conn = rusqlite::Connection::open(store.dir.0.join("store.sqlite")).unwrap();
+    // A draft of an older version has no category id.
+    let old_id = old.as_str().unwrap();
+    let draft: String = conn
+        .query_row("SELECT draft FROM waiting WHERE id = ?1", [old_id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let mut draft: Value = serde_json::from_str(&draft).unwrap();
+    assert!(
+        draft
+            .as_object_mut()
+            .unwrap()
+            .remove("category_id")
+            .is_some()
+    );
+    conn.execute(
+        "UPDATE waiting SET draft = ?2 WHERE id = ?1",
+        [old_id, draft.to_string().as_str()],
+    )
+    .unwrap();
+    drop(conn);
+
+    store.ok(
+        "finances_category",
+        json!({"rename": {"name": "транспорт", "to": "Поездки"}}),
+    );
+    let done = answer(&renamed);
+    assert_eq!(value(&done, "/answered/logged/category"), json!("Поездки"));
+    store.ok(
+        "finances_category",
+        json!({"rename": {"name": "Поездки", "to": "транспорт"}}),
+    );
+    store.ok("finances_category", json!({"archive": "транспорт"}));
+    for question in [&archived, &old] {
+        let done = answer(question);
+        assert_eq!(
+            value(&done, "/answered/logged/category"),
+            json!("транспорт")
+        );
+    }
+
+    let fixed = store.ok(
+        "finances_correct",
+        json!({"id": id, "reason": "стоило 13", "amount": "13"}),
+    );
+    assert_eq!(value(&fixed, "/record/amount"), json!("13.00"));
+    assert_eq!(value(&fixed, "/record/category"), json!("транспорт"));
+    // A new record does not take it, nor does a record of another category.
+    let (code, _) = store.refused("finances_log", taxi());
+    assert_eq!(code, RefusalCode::NotFound);
+    let other = store.ok(
+        "finances_log",
+        json!({"words": "x", "amount": "1", "currency": "EUR", "category": "прочее"}),
+    );
+    let (code, _) = store.refused(
+        "finances_correct",
+        json!({"id": value(&other, "/logged/id"), "reason": "x", "category": "транспорт"}),
+    );
+    assert_eq!(code, RefusalCode::NotFound);
+}
+
+#[test]
+fn a_loan_is_never_deleted_or_lowered_below_its_returns() {
+    let store = Store::new("loan-returned");
+    let log = |kind: &str, amount: &str, currency: &str| {
+        let logged = store.ok(
+            "finances_log",
+            json!({"words": format!("{kind} {amount}"), "kind": kind, "amount": amount,
+                   "currency": currency, "counterparty": "Аня", "force": true}),
+        );
+        value(&logged, "/logged/id")
+    };
+    let (loan, back) = (
+        log("deposit", "500", "EUR"),
+        log("deposit_back", "400", "EUR"),
+    );
+    for change in [
+        json!({"delete": true}),
+        json!({"amount": "399"}),
+        json!({"kind": "expense", "category": "прочее"}),
+    ] {
+        let mut args = change.clone();
+        args["id"] = loan.clone();
+        args["reason"] = json!("ошибка");
+        let (code, message) = store.refused("finances_correct", args);
+        assert_eq!(code, RefusalCode::Invalid, "{change}");
+        assert!(
+            message.contains(&format!("record {back} (400")),
+            "{message}"
+        );
+    }
+    assert_eq!(store.count("SELECT COUNT(*) FROM txn_revision"), 0);
+    store.ok(
+        "finances_correct",
+        json!({"id": loan, "reason": "было 400", "amount": "400"}),
+    );
+    // So with a debt, whichever way it goes.
+    for direction in ["borrowed", "lent"] {
+        let debt = |kind: &str| {
+            let logged = store.ok(
+                "finances_log",
+                json!({"words": kind, "kind": kind, "amount": "70", "currency": "EUR",
+                       "counterparty": "Аня", "direction": direction, "force": true}),
+            );
+            value(&logged, "/logged/id")
+        };
+        let (debt, back) = (debt("debt"), debt("debt_back"));
+        let (_, message) = store.refused(
+            "finances_correct",
+            json!({"id": debt, "reason": "ошибка", "delete": true}),
+        );
+        assert!(message.contains(&format!("record {back} (70")), "{message}");
+    }
+    // A wrong currency or name is corrected in the loan first and then in its return.
+    for id in [&loan, &back] {
+        store.ok(
+            "finances_correct",
+            json!({"id": id, "reason": "в динарах", "currency": "RSD"}),
+        );
+    }
+    for id in [&loan, &back] {
+        store.ok(
+            "finances_correct",
+            json!({"id": id, "reason": "это Оля", "counterparty": "Оля"}),
+        );
+    }
+    // The return first, then the loan; the next loan shows whole.
+    for id in [&back, &loan] {
+        store.ok(
+            "finances_correct",
+            json!({"id": id, "reason": "ошибка", "delete": true}),
+        );
+    }
+    log("deposit", "500", "EUR");
+    let balances = store.ok("finances_balances", json!({}));
+    assert_eq!(value(&balances, "/owed_to_me/value"), json!(500));
 }
 
 /// The text of the one `notify` event of an evening tool's answer, whose result is empty; at most

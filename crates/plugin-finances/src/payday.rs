@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::money;
-use crate::record::{LogArgs, categories};
+use crate::record::{Category, LogArgs, categories, draft_text};
 use crate::russian;
 use crate::time;
 use crate::tools::{Ctx, Done, Fail, Rates, internal, invalid, txn_by_id, txn_json};
@@ -85,12 +85,11 @@ pub fn cycle(plan_day: i64, today: i64) -> (String, i64) {
     }
 }
 
-/// The name of the owner's salary category: the live income category named or aliased
+/// The owner's salary category: the live income category named or aliased
 /// "salary" or a Russian word for it, else the first live income category.
-fn payday_category(conn: &Connection) -> Result<String, Fail> {
-    let all = categories(conn)?;
-    let live: Vec<_> = all
-        .iter()
+fn payday_category(conn: &Connection) -> Result<Category, Fail> {
+    let live: Vec<Category> = categories(conn)?
+        .into_iter()
         .filter(|c| c.kind == "income" && !c.archived)
         .collect();
     let named = ["зарплата", "зп", "salary", "wage"];
@@ -101,14 +100,14 @@ fn payday_category(conn: &Connection) -> Result<String, Fail> {
                 .find(|c| c.aliases.iter().any(|a| named.contains(&a.as_str())))
         })
         .or_else(|| live.first())
-        .map(|c| c.name.clone())
+        .cloned()
         .ok_or_else(|| invalid("the owner has no income category; add one with finances_category"))
 }
 
 /// The salary already logged for the cycle that starts on `start`: an income from the salary
 /// question, or one in the salary category, from [`EARLY_DAYS`] before it to `today`.
 fn logged(conn: &Connection, start: i64, today: i64) -> Result<Option<i64>, Fail> {
-    let category = payday_category(conn).ok();
+    let category = payday_category(conn).ok().map(|c| c.name);
     Ok(conn
         .query_row(
             "SELECT t.id FROM txn t LEFT JOIN category c ON c.id = t.category_id
@@ -251,12 +250,13 @@ fn ask(
     let id = if let Some(q) = open {
         q
     } else {
+        let category = payday_category(tx)?;
         let draft = LogArgs {
             words: String::new(),
             kind: "income".to_owned(),
             amount: None,
             currency: Some(plan.currency.clone()),
-            category: Some(payday_category(tx)?),
+            category: Some(category.name),
             what: Some(ctx.say("salary", "salary").to_owned()),
             counterparty: None,
             direction: None,
@@ -267,7 +267,7 @@ fn ask(
             items: Vec::new(),
             force: false,
         };
-        let draft = serde_json::to_string(&draft).map_err(|e| internal(format!("encode: {e}")))?;
+        let draft = draft_text(&draft, Some(category.id))?;
         tx.execute(
             "INSERT INTO waiting (created_at, question, options, draft) VALUES (?1, ?2, '[]', ?3)",
             params![ctx.now, text, draft],

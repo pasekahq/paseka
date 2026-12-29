@@ -30,11 +30,15 @@ its own currency and amount and the totals converted at the ECB rate of the reco
    from the ISO 4217 list, published 2026-09-17, compiled in: 0 for JPY, 3 for KWD, 2 for EUR and
    RSD). The tools take an amount as decimal text (`"12"`, `"12.50"`, `"12,5"`) or a JSON number,
    read as its decimal text, never through a float; more decimals than the currency has, zero,
-   a negative amount or an unknown code are refused. Sums are exact per currency.
+   a negative amount or an unknown code are refused. So is an amount that may mean thousands
+   (`"35.000"`, `"4,500"`) in a currency of fewer than three decimals (amended 2026-12-29). Sums are
+   exact per currency.
 4. **Kinds.** `expense` and `income` are summed. `deposit` and `deposit_back` (a deposit the
    owner paid and gets back) and `debt` and `debt_back` (with `direction` `borrowed`, the owner
    owes, the default, or `lent`, the owner is owed) are balances per counterparty and currency,
-   open while not returned, never in a sum of expenses or income. `transfer` (money moved to the
+   open while not returned, never in a sum of expenses or income; a deposit or a debt is not deleted
+   or lowered below what of it is already returned (amended 2026-12-29); moved to another
+   counterparty, currency or kind of loan it is, and its returns are moved after it. `transfer` (money moved to the
    owner's own account or a family member who spends it for him) is listed and summed nowhere:
    what is spent of it is logged as expenses.
 5. **The store** `store.sqlite`: `category` (the owner's categories, `expense` or `income`, with
@@ -50,7 +54,9 @@ its own currency and amount and the totals converted at the ECB rate of the reco
    the main currency and the currencies of the last 90 days) and answers `asked`. The first
    answer, an option from the web or the owner's reply from the chat (an option, a text such as
    `12 euro`, or `amount` and `currency`), logs the record from the draft once; a later one is
-   `conflict`.
+   `conflict`. A draft holds its category's id, and a corrected record keeps its category, so a
+   category renamed or archived since stays theirs (amended 2026-12-29); a draft of an older version
+   has only the name, so there a renamed one is not found.
 7. **Conversion.** The main currency is the plugin setting `main_currency` (an `enum`, default
    `EUR`), set only in Settings → Plugins → "Finances". A record in another currency converts at
    the rate stored for its day, or the latest stored within the seven days before it (the ECB
@@ -82,7 +88,9 @@ its own currency and amount and the totals converted at the ECB rate of the reco
 11. **The import of the assistant's ledger (ADR-0142 section 6, phase 4).** `finances_import`
    (agent face only) reads the ledger lines `- YYYY-MM-DD | kind | amount | category | what |
    words` with the same checks as `finances_log`, `origin = import`, and `source_ref` the FNV-1a
-   hash of the line, so a line is never imported twice. A bare amount takes `default_currency`
+   hash of the line, so a line is never imported twice. The second equal line of one text has `:2`
+   after its hash, and so on: it is held out as a possible duplicate of the first unless forced
+   (amended 2026-12-29). A bare amount takes `default_currency`
    (the ledger's header names it; the main currency otherwise). A record's time is the first
    `HH:MM` of its `what`, else 12:00 of its day. A deposit or a debt needs its counterparty from
    `fixes` by line number; a category the owner does not have is mapped with `categories`. A

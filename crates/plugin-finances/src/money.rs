@@ -239,11 +239,29 @@ pub fn amount_text(value: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Whether a dot or comma of `text` may group thousands: one to three digits not starting with a
+/// zero, the separator, then exactly three digits (`35.000`, `4,500`).
+pub fn may_group_thousands(text: &str) -> bool {
+    text.trim()
+        .split_once(['.', ','])
+        .is_some_and(|(int, frac)| {
+            matches!(int.len(), 1..=3) && !int.starts_with('0') && frac.len() == 3
+        })
+}
+
+/// Why an amount that [`may_group_thousands`] is refused.
+pub fn thousands_refusal(text: &str) -> String {
+    format!(
+        "amount {text:?} may mean thousands: give it as the owner meant it, without a separator for \
+         thousands (35000) and with no more decimals than its currency has (35 or 35.50)"
+    )
+}
+
 /// The minor units of a positive decimal amount `text` in a currency of `exp` decimals.
 ///
 /// # Errors
-/// Not a plain decimal, zero or negative, more decimals than the currency has, or over
-/// [`MAX_MINOR`].
+/// Not a plain decimal, zero or negative, more decimals than the currency has, three digits
+/// after the separator that may as well be thousands, or over [`MAX_MINOR`].
 pub fn parse_amount(text: &str, exp: u32) -> Result<i64, String> {
     let (digits, scale) = decimal(text).ok_or_else(|| {
         format!("amount {text:?} is not a plain decimal such as 12 or 12.50 (no sign, no spaces)")
@@ -252,6 +270,9 @@ pub fn parse_amount(text: &str, exp: u32) -> Result<i64, String> {
         return Err(format!(
             "amount {text:?} has more decimals than the currency's {exp}"
         ));
+    }
+    if exp < 3 && may_group_thousands(text) {
+        return Err(thousands_refusal(text));
     }
     let minor = digits * pow10(exp - scale);
     if minor <= 0 {
@@ -278,6 +299,16 @@ pub fn exact(minor: i64, exp: u32) -> String {
         abs % unit,
         width = usize::try_from(exp).unwrap_or(2)
     )
+}
+
+/// [`exact`] without the zeros at the end of its decimals: `12.5`, `35`. An amount that is read
+/// again, maybe in another currency, never looks like thousands.
+pub fn plain(minor: i64, exp: u32) -> String {
+    let text = exact(minor, exp);
+    if exp == 0 {
+        return text;
+    }
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// `minor` units rounded to whole units, half away from zero.
@@ -499,6 +530,30 @@ mod tests {
         assert_eq!(parse_amount("35000", 2), Ok(3_500_000));
         assert_eq!(parse_amount("1000.0", 0), Ok(1000));
         assert!(parse_amount("12.345", 2).is_err());
+        for thousands in ["35.000", "35,000", "4.500", " 1.000 ", "350,000"] {
+            for exp in [0, 2] {
+                let refused = parse_amount(thousands, exp);
+                assert!(refused.is_err(), "{thousands} at {exp}: {refused:?}");
+            }
+        }
+        assert_eq!(
+            parse_amount("4.500", 2)
+                .unwrap_err()
+                .matches("thousands")
+                .count(),
+            2
+        );
+        assert_eq!(parse_amount("1.500", 3), Ok(1500));
+        assert_eq!(parse_amount("0.500", 2), Ok(50));
+        assert_eq!(parse_amount("1000.500", 2), Ok(100_050));
+        assert_eq!(
+            (plain(3_500_000, 2), plain(1250, 2)),
+            ("35000".into(), "12.5".into())
+        );
+        assert_eq!(
+            (plain(35_000, 3), plain(1000, 0)),
+            ("35".into(), "1000".into())
+        );
         assert!(parse_amount("0", 2).is_err());
         assert!(parse_amount("-5", 2).is_err());
         assert!(parse_amount("1 200", 2).is_err());
