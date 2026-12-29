@@ -22,9 +22,17 @@ after ``publish``:
 - the metric records of the snapshot evals (ADR-0180 section 5 item 4): the file ``records.jsonl``
   of the newest live artifact ``metrics-evals-snapshot`` and of ``metrics-night-replay``, of any
   workflow run whose head is ``SHA`` or an ancestor of it, joined into the asset
-  ``paseka-metrics.jsonl`` (one ``paseka-metric`` version 1 record per line; a record whose
+  ``paseka-metrics.jsonl`` (one ``paseka-metric`` version 1 or 1.x record per line; a record whose
   ``subject.commit`` is null gets the run's head). No such artifact means no record of that job;
-  with no record at all the asset is not uploaded. A line that is no such record fails.
+  with no record at all the asset is not uploaded. A line that is no such record fails;
+- the records of runs outside CI join the same asset: the files ``results/metrics/*.jsonl`` of
+  ``DIR``, one per run, that the paseka-evals commit pinned by the previous release does not have,
+  and the new lines of those it has otherwise. The previous release is here the newest one, by the
+  rule above, with a metrics file: the job of a later one without it failed, and its records go out
+  now. So a record goes out when the pin moves past it, though it measured an earlier release, and
+  once more with the next stable release after a pre-release; the files the pin held before this
+  rule (up to 2026-12-18) are in no asset. A record whose ``subject.commit`` is not ``SHA`` or an
+  ancestor of it, or is null, is left out, with one line that counts them.
 
 ``--dry-run`` reads and downloads as above, then prints the notes instead of writing anything.
 Exit 1 with an ``::error`` naming the failed step; the release and its notes stay as they were.
@@ -33,6 +41,7 @@ Exit 1 with an ``::error`` naming the failed step; the release and its notes sta
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -52,6 +61,9 @@ RECORDS_ASSET = "paseka-metrics.jsonl"
 # ADR-0180 section 5: the artifacts of the snapshot eval jobs of ci.yml and assurance.yml.
 RECORD_ARTIFACTS = ("metrics-evals-snapshot", "metrics-night-replay")
 RECORDS = "records.jsonl"
+EVALS_REPO = "pasekahq/paseka-evals"
+EVALS_PIN = "ci/paseka-evals.pin"
+EVALS_RECORDS = "results/metrics"
 FAST = ("ci.yml", "evals-fast")
 LONG = ("assurance.yml", "evals-long")
 REPORT = "report.json"
@@ -62,7 +74,9 @@ API = "https://api.github.com"
 
 
 class ApiError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class Failed(Exception):
@@ -106,7 +120,7 @@ class GitHub:
                 return resp.read(), resp.headers.get("Link")
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
-            raise ApiError(f"{method} {url}: HTTP {e.code} {detail}") from e
+            raise ApiError(f"{method} {url}: HTTP {e.code} {detail}", e.code) from e
         except urllib.error.URLError as e:
             raise ApiError(f"{method} {url}: {e.reason}") from e
 
@@ -132,8 +146,36 @@ class GitHub:
                            "artifacts")
 
     def is_ancestor(self, ancestor: str, commit: str) -> bool:
-        body, _ = self._send("GET", f"compare/{ancestor}...{commit}?per_page=1")
+        try:
+            body, _ = self._send("GET", f"compare/{ancestor}...{commit}?per_page=1")
+        except ApiError as e:
+            if e.status == 404:  # a commit the repository does not have
+                return False
+            raise
         return json.loads(body)["status"] in ("ahead", "identical")
+
+    def file(self, repo: str, path: str, ref: str) -> str | None:
+        """The text of the file ``path`` of ``repo`` at ``ref``; None when it has none there."""
+        url = f"{self.api}/repos/{repo}/contents/{path}?{urllib.parse.urlencode({'ref': ref})}"
+        try:
+            body, _ = self._send("GET", url, headers={"Accept": "application/vnd.github.raw+json"})
+        except ApiError as e:
+            if e.status == 404:
+                return None
+            raise
+        return body.decode("utf-8")
+
+    def files(self, repo: str, path: str, ref: str) -> dict[str, str]:
+        """The git blob id of each file of the directory ``path`` of ``repo`` at ``ref``, by name;
+        none when it has no such directory there."""
+        url = f"{self.api}/repos/{repo}/contents/{path}?{urllib.parse.urlencode({'ref': ref})}"
+        try:
+            body, _ = self._send("GET", url)
+        except ApiError as e:
+            if e.status == 404:
+                return {}
+            raise
+        return {f["name"]: f["sha"] for f in json.loads(body) if f["type"] == "file"}
 
     def download_asset(self, asset: dict, dest: Path) -> None:
         body, _ = self._send("GET", f"releases/assets/{asset['id']}",
@@ -221,10 +263,16 @@ def records_artifact(gh, name: str, commit: str) -> dict | None:
     return None
 
 
-def read_records(path: Path, head: str) -> list[str]:
-    """The records of one ``records.jsonl`` as compact JSON lines, ``subject.commit`` filled."""
+def _is_version_1(version) -> bool:
+    """Whether a record's ``version`` is 1 or an additive 1.x, a JSON number."""
+    return (isinstance(version, (int, float)) and not isinstance(version, bool)
+            and 1 <= version < 2)
+
+
+def parse_records(text: str) -> list[dict]:
+    """The records of one JSON Lines text."""
     out = []
-    for number, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -232,12 +280,76 @@ def read_records(path: Path, head: str) -> list[str]:
         except ValueError as e:
             raise ValueError(f"line {number} is not JSON: {e}") from None
         if (not isinstance(record, dict) or record.get("kind") != "paseka-metric"
-                or record.get("version") != 1):
+                or not _is_version_1(record.get("version"))):
             raise ValueError(f"line {number} is no paseka-metric version 1 record")
+        out.append(record)
+    return out
+
+
+def _compact(record: dict) -> str:
+    return json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+
+
+def read_records(path: Path, head: str) -> list[str]:
+    """The records of one ``records.jsonl`` as compact JSON lines, ``subject.commit`` filled."""
+    out = []
+    for record in parse_records(path.read_text("utf-8")):
         subject = record.get("subject")
         if isinstance(subject, dict) and subject.get("commit") is None:
             subject["commit"] = head
-        out.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
+        out.append(_compact(record))
+    return out
+
+
+def _known_lines(text: str) -> set[str]:
+    """The JSON lines of an earlier version of a file, compact; a broken one, since corrected, is
+    none."""
+    out = set()
+    for line in text.splitlines():
+        try:
+            out.add(_compact(json.loads(line)))
+        except ValueError:
+            continue
+    return out
+
+
+def _blob_id(data: bytes) -> str:
+    """The git object id of a file's content."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def evals_records(gh, evals: Path, commit: str, previous_tag: str | None) -> list[str]:
+    """The records of runs outside CI that the pinned paseka-evals checkout has and the one the
+    previous release pinned has not, as compact JSON lines; prints what each file gave."""
+    pin = gh.file(gh.repo, EVALS_PIN, previous_tag) if previous_tag else None
+    pin = pin.strip() if pin else None
+    before = gh.files(EVALS_REPO, EVALS_RECORDS, pin) if pin else {}
+    measured: dict[str, bool] = {}
+    out = []
+    for path in sorted((evals / EVALS_RECORDS).glob("*.jsonl")):
+        data = path.read_bytes()
+        if before.get(path.name) == _blob_id(data):
+            continue
+        old: set[str] = set()
+        try:
+            if path.name in before:
+                text = gh.file(EVALS_REPO, f"{EVALS_RECORDS}/{path.name}", pin) or ""
+                old = _known_lines(text)
+            records = [r for r in parse_records(data.decode("utf-8")) if _compact(r) not in old]
+        except ValueError as e:
+            raise ValueError(f"{EVALS_RECORDS}/{path.name}: {e}") from None
+        taken = []
+        for record in records:
+            subject = record.get("subject")
+            of = subject.get("commit") if isinstance(subject, dict) else None
+            if of and of not in measured:
+                measured[of] = of == commit or gh.is_ancestor(of, commit)
+            if of and measured[of]:
+                taken.append(_compact(record))
+        left = len(records) - len(taken)
+        print(f"records: {len(taken)} of {path.name} of paseka-evals"
+              + (f", {left} left out: no subject.commit in this release's history" if left else ""))
+        out += taken
     return out
 
 
@@ -318,6 +430,10 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
                 raise Failed("records", f"{RECORDS} of {name} of run {run_id}: {e}") from None
             print(f"records: {len(found)} of {name} of run {run_id}")
             records += found
+        done = [r for r in releases if any(a["name"] == ASSET for a in r["assets"])]
+        base = previous_release(done, tag)
+        records += evals_records(gh, evals, commit, base["tag_name"] if base else None)
+        records = list(dict.fromkeys(records))
     out_records = work / RECORDS_ASSET
     if records:
         out_records.write_text("\n".join(records) + "\n", "utf-8")
@@ -336,9 +452,10 @@ def run(gh, tag: str, commit: str, evals: Path, work: Path, dry_run: bool) -> No
         print(f"dry run: would upload {upload} and set the notes of {tag} to:\n{notes}")
         return
     with _step("upload"):
-        gh.upload_asset(this, out_metrics)
+        # The metrics file last: a release that has it has its records too (`evals_records`).
         if records:
             gh.upload_asset(this, out_records)
+        gh.upload_asset(this, out_metrics)
     with _step("notes"):
         gh.edit_notes(this, notes)
     print(f"{tag}: table appended to the notes, {ASSET} uploaded, "

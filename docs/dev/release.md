@@ -58,7 +58,13 @@ without a report this release keeps its previous figures and shows the date and 
 run; a previous release without the file means no comparison. The same job attaches
 `paseka-metrics.jsonl` (ADR-0180 section 5 item 4): the `paseka-metric` records of the newest
 artifacts `metrics-evals-snapshot` and `metrics-night-replay` of a run of the tagged commit or an
-ancestor, one record per line; with no such artifact there is no file. A failure of the job leaves the
+ancestor, one record per line, and the records of runs outside CI: those of `results/metrics/` in
+paseka-evals at `ci/paseka-evals.pin` that were not there at the pin of the previous release (the
+newest one with a metrics file, so a failed job loses none) and whose
+`subject.commit` is the tagged commit or an ancestor. A run merged into paseka-evals reaches a
+release only once the pin has moved past it. A line there that is no record of version 1.x fails the
+job of every release until the pin moves to a corrected commit; a rerun does not help. With no
+record at all there is no file. A failure of the job leaves the
 release and its notes as published.
 
 ## Installing a commit without a tag

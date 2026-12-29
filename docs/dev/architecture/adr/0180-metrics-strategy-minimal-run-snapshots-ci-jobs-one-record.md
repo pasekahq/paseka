@@ -176,7 +176,9 @@ What needs no model goes into CI jobs. The jobs of ADR-0125's amendment stay. Ad
    gold arguments of capture) stay Rust tests. Their job also writes one record per scenario.
 4. Every eval job uploads its records (section 6) as an artifact `metrics-<job>`. The release
    workflow's `metrics` job attaches all of them to the release as `paseka-metrics.jsonl`,
-   beside the release metrics file.
+   beside the release metrics file. It adds the records of runs outside CI: those under
+   `results/metrics/` of paseka-evals at `ci/paseka-evals.pin` that the previous release's pin did
+   not hold, when their `subject.commit` is in the release's history.
 
 Jobs are informational: no threshold blocks a pull request or a release until its metric has a
 baseline (ADR-0125 section 8.2 and its amendment, item 5).
