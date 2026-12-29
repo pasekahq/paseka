@@ -22,15 +22,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use c6_wire::{
-    OWNER, call_server, config, connect, ended, ending, events_request, hold_inbox, inject,
-    is_idle, open_inbox, parse, post, prompt, read_inbox, read_page, report, report_delivery,
-    request, setup, start, submit, turn_events, until_ended,
+    OWNER, call_server, config, connect, ended, ended_in, ending, events_request, hold_inbox,
+    inject, is_idle, open_inbox, parse, post, prompt, read_inbox, read_page, report,
+    report_delivery, report_of, request, setup, start, submit, turn_events,
 };
-use fake_gateway::{Answer, FakeGateway, Scratch, route, stop, text, text_step, turns, usage};
+use fake_gateway::{
+    Answer, FakeGateway, Scratch, route, stop, text, text_step, turns, until, usage,
+};
 use paseka_contracts::generated::c4g::StopReason;
 use paseka_contracts::generated::c6::{
-    Ack, Delivery, Error as WireError, ErrorCode, InboxTurns, InjectResponse, SessionStatus,
-    SubmitTurnResponse, TurnEventType, TurnEventsPage, TurnOutcome, TurnReport, TurnState,
+    Ack, Delivery, Error as WireError, ErrorCode, InboxTurns, InjectResponse, SubmitTurnResponse,
+    TurnEventType, TurnEventsPage, TurnOutcome, TurnState,
 };
 use paseka_engine::journal::Journal;
 use paseka_engine::serve::{
@@ -342,17 +344,6 @@ fn call(server: &Server, method: &str, body: &Value) -> Vec<u8> {
     call_server(server, method, body).body
 }
 
-/// The report of `turn` of `session` that `server` gives.
-fn report_of(server: &Server, session: &str, turn: &str) -> TurnReport {
-    let status: SessionStatus = serde_json::from_slice(&call(
-        server,
-        "status",
-        &json!({"session": session, "turn": turn}),
-    ))
-    .unwrap();
-    status.turn.unwrap()
-}
-
 /// A turn of `session` with `prompt` submitted to `server`.
 fn submitted(server: &Server, session: &str, prompt: &str) -> String {
     let answer: SubmitTurnResponse = serde_json::from_slice(&call(
@@ -412,7 +403,10 @@ fn the_drain_waits_for_an_ended_turns_last_event_to_be_read() {
     let dir = Scratch::new();
     let server = server_with(&dir, Arc::new(Instantly));
     let turn = submitted(&server, "chat", "hi");
-    until_ended(&turn, || report_of(&server, "chat", &turn));
+    // Not `ended_in`, which reads the last event the drain is to wait for.
+    until("the turn ended", || {
+        (report_of(&server, "chat", &turn).state == TurnState::Ended).then_some(())
+    });
     let drain = Drain {
         bound: Duration::from_secs(10),
         unwind: Duration::from_secs(1),
@@ -451,11 +445,10 @@ fn the_drain_waits_for_an_ended_turns_last_event_to_be_read() {
     });
 }
 
-/// Waits at most 10 s until `server` drains: a call that would start a turn is refused with
+/// Waits until `server` drains: a call that would start a turn is refused with
 /// [`STOPPING`] rather than looked up.
 fn until_draining(server: &Server) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    until("the server drains", || {
         let answer: WireError = serde_json::from_slice(&call(
             server,
             "rerun_detached",
@@ -463,12 +456,11 @@ fn until_draining(server: &Server) {
         ))
         .unwrap();
         if (answer.code, answer.message.as_str()) == (ErrorCode::Internal, STOPPING) {
-            return;
+            return Some(());
         }
         assert_eq!(answer.code, ErrorCode::NotFound, "{}", answer.message);
-        assert!(Instant::now() < deadline, "the server does not drain");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        None
+    });
 }
 
 #[test]
@@ -489,7 +481,7 @@ fn a_queued_turn_is_handed_back_unstarted_and_the_drain_waits_for_the_hand_back_
         let draining = scope.spawn(|| stopper.drain(&drain));
         until_draining(&server);
         runner.release.store(true, Ordering::SeqCst);
-        until_ended(&running, || report_of(&server, "chat", &running));
+        ended_in(&server, "chat", &running);
         let page: TurnEventsPage = serde_json::from_slice(&call(
             &server,
             "turn_events",
@@ -567,7 +559,7 @@ fn the_drain_waits_for_an_inbox_turns_delivery_to_be_read_by_status() {
     channel.read_to_end(&mut handed).unwrap();
     let handed: InboxTurns = serde_json::from_slice(&parse(&handed).body).unwrap();
     assert_eq!(handed.turn.as_ref(), Some(&turn));
-    until_ended(&turn, || report_of(&server, OWNER, &turn));
+    ended_in(&server, OWNER, &turn);
     let page: TurnEventsPage = serde_json::from_slice(&call(
         &server,
         "turn_events",

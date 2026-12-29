@@ -14,7 +14,7 @@ mod fake_mcp;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use c6_wire::{
     Engine, OWNER, command, config, ended, events_until_over, hold_inbox, inject, inject_prompt,
@@ -22,7 +22,7 @@ use c6_wire::{
 };
 use fake_gateway::{
     Answer, FakeGateway, Scratch, call, last_user_texts, request, route, stop, text, text_step,
-    tool_step, turns, usage,
+    tool_step, turns, until, usage,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::generated::c4g::{BlockType, StopReason};
@@ -106,12 +106,11 @@ fn gated(gate: &str) -> Answer {
 }
 
 fn until_called(dir: &Scratch, gate: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
     let line = format!("started {gate}\n");
-    while !fs::read_to_string(dir.path("calls.txt")).is_ok_and(|t| t.contains(&line)) {
-        assert!(Instant::now() < deadline, "{gate} never started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    until(&format!("{gate} started"), || {
+        let calls = fs::read_to_string(dir.path("calls.txt")).ok()?;
+        calls.contains(&line).then_some(())
+    });
 }
 
 fn open(dir: &Scratch, gate: &str) {
