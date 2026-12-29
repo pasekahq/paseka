@@ -32,7 +32,8 @@ them, and `restore-test`, which
 compares one restored file with its live copy by sha256, with restic's snapshot time read in UTC.
 The repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163): `config.rs`
 finds the stash through `paseka.toml` and adds it last, an `s3:` url copying the first repository,
-and `restic.rs` gives its S3 keys only to its own commands' environment.
+and `restic.rs` gives its S3 keys only to its own commands' environment; `src/bucket.rs` is
+`r2-bucket`, which puts another bucket into the entry.
 `src/replicate.rs` is the Litestream side (ADR-0118 section 16): the replica of each database
 `config.rs` lists as replicated while `[replication] enabled` (the core's of `paseka.toml` and
 `sqlite` states with `replicate = true`) and `paseka-backup litestream-config`, the YAML whose

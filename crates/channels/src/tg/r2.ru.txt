@@ -1,5 +1,6 @@
 ready = Резервные копии в R2: бакет {bucket} готов
 not_set_up = Резервные копии в R2 не настроены: {reason}
+kept = ; прежняя настройка, бакет {bucket}, осталась
 verify = проверка токена ответила HTTP {value}
 token_id = проверка токена не вернула его id
 accounts = список аккаунтов ответил HTTP {value}
@@ -7,6 +8,8 @@ no_account = токену не доступен ни один аккаунт
 many_accounts = токену доступны несколько аккаунтов ({value}); ограничьте токен одним аккаунтом
 permission = у токена нет права Account -> Workers R2 Storage -> Edit
 bucket = создание бакета ответило HTTP {value}
+entry = запись CLOUDFLARE_R2_BACKUP в хранилище не читается ({value}); выполните /secret_delete CLOUDFLARE_R2_BACKUP, сохраните этот токен ещё раз, а для бакета с другим именем запустите paseka-backup r2-bucket
+other_account = бакет {value} в другом аккаунте Cloudflare, не в аккаунте этого токена; пришлите токен того аккаунта или начните заново: /secret_delete CLOUDFLARE_R2_BACKUP, затем сохраните этот токен ещё раз
 unreadable = ответ Cloudflare не удалось прочитать
 unreachable = Cloudflare недоступен: {value}
 hostname = не удалось прочитать имя машины

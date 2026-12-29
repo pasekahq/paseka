@@ -74,7 +74,7 @@ struct Record {
 }
 
 /// The store under one directory. Every call reads the files afresh, so a reader sees what the
-/// one writer last renamed into place.
+/// last writer renamed into place.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,

@@ -10,7 +10,7 @@
 //! - Every stored value of at least four bytes in a tool result, and each secret field of one
 //!   that is a JSON object, is replaced by its reference before the model sees it.
 //!
-//! The engine only reads the store; `paseka-tg` is its one writer.
+//! The engine only reads the store.
 
 use std::borrow::Cow;
 use std::path::PathBuf;

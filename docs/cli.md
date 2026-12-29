@@ -16,7 +16,7 @@ and `paseka-hive` lists everything they do.
 | `paseka inbox reconcile`, `paseka inbox unit-failed` | close an `uncertain` event; report a failed service to the agent | [below](#paseka-inbox-reconcile) |
 | `paseka-api login` | a one-time link into the dashboard | [dashboard](dashboard.md) |
 | `paseka-hive board`, `list`, `show CARD`, `health`, `cancel CARD` | the task hive: its cards and its state | [install](install.md#hive) |
-| `paseka-backup plan`, `snapshots [REPO]`, `restore REPO TARGET [SNAPSHOT]` | what a backup takes, the snapshots, a restore into an empty directory | [backup and restore](runbooks/backup-restore.md) |
+| `paseka-backup plan`, `r2-bucket BUCKET`, `snapshots [REPO]`, `restore REPO TARGET [SNAPSHOT]` | what a backup takes, the R2 bucket it goes on in, the snapshots, a restore into an empty directory | [backup and restore](runbooks/backup-restore.md) |
 | `paseka-memory delete ID --reason TEXT` | delete one item of the memory archive | [its README](../crates/memory/README.md) |
 | `paseka-garden places import FILE [--dry-run]` | import a list of places | [places import](runbooks/places-import.md) |
 

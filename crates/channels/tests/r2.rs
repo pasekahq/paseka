@@ -2,7 +2,8 @@
 //! against a loopback fake of Cloudflare's three calls, reached through the
 //! `connector-loopback-http` test switch: the bucket made with the host's name, the stash entry
 //! `CLOUDFLARE_R2_BACKUP` with the derived keys, the refusals with their line and no entry, the
-//! token saved in every case, no value in any answer, event or log line, and `/secret_delete` of
+//! bucket of an earlier entry kept over a save, a refusal and another account's token, the token
+//! saved in every case, no value in any answer, event or log line, and `/secret_delete` of
 //! the token removing both entries.
 
 #![allow(clippy::unwrap_used)]
@@ -25,8 +26,8 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use paseka_stash::Store;
 use paseka_stash::form::seal;
+use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
 use support::fake_bot_api::FakeBotApi;
 use support::fake_c6::FakeC6;
@@ -207,8 +208,27 @@ fn save(tag: &str, url: &str, replies: i64, turns: u64) -> Saved {
 
 /// [`save`] with the token `token`.
 fn save_token(tag: &str, url: &str, replies: i64, turns: u64, token: &str) -> Saved {
+    save_over(tag, url, (replies, turns), token, None)
+}
+
+/// [`save_token`], with `script` its answers and turns, over a stash that holds the entry `earlier`.
+fn save_over(
+    tag: &str,
+    url: &str,
+    (replies, turns): (i64, u64),
+    token: &str,
+    earlier: Option<&Value>,
+) -> Saved {
     let fake = bot_api(replies);
     let dir = Scratch::new(tag);
+    if let Some(earlier) = earlier {
+        let entry = Secret {
+            name: "CLOUDFLARE_R2_BACKUP".to_owned(),
+            comment: String::new(),
+            value: earlier.to_string(),
+        };
+        Store::new(dir.path("stash")).put(&entry, 1).unwrap();
+    }
     let config = write_config(&dir, &fake, "en");
     let engine = engine_answering_silently(&dir, turns);
     fake.queue_updates(&[command(1, "/secret")]);
@@ -399,5 +419,92 @@ fn an_account_token_verifies_at_its_account_and_gets_the_bucket_and_the_entry() 
             "secret_access_key": CF_ACCOUNT_SHA256,
         }))
     );
+    saved.finish();
+}
+
+/// The entry of an earlier token in the account `account`, its bucket named after another host.
+fn earlier_entry(account: &str) -> Value {
+    json!({
+        "endpoint": format!("https://{account}.r2.cloudflarestorage.com"),
+        "bucket": "paseka-old-host",
+        "access_key_id": "synthid1111",
+        "secret_access_key": "earlier-secret-0000",
+    })
+}
+
+#[test]
+fn a_later_token_keeps_the_bucket_of_the_entry_whatever_the_hostname_is() {
+    let (url, seen) = cloudflare(one_account(), "409 Conflict");
+    let earlier = earlier_entry(ACCOUNT);
+    let saved = save_over("r2-keep", &url, (2, 1), CF, Some(&earlier));
+    assert!(
+        saved
+            .answer
+            .ends_with("\nR2 backups: bucket paseka-old-host ready"),
+        "{}",
+        saved.answer
+    );
+    let body: Value = serde_json::from_str(&seen.lock().unwrap()[2].body).unwrap();
+    assert_eq!(body, json!({ "name": "paseka-old-host" }));
+    assert_eq!(
+        entry(&saved),
+        Some(json!({
+            "endpoint": format!("https://{ACCOUNT}.r2.cloudflarestorage.com"),
+            "bucket": "paseka-old-host",
+            "access_key_id": CF_ID,
+            "secret_access_key": CF_SHA256,
+        }))
+    );
+    saved.finish();
+}
+
+#[test]
+fn a_failed_setup_leaves_the_entry_of_the_earlier_token_and_says_so() {
+    let (url, _seen) = cloudflare(one_account(), "403 Forbidden");
+    let earlier = earlier_entry(ACCOUNT);
+    let saved = save_over("r2-kept", &url, (2, 1), CF, Some(&earlier));
+    let line = "R2 backups not set up: the token lacks Account -> Workers R2 Storage -> Edit; the \
+                earlier target, bucket paseka-old-host, stays";
+    assert!(
+        saved.answer.ends_with(&format!("\n{line}")),
+        "{}",
+        saved.answer
+    );
+    assert!(saved.event.contains(line), "{}", saved.event);
+    assert_eq!(entry(&saved), Some(earlier));
+    saved.finish();
+}
+
+#[test]
+fn a_token_of_another_account_makes_no_bucket_there_and_leaves_the_entry() {
+    let (url, seen) = cloudflare(one_account(), "200 OK");
+    let earlier = earlier_entry("fedcba9876543210fedcba9876543210");
+    let saved = save_over("r2-other", &url, (2, 1), CF, Some(&earlier));
+    let line = "R2 backups not set up: the bucket paseka-old-host is in another Cloudflare account \
+                than this token;";
+    assert!(saved.answer.contains(line), "{}", saved.answer);
+    assert_eq!(seen.lock().unwrap().len(), 2, "no bucket call");
+    assert_eq!(entry(&saved), Some(earlier));
+    saved.finish();
+}
+
+#[test]
+fn an_entry_that_cannot_be_read_stops_the_setup_instead_of_moving_to_the_hostname_s_bucket() {
+    let (url, seen) = cloudflare(one_account(), "200 OK");
+    let mut earlier = earlier_entry(ACCOUNT);
+    earlier["endpoint"] = json!(format!("https://{ACCOUNT}.r2.cloudflarestorage.com/"));
+    let saved = save_over("r2-unread", &url, (2, 1), CF, Some(&earlier));
+    let line = "R2 backups not set up: the stash entry CLOUDFLARE_R2_BACKUP cannot be read (endpoint \
+                must be https://<host> without a trailing /);";
+    assert!(saved.answer.contains(line), "{}", saved.answer);
+    assert!(
+        saved
+            .answer
+            .ends_with("; the earlier target, bucket paseka-old-host, stays"),
+        "{}",
+        saved.answer
+    );
+    assert_eq!(seen.lock().unwrap().len(), 0, "no call");
+    assert_eq!(entry(&saved), Some(earlier));
     saved.finish();
 }

@@ -28,10 +28,11 @@ send `/secret EXA_API_KEY` for web search, `/secret GROQ_API_KEY` for speech to 
 for GitHub, which the assistant then uses as `{{secret:GITHUB_TOKEN}}`, and
 `/secret CLOUDFLARE_API_TOKEN` with a Cloudflare API token, an account's or a user's, for Cloudflare, which it uses as
 `{{secret:CLOUDFLARE_API_TOKEN}}`. Saving that token also sets up R2 backups: the bot makes the
-bucket `paseka-<host>` in the token's one account and saves the stash entry `CLOUDFLARE_R2_BACKUP`
+bucket `paseka-<host>`, or finds the one an earlier entry names, in the token's one account and
+saves the stash entry `CLOUDFLARE_R2_BACKUP`
 (comment "R2 backup target, set up from CLOUDFLARE_API_TOKEN"), the JSON of the S3 endpoint, the
 bucket and the S3 keys derived from the token, and its answer says "R2 backups: bucket <bucket>
-ready" or why not; `/secret_delete CLOUDFLARE_API_TOKEN` deletes that entry too
+ready" or why not, and then an earlier entry stays; `/secret_delete CLOUDFLARE_API_TOKEN` deletes that entry too
 ([ADR-0163](dev/architecture/adr/0163-cloudflare-r2-backup-target.md)). Google takes two entries:
 `/secret GOOGLE_OAUTH_CLIENT` with the JSON of the owner's Web application OAuth client from Google
 Cloud Console, and `GOOGLE_OAUTH_TOKEN` (comment "OAuth refresh token and granted scopes, written by

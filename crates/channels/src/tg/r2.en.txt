@@ -1,5 +1,6 @@
 ready = R2 backups: bucket {bucket} ready
 not_set_up = R2 backups not set up: {reason}
+kept = ; the earlier target, bucket {bucket}, stays
 verify = the token verification answered HTTP {value}
 token_id = the token verification gave no token id
 accounts = the account list answered HTTP {value}
@@ -7,6 +8,8 @@ no_account = the token reaches no account
 many_accounts = the token reaches several accounts ({value}); limit the token to one account
 permission = the token lacks Account -> Workers R2 Storage -> Edit
 bucket = the bucket call answered HTTP {value}
+entry = the stash entry CLOUDFLARE_R2_BACKUP cannot be read ({value}); /secret_delete CLOUDFLARE_R2_BACKUP, then save this token again and, for a bucket of another name, run paseka-backup r2-bucket
+other_account = the bucket {value} is in another Cloudflare account than this token; send a token of that account, or start anew: /secret_delete CLOUDFLARE_R2_BACKUP, then save this token again
 unreadable = Cloudflare's answer could not be read
 unreachable = Cloudflare could not be reached: {value}
 hostname = the machine's hostname could not be read

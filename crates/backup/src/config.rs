@@ -583,6 +583,14 @@ fn inbox(
     })
 }
 
+/// The stash directory of `paseka.toml`.
+///
+/// # Errors
+/// `paseka.toml` cannot be read or its `stash.dir` is no string.
+pub(crate) fn stash(dirs: &Dirs) -> Result<PathBuf, String> {
+    stash_dir(dirs, &load_paseka_toml(&dirs.paseka_toml)).map_err(Option::unwrap_or_default)
+}
+
 /// The stash of `paseka.toml`: its `stash.dir`, else the default under the state home, also
 /// while `paseka.toml` does not exist.
 fn stash_dir(
