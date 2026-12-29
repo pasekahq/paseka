@@ -5,7 +5,8 @@
 - all but the newest by ``created_at`` of each group of caches of one ref whose keys differ only in
   their last ``-``-separated segment (rust-cache's lockfile hash, a commit, a run id), so a ref
   keeps one generation of each cache;
-- every cache of ``refs/pull/<N>/merge`` whose pull request is no longer open.
+- every cache of ``refs/pull/<N>/merge`` whose pull request is no longer open;
+- every cache of ``refs/heads/<name>`` whose branch no longer exists (a deleted backport branch).
 
 Stdlib only. The REST API with the token of ``GH_TOKEN`` or ``GITHUB_TOKEN`` (``actions: write``,
 and ``pull-requests: read`` for the list of open pull requests) on the repository of ``--repo`` or
@@ -83,7 +84,7 @@ def pull_number(ref: str) -> int | None:
     return int(found.group(1)) if found else None
 
 
-def plan(caches: list[dict], open_pulls: set[int]) -> list[tuple[dict, str]]:
+def plan(caches: list[dict], open_pulls: set[int], branches: set[str]) -> list[tuple[dict, str]]:
     """The caches to delete, each with its reason, oldest first."""
     doomed: list[tuple[dict, str]] = []
     groups: dict[tuple[str, str], list[dict]] = {}
@@ -91,6 +92,9 @@ def plan(caches: list[dict], open_pulls: set[int]) -> list[tuple[dict, str]]:
         number = pull_number(cache["ref"])
         if number is not None and number not in open_pulls:
             doomed.append((cache, f"pull request #{number} is closed"))
+            continue
+        if cache["ref"].startswith("refs/heads/") and cache["ref"][len("refs/heads/"):] not in branches:
+            doomed.append((cache, f"branch {cache['ref'][len('refs/heads/'):]} is deleted"))
             continue
         groups.setdefault((cache["ref"], cache["key"].rsplit("-", 1)[0]), []).append(cache)
     for group in groups.values():
@@ -125,11 +129,13 @@ def main() -> int:
         if any(pull_number(cache["ref"]) is not None for cache in caches):
             open_pulls = {pull["number"] for pull in
                           paginate(f"/repos/{repo}/pulls?state=open", None, token)}
+        branches = {branch["name"] for branch in
+                    paginate(f"/repos/{repo}/branches", None, token)}
     except ApiError as exc:
         print(f"::error title=cache prune::{exc}")
         return 1
 
-    doomed = plan(caches, open_pulls)
+    doomed = plan(caches, open_pulls, branches)
     verb = "would delete" if args.dry_run else "deleted"
     lines: list[str] = []
     failed = 0
