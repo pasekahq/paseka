@@ -294,8 +294,9 @@ second place goals are written.
 
   A rejected goal stays in the model's context as a rejected gist, and the gist rule drops a new
   goal of its words, so the agent does not suggest it again.
-- A state the rules allow is `aim_state` with its source as the cause, then `aim_append` of its
-  text with the same source, unless the journal already holds that text and source. A move to
+- A state the rules allow is `aim_append` of its text with its source, unless the journal already
+  holds that text and source, then `aim_state` with the same source as the cause (in this order
+  since 2026-12-29, #1310: a closed goal is never read without its closing line). A move to
   `done` thus leaves the closing line: the goal's journal entry with the source of its newest
   `state` revision, one line naming the fact, the source its link. The reminders' card reports a
   closure once: a goal `aims_list` answers as `done` whose newest `state` revision (`aim_history`)
@@ -393,7 +394,7 @@ history, and the Today list none; the store's SQL filter leaves out the rest.
   the due ones first by due day, then the oldest next step first (when it was set, else the goal's
   creation), then id; at most 20 and at most 64 KiB of whole goals. Each is the id, the gist,
   `draft`, the next step with its owner, the due day, the journal's newest entry (`AimEntry`, with
-  its source) and `link`, that source's native id when it is an `https://` address, which the
+  its source) and `link`, that source's native id when it is an `https://` address (`%25` in it read as `%`), which the
   dashboard opens; a fact without one is shown unlinked. `paseka-api`'s `GET /api/home` asks it in
   the same `thread::scope` as the waiting questions, the board and the proposals and answers
   `goals`, the list, or, when the host refused or did not answer, `goals_refusal` with `goals`

@@ -221,12 +221,24 @@ fn layer(due: &[Due], from: &str, to: &str, today: i64, label: &str, more: &str)
 }
 
 /// The address the item of `source` opens at: its native id when that is an `https://` address.
+/// The goals' run writes `%` in a native id as `%25`, so that is read back; the white space it
+/// writes as `%XX` stays so, as an address needs it.
 pub(super) fn link_of(source: &str) -> Option<String> {
     source
         .splitn(3, ':')
         .nth(2)
         .filter(|id| id.starts_with("https://"))
-        .map(str::to_owned)
+        .map(|id| id.replace("%25", "%"))
+}
+
+/// `source` for a message that gives it as the link: with the address of [`link_of`] when it has
+/// one.
+pub(super) fn readable(source: &str) -> String {
+    if link_of(source).is_some() {
+        source.replace("%25", "%")
+    } else {
+        source.to_owned()
+    }
 }
 
 /// The entry `goals` refused with `message`, for a run that never read the store.
@@ -332,12 +344,22 @@ mod tests {
             link_of("site:page:https://example.test/a:b").as_deref(),
             Some("https://example.test/a:b")
         );
+        // As `native_id` of the engine's `aim_sources` writes `https://example.test/%D0%BF?q=a b`.
+        assert_eq!(
+            link_of("site:connector_item:https://example.test/%25D0%25BF?q=a%20b").as_deref(),
+            Some("https://example.test/%D0%BF?q=a%20b")
+        );
+        assert_eq!(
+            readable("site:connector_item:https://example.test/%25D0%25BF"),
+            "site:connector_item:https://example.test/%D0%BF"
+        );
         for source in [
             "mail:message:<1@example.test>",
             "site:page:http://example.test/a",
             "chat:owner:7",
         ] {
             assert_eq!(link_of(source), None, "{source}");
+            assert_eq!(readable(source), source);
         }
     }
 }

@@ -525,7 +525,8 @@ repeated in that day's morning summary, nor a morning summary's line in a reply 
 4. **Only a used reminder moves a goal on.** A goal not offered, or whose offer is skipped or
    unreported, stays due. The report settling an offer as used (a late one included) moves each
    goal it held: the step cadence to its first reminder after the use, that day's due reminder
-   spent, the newest entry seen, the use's time kept for `silence`, a `still_needed` ask counted
+   spent, the newest entry of the time of the offer seen (one added before the report is the next
+   news, unless a goal tool wrote it in the owner's turn: 2026-12-29, #1310), the use's time kept for `silence`, a `still_needed` ask counted
    with its time, a `closed` report's revision kept as reported. A new step or journal entry starts
    the step cadence again.
 5. **Settings.** Core settings beside section 4's, in the block "Goal nudges" (the switch, the
@@ -579,7 +580,8 @@ repeated in that day's morning summary, nor a morning summary's line in a reply 
    event: id `core:goals:<day>:morning`, the payload of item 7 with `summary` `morning` and `items`
    every such line as `kind` `aim`, its last items left out while the payload is over 60,000 bytes;
    C1 is unchanged, and the inbox's `goal_nudge` policy writes one short morning message, a line per
-   goal by its `why`. The evening summary of ADR-0139, `summary_time` and the lone message of
+   goal by its `why`. While an offer is `pending` this message and the due-day message wait for
+   its report or its 10 minutes (2026-12-29, #1310). The evening summary of ADR-0139, `summary_time` and the lone message of
    section 8 do not change. A published summary is a used offer of the day with its items: it
    counts toward N and M, moves each goal it carried on as a used reply offer does, and
    `goals_context` leaves those goals out for the rest of the day. Since ADR-0203 it also carries the

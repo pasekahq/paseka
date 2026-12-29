@@ -1129,6 +1129,14 @@ fn the_users_word_closes_a_goal_with_its_closing_line_and_not_done_reopens_it() 
 
     assert_eq!((first.moved, second.moved), (1, 1));
     assert_eq!(world.state(7), "open");
+    // The line is written before the state, so nobody reads a closed goal without it.
+    let ops: Vec<Value> = world.writes().iter().map(|w| w["op"].clone()).collect();
+    assert_eq!(
+        ops.iter()
+            .filter(|op| *op == "aim_append" || *op == "aim_state")
+            .collect::<Vec<_>>(),
+        ["aim_append", "aim_state", "aim_append", "aim_state"]
+    );
     let asked = prompt(&model, 1);
     let done = &asked[asked.find("<done").unwrap()..asked.find("</done>").unwrap()];
     assert!(done.contains("The bank account is open"), "{asked}");

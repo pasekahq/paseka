@@ -1688,9 +1688,10 @@ impl Writes<'_> {
         Ok(())
     }
 
-    /// Sets the goal of `shift` to its state when it cites an item the model read and
-    /// [`allowed`] lets it, then journals the fact with the same source; the state's cause is
-    /// that source.
+    /// Journals the fact of `shift` when it cites an item the model read and [`allowed`] lets the
+    /// goal take the state, then sets it; the state's cause is the fact's source. In this order
+    /// the plugin host never reads a closed goal without its closing line, which it would take for
+    /// one that is not to be reported.
     fn shift(&mut self, shift: &Shift) -> Result<(), String> {
         let Some(at) = self.goals.iter().position(|g| g.id == shift.goal) else {
             self.outcome.dropped.unknown += 1;
@@ -1717,6 +1718,7 @@ impl Writes<'_> {
             source: Some(source.clone()),
             reason: cut(&reason, MAX_TEXT),
         };
+        self.journal(at, &shift.cited)?;
         let request = json!({
             "op": "aim_state",
             "aim": shift.goal,
@@ -1729,7 +1731,7 @@ impl Writes<'_> {
         self.goals[at] =
             serde_json::from_value(set).map_err(|e| format!("aim_state: malformed answer: {e}"))?;
         self.outcome.moved += 1;
-        self.journal(at, &shift.cited)
+        Ok(())
     }
 
     /// When goal `id` took its state, Unix seconds: the time of its newest `state` revision.

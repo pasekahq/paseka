@@ -31,6 +31,8 @@ use paseka_contracts::plugin_client::{
 };
 use serde_json::{Map, Value, json};
 
+use super::aim_agent::TOOL_SOURCE;
+use super::aim_feed::readable;
 use super::core_settings::{
     AIM_DUE_DAYS, AIM_REMINDERS, AIM_SILENCE_DAYS, AIM_STEP_DAYS, AIM_STEP_EVERY, AIM_STILL_NEEDED,
     EXCLUDE, GOAL_KEYS, GOAL_NUDGES, INTENSITY, MAX_PER_DAY, MIN_GAP_HOURS, QUIET_END, QUIET_START,
@@ -407,7 +409,7 @@ pub fn aim_item(view: &AimView, why: AimWhy) -> AimOfferItem {
             due: None,
             why,
             news: Some(closing.line.text.clone()),
-            link: Some(closing.line.source.clone()),
+            link: Some(readable(&closing.line.source)),
         };
     }
     AimOfferItem {
@@ -455,18 +457,20 @@ pub fn reminders(
     due.into_iter().map(|(_, _, item)| item).collect()
 }
 
-/// The reminder state of the goal of `view` after a reminder of it due for `why` was used at
-/// `at` in the logical day `today`: the step cadence moves past `at`, a due day's reminder of
-/// `today` is spent, the journal's newest entry is seen, a `still_needed` ask is counted and a
-/// `closed` closure is reported.
+/// The reminder state of the goal of `view` after its reminder `used`, given at `given_at`, was
+/// used at `at` in the logical day `today`: the step cadence moves past `at`, a due day's reminder
+/// of `today` is spent, the journal's newest entry of `given_at` is seen, for `movement` the one
+/// whose text the reminder told, a `still_needed` ask is counted and a `closed` closure is
+/// reported.
 pub fn advanced(
     c: &Cadence,
-    at: i64,
+    (given_at, at): (i64, i64),
     today: &str,
     view: &AimView,
     mark: Option<&AimMark>,
-    why: AimWhy,
+    used: &AimOfferItem,
 ) -> AimMark {
+    let why = used.why;
     let kept = mark.cloned().unwrap_or_default();
     let anchor = view.anchor();
     let due = view.aim.due.as_deref().filter(|due| due_day(c, due, today));
@@ -474,6 +478,18 @@ pub fn advanced(
         Some(due) => (Some(due.to_owned()), Some(today.to_owned())),
         None => (kept.due_for, kept.due_on),
     };
+    // An entry added between the offer and its report was not told: it is the next news.
+    let mut entries = view.aim.journal.iter().rev();
+    let seen_entry = if why == AimWhy::Movement {
+        entries.find(|e| used.news.as_deref() == Some(e.text.as_str()))
+    } else {
+        entries.find(|e| e.at <= given_at)
+    };
+    let seen_entry = seen_entry.map_or(0, |e| e.id).max(kept.seen_entry);
+    // What the owner said in the turn itself they know already.
+    let later = view.aim.journal.iter().filter(|e| e.id > seen_entry);
+    let said = later.take_while(|e| e.source.starts_with(TOOL_SOURCE));
+    let seen_entry = said.last().map_or(seen_entry, |e| e.id);
     let (asked, asked_at) = if why == AimWhy::StillNeeded {
         (kept.asked + 1, at)
     } else {
@@ -490,7 +506,7 @@ pub fn advanced(
         next: c.next_after(anchor, at),
         due_for,
         due_on,
-        seen_entry: view.newest(),
+        seen_entry,
         last_used: at,
         asked,
         asked_at,
@@ -703,8 +719,8 @@ impl Host {
     }
 
     /// `marks` with the [`first_seen`] state of each goal of `views` the reminders had not seen
-    /// yet and the [`never_reported`] state of each `done` goal they will not report, each
-    /// stored.
+    /// yet and the [`never_reported`] state of each `done` goal they will not report, stored
+    /// together.
     ///
     /// # Errors
     /// The registry failed.
@@ -713,22 +729,24 @@ impl Host {
         views: &[AimView],
         mut marks: Vec<AimMark>,
     ) -> Result<Vec<AimMark>, String> {
-        let registry = lock(&self.registry);
+        let mut changed = Vec::new();
         for view in views {
             match marks.iter().position(|m| m.aim == view.aim.id) {
                 None => {
                     let mark = first_seen(view);
-                    registry.set_aim_mark(&mark)?;
+                    changed.push(mark.clone());
                     marks.push(mark);
                 }
                 Some(at) => {
                     if let Some(reported) = never_reported(view, &marks[at]) {
-                        registry.set_aim_mark(&reported)?;
+                        changed.push(reported.clone());
                         marks[at] = reported;
                     }
                 }
             }
         }
+        // One commit: the turn that asks waits 400 ms, and many goals can be new at once.
+        lock(&self.registry).set_aim_marks(&changed)?;
         Ok(marks)
     }
 
@@ -756,9 +774,10 @@ impl Host {
         Ok(ids)
     }
 
-    /// Moves goal `id` to its next reminder after one due for `why` was used at `at`; a failure
-    /// is one stderr line.
-    fn advance_aim(&self, id: i64, why: AimWhy, at: i64) {
+    /// Moves the goal of the reminder `used`, given at `given_at`, to its next one after its use at
+    /// `at`; a failure is one stderr line.
+    fn advance_aim(&self, used: &AimOfferItem, given_at: i64, at: i64) {
+        let id = used.id;
         let c = self.cadence();
         let view = {
             let store = lock(&self.aims);
@@ -774,7 +793,14 @@ impl Host {
         let registry = lock(&self.registry);
         let moved = registry.aim_marks().and_then(|marks| {
             let mark = marks.iter().find(|m| m.aim == id);
-            registry.set_aim_mark(&advanced(&c, at, &self.day_of(at), &view, mark, why))
+            registry.set_aim_mark(&advanced(
+                &c,
+                (given_at, at),
+                &self.day_of(at),
+                &view,
+                mark,
+                used,
+            ))
         });
         if let Err(e) = moved {
             eprintln!("paseka-plugins: goal {id} not moved to its next reminder: {e}");
@@ -1006,7 +1032,7 @@ impl Host {
     /// `not_found` for an unknown offer, `internal` when the registry fails or holds items that
     /// do not parse.
     pub fn goals_nudged(&self, id: &str, used: bool, now: i64) -> Result<GoalsNudged, Refusal> {
-        let ((outcome, settled), items) = {
+        let (report, items) = {
             let registry = lock(&self.registry);
             let report = registry
                 .report_offer(id, used, now)
@@ -1019,14 +1045,14 @@ impl Host {
                 .map_err(|e| internal(format!("the items of goal offer {id}: {e}")))?,
             None => Vec::new(),
         };
-        let outcome = if outcome == "used" {
+        let outcome = if report.outcome == "used" {
             GoalsNudgedOutcome::Used
         } else {
             GoalsNudgedOutcome::Skipped
         };
-        if settled && outcome == GoalsNudgedOutcome::Used {
+        if report.settled && outcome == GoalsNudgedOutcome::Used {
             for aim in items.iter().filter_map(GoalOfferEntry::aim) {
-                self.advance_aim(aim.id, aim.why, now);
+                self.advance_aim(aim, report.given_at, now);
             }
         }
         Ok(GoalsNudged {

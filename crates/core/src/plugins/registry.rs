@@ -827,8 +827,7 @@ impl Registry {
     }
 
     /// Settles the offer `id` as reported at `at`: `used` or skipped. A second report changes
-    /// nothing. Answers the offer's outcome and whether this report settled it, none for an
-    /// unknown id.
+    /// nothing. Answers the offer as it is then, none for an unknown id.
     ///
     /// # Errors
     /// A database error.
@@ -837,7 +836,7 @@ impl Registry {
         id: &str,
         used: bool,
         at: i64,
-    ) -> Result<Option<(String, bool)>, String> {
+    ) -> Result<Option<OfferReport>, String> {
         let outcome = if used { "used" } else { "skipped" };
         let settled = self
             .conn
@@ -847,16 +846,20 @@ impl Registry {
                 params![id, outcome, at],
             )
             .map_err(|e| sql(&e))?;
-        let outcome: Option<String> = self
-            .conn
+        self.conn
             .query_row(
-                "SELECT outcome FROM goal_offer WHERE id = ?1",
+                "SELECT outcome, at FROM goal_offer WHERE id = ?1",
                 params![id],
-                |r| r.get(0),
+                |r| {
+                    Ok(OfferReport {
+                        outcome: r.get(0)?,
+                        given_at: r.get(1)?,
+                        settled: settled > 0,
+                    })
+                },
             )
             .optional()
-            .map_err(|e| sql(&e))?;
-        Ok(outcome.map(|o| (o, settled > 0)))
+            .map_err(|e| sql(&e))
     }
 
     /// Keeps the items (JSON) of the offer `id`.
@@ -939,6 +942,21 @@ impl Registry {
         rows.collect::<Result<_, _>>().map_err(|e| sql(&e))
     }
 
+    /// Stores the reminder states `marks` of their goals in one commit, all or none.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn set_aim_marks(&self, marks: &[AimMark]) -> Result<(), String> {
+        if marks.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction().map_err(|e| sql(&e))?;
+        for mark in marks {
+            self.set_aim_mark(mark)?;
+        }
+        tx.commit().map_err(|e| sql(&e))
+    }
+
     /// Stores the reminder state `mark` of its goal.
     ///
     /// # Errors
@@ -995,6 +1013,17 @@ pub struct AimMark {
     pub asked_at: i64,
     /// The revision of the last closure reported, 0 for none.
     pub reported: i64,
+}
+
+/// An offer after a report of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferReport {
+    /// `used` or `skipped`.
+    pub outcome: String,
+    /// When the offer was given, Unix seconds.
+    pub given_at: i64,
+    /// Whether this report settled it.
+    pub settled: bool,
 }
 
 /// The goal-nudge offers' record the gate reads (ADR-0143 section 5).

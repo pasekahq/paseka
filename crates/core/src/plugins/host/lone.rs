@@ -24,7 +24,7 @@ use serde_json::json;
 
 use super::core_settings::{LONE_MESSAGE, MORNING_TIME};
 use super::evening::{LATE, MAX_PAYLOAD};
-use super::goals::{LAST_CALL_MINUTES, LAST_TURN, MAX_ITEMS, Moment, Nudging, gaps};
+use super::goals::{LAST_CALL_MINUTES, LAST_TURN, MAX_ITEMS, Moment, Nudging, OFFER_TIMEOUT, gaps};
 use super::{Host, lock};
 use crate::plugins::registry::OfferLedger;
 
@@ -333,6 +333,12 @@ impl Host {
         if now < at {
             return Some(at);
         }
+        // The goals of an offer a reply holds may be told already: its report decides.
+        if message != Message::Lone
+            && let Some(again) = self.offer_out(&day, now)
+        {
+            return Some(again);
+        }
         let told = match message {
             Message::Morning => self.used_aims(&day, None),
             Message::Lone | Message::DueDay => Ok(Vec::new()),
@@ -395,6 +401,14 @@ impl Host {
                 Some(now + RETRY)
             }
         }
+    }
+
+    /// When to look again while an offer given to a reply is not reported and not timed out; none
+    /// when there is none.
+    fn offer_out(&self, day: &str, now: i64) -> Option<i64> {
+        let ledger = lock(&self.registry).offer_ledger(day).ok()?;
+        let timeout = ledger.pending_since? + OFFER_TIMEOUT;
+        (now < timeout).then(|| timeout.min(now + RETRY))
     }
 
     /// Records the published message `id` of `day` with `items` as an offer used at `now`: it

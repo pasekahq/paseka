@@ -283,9 +283,12 @@ fn owner_cause(why: Option<&str>) -> AimCause {
     }
 }
 
+/// The start of the source of an entry a goal tool wrote in the owner's turn.
+pub(super) const TOOL_SOURCE: &str = "chat:owner_tool:";
+
 /// The source of a journal entry written by a tool call at `at`.
 pub fn tool_source(at: i64) -> String {
-    format!("chat:owner_tool:{at}")
+    format!("{TOOL_SOURCE}{at}")
 }
 
 /// `refusal` of the write of `what` (`goal 3`, `the due of goal 3`) in words for the model.

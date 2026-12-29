@@ -162,6 +162,113 @@ fn a_step_of_someone_else_reminds_only_when_its_goal_moved_or_was_silent_for_lon
 }
 
 #[test]
+fn news_added_between_an_offer_and_its_report_is_offered_next() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let step = Step {
+        text: "the synthetic bank answers".to_owned(),
+        who: Who::ThirdParty,
+    };
+    let new = NewAim {
+        next_step: Some(&step),
+        ..aim("a synthetic account is open")
+    };
+    let by = By::Actor(Actor::Agent);
+    let id = store
+        .create(&new, &cause(by, "the agent found it", 0), None)
+        .unwrap()
+        .id;
+    // The reminders see the goal without news first.
+    assert_eq!(
+        host.goals_context(t + HOUR, "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+    let letter = mail(2);
+    let (told, added) = ("the bank asked for a form", "the bank has the form");
+    store.append(id, &entry(told, Some(&letter), 120)).unwrap();
+    let at = t + 3 * HOUR;
+    let (offer, goal) = offered_aim(&host, at);
+    assert_eq!((goal.id, goal.news.as_deref()), (id, Some(told)));
+    store.append(id, &entry(added, Some(&letter), 181)).unwrap();
+    host.goals_nudged(&offer, true, at + 120).unwrap();
+
+    let (offer, goal) = offered_aim(&host, t + DAY);
+    assert_eq!(
+        (goal.id, goal.why, goal.news.as_deref()),
+        (id, AimWhy::Movement, Some(added))
+    );
+    host.goals_nudged(&offer, true, t + DAY + 60).unwrap();
+    assert_eq!(
+        host.goals_context(t + DAY + 7 * HOUR, "en").none,
+        Some(GoalsNone::NoGaps),
+        "both were told"
+    );
+
+    // The same with a reminder that tells no news: an answer added after "silence" was offered.
+    let at = t + 16 * DAY;
+    let (offer, goal) = offered_aim(&host, at);
+    assert_eq!((goal.id, goal.why), (id, AimWhy::Silence));
+    let answer = "the bank answered";
+    let minutes = (at - t) / 60 + 1;
+    store
+        .append(id, &entry(answer, Some(&letter), minutes))
+        .unwrap();
+    host.goals_nudged(&offer, true, at + 120).unwrap();
+    let (offer, goal) = offered_aim(&host, at + DAY);
+    assert_eq!(
+        (goal.id, goal.why, goal.news.as_deref()),
+        (id, AimWhy::Movement, Some(answer))
+    );
+
+    // What the owner says in the offer's own turn does not come back as news.
+    let said = "chat:owner_tool:1";
+    let minutes = (at + DAY - t) / 60 + 1;
+    store
+        .append(id, &entry("the user called the bank", Some(said), minutes))
+        .unwrap();
+    host.goals_nudged(&offer, true, at + DAY + 120).unwrap();
+    assert_eq!(
+        host.goals_context(at + 2 * DAY, "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+}
+
+#[test]
+fn the_first_sight_of_many_goals_is_stored_in_one_commit() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let by = By::Actor(Actor::Owner);
+    let mut last = 0;
+    for n in 0..30 {
+        let gist = format!("synthetic goal {n}");
+        last = store
+            .create(&aim(&gist), &cause(by, "the user set it", 0), None)
+            .unwrap()
+            .id;
+    }
+    let registry = rusqlite::Connection::open(host.settings().state.join("host.sqlite")).unwrap();
+    let marks = || -> i64 {
+        registry
+            .query_row("SELECT count(*) FROM aim_reminder", [], |r| r.get(0))
+            .unwrap()
+    };
+    // The write of the last goal fails: with a commit for each goal the others would be stored.
+    registry
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON aim_reminder WHEN NEW.aim_id = {last}
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+    assert_eq!(host.due_aims(t + 60), []);
+    assert_eq!(marks(), 0);
+    registry.execute_batch("DROP TRIGGER refuse").unwrap();
+    assert_eq!(host.due_aims(t + 60), []);
+    assert_eq!(marks(), 30);
+}
+
+#[test]
 fn a_goal_of_someone_else_created_with_an_entry_reminds_only_after_a_new_one() {
     let scratch = Scratch::new();
     let t = AIM_AT;
@@ -993,6 +1100,43 @@ fn the_morning_summary_leaves_out_a_line_a_reply_gave_and_is_not_sent_with_nothi
         "{:?}",
         host.audit_lines("core")
     );
+}
+
+#[test]
+fn the_morning_summary_waits_for_the_report_of_an_offer_or_its_ten_minutes() {
+    for reported in [true, false] {
+        let scratch = Scratch::new();
+        let t = nine();
+        let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+        let [due, draft, step] = morning_goals(&host, &mut store, t);
+        let id = morning_event(&host, t);
+        // A reply of 08:55 holds the goal due today and is not sent yet at nine.
+        let given = t - 5 * 60;
+        let (offer, goal) = offered_aim(&host, given);
+        assert_eq!(goal.id, due);
+        assert_eq!(host.morning_summary(t), Some(t + 60));
+        assert_eq!(host.morning_summary(given + 570), Some(given + 600));
+        assert_eq!(inbox_event(&root, &id).1, 0);
+
+        let at = if reported {
+            host.goals_nudged(&offer, true, t + 90).unwrap();
+            t + 120
+        } else {
+            given + 600
+        };
+        host.morning_summary(at);
+        let rest = [
+            (draft, "still_needed".to_owned()),
+            (step, "step".to_owned()),
+        ];
+        let lines = message_lines(&root, &id);
+        if reported {
+            assert_eq!(lines, rest);
+        } else {
+            assert_eq!(lines[0], (due, "due".to_owned()));
+            assert_eq!(lines[1..], rest);
+        }
+    }
 }
 
 #[test]
