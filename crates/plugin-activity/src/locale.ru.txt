@@ -22,6 +22,7 @@ never = Не записывать никогда
 keep.both = Оставить обе
 keep.watch = Оставить с часов
 keep.mine = Оставить мою
+conflict.settled = Одной из двух записей больше нет
 sources.unanswered = ждут ответа
 sources.ignored = не записаны
 sources.ignore = не записывать

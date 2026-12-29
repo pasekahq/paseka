@@ -286,12 +286,17 @@ fn log_in(conn: &Connection, ctx: &Ctx, args: &LogArgs, lacking: Lacking) -> Res
     });
     if let Some(asked) = conflict {
         result["asked"] = json!({"id": asked});
-        result["note"] = json!(ctx.say(
-            "note.conflict",
-            "Logged. The watch has an entry of the same kind that day: it does not count until the owner answers in «Waiting for you» which to keep.",
-        ));
+        result["note"] = json!(conflict_note(ctx));
     }
     Ok(Done::only(result))
+}
+
+/// What the agent is told when an entry by hand meets the watch's.
+fn conflict_note(ctx: &Ctx) -> &'static str {
+    ctx.say(
+        "note.conflict",
+        "Logged. The watch has an entry of the same kind that day: it does not count until the owner answers in «Waiting for you» which to keep.",
+    )
 }
 
 /// `activity_log`: one entry from the owner's words, or a question when the kind is new to the
@@ -335,7 +340,8 @@ fn previous_json(e: &Entry) -> String {
     .to_string()
 }
 
-/// `activity_correct`: changes an entry in place or deletes it, keeping its previous version.
+/// `activity_correct`: changes an entry in place or deletes it, keeping its previous version. An
+/// entry by hand moved to a kind and day of a watch's entry opens the question a new one would.
 ///
 /// # Errors
 /// No such entry, no reason, an unknown or archived kind, the refusals of the checks.
@@ -402,6 +408,10 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
         )?;
     }
     let mut result = Map::new();
+    if let Some(asked) = crate::source::after_correction(&tx, ctx, &e)? {
+        result.insert("asked".to_owned(), json!({"id": asked}));
+        result.insert("note".to_owned(), json!(conflict_note(ctx)));
+    }
     match entry_by_id(&tx, e.id)? {
         Some(now) => {
             let k = kind_by_id(&tx, now.kind_id)?;
@@ -533,8 +543,8 @@ fn reply_of(answer: &Answer, options: &[String]) -> Result<String, Fail> {
     }
 }
 
-/// Applies a new kind's answer: on yes creates the kind and logs the draft (asking its amount
-/// when the draft has none), on no drops it.
+/// Applies a new kind's answer: on yes creates the kind, unless an earlier answer did, and logs the
+/// draft (asking its amount when the draft has none), on no drops it.
 fn apply_new_kind(
     conn: &Connection,
     ctx: &Ctx,
@@ -555,13 +565,28 @@ fn apply_new_kind(
     }
     let name = answer.name.clone().unwrap_or_else(|| draft.kind.clone());
     let unit = answer.unit.clone().or_else(|| draft.unit.clone());
-    kind::create(
-        conn,
-        ctx,
-        &name,
-        unit.as_deref(),
-        draft.aggregate.as_deref(),
-    )?;
+    match find_kind(conn, &name)? {
+        Some(k) => {
+            // The unit the question named: without one it asked in the default.
+            let unit = crate::tools::unit_of(unit.as_deref().unwrap_or(""));
+            if unit != k.unit {
+                return Err(invalid(format!(
+                    "the kind {:?} exists by now and counts in {:?}, not {unit:?}; the question \
+                     stays open: answer it with the amount and unit = {:?}, or no",
+                    k.name, k.unit, k.unit
+                )));
+            }
+        }
+        None => {
+            kind::create(
+                conn,
+                ctx,
+                &name,
+                unit.as_deref(),
+                draft.aggregate.as_deref(),
+            )?;
+        }
+    }
     draft.kind = name;
     if answer.amount.is_some() {
         draft.amount.clone_from(&answer.amount);

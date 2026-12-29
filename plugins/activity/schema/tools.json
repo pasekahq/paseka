@@ -98,7 +98,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{entry?: {...}, progress?: {...}, deleted?: id}"
+   "description": "{entry?: {...}, progress?: {...}, deleted?: id, asked?: {id}, note?}; asked: the entry now meets one of a watch, and the open question is which to keep"
   }
  },
  "activity_kinds": {

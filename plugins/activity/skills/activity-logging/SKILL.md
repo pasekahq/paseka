@@ -50,8 +50,8 @@ program computes every number; you only pass the owner's words and show its answ
     the watch's or mine); the watch's entry does not count until he answers. Put a question to
     the owner in one line with its options and pass the answer back. When he wants a type filed
     elsewhere later, `activity_source_types` lists the types and `activity_source_type_set` moves
-    one (its entries move too). When `activity_log` answers `asked` with its `note`, say so in one
-    line.
+    one (its entries move too). When `activity_log` or `activity_correct` answers
+    `asked` with its `note`, say so in one line.
 11. **Where to edit.** Kinds and goals, and where each watch type goes, can also be edited in
     Settings → Plugins → "Sport and movement"; the tab shows the goals, the day's entries, the week
     and 30 days.

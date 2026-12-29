@@ -195,6 +195,48 @@ fn a_new_kind_is_a_question_until_the_owner_says_yes() {
 }
 
 #[test]
+fn a_second_yes_about_one_new_kind_logs_into_the_kind_the_first_made() {
+    let s = Store::new("new-kind-twice");
+    let ask = |words: &str, amount: u32, unit: &str| {
+        s.ok(
+            "activity_log",
+            json!({"words": words, "kind": "планка", "amount": amount, "unit": unit}),
+        )["asked"]["id"]
+            .clone()
+    };
+    let first = ask("планка 3 минуты", 3, "min");
+    let second = ask("ещё планка 2 минуты", 2, "min");
+    let third = s.ok(
+        "activity_log",
+        json!({"words": "планка 4", "kind": "планка", "amount": 4}),
+    )["asked"]["id"]
+        .clone();
+    let yes = "Создать и записать";
+    for id in [first, second] {
+        let answered = s.ok(
+            "activity_waiting",
+            json!({"answer": {"id": id, "option": yes}}),
+        );
+        assert_eq!(answered["answered"]["logged"]["kind"], json!("планка"));
+    }
+    assert_eq!(s.count("SELECT COUNT(*) FROM kind"), 1);
+    assert_eq!(live_entries(&s), 2);
+
+    // Asked without a unit, the amount was shown in times, not in the kind's minutes.
+    let (code, message) = s.refused(
+        "activity_waiting",
+        json!({"answer": {"id": third, "option": yes}}),
+    );
+    assert_eq!(code, RefusalCode::Invalid, "{message}");
+    assert_eq!(live_entries(&s), 2);
+    s.ok(
+        "activity_waiting",
+        json!({"answer": {"id": third, "option": yes, "amount": 1, "unit": "min"}}),
+    );
+    assert_eq!(live_entries(&s), 3);
+}
+
+#[test]
 fn a_no_to_a_new_kind_stores_nothing() {
     let s = Store::new("new-kind-no");
     let asked = s.ok(
@@ -777,6 +819,54 @@ fn the_settings_form_creates_and_edits_kinds_and_goals() {
         json!({"name": "бег", "aggregate": "average"}),
     );
     assert_eq!(code, RefusalCode::Invalid);
+}
+
+#[test]
+fn the_form_saved_unchanged_keeps_a_goal_with_only_a_maximum() {
+    let s = Store::new("form-max");
+    s.kind("кофе", "count", "sum");
+    let goals = || {
+        s.ok("activity_goals", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "кофе", "period": "day", "max": 20}),
+    );
+    let before = goals();
+    let save = |goal: Option<Value>| {
+        let mut sent = s.ok("activity_kinds", json!({}))["items"][0].clone();
+        assert_eq!(sent["name"], json!("кофе"));
+        for key in ["labels", "choices", "order"] {
+            sent.as_object_mut().unwrap().remove(key);
+        }
+        if let Some(goal) = goal {
+            sent["goal_day"] = goal;
+        }
+        s.ok("activity_kind_upsert", sent)["saved"]["goal_day"].clone()
+    };
+    let in_force = |min: Value, max: Value| {
+        let conn = rusqlite::Connection::open(s.dir.0.join("store.sqlite")).unwrap();
+        let got: (Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT min_milli, max_milli FROM goal ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((json!(got.0), json!(got.1)), (min, max));
+    };
+    // The form shows the minimum, and there is none.
+    assert_eq!(save(None), Value::Null);
+    assert_eq!(goals(), before);
+    in_force(Value::Null, json!(20_000));
+    assert_eq!(s.count("SELECT COUNT(*) FROM goal"), 1);
+    assert_eq!(save(Some(json!("10"))), json!(10));
+    in_force(json!(10_000), json!(20_000));
+    assert_eq!(save(Some(json!(""))), Value::Null);
+    in_force(Value::Null, json!(20_000));
 }
 
 #[test]

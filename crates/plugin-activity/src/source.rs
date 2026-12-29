@@ -34,7 +34,8 @@ use serde_json::{Map, Value, json};
 use paseka_contracts::generated::c12::{Event, StepsDay, StepsDayPayload, Workout, WorkoutPayload};
 
 use crate::tools::{
-    Ctx, Done, Fail, Kind, all_kinds, capital, find_kind, internal, invalid, kind_by_id, not_found,
+    Ctx, Done, Entry, Fail, Kind, all_kinds, capital, entry_by_id, find_kind, internal, invalid,
+    kind_by_id, not_found,
 };
 use crate::{amount, kind, russian, time};
 
@@ -993,25 +994,50 @@ fn keep_of(reply: &str, options: &[String]) -> Option<Keep> {
         Some(2) => return Some(Keep::Mine),
         _ => {}
     }
+    named(reply).next()
+}
+
+/// The words that name each choice, in the order they are looked for.
+const KEEP_WORDS: [(Keep, &[&str]); 3] = [
+    (Keep::Both, &["обе", "оба", "both", "все"]),
+    (Keep::Mine, &["мою", "мои", "моя", "mine", "ручн"]),
+    (Keep::Device, &["час", "watch", "device", "устрой"]),
+];
+
+/// The choices whose words the owner's text holds.
+fn named(reply: &str) -> impl Iterator<Item = Keep> {
     let text = crate::store::key_of(reply);
-    if ["обе", "оба", "both", "все"]
-        .iter()
-        .any(|w| text.contains(w))
-    {
-        Some(Keep::Both)
-    } else if ["мою", "мои", "моя", "mine", "ручн"]
-        .iter()
-        .any(|w| text.contains(w))
-    {
-        Some(Keep::Mine)
-    } else if ["час", "watch", "device", "устрой"]
-        .iter()
-        .any(|w| text.contains(w))
-    {
-        Some(Keep::Device)
-    } else {
-        None
-    }
+    KEEP_WORDS
+        .into_iter()
+        .filter(move |(_, words)| words.iter().any(|w| text.contains(w)))
+        .map(|(keep, _)| keep)
+}
+
+/// Words that turn a choice into its opposite: which one is then kept is not guessed.
+const AGAINST: [&str; 13] = [
+    "не",
+    "без",
+    "убери",
+    "убрать",
+    "удали",
+    "удалить",
+    "not",
+    "don't",
+    "dont",
+    "without",
+    "delete",
+    "remove",
+    "drop",
+];
+
+/// Whether the owner's text does not say which choice it means: it names more than one, or a
+/// word of [`AGAINST`].
+fn unclear(reply: &str) -> bool {
+    named(reply).count() > 1
+        || crate::store::key_of(reply)
+            .replace('\u{2019}', "'")
+            .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+            .any(|w| AGAINST.contains(&w))
 }
 
 /// The answer kept for a manual entry and a device's of `about`: open, answered, or never asked.
@@ -1633,6 +1659,62 @@ pub fn after_manual(
     ask_conflict(conn, ctx, k, day).map(Some)
 }
 
+/// After the owner corrected or deleted the entry that was `was`: when that left its kind and day,
+/// closes a question there that has lost one of its two sides, and where an entry by hand is now
+/// does what [`after_manual`] does for a new one. A device's entry the owner moved counts there.
+///
+/// # Errors
+/// A store error.
+pub fn after_correction(conn: &Connection, ctx: &Ctx, was: &Entry) -> Result<Option<String>, Fail> {
+    let now = entry_by_id(conn, was.id)?;
+    if now
+        .as_ref()
+        .is_some_and(|now| now.kind_id == was.kind_id && now.day == was.day)
+    {
+        return Ok(None);
+    }
+    settle_conflict(conn, ctx, was.kind_id, &was.day)?;
+    let Some(now) = now.filter(|now| !now.origin.starts_with("source:")) else {
+        return Ok(None);
+    };
+    match kind_by_id(conn, now.kind_id)? {
+        Some(k) => after_manual(conn, ctx, &k, &now.day),
+        None => Ok(None),
+    }
+}
+
+/// Closes the open question of `kind` on `day` when only one side of it is left, which counts. The
+/// question is then as never asked: another entry of the lost side opens it again.
+fn settle_conflict(conn: &Connection, ctx: &Ctx, kind: i64, day: &str) -> Result<(), Fail> {
+    let about = conflict_ref(kind, day);
+    if !matches!(asked_about(conn, &about)?, Asked::Open) {
+        return Ok(());
+    }
+    let device: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM entry WHERE deleted = 0 AND kind_id = ?1 AND day = ?2
+           AND origin LIKE 'source:%'",
+        params![kind, day],
+        |r| r.get(0),
+    )?;
+    if device > 0 && has_manual(conn, kind, day)? {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE entry SET held = 0 WHERE deleted = 0 AND held = 1 AND kind_id = ?1 AND day = ?2",
+        params![kind, day],
+    )?;
+    conn.execute(
+        "UPDATE waiting SET answer = ?2, answered_at = ?3, about_ref = NULL
+         WHERE about_ref = ?1 AND answer IS NULL",
+        params![
+            about,
+            ctx.say("conflict.settled", "One of the two entries is gone"),
+            ctx.now
+        ],
+    )?;
+    Ok(())
+}
+
 /// Applies an answer to a question of a source (`source_type` or `source_conflict`) in the open
 /// transaction `conn`.
 ///
@@ -1655,9 +1737,12 @@ pub fn answer(
         "source_conflict" => {
             let draft: ConflictDraft =
                 serde_json::from_str(draft).map_err(|e| internal(format!("its draft: {e}")))?;
-            let keep = keep_of(reply, options).ok_or_else(|| {
-                invalid("the answer is keep both, keep the watch's or keep mine; the question stays open")
-            })?;
+            let option = options.iter().any(|o| o == reply);
+            let keep = keep_of(reply, options)
+                .filter(|_| option || !unclear(reply))
+                .ok_or_else(|| {
+                    invalid("the answer is one of keep both, keep the watch's or keep mine; the question stays open")
+                })?;
             answer_conflict(conn, ctx, &draft, keep)
         }
         other => Err(internal(format!("no source question {other}"))),
@@ -1767,16 +1852,20 @@ fn file_type(
     map_type(conn, ctx, device_type, kind_id)?;
     // The records of another type that shared a moved entry are filed again by their own type.
     let mut others = Vec::new();
+    let mut left = Vec::new();
     if before != after && before != Mapping::Unanswered {
-        let filed: Vec<i64> = {
+        let filed: Vec<(i64, i64, String)> = {
             let mut stmt = conn.prepare(
-                "SELECT id FROM entry WHERE deleted = 0
+                "SELECT id, kind_id, day FROM entry WHERE deleted = 0
                    AND origin LIKE 'source:%' AND device_type = ?1 AND source_data IS NOT NULL",
             )?;
-            let rows = stmt.query_map(params![device_type], |r| r.get(0))?;
+            let rows = stmt.query_map(params![device_type], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
             rows.collect::<Result<_, _>>()?
         };
-        for id in filed {
+        for (id, kind, day) in filed {
+            left.push((kind, day));
             let records = linked(conn, id)?;
             revise(conn, ctx, id, "the owner filed the device type elsewhere")?;
             conn.execute(
@@ -1810,6 +1899,9 @@ fn file_type(
     }
     for r in &others {
         import(conn, ctx, r, counts)?;
+    }
+    for (kind, day) in left {
+        settle_conflict(conn, ctx, kind, &day)?;
     }
     close_type_question(
         conn,

@@ -58,8 +58,8 @@ output = "schema/tools.json#/activity_correct/output"
 name = "activity_kinds"
 kind = "read"
 faces = ["agent", "client"]
-description_en = "The owner's kinds of activity with their unit, how a day adds up (sum or max), other names and the daily and weekly goal in force today; with query, the kinds whose name holds it."
-description_ru = "Виды активности владельца: единица, как считать день, другие названия, цели на день и неделю."
+description_en = "The owner's kinds of activity with their unit, how a day adds up (sum or max), other names and the minimum of the daily and weekly goal in force today (activity_day also shows a maximum); with query, the kinds whose name holds it."
+description_ru = "Виды активности владельца: единица, как считать день, другие названия, минимум цели на день и неделю."
 input = "schema/tools.json#/activity_kinds/input"
 output = "schema/tools.json#/activity_kinds/output"
 
