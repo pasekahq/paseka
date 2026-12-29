@@ -361,9 +361,10 @@ def test_a_period_whose_key_another_card_holds_fails_naming_both(env, monkeypatc
     now = fake_time(monkeypatch, d)
     sid = mk_series(conn, every=60, max_runs=2)
     other = mk(conn, '[ok] holds the key', idem_key=f'series:{sid}:1')
-    with pytest.raises(RuntimeError) as error:
-        d.advance_series(now[0])
-    assert str(error.value) == f'idem_key of period 1 of series {sid} is held by card {other}'
+    assert d.advance_series(now[0]) == 0
+    [error] = events_of(conn, sid, 'card_error')
+    assert error['data'] == {
+        'part': 'series', 'error': f'RuntimeError: idem_key of period 1 of series {sid} is held by card {other}'}
     assert (instance_ids(conn, sid), api.card_row(conn, sid)['series_next']) == ([], 1)
 
 

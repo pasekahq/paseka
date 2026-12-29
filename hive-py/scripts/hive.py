@@ -960,7 +960,7 @@ def main(argv=None):
                     s = d.tick()
                     # A CLI write holding the lock skipped this pass: a due end notice must not wait an interval.
                     soon = 'skipped' in s and api.turn_end_due(conn)
-                    if s.get('launched') or s.get('advanced') or s.get('published') or s.get('reaped'):
+                    if s.get('launched') or s.get('advanced') or s.get('published') or s.get('reaped') or s.get('errors'):
                         print(json.dumps(s, ensure_ascii=False), flush=True)
                 except Exception as e:  # keep the loop alive; the error is visible in the journal
                     print(f'tick error: {type(e).__name__}: {e}', file=sys.stderr, flush=True)

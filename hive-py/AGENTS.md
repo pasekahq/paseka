@@ -198,8 +198,8 @@ its `wait_reason`), the `at` of its latest event of the kinds below (`api.WAITIN
 `updated_at`, clamped to `[created_at, now]`. Only these cards read their events, one indexed query each
 (`events_card`). A `running`, `review` or `check` card waits when it is not in progress, and its kinds start or end
 its claim, run or gate job, so the latest marks when it last stopped being in progress. Notes written while a card
-stays where it is (`steer`, `tagged`, `assigned`, `executor_wait`, `panel_wait`, `budget_wait`, `launch_error`, ...)
-do not count.
+stays where it is (`steer`, `tagged`, `assigned`, `executor_wait`, `panel_wait`, `budget_wait`, `launch_error`,
+`card_error`, ...) do not count.
 
 | State | Events |
 |---|---|

@@ -10,6 +10,7 @@ state is written in the same transaction as the state change.
 
 Lanes are pluggable (LANES): the MVP has one, 'task', limited by `concurrency`.
 """
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -61,6 +62,7 @@ VENDOR_ERROR_CHARS = 200
 SHOWN_PROCESSES = 3
 SHOWN_CMDLINE = 100
 STOP_UNIT_TIMEOUT_S = 30
+CARD_ERROR_RETRY_S = 60  # how long a card in queued or review waits after its own part of a tick raised (Dispatcher.card_guard)
 # The slices of the head classes, shipped in deploy/systemd (ADR-0103).
 HEADS_SLICE = 'hive-heads.slice'
 URGENT_SLICE = 'hive-urgent.slice'
@@ -123,6 +125,8 @@ class Dispatcher:
         self._launch_exhausted = False
         # Runs whose unit stop failed in this tick: wake_after_processes tries each once per tick (advance runs twice).
         self._stop_failed = set()
+        # What card_guard caught in this tick: the card, the part and the error of each.
+        self._card_errors = []
 
     def urgent_room(self):
         """Host room for an urgent-lane run: with [resources] enabled this tick's RAM and disk floors (urgent_floor_mb,
@@ -211,21 +215,57 @@ class Dispatcher:
             except BlockingIOError:
                 return {'skipped': 'another dispatcher holds the lock'}
             self._stop_failed = set()
-            reaped = self.reap() + self.stop_quiet_heads()
-            self.resource_room()  # sample every tick, including quiet queues: iowait stays recent
-            # Owner-visible checks first: slow series/epic bookkeeping must not delay the owner's answer.
-            early = self.schedule_checks(owner_only=True)
-            summary = {'reaped': reaped, 'advanced': early + self.advance(), 'launched': self.launch()}
-            summary['advanced'] += self.advance()   # a just-finished fast fake/gate may complete in the same tick
-            summary['nudged'] = self.nudge_waits()
+            self._card_errors = []
+            try:
+                reaped = self.reap() + self.stop_quiet_heads()
+                self.resource_room()  # sample every tick, including quiet queues: iowait stays recent
+                # Owner-visible checks first: slow series/epic bookkeeping must not delay the owner's answer.
+                early = self.schedule_checks(owner_only=True)
+                summary = {'reaped': reaped, 'advanced': early + self.advance(), 'launched': self.launch()}
+                summary['advanced'] += self.advance()   # a just-finished fast fake/gate may complete in the same tick
+                summary['nudged'] = self.nudge_waits()
+            except Exception:
+                # Finished results still leave. No `dispatcher_tick` mark: the watchdog reports a dispatcher that
+                # fails every tick.
+                self.publish()
+                raise
             summary['published'] = self.publish()
             # Last, once a tick: a hanging Telegram holds up only what the next tick would do.
             if sent := reminder.fallback(self):
                 summary['advanced'] += sent
                 summary['published'] += self.publish()
+            if self._card_errors:
+                summary['errors'] = self._card_errors
             with store.tx(self.conn):
                 store.meta_set(self.conn, 'dispatcher_tick', summary)
             return summary
+
+    @contextlib.contextmanager
+    def card_guard(self, card_id, part):
+        """Keep an error in one card's `part` of the tick on that card (card_error), so that every other card still gets
+        its turn. An error of the store itself is no card's and ends the tick."""
+        try:
+            yield
+        except sqlite3.OperationalError:
+            raise
+        except Exception as e:
+            self.card_error(card_id, part, f'{type(e).__name__}: {e}'[:1000])
+
+    def card_error(self, card_id, part, error):
+        """Journal `card_error` on the card, each error once since its last claimed run, and hold a queued card or one in
+        review for CARD_ERROR_RETRY_S; in any other state the next tick tries again. `observe` lists the card meanwhile."""
+        error = re.sub('[0-9a-f]{32}', '*', error)  # a run directory of its own in the path is no new error
+        data = {'part': part, 'error': error}
+        self._card_errors.append({'card': card_id, **data})
+        with store.tx(self.conn):
+            c = self.conn.execute('SELECT * FROM cards WHERE id=?', (card_id,)).fetchone()
+            known = self.conn.execute("""SELECT data FROM events WHERE card_id=? AND kind='card_error' AND id>(
+                                          SELECT coalesce(max(id), 0) FROM events WHERE card_id=? AND kind='claimed')""",
+                                      (card_id, card_id)).fetchall()
+            if data not in [json.loads(e['data']) for e in known]:
+                store.event(self.conn, card_id, 'card_error', data)
+            if c['state'] in ('queued', 'review'):
+                store.cas_card(self.conn, c, c['state'], retry_at=self.clock() + CARD_ERROR_RETRY_S)
 
     # ── reaping: runs whose process is gone, scripts past their timeout, quiet heads ─────────────
     def reap(self):
@@ -327,25 +367,28 @@ class Dispatcher:
         for c in self.conn.execute("SELECT * FROM cards WHERE state='created'").fetchall():
             if c['not_before'] and c['not_before'] > now:
                 continue
-            if c['reminder'] is not None:
-                n += reminder.make_due(self, c)
-                continue
-            with store.tx(self.conn):
-                if store.cas_card(self.conn, c, 'queued'):
-                    store.event(self.conn, c['id'], 'queued')
-                    n += 1
+            with self.card_guard(c['id'], 'queue'):
+                if c['reminder'] is not None:
+                    n += reminder.make_due(self, c)
+                    continue
+                with store.tx(self.conn):
+                    if store.cas_card(self.conn, c, 'queued'):
+                        store.event(self.conn, c['id'], 'queued')
+                        n += 1
         n += self.stop_for_steers()
         n += self.poll_external(now)
         n += self.wake_after_processes()
         for r in self.conn.execute(f"SELECT * FROM runs WHERE handled=0 AND status IN ({','.join('?' * len(store.FINISHED_RUN))}) ORDER BY id",
                                    store.FINISHED_RUN).fetchall():
-            n += self.handle_run(r)
-            self.stop_passed_over_leftovers(r)
+            with self.card_guard(r['card_id'], 'run'):
+                n += self.handle_run(r)
+                self.stop_passed_over_leftovers(r)
         n += self.schedule_checks()
         for c in self.conn.execute("""SELECT * FROM cards WHERE state='done' AND recheck_due IS NOT NULL
                                     AND recheck_due<=? AND (recheck_until IS NULL OR ?<recheck_until)
                                     AND (recheck_max IS NULL OR recheck_attempts<recheck_max)""", (now, now)).fetchall():
-            n += self.schedule_gate(c, 'recheck')
+            with self.card_guard(c['id'], 'recheck'):
+                n += self.schedule_gate(c, 'recheck')
         n += self.hold_dependents()
         return n
 
@@ -355,11 +398,12 @@ class Dispatcher:
         for c in self.conn.execute("SELECT * FROM cards WHERE state='check'").fetchall():
             if owner_only and not self.fast_gate(c):
                 continue
-            if not self.judge_due(c):
-                if c['retry_at'] is None or c['retry_at'] <= self.clock():  # an unknown gate asks again at retry_at
-                    n += self.schedule_gate(c, 'gate')
-            elif c['retry_at'] is None or c['retry_at'] <= self.clock():
-                n += self.schedule_gate(c, 'judge')
+            with self.card_guard(c['id'], 'check'):
+                if not self.judge_due(c):
+                    if c['retry_at'] is None or c['retry_at'] <= self.clock():  # an unknown gate asks again at retry_at
+                        n += self.schedule_gate(c, 'gate')
+                elif c['retry_at'] is None or c['retry_at'] <= self.clock():
+                    n += self.schedule_gate(c, 'judge')
         return n
 
     @staticmethod
@@ -382,7 +426,7 @@ class Dispatcher:
         n = 0
         for row in self.conn.execute("SELECT id FROM cards WHERE kind='recurring' AND state='blocked' AND wait_reason=?",
                                      (api.WAIT_SCHEDULE,)).fetchall():
-            with store.tx(self.conn):
+            with self.card_guard(row['id'], 'series'), store.tx(self.conn):
                 s = self.conn.execute('SELECT * FROM cards WHERE id=?', (row['id'],)).fetchone()
                 if s['state'] != 'blocked' or s['wait_reason'] != api.WAIT_SCHEDULE:
                     continue
@@ -2020,15 +2064,16 @@ class Dispatcher:
                                       ORDER BY priority DESC, created_at""", (now,)).fetchall():
             if api.admission_class(c, self.cfg) != cls or c['card_class'] == api.TURN:
                 continue
-            reason = self.head_round_reason(c) or self.admit_external(c['executor'])
-            if reason is None:
-                rid = self.send_external(c)
-                if rid:
-                    launched.append(rid)
-            elif c['on_unavailable'] == 'fallback':
-                fallback[c['id']] = reason
-            else:
-                self.wait_for_executor(c, c['executor'], reason)
+            with self.card_guard(c['id'], 'launch'):
+                reason = self.head_round_reason(c) or self.admit_external(c['executor'])
+                if reason is None:
+                    rid = self.send_external(c)
+                    if rid:
+                        launched.append(rid)
+                elif c['on_unavailable'] == 'fallback':
+                    fallback[c['id']] = reason
+                else:
+                    self.wait_for_executor(c, c['executor'], reason)
         for lane in lanes(self.cfg):
             self.shed_overload(lane)
             free = self.head_room(lane, urgent)
@@ -2046,10 +2091,11 @@ class Dispatcher:
                 if free <= 0:
                     break
                 if c['card_class'] == api.TURN:
-                    rid = self.rerun_turn(c)
-                    if rid:
-                        launched.append(rid)
-                        free -= 1
+                    with self.card_guard(c['id'], 'launch'):
+                        rid = self.rerun_turn(c)
+                        if rid:
+                            launched.append(rid)
+                            free -= 1
                     continue
                 if c['state'] == 'queued' and c['executor'] is not None and c['id'] not in fallback:
                     continue
@@ -2063,17 +2109,19 @@ class Dispatcher:
                            if member is not None else c)
                     if cur['state'] not in ('queued', 'running', 'review'):
                         break
-                    rid = self.start_run(cur, limits, member, executor_reason=fallback.get(c['id']))
-                    if rid:
-                        launched.append(rid)
-                        free -= 1
-                if c['panel'] and free > 0:
-                    cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
-                    if cur['state'] == 'running' and self.panel_ready(cur):
-                        rid = self.start_run(cur, limits, synthesis=True)
+                    with self.card_guard(c['id'], 'launch'):
+                        rid = self.start_run(cur, limits, member, executor_reason=fallback.get(c['id']))
                         if rid:
                             launched.append(rid)
                             free -= 1
+                if c['panel'] and free > 0:
+                    cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
+                    if cur['state'] == 'running' and self.panel_ready(cur):
+                        with self.card_guard(c['id'], 'launch'):
+                            rid = self.start_run(cur, limits, synthesis=True)
+                            if rid:
+                                launched.append(rid)
+                                free -= 1
         # Scripts have their own bounded pool and never query model quotas or occupy a head slot.
         active = self.active_scripts()
         for c in self.conn.execute("""SELECT * FROM cards WHERE state='queued' AND script IS NOT NULL
@@ -2083,10 +2131,11 @@ class Dispatcher:
                 continue
             if not urgent and active >= self.cfg.get('script_concurrency', 4):
                 break
-            rid = self.start_script(c)
-            if rid:
-                launched.append(rid)
-                active += 1
+            with self.card_guard(c['id'], 'launch'):
+                rid = self.start_script(c)
+                if rid:
+                    launched.append(rid)
+                    active += 1
         return launched
 
     def expire_script_window(self, c, now):
@@ -2119,8 +2168,13 @@ class Dispatcher:
         if c['eligible_from'] is not None and self.clock() < c['eligible_from']:
             return None  # tried again on every tick: no run directory before the window
         from .script import command
+        try:
+            argv = command(c['script'])
+        except ValueError as e:
+            with store.tx(self.conn):
+                self.finish(c, 'blocked', f"script {c['script']} cannot start: {e}")
+            return None
         workdir = heads.prepare_workspace(self.cfg, c)
-        argv = command(c['script'])
         run_dir = workdir / '.hive' / f'script-{uuid.uuid4().hex}'
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         job = {'script': True, 'argv': argv, 'cwd': str(workdir), 'prompt': '',
@@ -2175,14 +2229,16 @@ class Dispatcher:
                 return None
         fallback_reason = None
         allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'], via=c['via'])
+        if member is None:
+            # A model pin brings its own head; every other head of the card comes from the ladder.
+            pinned = c['assignee'] if c['model'] is not None and role == 'worker' and not synthesis else None
+            for v in [v for v in allowed if v != pinned and v not in self.cfg['ladder'].get(c['step'], {})]:
+                allowed.remove(v)
+                why[v] = 'no ladder head at this step'
         if synthesis:
             prior = self.panel_runs(c, c['round']).get(store.SYNTHESIS)
             if prior is not None and not prior['handled']:
                 return None
-            allowed = [v for v in allowed if v in self.cfg['ladder'][c['step']]]
-            for v in heads.VENDORS:
-                if v not in self.cfg['ladder'][c['step']]:
-                    why[v] = 'no ladder head at this step'
             vendor = heads.pick_vendor(allowed, heads.recent_vendors(self.conn, self.cfg.get('pick_window', 12)),
                                        {v: vc.get('weight', 1.0) for v, vc in self.cfg['vendors'].items()})
         elif member is not None:
@@ -2414,7 +2470,9 @@ class Dispatcher:
     # ── external executors ─────────────────────────────────────────────────
     def admit_external(self, name):
         """The only gate before an external `send`: None when the executor may take a card now, else the reason."""
-        ec, now = self.cfg['executors'][name], self.clock()
+        ec, now = self.cfg.get('executors', {}).get(name), self.clock()
+        if ec is None:
+            return f'{name} is not configured'
         cooldown, _ = store.meta_get(self.conn, f'executor_cooldown:{name}')
         if cooldown and cooldown['until'] > now:
             return f"{name} cooldown until {cooldown['until']:.0f} ({cooldown['reason']})"
@@ -2665,54 +2723,58 @@ class Dispatcher:
                                              c.wait_reason AS card_wait FROM runs r JOIN cards c ON c.id=r.card_id
                                       WHERE r.status IN ('starting','running') AND r.vendor = c.executor
                                       ORDER BY r.id""").fetchall():
-            name = r['executor']
-            ec = self.cfg['executors'][name]
-            if r['status'] == 'starting':
-                self.end_external(r['id'], 'crashed', None, SEND_UNKNOWN,
-                                  f'send outcome unknown: run {r["id"]} has no {name} job id after a restart')
+            with self.card_guard(r['card_id'], 'poll'):
+                name = r['executor']
+                ec = self.cfg.get('executors', {}).get(name)
+                if r['status'] == 'starting':
+                    self.end_external(r['id'], 'crashed', None, SEND_UNKNOWN,
+                                      f'send outcome unknown: run {r["id"]} has no {name} job id after a restart')
+                    n += 1
+                    continue
+                final = r['card_state'] in store.TERMINAL and r['card_wait'] is None
+                if ec is None and not final:  # its answer waits until the config names the executor again
+                    self.poll_failed(r, now, 'error', f'{name} is not configured')
+                    continue
+                if final or now - r['started_at'] > ec['timeout_s']:
+                    n += self.reap_external(r, now, margin)
+                    continue
+                if r['end_notice'] == api.END_DUE:
+                    with store.tx(self.conn):
+                        self.conn.execute('UPDATE runs SET end_notice=? WHERE id=?', (api.END_TAKEN, r['id']))
+                elif now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:
+                    continue
                 n += 1
-                continue
-            final = r['card_state'] in store.TERMINAL and r['card_wait'] is None
-            if final or now - r['started_at'] > ec['timeout_s']:
-                n += self.reap_external(r, now, margin)
-                continue
-            if r['end_notice'] == api.END_DUE:
-                with store.tx(self.conn):
-                    self.conn.execute('UPDATE runs SET end_notice=? WHERE id=?', (api.END_TAKEN, r['id']))
-            elif now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:
-                continue
-            n += 1
-            try:
-                p = api.call_executor(self.cfg, name, 'get', r['job'], '--json')
-            except (OSError, subprocess.TimeoutExpired) as e:
-                self.poll_failed(r, now, 'error', f'{name} get: {type(e).__name__}: {e}')
-                continue
-            if p.returncode == 2:
-                with store.tx(self.conn):
-                    self.conn.execute("UPDATE runs SET heartbeat_at=?, outcome=NULL, error=NULL WHERE id=? AND status='running'",
-                                      (now, r['id']))
-                continue
-            if name == store.ENGINE and api.turn_gone(p):
-                self.end_external(r['id'], 'crashed', p.returncode, 'error',
-                                  f"{name} has no turn {r['job']}: {p.stderr.strip()[-500:]}")
-                continue
-            if p.returncode != 0:
-                self.poll_failed(r, now, 'auth' if p.returncode == 3 else 'error',
-                                 f'{name} get exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}')
-                continue
-            try:
-                answer = json.loads(p.stdout)
-                root = Path(r['workdir'])
-                for f in answer['files']:
-                    shutil.copy2(f, root / Path(f).name)
-                (root / 'REPORT.md').write_text(answer['text'])
-                failed = name == store.ENGINE and answer['failed'] and not api.event_turn(r)
-            except (ValueError, KeyError, TypeError, OSError) as e:
-                self.poll_failed(r, now, 'error', f'{name} answer unusable: {type(e).__name__}: {e}')
-                continue
-            outcome, error = (UNANSWERED, UNANSWERED_REASON + answer['text']) if failed else ('ok', None)
-            self.end_external(r['id'], 'exited', 0, outcome, error, report=answer['text'],
-                              files=[Path(f).name for f in answer['files']])
+                try:
+                    p = api.call_executor(self.cfg, name, 'get', r['job'], '--json')
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    self.poll_failed(r, now, 'error', f'{name} get: {type(e).__name__}: {e}')
+                    continue
+                if p.returncode == 2:
+                    with store.tx(self.conn):
+                        self.conn.execute("UPDATE runs SET heartbeat_at=?, outcome=NULL, error=NULL WHERE id=? AND status='running'",
+                                          (now, r['id']))
+                    continue
+                if name == store.ENGINE and api.turn_gone(p):
+                    self.end_external(r['id'], 'crashed', p.returncode, 'error',
+                                      f"{name} has no turn {r['job']}: {p.stderr.strip()[-500:]}")
+                    continue
+                if p.returncode != 0:
+                    self.poll_failed(r, now, 'auth' if p.returncode == 3 else 'error',
+                                     f'{name} get exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}')
+                    continue
+                try:
+                    answer = json.loads(p.stdout)
+                    root = Path(r['workdir'])
+                    for f in answer['files']:
+                        shutil.copy2(f, root / Path(f).name)
+                    (root / 'REPORT.md').write_text(answer['text'])
+                    failed = name == store.ENGINE and answer['failed'] and not api.event_turn(r)
+                except (ValueError, KeyError, TypeError, OSError) as e:
+                    self.poll_failed(r, now, 'error', f'{name} answer unusable: {type(e).__name__}: {e}')
+                    continue
+                outcome, error = (UNANSWERED, UNANSWERED_REASON + answer['text']) if failed else ('ok', None)
+                self.end_external(r['id'], 'exited', 0, outcome, error, report=answer['text'],
+                                  files=[Path(f).name for f in answer['files']])
         return n
 
     def reap_external(self, r, now, margin):
@@ -2722,7 +2784,11 @@ class Dispatcher:
         card Dispatcher.stop_cancelled_runs asked it this tick); without either it is still reaped, as run_reaped,
         once it ran heartbeat_stale_s (at least 120 s) past timeout_s or, polled before, its last poll is that much
         older than poll_s. Returns 1."""
-        ec = self.cfg['executors'][r['executor']]
+        ec = self.cfg.get('executors', {}).get(r['executor'])
+        if ec is None:  # a final card's: nobody is left to ask
+            self.end_external(r['id'], 'interrupted', None, 'interrupted',
+                              f"card {r['card_id']} is {r['card_state']}; {r['executor']} is not configured")
+            return 1
         timed_out = now - r['started_at'] > ec['timeout_s']
         status = 'timeout' if timed_out else 'interrupted'
         error = (f"{r['executor']} job {r['job']} unanswered after {ec['timeout_s']}s" if timed_out
@@ -2913,7 +2979,8 @@ def observe(conn, cfg, now=None):
     for c in conn.execute("""SELECT c.*, (SELECT vendor FROM runs WHERE card_id=c.id AND role='worker' ORDER BY id DESC LIMIT 1)
                              AS worker_vendor FROM cards c WHERE state IN ('running','check','review')""").fetchall():
         external = c['executor'] is not None and c['worker_vendor'] == c['executor']
-        limit = (c['script_timeout'] if c['script'] else cfg['executors'][c['executor']]['timeout_s'] if external else store.step_timeout(cfg, c['step'])) * 1.5
+        ec = cfg.get('executors', {}).get(c['executor']) if external else None
+        limit = (c['script_timeout'] if c['script'] else ec['timeout_s'] if ec else store.step_timeout(cfg, c['step'])) * 1.5
         # A judge retry waits for the gateway's time; the age starts when it falls due.
         since = max(c['updated_at'], c['retry_at']) if c['state'] == 'check' and c['retry_at'] is not None else c['updated_at']
         if now - since > limit:
@@ -2923,6 +2990,15 @@ def observe(conn, cfg, now=None):
         since = max(c['updated_at'], c['retry_at']) if c['retry_at'] is not None else c['updated_at']
         if now - since > 3600:
             out.append({'kind': 'queued_long', 'card': c['id'], 'age_s': int(now - since)})
+    # A card whose own part of the tick raises: every tick tries it again (the last tick's errors), a card in queued or
+    # review after a hold that keeps it from ever growing old above.
+    failing = {e['card']: e for e in (tick or {}).get('errors', [])}
+    for e in conn.execute("""SELECT c.id, e.kind, e.data FROM cards c JOIN events e ON e.id=(
+                                 SELECT max(id) FROM events WHERE card_id=c.id
+                                 AND kind IN ('card_error','claimed','run_finished','retry'))
+                             WHERE c.state IN ('queued','review') AND e.kind='card_error'""").fetchall():
+        failing[e['id']] = {'card': e['id'], **json.loads(e['data'])}
+    out += [{'kind': 'card_error', **e} for e in failing.values()]
     hold_limit = cfg['held_long_s']
     for c in conn.execute("""SELECT id, title, acceptance, created_at FROM cards
                              WHERE state='created' AND not_before>? AND recheck_every IS NULL""", (now,)).fetchall():

@@ -140,11 +140,14 @@ def validate_assignment(assignee, on_unavailable, executors):
 
 def call_executor(cfg, name, *args, stdin_text=None):
     """Run one call of external executor `name`'s client command with `args` and `stdin_text` on its stdin (none when
-    None), within its call_timeout_s; the answer is the caller's to read."""
-    ec = cfg['executors'][name]
+    None), within its call_timeout_s; the answer is the caller's to read, bytes that are not UTF-8 replaced. An executor
+    the config does not name is an OSError, as a client that cannot start."""
+    ec = cfg.get('executors', {}).get(name)
+    if ec is None:
+        raise FileNotFoundError(f'{name} is not configured')
     feed = {'stdin': subprocess.DEVNULL} if stdin_text is None else {'input': stdin_text}
     return subprocess.run(list(ec['command']) + list(args), capture_output=True, text=True,
-                          timeout=ec['call_timeout_s'], **feed)
+                          errors='replace', timeout=ec['call_timeout_s'], **feed)
 
 
 def validate_external(cfg, executor, kind, assignee, model, effort, panel, task_type):
@@ -1324,7 +1327,8 @@ def placement(conn, card, now, alive):
 # by state; the latest of them is its `waiting_since`. Kinds written next to each state change in api.py and
 # dispatcher.py. A running, review or check card waits when it is not in progress: its kinds are those that start or
 # end its claim, run or gate job, so the latest marks when it last stopped being in progress. Notes written while the
-# card stays where it is (steer, tagged, assigned, executor_wait, budget_wait, panel_wait, launch_error, ...) do not count.
+# card stays where it is (steer, tagged, assigned, executor_wait, budget_wait, panel_wait, launch_error,
+# card_error, ...) do not count.
 WAITING_SINCE_EVENTS = {
     'created': ('created', 'dependency_cleared'),
     'queued': ('queued', 'retry', 'deferred', 'dispute_resolved', 'owner_answered', 'assignee_provider_wait',
