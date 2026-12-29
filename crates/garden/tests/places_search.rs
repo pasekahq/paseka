@@ -7,9 +7,10 @@ mod bed;
 
 use paseka_garden::api::{ApiError, Garden, Hybrid};
 use paseka_garden::miss::ProducerKey;
+use paseka_garden::model::{Attrs, Entity, EntityId, EntityKind};
 use paseka_garden::places_import;
 use paseka_garden::rerank::NoReranker;
-use paseka_garden::store::Store;
+use paseka_garden::store::{MergeOrigin, Store};
 use paseka_garden::wire::c7;
 use paseka_garden::wire::c7::OpenState::{Open, ProbablyOpen, Unknown};
 use serde_json::{Value, json};
@@ -173,6 +174,180 @@ fn id(g: &Garden, name: &str) -> String {
             |r| r.get(0),
         )
         .unwrap()
+}
+
+/// Merges the place `gone` into `kept`; the merge's id.
+fn merge(g: &mut Garden, gone: &str, kept: &str) -> i64 {
+    g.store_mut()
+        .merge_entities(
+            &EntityId(gone.into()),
+            &EntityId(kept.into()),
+            &MergeOrigin::new("owner"),
+            NOW,
+        )
+        .unwrap()
+        .id
+}
+
+fn verdict(g: &mut Garden, place: &str, verdict: i64, age_days: i64, source_ref: &str) {
+    let req: c7::PlacesVerdictRequest = serde_json::from_value(json!({
+        "place": place, "verdict": verdict, "said_at": NOW - age_days * DAY,
+        "source_ref": source_ref,
+    }))
+    .unwrap();
+    g.garden_places_verdict(&req, NOW).unwrap();
+}
+
+/// Two entries of one place: `Lantern Noodle Bar`, seen later and with a point, and `Lantern
+/// Noodles`, without one; their ids.
+fn two_entries(g: &mut Garden) -> (String, String) {
+    write(
+        g,
+        json!([
+            {"name": "Lantern Noodle Bar", "status": "active", "source": "fixture-maps", "attrs": [
+                obs("location", "0.5000, -25.0000", 3), obs("rating", "4.7", 1),
+                obs("cuisine", "noodles", 3)]},
+            {"name": "Lantern Noodles", "status": "candidate", "source": "fixture-maps", "attrs": [
+                obs("rating", "4.1", 5), obs("review_count", "210", 5)]},
+        ]),
+    );
+    (id(g, "Lantern Noodle Bar"), id(g, "Lantern Noodles"))
+}
+
+#[test]
+fn merged_places_are_answered_once_with_the_newest_value_of_each_attribute_until_the_undo() {
+    let mut g = garden();
+    let (bar, noodles) = two_entries(&mut g);
+    verdict(&mut g, &bar, 1, 4, "chat:msg-7201");
+    let before = search(&g, json!({}));
+    assert_eq!(before.len(), 2);
+
+    let merged = merge(&mut g, &bar, &noodles);
+    let near = json!({
+        "filters": {"cuisine": ["noodles"], "max_distance_m": 500, "min_rating": 4.6},
+        "near": {"lat": 0.5, "lon": -25.0},
+    });
+    for req in [json!({}), near.clone()] {
+        let hits = search(&g, req);
+        assert_eq!(names(&hits), ["Lantern Noodles"]);
+        let hit = &hits[0];
+        assert_eq!((&hit.id, hit.status), (&noodles, c7::PlaceStatus::Active));
+        assert_eq!(hit.verdict.as_ref().map(|v| v.verdict), Some(1));
+        assert_eq!(hit.marks, []);
+        let attrs: Vec<_> = hit
+            .attrs
+            .iter()
+            .map(|a| (a.key.as_str(), a.value.as_str()))
+            .collect();
+        assert_eq!(
+            attrs,
+            [
+                ("cuisine", "noodles"),
+                ("location", "0.5000, -25.0000"),
+                ("rating", "4.7"),
+                ("review_count", "210")
+            ]
+        );
+    }
+    for filters in [
+        json!({"min_rating": 4.8}),
+        json!({"max_price_for_two": 40.0}),
+        json!({"status": ["candidate"]}),
+    ] {
+        assert_eq!(search(&g, json!({ "filters": filters })), [], "{filters}");
+    }
+
+    g.store_mut().unmerge(merged, "owner", NOW).unwrap();
+    assert_eq!(search(&g, json!({})), before);
+}
+
+#[test]
+fn a_rejection_of_a_merged_place_holds_for_the_survivor_until_a_later_word_or_the_undo() {
+    let mut g = garden();
+    let (bar, noodles) = two_entries(&mut g);
+    verdict(&mut g, &bar, -1, 4, "chat:msg-7202");
+    let before = search(&g, json!({}));
+    assert_eq!(names(&before), ["Lantern Noodles"]);
+
+    let merged = merge(&mut g, &bar, &noodles);
+    assert_eq!(search(&g, json!({})), []);
+    // The same words written again, now about the survivor.
+    verdict(&mut g, &noodles, -1, 4, "chat:msg-7202");
+    g.store_mut().unmerge(merged, "owner", NOW).unwrap();
+    assert_eq!(search(&g, json!({})), before);
+
+    merge(&mut g, &bar, &noodles);
+    let req: c7::PlacesVerdictRequest = serde_json::from_value(json!({
+        "place": noodles, "verdict": 1, "said_at": NOW - 2 * DAY,
+        "source_ref": "chat:msg-7203", "better_than": bar,
+    }))
+    .unwrap();
+    g.garden_places_verdict(&req, NOW).unwrap();
+    let hits = search(&g, json!({}));
+    assert_eq!(names(&hits), ["Lantern Noodles"]);
+    let better_than = &hits[0].verdict.as_ref().unwrap().better_than;
+    assert_eq!(better_than, &None, "not better than itself");
+}
+
+#[test]
+fn a_status_written_after_the_merge_stands_over_that_of_any_entry() {
+    let mut g = garden();
+    let (bar, noodles) = two_entries(&mut g);
+    let set = |g: &mut Garden, id: &str, status: &str, at: i64| {
+        let req: c7::PlacesWriteRequest = serde_json::from_value(json!({
+            "places": [{"id": id, "status": status, "source": "owner"}]
+        }))
+        .unwrap();
+        let out = g.garden_places_write(&req, at).unwrap();
+        assert_eq!(out.places[0].outcome, c7::PlaceOutcome::Found);
+    };
+    set(&mut g, &noodles, "active", NOW + 1);
+    set(&mut g, &bar, "gone", NOW + 2);
+    merge(&mut g, &bar, &noodles);
+    assert_eq!(search(&g, json!({})), []);
+    set(&mut g, &noodles, "active", NOW + 3);
+    assert_eq!(names(&search(&g, json!({}))), ["Lantern Noodles"]);
+    set(&mut g, &bar, "gone", NOW + 4);
+    assert_eq!(search(&g, json!({})), []);
+}
+
+#[test]
+fn places_merged_into_one_outside_the_bed_are_answered_and_judged_as_the_survivor() {
+    let mut g = garden();
+    let (bar, noodles) = two_entries(&mut g);
+    verdict(&mut g, &noodles, 0, 9, "chat:msg-7205");
+    let kept = Entity {
+        id: EntityId("place:harbour-canteen".into()),
+        kind: EntityKind::Place,
+        name: "Harbour Canteen".into(),
+        aliases: vec![],
+        domain: None,
+        attrs: Attrs::None,
+    };
+    g.store_mut().upsert_entity(&kept).unwrap();
+    merge(&mut g, &bar, &kept.id.0);
+    merge(&mut g, &noodles, &kept.id.0);
+
+    let near = json!({"filters": {"max_distance_m": 500}, "near": {"lat": 0.5, "lon": -25.0}});
+    let hits = search(&g, near.clone());
+    assert_eq!(names(&hits), ["Harbour Canteen"]);
+    assert_eq!(hits[0].id, kept.id.0);
+
+    verdict(&mut g, &kept.id.0, -1, 0, "chat:msg-7205");
+    assert_eq!(names(&search(&g, near.clone())), ["Harbour Canteen"]);
+    verdict(&mut g, &kept.id.0, -1, 0, "chat:msg-7204");
+    assert_eq!(search(&g, near), []);
+
+    // A write by its name alone finds it too, and gives it a row of its own.
+    let req: c7::PlacesWriteRequest = serde_json::from_value(json!({
+        "places": [{"name": "Harbour Canteen", "status": "candidate", "source": "fixture-maps"}]
+    }))
+    .unwrap();
+    let out = g.garden_places_write(&req, NOW).unwrap();
+    assert_eq!(
+        (out.places[0].outcome, out.places[0].id.as_deref()),
+        (c7::PlaceOutcome::Adopted, Some(kept.id.0.as_str()))
+    );
 }
 
 #[test]

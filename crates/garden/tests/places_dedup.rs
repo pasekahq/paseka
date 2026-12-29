@@ -150,10 +150,22 @@ fn the_same_osm_id_under_another_name_and_far_away_is_the_same_place() {
     repeat_writes_nothing(&mut g, &renamed, &id);
 }
 
-/// A place merged into another entity keeps its `osm_id` row in the bed, but a later write
-/// with that `osm_id` never lands on the merged-away id.
+/// Merges `gone` into `kept`; the merge's id.
+fn merge(g: &mut Garden, gone: &str, kept: &str) -> i64 {
+    g.store_mut()
+        .merge_entities(
+            &EntityId(gone.into()),
+            &EntityId(kept.into()),
+            &MergeOrigin::new("owner"),
+            NOW,
+        )
+        .unwrap()
+        .id
+}
+
+/// The writes land on the entry that was merged away, so the undo has everything back.
 #[test]
-fn a_place_merged_away_is_not_found_by_its_osm_id() {
+fn a_place_merged_away_is_found_as_the_survivor_by_its_osm_id() {
     let mut g = garden();
     let lantern = place("Lantern Noodle Bar", &[obs("osm_id", "node/9100002")]);
     let gone = placed(&mut g, &lantern, c7::PlaceOutcome::Created);
@@ -162,29 +174,91 @@ fn a_place_merged_away_is_not_found_by_its_osm_id() {
         &at("Courtyard Kitchen", FAR),
         c7::PlaceOutcome::Created,
     );
-    g.store_mut()
-        .merge_entities(
-            &EntityId(gone.clone()),
-            &EntityId(kept.clone()),
-            &MergeOrigin::new("owner"),
-            NOW,
-        )
-        .unwrap();
+    let id = merge(&mut g, &gone, &kept);
 
-    let again = write(&mut g, &lantern);
-    let id = again.id.clone().unwrap();
-    assert_ne!(id, gone, "{again:?}");
-    let merged: Option<String> = g
-        .store()
-        .conn()
-        .query_row(
-            "SELECT merged_into FROM entities WHERE id = ?1",
-            [&id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(merged, None, "{again:?}");
-    assert_eq!(value(&g, &id, "osm_id"), "node/9100002");
+    repeat_writes_nothing(&mut g, &lantern, &kept);
+    let renamed = place(
+        "Paper Lantern",
+        &[
+            obs("osm_id", "node/9100002"),
+            obs("location", BASE),
+            obs("cuisine", "noodles"),
+        ],
+    );
+    assert_eq!(placed(&mut g, &renamed, c7::PlaceOutcome::Found), kept);
+    repeat_writes_nothing(&mut g, &renamed, &kept);
+    assert_eq!(value(&g, &gone, "cuisine"), "noodles");
+    assert_eq!(value(&g, &kept, "location"), FAR);
+    assert_eq!(count(&g, "SELECT count(*) FROM bed_entity"), 2);
+
+    g.store_mut().unmerge(id, "owner", NOW).unwrap();
+    assert_eq!(placed(&mut g, &renamed, c7::PlaceOutcome::Found), gone);
+    assert_eq!(count(&g, "SELECT count(*) FROM bed_entity"), 2);
+}
+
+#[test]
+fn two_merged_places_keep_their_own_osm_id_and_values_and_are_both_found_as_the_survivor() {
+    let mut g = garden();
+    let entry = |name: &str, osm_id: &str, rating: &str| {
+        place(name, &[obs("osm_id", osm_id), obs("rating", rating)])
+    };
+    let lantern = entry("Lantern Noodle Bar", "node/9100003", "4.5");
+    let courtyard = entry("Courtyard Kitchen", "node/9100004", "4.1");
+    let gone = placed(&mut g, &lantern, c7::PlaceOutcome::Created);
+    let kept = placed(&mut g, &courtyard, c7::PlaceOutcome::Created);
+    merge(&mut g, &gone, &kept);
+
+    for p in [&lantern, &courtyard, &lantern] {
+        repeat_writes_nothing(&mut g, p, &kept);
+    }
+
+    // One file lists the first as gone and the second as active: a repeat flips neither.
+    let statuses = |g: &Garden| {
+        let of = |id: &str| -> (String, i64) {
+            let sql = "SELECT status, status_at FROM bed_entity WHERE entity = ?1";
+            let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+            g.store().conn().query_row(sql, [id], row).unwrap()
+        };
+        (of(&gone), of(&kept))
+    };
+    let mut import = |now: i64| {
+        let mut places = [courtyard.clone(), lantern.clone()];
+        places[0]["status"] = "active".into();
+        places[1]["status"] = "gone".into();
+        let req: c7::PlacesWriteRequest =
+            serde_json::from_value(json!({ "places": places })).unwrap();
+        g.garden_places_write(&req, now).unwrap();
+        statuses(&g)
+    };
+    let first = import(NOW + 1);
+    assert_eq!((first.0.0.as_str(), first.1.0.as_str()), ("gone", "active"));
+    assert_eq!(import(NOW + 2), first);
+}
+
+#[test]
+fn a_write_near_the_point_of_any_merged_entry_finds_the_survivor() {
+    for own in [None, Some(FAR)] {
+        let mut g = garden();
+        let gone = placed(
+            &mut g,
+            &at("Lantern Noodle Bar", BASE),
+            c7::PlaceOutcome::Created,
+        );
+        let attrs: Vec<_> = own.iter().map(|v| obs("location", v)).collect();
+        let kept = placed(
+            &mut g,
+            &place("Courtyard Kitchen", &attrs),
+            c7::PlaceOutcome::Created,
+        );
+        merge(&mut g, &gone, &kept);
+
+        let near = place("Lantern Noodle Bar", &[obs("location", NEAR_BASE)]);
+        assert_eq!(placed(&mut g, &near, c7::PlaceOutcome::Found), kept);
+        for p in [&near, &place("Courtyard Kitchen", &attrs), &near] {
+            repeat_writes_nothing(&mut g, p, &kept);
+        }
+        assert_eq!(count(&g, "SELECT count(*) FROM bed_entity"), 2, "{own:?}");
+    }
 }
 
 #[test]

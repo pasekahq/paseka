@@ -1,6 +1,7 @@
 //! `places_search` over the places bed (ADR-0080 section 5): one SQL query for the status, the
 //! bounding box, the rating and price thresholds and the latest verdict, then the distance,
 //! cuisine, bans and `open_now` in Rust, the lexicographic order and the answer with its marks.
+//! A place other places were merged into is read with their rows.
 
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -181,6 +182,7 @@ pub fn search(
     let bbox = at.zip(max_distance).map(|(p, d)| bounding_box(p, d));
 
     let mut found = query(c, &statuses, bbox, rating, price)?;
+    found.extend(query_merged(c, &statuses, rating, price)?);
 
     let cuisine: Vec<Vec<String>> = f
         .cuisine
@@ -229,11 +231,12 @@ pub fn search(
     #[allow(clippy::cast_possible_truncation)]
     ranked.truncate(limit as usize);
 
-    let mut places = Vec::with_capacity(ranked.len());
-    for (_, p) in ranked {
-        let others = duplicates(c, &p.id)?;
-        places.push(hit(p, &bans, others, now));
-    }
+    let others = duplicates(c, &ranked)?;
+    let places = ranked
+        .into_iter()
+        .zip(others)
+        .map(|((_, p), others)| hit(p, &bans, others, now))
+        .collect();
     Ok(c7::PlacesSearchResponse { places })
 }
 
@@ -561,8 +564,106 @@ fn profile(c: &Connection) -> Result<Profile, FindError> {
     Ok(out)
 }
 
+/// Whether the `num` of `key` of `p` passes `threshold`, as [`query`] decides it.
+fn meets(
+    p: &Candidate,
+    key: &str,
+    threshold: Option<Threshold>,
+    pass: fn(f64, f64) -> bool,
+) -> bool {
+    threshold.is_none_or(|t| match p.attr(key).and_then(|a| a.num) {
+        Some(num) => pass(num, t.value),
+        None => !t.asked,
+    })
+}
+
+/// The entries of the bed merged away and those of the places they were merged into, each with
+/// its `place`; a merge points at the last survivor, so there is no chain to follow. `?1` is the
+/// type.
+const ENTRIES: &str = "WITH entry AS MATERIALIZED (
+         SELECT coalesce(m.merged_into, m.id) AS place, m.merged_into IS NOT NULL AS other,
+             b.entity, b.status, b.status_at, b.lat, b.lon
+         FROM bed_entity b JOIN entities m ON m.id = b.entity
+         WHERE b.type = ?1 AND (m.merged_into IS NOT NULL OR m.id IN (
+             SELECT n.merged_into FROM bed_entity a JOIN entities n ON n.id = a.entity
+             WHERE a.type = ?1 AND n.merged_into IS NOT NULL)))";
+
+/// The places others were merged into, each read from its own row of the bed, if any, and those
+/// of the entries merged into it: of each attribute the value checked last, with the point of
+/// that `location`, the latest verdict, and the status set last, a `candidate` below any other.
+/// Its own row wins a tie. The merge moves no row of the bed, so its undo has none to bring back.
+fn merged_places(c: &Connection) -> Result<Vec<Candidate>, FindError> {
+    let mut stmt = c.prepare(&format!(
+        "{ENTRIES}
+         SELECT p.place, n.name, p.status, NULL, NULL,
+             v.verdict, v.note, v.said_at, v.source_ref,
+             (SELECT nullif(coalesce(b.merged_into, b.id), p.place)
+              FROM entities b WHERE b.id = v.better_than)
+         FROM entry p JOIN entities n ON n.id = p.place
+         LEFT JOIN bed_verdict v ON v.seq = (
+             SELECT w.seq FROM entry q JOIN bed_verdict w ON w.entity = q.entity
+             WHERE q.place = p.place ORDER BY w.said_at DESC, w.seq DESC LIMIT 1)
+         ORDER BY p.place, p.status = 'candidate', p.status_at DESC, p.other, p.entity"
+    ))?;
+    let mut rows = stmt.query([PLACE])?;
+    let mut out: Vec<Candidate> = Vec::new();
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        if out.last().is_none_or(|p| p.id != id) {
+            out.push(candidate(r, id)?);
+        }
+    }
+    let mut stmt = c.prepare(&format!(
+        "{ENTRIES}
+         SELECT e.place, e.lat, e.lon,
+             a.key, a.value, a.num, a.checked_at, a.source, a.confidence, a.due_at, p.on_stale
+         FROM entry e JOIN bed_attr a ON a.entity = e.entity
+         LEFT JOIN attr_policy p ON p.type = a.type AND p.key = a.key
+         ORDER BY e.place, a.key, a.checked_at DESC, e.other, e.entity"
+    ))?;
+    let mut rows = stmt.query([PLACE])?;
+    let mut places = out.iter_mut();
+    let mut place = places.next();
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        while place.as_ref().is_some_and(|p| p.id != id) {
+            place = places.next();
+        }
+        let Some(p) = &mut place else { break };
+        let a = attr(r, 3)?;
+        if p.attrs.last().is_some_and(|last| last.key == a.key) {
+            continue;
+        }
+        if a.key == "location" {
+            let (lat, lon): (Option<f64>, Option<f64>) = (r.get(1)?, r.get(2)?);
+            p.lat_lon = lat.zip(lon);
+        }
+        p.attrs.push(a);
+    }
+    Ok(out)
+}
+
+/// The places others were merged into that pass what [`query`] asks but its box, which only
+/// narrows the rows read before the distance decides.
+fn query_merged(
+    c: &Connection,
+    statuses: &[c7::PlaceStatus],
+    rating: Option<Threshold>,
+    price: Option<Threshold>,
+) -> Result<Vec<Candidate>, FindError> {
+    let mut places = merged_places(c)?;
+    places.retain(|p| {
+        statuses.contains(&p.status)
+            && p.verdict.as_ref().is_none_or(|v| v.verdict != -1)
+            && meets(p, "rating", rating, |num, min| num >= min)
+            && meets(p, "price_for_two", price, |num, max| num <= max)
+    });
+    Ok(places)
+}
+
 /// The places of type `place` of `statuses` inside `bbox`, whose rating and price pass their
-/// thresholds and whose latest verdict is not -1, each with its attributes by key.
+/// thresholds and whose latest verdict is not -1, each with its attributes by key; without the
+/// places merged away and those of [`merged_places`].
 fn query(
     c: &Connection,
     statuses: &[c7::PlaceStatus],
@@ -572,7 +673,8 @@ fn query(
 ) -> Result<Vec<Candidate>, FindError> {
     let mut stmt = c.prepare(
         "SELECT e.entity, n.name, e.status, e.lat, e.lon,
-             v.verdict, v.note, v.said_at, v.source_ref, v.better_than,
+             v.verdict, v.note, v.said_at, v.source_ref,
+             (SELECT coalesce(b.merged_into, b.id) FROM entities b WHERE b.id = v.better_than),
              a.key, a.value, a.num, a.checked_at, a.source, a.confidence, a.due_at, p.on_stale
          FROM bed_entity e
          JOIN entities n ON n.id = e.entity
@@ -583,6 +685,10 @@ fn query(
          LEFT JOIN attr_policy p ON p.type = a.type AND p.key = a.key
          WHERE e.type = ?1
            AND e.status IN (?2, ?3, ?4)
+           AND n.merged_into IS NULL
+           AND e.entity NOT IN (SELECT m.merged_into FROM bed_entity b
+               JOIN entities m ON m.id = b.entity
+               WHERE b.type = ?1 AND m.merged_into IS NOT NULL)
            AND (v.verdict IS NULL OR v.verdict <> -1)
            AND (?5 IS NULL OR (e.lat BETWEEN ?5 AND ?6
                AND (?7 IS NULL OR e.lon BETWEEN ?7 AND ?8)))
@@ -621,20 +727,10 @@ fn query(
         if out.last().is_none_or(|p| p.id != id) {
             out.push(candidate(r, id)?);
         }
-        let Some(key) = r.get::<_, Option<String>>(10)? else {
+        if r.get::<_, Option<String>>(10)?.is_none() {
             continue;
-        };
-        let on_stale: Option<String> = r.get(17)?;
-        let attr = Attr {
-            key,
-            value: r.get(11)?,
-            num: r.get(12)?,
-            checked_at: r.get(13)?,
-            source: r.get(14)?,
-            confidence: r.get(15)?,
-            due_at: r.get(16)?,
-            demotes: on_stale.as_deref() == Some("demote"),
-        };
+        }
+        let attr = attr(r, 10)?;
         if let Some(p) = out.last_mut() {
             p.attrs.push(attr);
         }
@@ -642,7 +738,23 @@ fn query(
     Ok(out)
 }
 
-/// The place of a row of [`query`] with its verdict and without its attributes.
+/// The attribute of a row whose column `at` is its key.
+fn attr(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Attr> {
+    let on_stale: Option<String> = r.get(at + 7)?;
+    Ok(Attr {
+        key: r.get(at)?,
+        value: r.get(at + 1)?,
+        num: r.get(at + 2)?,
+        checked_at: r.get(at + 3)?,
+        source: r.get(at + 4)?,
+        confidence: r.get(at + 5)?,
+        due_at: r.get(at + 6)?,
+        demotes: on_stale.as_deref() == Some("demote"),
+    })
+}
+
+/// The place of a row of [`query`] or [`merged_places`] with its verdict and without its
+/// attributes.
 fn candidate(r: &rusqlite::Row<'_>, id: String) -> Result<Candidate, FindError> {
     let status: String = r.get(2)?;
     let status = match status.as_str() {
@@ -683,12 +795,28 @@ fn candidate(r: &rusqlite::Row<'_>, id: String) -> Result<Candidate, FindError> 
     })
 }
 
-/// The other places of the unsettled `bed_dup_pair` rows of `id`.
-fn duplicates(c: &Connection, id: &str) -> Result<Vec<String>, FindError> {
+/// The other places of the unsettled `bed_dup_pair` rows of each of `ranked`, by id, an entry
+/// merged away read as the place it was merged into.
+fn duplicates(c: &Connection, ranked: &[(Key, Candidate)]) -> Result<Vec<Vec<String>>, FindError> {
     let mut stmt = c.prepare(
-        "SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM bed_dup_pair
-         WHERE settled_at IS NULL AND (a = ?1 OR b = ?1) ORDER BY 1",
+        "SELECT coalesce(x.merged_into, x.id), coalesce(y.merged_into, y.id)
+         FROM bed_dup_pair d JOIN entities x ON x.id = d.a JOIN entities y ON y.id = d.b
+         WHERE d.settled_at IS NULL",
     )?;
-    let rows = stmt.query_map([id], |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut rows = stmt.query([])?;
+    let mut out = vec![Vec::new(); ranked.len()];
+    while let Some(r) = rows.next()? {
+        let (a, b): (String, String) = (r.get(0)?, r.get(1)?);
+        for ((_, p), others) in ranked.iter().zip(&mut out) {
+            let other = match (p.id == a, p.id == b) {
+                (true, false) => &b,
+                (false, true) => &a,
+                _ => continue,
+            };
+            if let Err(at) = others.binary_search(other) {
+                others.insert(at, other.clone());
+            }
+        }
+    }
+    Ok(out)
 }

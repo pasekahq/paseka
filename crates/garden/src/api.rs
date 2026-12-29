@@ -1801,12 +1801,14 @@ impl<R: Retriever> Garden<R> {
                 };
                 let mut written = Vec::with_capacity(attrs.len());
                 for a in *attrs {
-                    written.push(observe(s, placed.id(), a, now)?);
+                    written.push(observe(s, placed.entry(), a, now)?);
                 }
                 let (outcome, id) = match placed {
                     Placed::Created(id) => (c7::PlaceOutcome::Created, id),
                     Placed::Adopted(id) => (c7::PlaceOutcome::Adopted, id),
-                    Placed::Found(id) => (c7::PlaceOutcome::Found, id),
+                    Placed::Found(id) | Placed::Merged { place: id, .. } => {
+                        (c7::PlaceOutcome::Found, id)
+                    }
                 };
                 out.push(c7::PlaceWritten {
                     outcome,

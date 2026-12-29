@@ -278,6 +278,14 @@ pub enum Placed {
     Adopted(EntityId),
     /// The place was in the bed already.
     Found(EntityId),
+    /// The write named an entry of the bed merged into `place`, which stays the one its
+    /// observations go to.
+    Merged {
+        /// The survivor.
+        place: EntityId,
+        /// The entry merged into it.
+        entry: EntityId,
+    },
 }
 
 impl Placed {
@@ -285,6 +293,15 @@ impl Placed {
     pub fn id(&self) -> &EntityId {
         match self {
             Self::Created(id) | Self::Adopted(id) | Self::Found(id) => id,
+            Self::Merged { place, .. } => place,
+        }
+    }
+
+    /// The entity whose row of the bed takes the write's observations.
+    pub fn entry(&self) -> &EntityId {
+        match self {
+            Self::Merged { entry, .. } => entry,
+            _ => self.id(),
         }
     }
 }
@@ -543,7 +560,7 @@ impl<'a> Bed<'a> {
     pub fn place(&mut self, w: &PlaceWrite<'_>, now: UnixTime) -> Result<Placed, BedError> {
         let source = provenance(w.source, Refusal::EmptySource)?;
         self.store.atomically(|s| {
-            let (id, created, pairs) = match w.place {
+            let (entry, created, pairs) = match w.place {
                 PlaceRef::Id(id) => {
                     let e = s
                         .survivor(id)?
@@ -572,39 +589,36 @@ impl<'a> Bed<'a> {
                     }
                 }
             };
-            let status: Option<String> = s
-                .conn()
-                .query_row(
-                    "SELECT status FROM bed_entity WHERE entity = ?1",
-                    [&id.0],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            match status {
-                None => {
-                    s.conn().execute(
-                        "INSERT INTO bed_entity (entity, type, status, source, created_at,
-                             status_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                        params![id.0, PLACE, w.status.as_str(), source, now],
-                    )?;
-                    pairs_of(s.conn(), &id, &pairs, now)?;
-                    Ok(if created {
-                        Placed::Created(id)
-                    } else {
-                        Placed::Adopted(id)
-                    })
-                }
-                Some(st) => {
-                    if w.status != Status::Candidate && st != w.status.as_str() {
-                        s.conn().execute(
-                            "UPDATE bed_entity SET status = ?2, status_at = ?3 WHERE entity = ?1",
-                            params![id.0, w.status.as_str(), now],
-                        )?;
-                    }
-                    Ok(Placed::Found(id))
-                }
+            if !own_row(s.conn(), &entry)? {
+                s.conn().execute(
+                    "INSERT INTO bed_entity (entity, type, status, source, created_at,
+                         status_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                    params![entry.0, PLACE, w.status.as_str(), source, now],
+                )?;
+                pairs_of(s.conn(), &entry, &pairs, now)?;
+                return Ok(if created {
+                    Placed::Created(entry)
+                } else {
+                    Placed::Adopted(entry)
+                });
             }
+            let place = root(s.conn(), &entry)?;
+            // A write by id is about the whole place; one by name, such as an import's, only about
+            // its own entry, so that its repeat changes nothing.
+            let whole = matches!(w.place, PlaceRef::Id(_));
+            let stands = status(s.conn(), &entry, whole)?;
+            if w.status != Status::Candidate && stands != w.status.as_str() {
+                s.conn().execute(
+                    "UPDATE bed_entity SET status = ?2, status_at = ?3 WHERE entity = ?1",
+                    params![entry.0, w.status.as_str(), now],
+                )?;
+            }
+            Ok(if place == entry {
+                Placed::Found(place)
+            } else {
+                Placed::Merged { place, entry }
+            })
         })
     }
 
@@ -701,7 +715,9 @@ impl<'a> Bed<'a> {
     }
 
     /// Appends a verdict about `place` written at `now`, with its entry of the owner's decision
-    /// journal; a second write of its `source_ref` writes nothing.
+    /// journal; a second write of its `source_ref` about it or a place merged with it writes
+    /// nothing. The verdict on a place without a row of its own in the bed goes to a place merged
+    /// into it.
     ///
     /// # Errors
     ///
@@ -727,18 +743,20 @@ impl<'a> Bed<'a> {
             return Err(bad().into());
         }
         self.store.atomically(|s| {
+            let whole = root(s.conn(), place)?;
+            let place = &bedded(s.conn(), place)?;
             let ty = bed_type(s.conn(), place)?;
             if policy(s.conn(), &ty, "verdict")?.0 != Form::Verdict {
                 return Err(Refusal::UnknownKey("verdict".into()).into());
             }
-            if let Some(b) = v.better_than {
-                bed_type(s.conn(), b)?;
-            }
+            let better_than = v.better_than.map(|b| bedded(s.conn(), b)).transpose()?;
             let seen: Option<i64> = s
                 .conn()
                 .query_row(
-                    "SELECT seq FROM bed_verdict WHERE entity = ?1 AND source_ref = ?2",
-                    params![place.0, source_ref],
+                    "SELECT v.seq FROM bed_verdict v JOIN entities e ON e.id = v.entity
+                     WHERE coalesce(e.merged_into, e.id) = ?1 AND v.source_ref = ?2
+                     ORDER BY v.seq LIMIT 1",
+                    params![whole.0, source_ref],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -755,7 +773,7 @@ impl<'a> Bed<'a> {
                     note,
                     v.said_at,
                     source_ref,
-                    v.better_than.map(|b| &b.0),
+                    better_than.as_ref().map(|b| &b.0),
                     now
                 ],
             )?;
@@ -763,6 +781,7 @@ impl<'a> Bed<'a> {
             let stored = VerdictWrite {
                 note,
                 source_ref,
+                better_than: better_than.as_ref(),
                 ..*v
             };
             let payload = verdict_payload(s.conn(), place, &stored)?;
@@ -978,8 +997,12 @@ fn dedup(
     let want: Vec<char> = translit::key(name).chars().collect();
     let mut same: Option<(f64, EntityId)> = None;
     let mut pairs = Vec::new();
-    for (id, lat_lon, names) in bed_places(s.conn())? {
-        let distance = at.zip(lat_lon).map(|(a, b)| haversine(a, b));
+    for (id, points, names) in bed_places(s.conn())? {
+        let nearest = at.and_then(|a| {
+            let measured = points.into_iter().map(|(e, b)| (haversine(a, b), e));
+            measured.reduce(|best, next| if next.0 < best.0 { next } else { best })
+        });
+        let distance = nearest.as_ref().map(|(d, _)| *d);
         let near = distance.is_some_and(|d| d <= SAME_PLACE_M);
         if distance.is_some() && !near {
             continue;
@@ -989,10 +1012,10 @@ fn dedup(
                 let key: Vec<char> = translit::key(n).chars().collect();
                 !want.is_empty() && (key == want || one_edit_alike(&want, &key))
             });
-        match (distance, similar) {
-            (Some(d), true) => {
+        match (nearest, similar) {
+            (Some((d, entry)), true) => {
                 if same.as_ref().is_none_or(|(best, _)| d < *best) {
-                    same = Some((d, id));
+                    same = Some((d, entry));
                 }
             }
             (Some(_), false) | (None, true) => pairs.push((id, distance)),
@@ -1005,45 +1028,53 @@ fn dedup(
     })
 }
 
-/// The first place of type [`PLACE`] by id whose current `osm_id` is `osm_id`; a place merged
-/// into another entity is not one, as in [`bed_places`].
+/// The first entry of the bed of type [`PLACE`] by id whose current `osm_id` is `osm_id`, one
+/// merged into another place after every other.
 fn by_osm_id(c: &Connection, osm_id: &str) -> Result<Option<EntityId>, BedError> {
     Ok(c.query_row(
         "SELECT a.entity FROM bed_attr a JOIN bed_entity e ON e.entity = a.entity
          JOIN entities en ON en.id = a.entity
-         WHERE e.type = ?1 AND a.key = 'osm_id' AND a.value = ?2 AND en.merged_into IS NULL
-         ORDER BY a.entity LIMIT 1",
+         WHERE e.type = ?1 AND a.key = 'osm_id' AND a.value = ?2
+         ORDER BY en.merged_into IS NOT NULL, a.entity LIMIT 1",
         params![PLACE, osm_id],
         |r| r.get(0).map(EntityId),
     )
     .optional()?)
 }
 
-/// A place of the bed with its point and its name and aliases.
-type BedPlace = (EntityId, Option<(f64, f64)>, Vec<String>);
+/// A place of the bed with its entries that have a point, its own first, and its name and aliases.
+type BedPlace = (EntityId, Vec<(EntityId, (f64, f64))>, Vec<String>);
 
-/// The places of type [`PLACE`] by id.
+/// The places of type [`PLACE`] by id, each once with the entries merged into it, also when it
+/// has no row of its own.
 fn bed_places(c: &Connection) -> Result<Vec<BedPlace>, BedError> {
     let mut stmt = c.prepare(
-        "SELECT b.entity, b.lat, b.lon, e.name FROM bed_entity b
-         JOIN entities e ON e.id = b.entity WHERE b.type = ?1 AND e.merged_into IS NULL
+        "WITH entry AS (
+             SELECT coalesce(e.merged_into, e.id) AS place, b.entity, b.lat, b.lon
+             FROM bed_entity b JOIN entities e ON e.id = b.entity WHERE b.type = ?1)
+         SELECT p.place, p.lat, p.lon, e.name, p.entity <> p.place, p.entity, 0
+         FROM entry p JOIN entities e ON e.id = p.place
          UNION ALL
-         SELECT b.entity, b.lat, b.lon, a.alias FROM bed_entity b
-         JOIN entities e ON e.id = b.entity JOIN entity_aliases a ON a.entity = e.id
-         WHERE b.type = ?1 AND e.merged_into IS NULL
-         ORDER BY 1",
+         SELECT p.place, NULL, NULL, a.alias, p.entity <> p.place, p.entity, 1
+         FROM entry p JOIN entity_aliases a ON a.entity = p.place
+         ORDER BY 1, 5, 6, 7",
     )?;
     let rows = stmt.query_map([PLACE], |r| {
         let lat: Option<f64> = r.get(1)?;
         let lon: Option<f64> = r.get(2)?;
-        Ok((r.get::<_, String>(0)?, lat.zip(lon), r.get::<_, String>(3)?))
+        let entry = EntityId(r.get(5)?);
+        let point = lat.zip(lon).map(|p| (entry, p));
+        Ok((r.get::<_, String>(0)?, point, r.get::<_, String>(3)?))
     })?;
     let mut out: Vec<BedPlace> = Vec::new();
     for row in rows {
-        let (id, lat_lon, name) = row?;
-        match out.last_mut() {
-            Some(last) if last.0.0 == id => last.2.push(name),
-            _ => out.push((EntityId(id), lat_lon, vec![name])),
+        let (id, point, name) = row?;
+        if out.last().is_none_or(|last| last.0.0 != id) {
+            out.push((EntityId(id), Vec::new(), Vec::new()));
+        }
+        if let Some((_, points, names)) = out.last_mut() {
+            points.extend(point);
+            names.push(name);
         }
     }
     Ok(out)
@@ -1061,6 +1092,7 @@ fn pairs_of(
          ON CONFLICT(a, b) DO NOTHING",
     )?;
     for (other, distance) in others {
+        let other = &bedded(c, other)?;
         let (a, b) = if place.0 < other.0 {
             (place, other)
         } else {
@@ -1108,14 +1140,14 @@ pub(crate) fn places_named(
     location: Option<&str>,
 ) -> Result<Vec<EntityId>, BedError> {
     if let Some(osm_id) = osm_id
-        && let Some(id) = by_osm_id(s.conn(), osm_id)?
+        && let Some(entry) = by_osm_id(s.conn(), osm_id)?
     {
-        return Ok(vec![id]);
+        return Ok(vec![root(s.conn(), &entry)?]);
     }
     if let Some(at) = location.and_then(|v| point(v.trim()))
-        && let Dedup::Same(id) = dedup(s, name, None, Some(at))?
+        && let Dedup::Same(entry) = dedup(s, name, None, Some(at))?
     {
-        return Ok(vec![id]);
+        return Ok(vec![root(s.conn(), &entry)?]);
     }
     bedded_namesakes(s, name)
 }
@@ -1166,12 +1198,60 @@ fn create_place(s: &mut Store, name: &str) -> Result<EntityId, BedError> {
     Ok(id)
 }
 
-fn in_bed(c: &Connection, id: &EntityId) -> Result<bool, BedError> {
+/// Whether the entity has a row of its own in the bed.
+fn own_row(c: &Connection, id: &EntityId) -> Result<bool, BedError> {
     Ok(c.query_row(
         "SELECT EXISTS (SELECT 1 FROM bed_entity WHERE entity = ?1)",
         [&id.0],
         |r| r.get(0),
     )?)
+}
+
+/// Whether the live entity `id` is a place of the bed, by its own row or that of an entry merged
+/// into it.
+fn in_bed(c: &Connection, id: &EntityId) -> Result<bool, BedError> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM bed_entity b JOIN entities e ON e.id = b.entity
+             WHERE e.id = ?1 OR e.merged_into = ?1)",
+        [&id.0],
+        |r| r.get(0),
+    )?)
+}
+
+/// The entity `id` was merged into, else itself.
+fn root(c: &Connection, id: &EntityId) -> Result<EntityId, BedError> {
+    c.query_row(
+        "SELECT coalesce(merged_into, id) FROM entities WHERE id = ?1",
+        [&id.0],
+        |r| r.get(0).map(EntityId),
+    )
+    .optional()?
+    .ok_or_else(|| Refusal::UnknownPlace(id.clone()).into())
+}
+
+/// The status of the entry `id` of the bed; with `whole`, that of the place it is with the entries
+/// merged into it, the one set last, a `candidate` below any other, as `places_search` answers it.
+fn status(c: &Connection, id: &EntityId, whole: bool) -> Result<String, BedError> {
+    Ok(c.query_row(
+        "SELECT b.status FROM bed_entity b JOIN entities e ON e.id = b.entity
+         WHERE e.id = ?1 OR (?2 AND e.merged_into = ?1)
+         ORDER BY b.status = 'candidate', b.status_at DESC, e.id <> ?1, e.id LIMIT 1",
+        params![id.0, whole],
+        |r| r.get(0),
+    )?)
+}
+
+/// The entity whose row of the bed stands for `place`: its own, else that of the first place by
+/// id merged into it.
+fn bedded(c: &Connection, place: &EntityId) -> Result<EntityId, BedError> {
+    c.query_row(
+        "SELECT b.entity FROM bed_entity b JOIN entities e ON e.id = b.entity
+         WHERE e.id = ?1 OR e.merged_into = ?1 ORDER BY e.id <> ?1, e.id LIMIT 1",
+        [&place.0],
+        |r| r.get(0).map(EntityId),
+    )
+    .optional()?
+    .ok_or_else(|| Refusal::UnknownPlace(place.clone()).into())
 }
 
 /// The bed type of `place`.
@@ -1435,7 +1515,8 @@ fn into_history(
 }
 
 /// Keeps the copies of a new current `location` or `osm_id` in step: `bed_entity`'s `lat` and
-/// `lon`, and the entity's [`PlaceAttrs`].
+/// `lon`, and the entity's [`PlaceAttrs`], but for an entry merged away, whose entity takes no
+/// writes.
 fn follow(s: &mut Store, place: &EntityId, key: &str, value: &str) -> Result<(), BedError> {
     let lat_lon = match key {
         "location" => Some(point(value).ok_or_else(|| Refusal::BadValue {
@@ -1450,6 +1531,9 @@ fn follow(s: &mut Store, place: &EntityId, key: &str, value: &str) -> Result<(),
             "UPDATE bed_entity SET lat = ?2, lon = ?3 WHERE entity = ?1",
             params![place.0, lat, lon],
         )?;
+    }
+    if root(s.conn(), place)? != *place {
+        return Ok(());
     }
     let mut e = s
         .entity(place)?

@@ -353,6 +353,12 @@ is served by the garden daemon on its socket like the rest of C7.
    `https://www.google.com/maps/search/?api=1&query=<lat>%2C<lon>` from the location, else the
    same URL with the name and the `address` as the query.
 
+A merge of entities (ADR-0178) moves no row of the bed, so its undo has none to bring back. Since
+2026-12-29 the search answers a place that others were merged into once, under the survivor's id and
+name, from the rows of all of them: of each attribute the value checked last, the latest verdict,
+and the status set last, a `candidate` below any other. A verdict on any of them counts for the
+survivor, and a `source_ref` one of them has is a repeat.
+
 The check "under 100 ms on 1000 places without network and without a model" is a budget of
 `ci/budgets.sh`, `ULEI_GARDEN_MAX_PLACES_SEARCH_P95_US`, default 100000: `ci/garden_run.py` fills
 the release musl daemon with 1000 synthetic places and measures 100 `places_search` calls that mix
@@ -407,9 +413,13 @@ key exist (section 8).
   place's when it equals its name or an alias after the store's normalisation (`name_norm`),
   else has an equal `translit::key`, else a key one edit away when both have five characters or
   more, the edge's rule. In order:
-  1. a place whose current `osm_id` is the write's is the place, whatever its name or distance;
+  1. a place whose current `osm_id` is the write's is the place, whatever its name or distance; for
+     a place merged away the answer is the survivor, while the observations and the status go to
+     the row of the one merged away, so a repeat writes nothing and an undo of the merge has them
+     back;
   2. else, for a write with a `location`, the nearest place within 75 m (the haversine of
-     section 5) of a similar name is the place;
+     section 5) of a similar name is the place, by its own point or that of any place merged into
+     it, whose row then takes the write as in 1;
   3. else, for a write with neither `osm_id` nor `location`, the one place whose name or alias
      is equal is the place, and two or more are refused as `ambiguous_place`; the write names
      one by id;
