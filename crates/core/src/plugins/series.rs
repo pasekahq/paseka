@@ -4,6 +4,7 @@
 //! `HIVE_CONFIG=hive_mcp.hive_config`, the keys `paseka-api` reads for the board). The hive
 //! sends each reminder to the owner (ADR-0082, ADR-0100); the plugins have no timer of their own.
 
+use std::fmt;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -20,6 +21,8 @@ pub const MAX_OUTPUT: u64 = 64 * 1024;
 pub const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "LANG", "XDG_RUNTIME_DIR"];
 /// The actor the host makes and stops its series as.
 pub const ACTOR: &str = "paseka-plugins";
+/// The exit status of the CLI for a refused card or arguments.
+const REFUSED: i32 = 2;
 const POLL: Duration = Duration::from_millis(20);
 
 /// The hive's CLI as `[hive_mcp]` names it.
@@ -97,9 +100,33 @@ pub fn monthly(minutes: u32, day: u32, days: u32) -> Option<String> {
     ))
 }
 
+/// Why a CLI run gave no answer, one line each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The hive refused the arguments: it made and changed nothing.
+    Refused(String),
+    /// It ran over [`TIMEOUT`]; the hive may have done it.
+    Late(String),
+    /// It failed otherwise; the hive may have done it.
+    Failed(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::Refused(line) | Self::Late(line) | Self::Failed(line)) = self;
+        f.write_str(line)
+    }
+}
+
+/// The idempotency key of a series of `wanted` first tried at Unix time `now`: the hive answers
+/// every further `create` with it by the card the first one made.
+pub fn key(wanted: &Wanted, now: i64) -> String {
+    format!("plugin:{}:{}:{now}", wanted.plugin, wanted.schedule)
+}
+
 /// The CLI arguments that make the series of `wanted` in zone `tz` (the hive's `owner_tz` when
-/// none) at Unix time `now`.
-pub fn create_args(wanted: &Wanted, tz: Option<&str>, now: i64) -> Vec<String> {
+/// none) under the idempotency key `key`.
+pub fn create_args(wanted: &Wanted, tz: Option<&str>, key: &str) -> Vec<String> {
     let goal = match &wanted.tool {
         Some(tool) => format!(
             "Plugin {plugin}, schedule {schedule}: when it falls due, claim it, call {tool} \
@@ -130,10 +157,7 @@ pub fn create_args(wanted: &Wanted, tz: Option<&str>, now: i64) -> Vec<String> {
         args.push(format!("--tz={tz}"));
     }
     args.push(format!("--reminder={}", wanted.text));
-    args.push(format!(
-        "--idem=plugin:{}:{}:{now}",
-        wanted.plugin, wanted.schedule
-    ));
+    args.push(format!("--idem={key}"));
     args.push("--json".to_owned());
     args
 }
@@ -154,11 +178,11 @@ fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<String> {
 ///
 /// # Errors
 /// It cannot start, runs over [`TIMEOUT`] or exits non-zero: one line with its stderr.
-pub fn run(cli: &HiveCli, args: &[String]) -> Result<String, String> {
+pub fn run(cli: &HiveCli, args: &[String]) -> Result<String, Failure> {
     let (program, rest) = cli
         .argv
         .split_first()
-        .ok_or_else(|| "hive_mcp.hive_command is empty".to_owned())?;
+        .ok_or_else(|| Failure::Failed("hive_mcp.hive_command is empty".to_owned()))?;
     let mut command = Command::new(program);
     command
         .args(rest)
@@ -176,7 +200,7 @@ pub fn run(cli: &HiveCli, args: &[String]) -> Result<String, String> {
     let verb = args.first().map_or("", String::as_str);
     let mut child = command
         .spawn()
-        .map_err(|e| format!("the hive's CLI {verb}: {e}"))?;
+        .map_err(|e| Failure::Failed(format!("the hive's CLI {verb}: {e}")))?;
     let out = child.stdout.take().map(drain);
     let err = child.stderr.take().map(drain);
     let text = |pipe: Option<JoinHandle<String>>| {
@@ -190,12 +214,12 @@ pub fn run(cli: &HiveCli, args: &[String]) -> Result<String, String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
+                return Err(Failure::Late(format!(
                     "the hive's CLI {verb} ran over {} s",
                     TIMEOUT.as_secs()
-                ));
+                )));
             }
-            Err(e) => return Err(format!("the hive's CLI {verb}: {e}")),
+            Err(e) => return Err(Failure::Failed(format!("the hive's CLI {verb}: {e}"))),
         }
     };
     if status.success() {
@@ -207,11 +231,19 @@ pub fn run(cli: &HiveCli, args: &[String]) -> Result<String, String> {
             .unwrap_or("no stderr")
             .trim()
             .to_owned();
-        Err(format!("the hive's CLI {verb} failed ({status}): {why}"))
+        let line = format!("the hive's CLI {verb} failed ({status}): {why}");
+        // An interpreter that finds no script exits with the same status.
+        Err(
+            if status.code() == Some(REFUSED) && why.contains("rejected: ") {
+                Failure::Refused(line)
+            } else {
+                Failure::Failed(line)
+            },
+        )
     }
 }
 
-/// Makes the series of `wanted`; answers its card id.
+/// Makes the series of `wanted` under `key`; answers its card id.
 ///
 /// # Errors
 /// The CLI failed or answered no card id.
@@ -219,29 +251,29 @@ pub fn create(
     cli: &HiveCli,
     wanted: &Wanted,
     tz: Option<&str>,
-    now: i64,
-) -> Result<String, String> {
-    let out = run(cli, &create_args(wanted, tz, now))?;
+    key: &str,
+) -> Result<String, Failure> {
+    let out = run(cli, &create_args(wanted, tz, key))?;
     let answer: Value = serde_json::from_slice(out.trim().as_bytes())
-        .map_err(|_| "the hive's CLI create answered no JSON".to_owned())?;
+        .map_err(|_| Failure::Failed("the hive's CLI create answered no JSON".to_owned()))?;
     answer["id"]
         .as_str()
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| "the hive's CLI create answered no card id".to_owned())
+        .ok_or_else(|| Failure::Failed("the hive's CLI create answered no card id".to_owned()))
 }
 
 /// Stops the series `card`: no new reminders. A card the hive does not know counts as stopped.
 ///
 /// # Errors
 /// The CLI failed for another reason.
-pub fn stop(cli: &HiveCli, card: &str) -> Result<(), String> {
+pub fn stop(cli: &HiveCli, card: &str) -> Result<(), Failure> {
     match run(
         cli,
         &["stop".to_owned(), card.to_owned(), format!("--by={ACTOR}")],
     ) {
         Ok(_) => Ok(()),
-        Err(e) if e.contains("unknown card") => Ok(()),
+        Err(e) if e.to_string().contains("unknown card") => Ok(()),
         Err(e) => Err(e),
     }
 }
@@ -261,7 +293,14 @@ mod tests {
         let out = run(&cli(long), &[]).unwrap();
         assert_eq!(out.len() as u64, MAX_OUTPUT);
         let failed = run(&cli(&format!("{long}; exit 3")), &[]).unwrap_err();
-        assert!(failed.contains("failed"), "{failed}");
+        assert!(
+            matches!(&failed, Failure::Failed(line) if line.contains("failed")),
+            "{failed}"
+        );
+        let refused = run(&cli("echo 'hive: card rejected: cron' >&2; exit 2"), &[]).unwrap_err();
+        assert!(matches!(refused, Failure::Refused(_)), "{refused}");
+        let missing = run(&cli("echo \"can't open file 'hive.py'\" >&2; exit 2"), &[]).unwrap_err();
+        assert!(matches!(missing, Failure::Failed(_)), "{missing}");
         assert!(started.elapsed() < TIMEOUT / 2);
     }
 
@@ -296,7 +335,7 @@ mod tests {
             text: "What did you eat?".into(),
             tool: None,
         };
-        let args = create_args(&wanted, Some("Asia/Nicosia"), 100);
+        let args = create_args(&wanted, Some("Asia/Nicosia"), &key(&wanted, 100));
         assert_eq!(args[0], "create");
         for want in [
             "--kind=series_run",

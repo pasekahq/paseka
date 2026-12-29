@@ -10,12 +10,14 @@
 mod common;
 
 use std::fs;
+use std::sync::Arc;
+use std::thread;
 
 use common::Scratch;
 use common::packages::{settings, write_package};
 use paseka_contracts::generated::c12::WaitingEntry;
 use paseka_contracts::plugin_client::ClientRequest;
-use paseka_core::plugins::{Host, client};
+use paseka_core::plugins::{Host, Settings, client};
 use serde_json::{Value, json};
 
 const NOTES_TOML: &str = r#"name = "notes"
@@ -173,4 +175,34 @@ fn a_url_or_copy_that_breaks_its_rule_is_dropped_and_the_rest_of_the_entry_stays
     for ((id, _, kept), got) in cases.iter().zip(&list) {
         assert_eq!(got, &entry(id, kept), "{id}");
     }
+}
+
+/// Home's list has the questions of a plugin just turned on, also when the refresher asked the
+/// plugins between its migration and the moment it counts as on: a large set of skills, copied
+/// between the two, holds that window open.
+#[test]
+fn a_plugin_just_turned_on_is_in_the_list_the_refresher_keeps() {
+    let scratch = Scratch::new();
+    write_package(&scratch.0.join("plugins"), "notes", NOTES_TOML);
+    for n in 0..400 {
+        let skill = scratch.0.join(format!("plugins/notes/skills/s{n}"));
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "A test skill.").unwrap();
+    }
+    let host = Arc::new(
+        Host::open(Settings {
+            skills_dir: Some(scratch.0.join("skills")),
+            ..settings(&scratch)
+        })
+        .unwrap(),
+    );
+    let store = host.store_dir("notes");
+    fs::create_dir_all(&store).unwrap();
+    let open = json!([item("q1", &json!({}))]);
+    fs::write(store.join("waiting.json"), open.to_string()).unwrap();
+    let refresher = Arc::clone(&host);
+    thread::spawn(move || refresher.refresh_waiting());
+    assert!(host.waiting("en").is_empty(), "the plugin is off");
+    host.enable("notes", "en").unwrap();
+    assert_eq!(waiting(&host), [entry("q1", &json!({}))]);
 }

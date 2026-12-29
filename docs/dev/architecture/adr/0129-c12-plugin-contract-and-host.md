@@ -196,7 +196,9 @@ a target named in the chat could not be stored.
   secretary which tool's answer to send with the reminder (`tool`), and `stop CARD` for a series
   whose schedule went off, changed time or whose plugin was disabled. The registry's new table
   `series (plugin, schedule, cron, card)` records what was made; every create and stop is an
-  audit line. The daemon's loop brings the series in line at start, after each wake-up (a toggle
+  audit line. The create's idempotency key is recorded in `card` (as `?<key>`) before the call, so a
+  retry after a lost answer finds the same card. One schedule the hive refuses holds up no other, and
+  turning a plugin on refuses a `cron` without five fields or with a number outside its field. The daemon's loop brings the series in line at start, after each wake-up (a toggle
   and a setting change wake it) and, after a failed CLI run, again within a minute. The hive owns
   the rest (ADR-0082, ADR-0100): at each due time the reminder goes to the secretary, who may add
   the tool's answer, and unclaimed the hive sends the text itself through `paseka-tg notify`, so a

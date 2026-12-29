@@ -169,6 +169,22 @@ pub struct SeriesRow {
     pub card: String,
 }
 
+impl SeriesRow {
+    /// The idempotency key of a series whose card is not known yet: the hive was asked to make
+    /// it, or was about to be, and gave no answer.
+    pub fn making(&self) -> Option<&str> {
+        self.card.strip_prefix(MAKING)
+    }
+}
+
+/// What [`SeriesRow::card`] holds instead of a card id while a series is made under `key`.
+pub fn making(key: &str) -> String {
+    format!("{MAKING}{key}")
+}
+
+/// Begins [`SeriesRow::card`] while it holds a key; no card id begins so.
+const MAKING: &str = "?";
+
 /// The open registry.
 #[derive(Debug)]
 pub struct Registry {
@@ -613,7 +629,25 @@ impl Registry {
             .map_err(|e| sql(&e))
     }
 
-    /// Every series the host made and has not stopped.
+    /// The values of `core_state` whose key begins with `prefix`, each under the rest of its key.
+    ///
+    /// # Errors
+    /// A database error.
+    pub fn states(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT substr(key, length(?1) + 1), value FROM core_state
+                 WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key",
+            )
+            .map_err(|e| sql(&e))?;
+        let rows = stmt
+            .query_map(params![prefix], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| sql(&e))?;
+        rows.collect::<Result<_, _>>().map_err(|e| sql(&e))
+    }
+
+    /// Every series the host made, or began to make, and has not stopped.
     ///
     /// # Errors
     /// A database error.
@@ -635,7 +669,8 @@ impl Registry {
         rows.collect::<Result<_, _>>().map_err(|e| sql(&e))
     }
 
-    /// Records the series `card` of `plugin`'s `schedule` made with `cron`.
+    /// Records the series `card` of `plugin`'s `schedule` made with `cron`, or [`making`] while
+    /// its card is not known.
     ///
     /// # Errors
     /// A database error.

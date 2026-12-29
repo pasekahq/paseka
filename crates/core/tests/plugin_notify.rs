@@ -94,6 +94,61 @@ fn seven_notifies_in_an_hour_give_six_events_and_one_fold_after_the_window() {
     assert_eq!(inbox_event(&root, "").1, 8);
 }
 
+/// A restart before the window has room keeps the count: the fold event comes when it was due.
+#[test]
+fn a_restart_keeps_the_count_of_the_notifies_over_the_limit() {
+    let scratch = Scratch::new();
+    let (root, socket) = serve_inbox(&scratch.0);
+    let inbox = (root.clone(), socket);
+    let t = now();
+    let before = host(&scratch, inbox.clone());
+    for n in 1..=8 {
+        before
+            .plugin_notify("watcher", n, "a change", None, t)
+            .unwrap();
+    }
+    drop(before);
+
+    let after = host(&scratch, inbox.clone());
+    assert_eq!(after.notify_folds(t + 100), Some(t + WINDOW));
+    assert_eq!(inbox_event(&root, "").1, 6);
+    assert_eq!(after.notify_folds(t + WINDOW), None);
+    let (payload, _) = stored(&root, "plugin:watcher:notify:8");
+    assert_eq!(
+        payload,
+        json!({"source": "plugin", "plugin": "watcher", "folded": 2})
+    );
+    drop(after);
+
+    // Published once: the next start holds no count.
+    let last = host(&scratch, inbox);
+    assert_eq!(last.notify_folds(t + 2 * WINDOW), None);
+    assert_eq!(inbox_event(&root, "").1, 7);
+}
+
+/// A fold event the inbox did not take survives a restart too.
+#[test]
+fn a_restart_keeps_a_fold_event_the_inbox_did_not_take() {
+    let scratch = Scratch::new();
+    let (root, socket) = serve_inbox(&scratch.0);
+    let t = now();
+    let before = host(&scratch, (root.clone(), socket.clone()));
+    for n in 1..=7 {
+        before
+            .plugin_notify("watcher", n, "a change", None, t)
+            .unwrap();
+    }
+    drop(before);
+    let down = host(&scratch, (root.clone(), scratch.0.join("down.sock")));
+    assert_eq!(down.notify_folds(t + WINDOW), Some(t + WINDOW + 60));
+    drop(down);
+
+    let after = host(&scratch, (root.clone(), socket));
+    assert_eq!(after.notify_folds(t + WINDOW + 60), None);
+    let (payload, _) = stored(&root, "plugin:watcher:notify:7");
+    assert_eq!(payload["folded"], 1);
+}
+
 #[test]
 fn a_text_over_the_limit_is_cut_to_its_first_characters() {
     let scratch = Scratch::new();
