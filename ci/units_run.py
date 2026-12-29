@@ -197,6 +197,7 @@ INTERACTIVE = (
     "paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", MEMORY, HIVE_MCP, GARDEN,
 )
 SLICE = "paseka.slice"
+IO_LIMITS = ("IOReadBandwidthMax", "IOWriteBandwidthMax", "IOReadIOPSMax", "IOWriteIOPSMax")
 BACKGROUND = "background.slice"
 # The keys whose paths each daemon writes (ADR-0042 section 3).
 WRITES = {
@@ -661,9 +662,10 @@ def check_limits(unit: str, pid: str) -> str:
 
 
 def check_slice(unit: str, cgroup: str) -> str:
-    """An interactive ``unit``'s process, in cgroup ``cgroup``, runs in `paseka.slice`, whose io.max
-    holds no limit (ADR-0042 section 11); the connector runner's in `background.slice`
-    (ADR-0103)."""
+    """An interactive ``unit``'s process, in cgroup ``cgroup``, runs in `paseka.slice`, which sets no
+    IO limit and whose io.max is empty (ADR-0042 section 11); the connector runner's in
+    `background.slice` (ADR-0103). Without a delegated io controller there is no io.max, so the
+    slice's own properties are read as well."""
     parent = Path(cgroup).parent
     if unit == CONNECTORS:
         if parent.name != BACKGROUND:
@@ -674,11 +676,20 @@ def check_slice(unit: str, cgroup: str) -> str:
     if parent.name != SLICE:
         slice_ = show(unit, "Slice")["Slice"]
         raise Failure(f"{unit}: cgroup {cgroup} is not in {SLICE}, Slice= is {slice_}")
+    # systemctl prints no line for a limit that is not set.
+    shown = show(SLICE, "FragmentPath", *IO_LIMITS)
+    if not shown.get("FragmentPath"):
+        raise Failure(f"{unit}: systemd read no unit file of {SLICE}: {shown}")
+    limited = {name: shown[name] for name in IO_LIMITS if shown.get(name)}
+    if limited:
+        raise Failure(f"{unit}: {SLICE} limits the owner turn's IO: {limited}")
     io_max = Path("/sys/fs/cgroup" + str(parent)) / "io.max"
-    limits = io_max.read_text(encoding="ascii").strip() if io_max.exists() else ""
+    if not io_max.exists():
+        return f"in {SLICE}, which sets no IO limit; no io.max, the io controller is not delegated"
+    limits = io_max.read_text(encoding="ascii").strip()
     if limits:
         raise Failure(f"{unit}: {io_max} limits the owner turn's IO: {limits}")
-    return f"in {SLICE}, io.max empty"
+    return f"in {SLICE}, which sets no IO limit, io.max empty"
 
 
 def check_mounts(unit: str, pid: str, home: Path, dirs: list[Path]) -> str:

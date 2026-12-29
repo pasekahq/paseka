@@ -23,6 +23,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import units_run  # noqa: E402
 
+# ci.yml names each test module it runs; the tests of two scripts it does not name run here.
+from test_backup_run import StopReplicator  # noqa: E402, F401
+from test_miri_tests import Classify  # noqa: E402, F401
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -40,6 +44,26 @@ class BaseAndCandidate(unittest.TestCase):
             units_run.base_and_candidate(None, {}, Path("/nonexistent"))
         self.assertEqual(str(raised.exception),
                          "base 0123456789ab has no deploy/systemd/system/paseka-engine.service")
+
+
+class IoLimits(unittest.TestCase):
+    """Without a delegated io controller there is no io.max; that once read as no limit (#1296)."""
+
+    def checked(self, **shown: str) -> str:
+        with mock.patch.object(units_run, "show", return_value={"FragmentPath": "/x/paseka.slice", **shown}):
+            return units_run.check_slice(units_run.ENGINE, "/no-such-cgroup/paseka.slice/paseka-engine.service")
+
+    def test_a_missing_io_max_is_not_called_empty(self):
+        self.assertNotIn("io.max empty", self.checked())
+
+    def test_a_limit_of_the_slice_fails_without_io_max(self):
+        with self.assertRaises(units_run.Failure) as raised:
+            self.checked(IOWriteIOPSMax="/dev/sda 100")
+        self.assertIn("IOWriteIOPSMax", str(raised.exception))
+
+    def test_a_slice_without_its_unit_file_fails(self):
+        with self.assertRaises(units_run.Failure):
+            self.checked(FragmentPath="")
 
 
 class OutsideCI(unittest.TestCase):

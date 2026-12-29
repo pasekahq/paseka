@@ -516,7 +516,8 @@ def score(cases: list[dict], said: dict[str, dict[str, tuple[str, str | None]] |
         "judged": len(judged),
         "cases_failed": failed,
         "cases_dropped": dropped,
-        "unscored_rate": ratio(failed + dropped, len(cases)),
+        # Cases the run never asked count too: a rescored `--limit` run holds only its first ones.
+        "unscored_rate": ratio(len(cases) - len(judged), len(cases)),
         "accuracy": rates(accuracy),
         "accuracy_in_reach": rates(in_reach),
         "precision": {r: ratio(*precision[r]) for r in RELATIONS},
@@ -823,6 +824,16 @@ def self_test() -> int:
           f"records of a stray verdict: {records}")
     check(any(m.startswith("unscored_rate") for m in gate(scores)),
           "the gate counts dropped cases")
+
+    # A file of a run over one of the cases leaves the others unscored.
+    with tempfile.TemporaryDirectory(prefix="judge-eval-test-") as tmp:
+        partial = Path(tmp) / "partial.json"
+        _, records, _ = run(SAMPLE[:1], scripted(gold_items), 25)
+        partial.write_text(json.dumps({"cases": records}), encoding="utf-8")
+        scores = score(SAMPLE, *rescore(partial, SAMPLE))
+    check((scores["scored"], scores["unscored_rate"]) == (1, round(2 / 3, 4))
+          and any(m.startswith("unscored_rate") for m in gate(scores)),
+          f"the gate passes a rescored part of the set: {scores}")
 
     # A related hint listed under gold.also is no damage and right; any other one is damage.
     case = {"id": "s4", "entity": {"id": "eve", "name": "Eve Example"},

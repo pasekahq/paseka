@@ -407,7 +407,7 @@ It prints case accuracy overall and per gold relation with the number of cases `
 of failed calls (`cases_failed`) and dropped ones (`cases_dropped`) are unscored and counted
 apart, so compare runs on the same `scored` count. `--save-raw DIR` keeps the raw replies of
 calls with a malformed attempt or a dropped case; `--rescore FILE` scores an earlier `--out`
-file again without a model.
+file again without a model, a case that file lacks counting as unscored.
 
 With `--gate` the eval exits 1 unless the judge meets all of:
 

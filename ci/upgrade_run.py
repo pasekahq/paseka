@@ -37,7 +37,8 @@ sends the vendor's hosts nowhere: no request reaches a paid API.
    ``ok rollout`` line (no hive service left on the release before), qb's config of
    ``TAG``, untouched but for the login's ``base_url``, replaced with this checkout's templates
    filled with the host's values and its sha256 recorded, the engine stopped before qb restarted
-   and started after it, and a new owner turn answered.
+   and started after it, and a new owner turn answered by a model call that carries the turn of
+   step 2.
 
 A check in ``EXPECTED_FAILURES`` fails as ``xfail`` with a warning naming its compatibility bug
 and does not fail the run; once it passes, its stale entry fails the run. Exit 0 when every other
@@ -110,6 +111,9 @@ FACT = "Orsolya Varga keeps the spare key of the bee shed in the blue jar on the
 FACT_QUERY = "spare key bee shed"
 NOTE = b"Synthetic note of the upgrade check: the bee shed key moved to the blue jar.\n"
 CARD = "Synthetic upgrade check: look after the bee shed"
+MEAL = {"words": "a synthetic soup", "items": [{"description": "soup", "values": {
+    "energy_kcal": 321, "protein_g": 12.5, "fat_g": 8, "carbs_g": 30, "sat_fat_g": 2,
+    "free_sugar_g": 4, "fibre_g": 5}}]}
 # What no output may hold, by kind; the qbd bearer joins once it is read.
 SECRETS = {"bot token": TOKEN.split(":")[1], "sign-in code": QB_CODE, "access token": QB_ACCESS,
            "refresh token": QB_REFRESH}
@@ -251,13 +255,14 @@ def streamed(model: str, text: str, number: int) -> bytes:
 
 class Vendor(http.server.BaseHTTPRequestHandler):
     """The model vendor on loopback port 443: the OAuth token endpoint answers the synthetic
-    tokens and records the grant; the Messages API answers each call with one synthetic text,
-    streamed when asked; anything else is 404 and recorded."""
+    tokens and records the grant; the Messages API records each call's model and messages and
+    answers it with one synthetic text, streamed when asked; anything else is 404 and recorded."""
 
     protocol_version = "HTTP/1.1"
     lock = threading.Lock()
     grants: list[tuple[str, str]] = []
     models: list[str] = []
+    asked: list[list[dict]] = []
     other: list[str] = []
     numbers = itertools.count(1)
 
@@ -280,6 +285,7 @@ class Vendor(http.server.BaseHTTPRequestHandler):
             model = str(sent.get("model", "model"))
             with self.lock:
                 self.models.append(model)
+                self.asked.append(sent.get("messages") or [])
             text = f"Synthetic answer {number} {ANSWER}"
             if sent.get("stream"):
                 self.reply(200, "text/event-stream", streamed(model, text, number))
@@ -959,11 +965,9 @@ def write_data(api: BotApi, state: dict) -> list[tuple[str, Callable[[], str]]]:
         answer = owner_turn(api, FIRST_TURN)
         cfg = config()
         turn_id, messages = poll("the owner's turn in the journal", 30, lambda: journal_turn(cfg, FIRST_TURN))
-        status = c_http(cfg["engine"]["c6_socket"], "status",
-                        {"session": cfg["engine"]["owner_session"], "turn": turn_id})
         state["turn"], state["messages"] = turn_id, messages
         return (f"the bot answered {answer!r}; turn {turn_id} of {len(messages)} messages in the "
-                f"journal, C6 status {status.get('turn')}")
+                "journal")
 
     def fact() -> str:
         socket = config()["garden"]["socket"]
@@ -999,12 +1003,11 @@ def write_data(api: BotApi, state: dict) -> list[tuple[str, Callable[[], str]]]:
             socket, {"op": "call", "plugin": "nutrition", "tool": "nutrition_day", "args": {}})))
         day = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
         logged = plugin(socket, {"op": "call", "plugin": "nutrition", "tool": "nutrition_log", "args": {
-            "words": "a synthetic soup", "at": f"{day} 12:00", "force": True,
-            "items": [{"description": "soup", "values": {
-                "energy_kcal": 321, "protein_g": 12.5, "fat_g": 8, "carbs_g": 30, "sat_fat_g": 2,
-                "free_sugar_g": 4, "fibre_g": 5}}]}})
-        state["day"], state["meal"] = logged["meal"].get("day", day), logged["meal"]["meal_id"]
-        return f"nutrition on, meal {state['meal']} of {state['day']} logged; {day_meals(socket, state['day'])}"
+            **MEAL, "at": f"{day} 12:00", "force": True}})
+        day, number = logged["meal"].get("day", day), logged["meal"]["meal_id"]
+        read = day_meal(socket, day, number)
+        state["day"], state["meal"] = day, number
+        return f"nutrition on, meal {number} of {day} logged; {read}"
 
     def card() -> str:
         created = hive("create", "--title", CARD, "--goal", "Synthetic goal of the upgrade check.",
@@ -1034,12 +1037,29 @@ def read_entry(socket: str, entry: str) -> str:
     return f"read back, {read.get('len')} bytes"
 
 
-def day_meals(socket: str, day: str) -> str:
+def day_meal(socket: str, day: str, number: int) -> str:
+    """``MEAL`` read back as meal ``number`` of ``day``: its words, and each item's description and
+    values. A value the release names without knowing it (null) is none of the meal's."""
     shown = plugin(socket, {"op": "call", "plugin": "nutrition", "tool": "nutrition_day", "args": {"day": day}})
-    meals = shown.get("meals", [])
-    if not meals:
-        raise Failure(f"nutrition_day {day} answered no meal: {shown}")
-    return f"nutrition_day {day}: {len(meals)} meal(s)"
+    meals = {m.get("meal_id"): m for m in shown.get("meals", [])}
+    if number not in meals:
+        raise Failure(f"nutrition_day {day} answered the meals {list(meals)}, not {number}: {shown}")
+    meal = meals[number]
+    kept = {"words": meal.get("words"), "items": [
+        {"description": i.get("description"),
+         "values": {k: v for k, v in (i.get("values") or {}).items() if v is not None}}
+        for i in meal.get("items", [])]}
+    if kept != MEAL:
+        raise Failure(f"meal {number} of {day} is {kept}, not {MEAL}")
+    return f"nutrition_day {day}: meal {number} with its words and {len(MEAL['items'][0]['values'])} values"
+
+
+def carries(messages: list[dict], old: str, new: str) -> bool:
+    """Whether a model call's ``messages`` hold the owner's text ``old`` in a user message before
+    the one with ``new``."""
+    said = [json.dumps(m.get("content"), ensure_ascii=False) for m in messages if m.get("role") == "user"]
+    first = next((i for i, text in enumerate(said) if old in text), len(said))
+    return any(new in text for text in said[first + 1:])
 
 
 def hive(*args: str) -> dict:
@@ -1306,10 +1326,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi, run: subprocess.Compl
         turn_id, messages = journal_turn(cfg, FIRST_TURN)
         if (turn_id, messages) != (state["turn"], state["messages"]):
             raise Failure(f"the journal holds turn {turn_id} with other messages than turn {state['turn']}")
-        status = poll("C6 status of the turn", 60, lambda: str(c_http(
-            cfg["engine"]["c6_socket"], "status",
-            {"session": cfg["engine"]["owner_session"], "turn": state["turn"]})["turn"]))
-        return f"turn {turn_id} with its {len(messages)} messages; C6 status {status}"
+        return f"turn {turn_id} with its {len(messages)} messages"
 
     def fact() -> str:
         cfg = config()
@@ -1325,7 +1342,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi, run: subprocess.Compl
 
     def meal() -> str:
         socket = config()["plugins"]["socket"]
-        return poll("the meal read", 60, lambda: day_meals(socket, state["day"]))
+        return poll("the meal read", 60, lambda: day_meal(socket, state["day"], state["meal"]))
 
     def card() -> str:
         shown = hive("show", state["card"], "--json")
@@ -1334,10 +1351,16 @@ def upgrade_checks(before: dict, state: dict, api: BotApi, run: subprocess.Compl
         return f"card {state['card']} {shown.get('state')} with its title"
 
     def turn() -> str:
+        since = len(Vendor.asked)
         answer = owner_turn(api, SECOND_TURN)
         cfg = config()
         turn_id, _ = poll("the new turn in the journal", 30, lambda: journal_turn(cfg, SECOND_TURN))
-        return f"the bot answered {answer!r}; turn {turn_id} in the journal after {state['turn']}"
+        calls = Vendor.asked[since:]
+        if not any(carries(messages, FIRST_TURN, SECOND_TURN) for messages in calls):
+            raise Failure(f"none of the {len(calls)} model calls since turn {turn_id} began carries turn "
+                          f"{state['turn']}: the new engine does not read the session of {TAG}")
+        return (f"the bot answered {answer!r}; turn {turn_id} in the journal, the model asked with "
+                f"turn {state['turn']} before it")
 
     checks = [("upgrade: bootstrap.sh of this checkout", ran),
               ("upgrade: every unit of the install active", units),
@@ -1354,7 +1377,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi, run: subprocess.Compl
               ("upgrade: nutrition keeps the meal", meal),
               ("upgrade: hive keeps the card", card)]
     checks += qb_upgrade_checks(before, after, run)
-    checks.append(("upgrade: a new owner turn answered", turn))
+    checks.append(("upgrade: a new owner turn answered in the session of the old one", turn))
     return checks
 
 
