@@ -135,7 +135,8 @@ impl Store {
         drop(file);
         let mut conn = Connection::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;
+             PRAGMA secure_delete = ON;",
         )
         .map_err(sql)?;
         let tx = conn.transaction().map_err(sql)?;
@@ -237,9 +238,52 @@ impl Store {
 
     /// Deletes every document of `install_id`; returns how many.
     pub fn delete_install(&mut self, install_id: &str) -> Result<usize, String> {
-        self.conn
-            .execute("DELETE FROM doc WHERE install_id = ?1", [install_id])
-            .map_err(sql)
+        self.delete("install_id = ?1", &install_id)
+    }
+
+    /// Deletes the document `id`; returns how many that were, 0 or 1.
+    pub fn delete_id(&mut self, id: &str) -> Result<usize, String> {
+        self.delete("id = ?1", &id)
+    }
+
+    /// Deletes every document received before `before_s`; returns how many.
+    pub fn delete_before(&mut self, before_s: i64) -> Result<usize, String> {
+        self.delete("received_at < ?1", &before_s)
+    }
+
+    /// Deletes the documents `which` selects by `value`: `secure_delete` zeroes their bytes in the
+    /// database and the WAL is emptied. A copy SQLite left when it moved a small row between pages
+    /// stays until [`Store::scrub`], which the server never runs: a rewrite of the whole store at a
+    /// peer's request would stop the uploads.
+    fn delete(&mut self, which: &str, value: &dyn rusqlite::ToSql) -> Result<usize, String> {
+        let deleted = self
+            .conn
+            .execute(&format!("DELETE FROM doc WHERE {which}"), [value])
+            .map_err(sql)?;
+        match self.empty_wal() {
+            Ok(()) => Ok(deleted),
+            Err(e) => Err(format!(
+                "deleted {deleted} documents, but their text can still be in the store's files: {e}"
+            )),
+        }
+    }
+
+    /// Rewrites the database without its free space and empties the WAL, so nothing deleted stays
+    /// in either file, also what a build without `secure_delete` deleted.
+    pub fn scrub(&self) -> Result<(), String> {
+        self.conn.execute_batch("VACUUM").map_err(sql)?;
+        self.empty_wal()
+    }
+
+    fn empty_wal(&self) -> Result<(), String> {
+        let busy: bool = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .map_err(sql)?;
+        if busy {
+            return Err("another process is reading it; run the same delete again".to_owned());
+        }
+        Ok(())
     }
 
     /// The documents of `kind` (any when none) received at or after `from_s`, oldest first.

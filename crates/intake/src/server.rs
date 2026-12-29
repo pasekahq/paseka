@@ -179,7 +179,7 @@ impl Server {
             }
             Err(e) => {
                 eprintln!("paseka-intake: delete 500: {e}");
-                Response::error(500, "the store failed")
+                Response::error(500, "the store failed; send the same request again")
             }
         }
     }

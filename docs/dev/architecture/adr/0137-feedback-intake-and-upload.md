@@ -65,7 +65,11 @@ request with no registration and nothing public.
    only. The hand-written HTTP of `paseka-api` (ADR-0130) is the model: no async runtime, no HTTP
    framework, no TLS. The developers' CLI is the same binary: `list`, `show` (the story and
    messages printed as escaped JSON under a header that says they are untrusted model text),
-   `delete --install`, `stats`, each with `--state DIR`.
+   `delete --install`, `stats`, each with `--state DIR`. Since 2026-12-29 (#1217) also
+   `delete --id` and `delete --older-than DAYS`, for a report without an install id and for old
+   documents; every delete zeroes the bytes in the database file and empties its WAL, and the
+   command line's also rewrites the file (`VACUUM`), which the HTTP route does not: any peer could
+   make it do so.
 5. **Bug reports stay at the intake**, readable only by the developers; nothing is public by
    default. The GitHub new-issue link becomes an opt-in for technical owners,
    `feedback.issue_link = true`: after a successful upload of a report the bot also gives the

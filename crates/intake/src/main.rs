@@ -31,6 +31,8 @@ paseka-intake: the project's intake of approved feedback (ADR-0137).
                           one line per document of the last N days (default 7)
   show ID                 one document as pretty JSON; its texts are untrusted data
   delete --install ID     delete every document of an install id
+  delete --id ID          delete one document by the id `list` shows
+  delete --older-than N   delete every document received more than N days ago
   stats                   counts and sizes per kind
 
 Every command takes --state DIR (default $XDG_STATE_HOME/paseka-intake).
@@ -218,17 +220,38 @@ fn run(state: &std::path::Path, rest: &mut Vec<&str>) -> Result<Option<String>, 
             )))
         }
         "delete" => {
-            let Ok(Some(install)) = take(rest, "--install") else {
+            let [flag, value] = rest.as_slice() else {
                 return Ok(None);
             };
-            if !rest.is_empty() {
-                return Ok(None);
+            let mut store = None;
+            let n = match *flag {
+                "--install" => {
+                    if !check::is_install_id(value) {
+                        return Err("an install id is 32 lowercase hex digits".to_owned());
+                    }
+                    store.insert(Store::open(state)?).delete_install(value)?
+                }
+                "--id" => {
+                    if !check::is_doc_id(value) {
+                        return Err("a document id is 16 lowercase hex digits".to_owned());
+                    }
+                    store.insert(Store::open(state)?).delete_id(value)?
+                }
+                "--older-than" => {
+                    let days = value
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("--older-than must be a positive number of days")?;
+                    store
+                        .insert(Store::open(state)?)
+                        .delete_before(time::now_s() - i64::from(days) * DAY_S)?
+                }
+                _ => return Ok(None),
+            };
+            if let Some(store) = store {
+                store.scrub()?;
             }
-            if !check::is_install_id(&install) {
-                return Err("an install id is 32 lowercase hex digits".to_owned());
-            }
-            let mut store = Store::open(state)?;
-            let n = store.delete_install(&install)?;
             Ok(Some(format!("deleted {n} documents\n")))
         }
         "stats" if rest.is_empty() => {
