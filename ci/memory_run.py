@@ -60,12 +60,12 @@ def dialogue_row(n: int) -> tuple[str, dict]:
 
 
 class FakeEngine:
-    """The engine's C6 `raw_sessions` on a Unix socket over ``DIALOGUE_ROWS`` journal rows: the
-    rows after the cursor, at most the query's `limit`, skipped rows in `skipped`, and a cursor
-    only when more follow."""
+    """The engine's C6 `raw_sessions` on a Unix socket over ``rows`` journal rows of
+    ``dialogue_row``: the rows after the cursor, at most the query's `limit`, skipped rows in
+    `skipped`, and a cursor only when more follow."""
 
-    def __init__(self, path: str) -> None:
-        self.rows = [dialogue_row(n) for n in range(1, DIALOGUE_ROWS + 1)]
+    def __init__(self, path: str, rows: int = DIALOGUE_ROWS) -> None:
+        self.rows = [dialogue_row(n) for n in range(1, rows + 1)]
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.listener.bind(path)
         self.listener.listen(8)
