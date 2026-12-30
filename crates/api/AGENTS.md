@@ -85,7 +85,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   never a create, steer or cancel. It is started by the first request and stopped after 10 minutes
   without one (`QUIET`), which is no failure. While the reader cannot start or ended without an answer, the
   CLI serves for 60 s (`board --json`; `inspect <id> --json --no-github` and `file <id> REPORT.md`,
-  one card at a time); a reader silent for 20 s is stopped. The board is read at most once per
+  one card at a time); a reader silent for 20 s is stopped and the next read starts another, until a second
+  one in a row is as silent, after which the CLI serves too. The board is read at most once per
   15 s, in the background once a snapshot exists: `/api/home` and `/api/board` always answer from
   the snapshot (`refreshing`, `age_s`, `updated_local`, Home's `board_refreshing`), and `warm`
   reads the first one at start, by the CLI, so that no reader runs until somebody looks. A card opens read only (`GET /api/board/card/<id>`,

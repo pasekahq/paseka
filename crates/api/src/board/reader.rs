@@ -20,8 +20,8 @@ pub const FRESH: Duration = Duration::from_secs(15);
 /// The longest one CLI run, or one answer of the reader, may take before it is killed.
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// After the reader ended without one answer (a hive without `reader`, a broken install), the
-/// CLI serves for this long before the reader is started again.
+/// After the reader ended without one answer (a hive without `reader`, a broken install), or two
+/// in a row did not answer in time, the CLI serves for this long before the reader is started again.
 pub const READER_BACKOFF: Duration = Duration::from_secs(60);
 
 /// The reader is stopped once nothing asked it for this long; the next request starts it again.
@@ -265,16 +265,19 @@ enum Handed {
 /// The hive's long-lived reader `<argv> reader` (hive-py `hive/reader.py`): one JSON request per
 /// line on its stdin, one answer per line on its stdout, matched by `id`, several at once.
 /// Started on the first read, stopped once nothing asked it for `quiet` and started again by the
-/// next read, as after it ends by itself; while it cannot start or ends without one answer,
-/// [`Reader::ask`] gives none and the CLI serves.
+/// next read, as after it ends by itself; while it cannot start, ends without one answer or was
+/// stopped twice in a row for its silence, [`Reader::ask`] gives none and the CLI serves.
 struct Reader {
     cli: HiveCli,
     timeout: Duration,
     quiet: Duration,
     slot: Arc<Slot>,
     next: AtomicU64,
-    /// Until when the CLI serves instead (the reader ended without an answer).
+    /// Until when the CLI serves instead (the reader ended without an answer, or two in a row gave
+    /// none in time).
     off_until: Arc<Mutex<Option<Instant>>>,
+    /// Whether a reader was stopped for its silence and none has answered since.
+    silent: Arc<AtomicBool>,
 }
 
 /// The running reader, if any.
@@ -294,6 +297,8 @@ struct Proc {
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Handed>>>>,
     /// Cleared by the stdout thread when the reader's stdout ends.
     alive: Arc<AtomicBool>,
+    /// Set before this side ends a running reader, so that its end is not taken for a failure.
+    stopped: Arc<AtomicBool>,
 }
 
 impl Proc {
@@ -302,9 +307,16 @@ impl Proc {
         let _ = self.child.wait();
     }
 
+    /// Stops a running reader that did not answer in time; its end alone turns no reader off.
+    fn give_up(self) {
+        self.stopped.store(true, Ordering::Release);
+        self.stop();
+    }
+
     /// Ends the reader by the end of its stdin, so that it closes the hive's store, and kills it
     /// when it has not ended after [`GRACE`].
     fn retire(self) {
+        self.stopped.store(true, Ordering::Release);
         let Self {
             mut child, stdin, ..
         } = self;
@@ -352,6 +364,7 @@ impl Reader {
             slot: Arc::default(),
             next: AtomicU64::new(1),
             off_until: Arc::new(Mutex::new(None)),
+            silent: Arc::default(),
         }
     }
 
@@ -389,7 +402,11 @@ impl Reader {
             }
             (Arc::clone(&proc.pending), Arc::clone(&proc.alive))
         };
-        match rx.recv_timeout(self.timeout) {
+        let handed = rx.recv_timeout(self.timeout);
+        if matches!(handed, Ok(Handed::Answer(_) | Handed::Failed(_))) {
+            self.silent.store(false, Ordering::Release);
+        }
+        match handed {
             Ok(Handed::Answer(answer)) => Some(Ok(answer)),
             Ok(Handed::Failed(e)) => Some(Err(e)),
             Ok(Handed::Gone) | Err(mpsc::RecvTimeoutError::Disconnected) => None,
@@ -399,7 +416,11 @@ impl Reader {
                 let mut slot = lock(&self.slot.proc);
                 if let Some(p) = slot.take_if(|p| Arc::ptr_eq(&p.alive, &alive)) {
                     self.slot.left.notify_all();
-                    p.stop();
+                    p.give_up();
+                    // A second one in a row that gave no answer: the CLI serves for a while.
+                    if self.silent.swap(true, Ordering::AcqRel) {
+                        *lock(&self.off_until) = Some(Instant::now() + READER_BACKOFF);
+                    }
                 }
                 Some(Err(format!(
                     "the hive's reader did not answer within {} s",
@@ -436,14 +457,16 @@ impl Reader {
         };
         let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Handed>>>> = Arc::default();
         let alive = Arc::new(AtomicBool::new(true));
-        let (p, a, off) = (
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (p, a, s, off) = (
             Arc::clone(&pending),
             Arc::clone(&alive),
+            Arc::clone(&stopped),
             Arc::clone(&self.off_until),
         );
         let started = thread::Builder::new()
             .name("hive-reader".into())
-            .spawn(move || answers(stdout, &p, &a, &off))
+            .spawn(move || answers(stdout, &p, &a, &s, &off))
             .is_ok();
         let _ = thread::Builder::new()
             .name("hive-reader-err".into())
@@ -467,6 +490,7 @@ impl Reader {
             stdin,
             pending,
             alive,
+            stopped,
         };
         if started {
             Some(proc)
@@ -478,12 +502,13 @@ impl Reader {
 }
 
 /// The reader's stdout thread: hands each answer to its request; at the end of stdout, hands
-/// every waiting request [`Gone`] and, when the reader never answered, turns it off for
-/// [`READER_BACKOFF`].
+/// every waiting request [`Gone`] and, when the reader ended by itself and never answered, turns it
+/// off for [`READER_BACKOFF`].
 fn answers(
     stdout: std::process::ChildStdout,
     pending: &Mutex<HashMap<u64, mpsc::Sender<Handed>>>,
     alive: &AtomicBool,
+    stopped: &AtomicBool,
     off_until: &Mutex<Option<Instant>>,
 ) {
     let mut out = BufReader::new(stdout);
@@ -523,7 +548,7 @@ fn answers(
         }
     }
     alive.store(false, Ordering::Release);
-    if !answered {
+    if !answered && !stopped.load(Ordering::Acquire) {
         eprintln!(
             "paseka-api: board: the hive's reader ended without an answer; the CLI serves for {} s",
             READER_BACKOFF.as_secs()
@@ -774,7 +799,7 @@ mod tests {
     }
 
     /// A hive whose `reader` answers board and card requests (a card `h_0000abcd` after 1 s, in
-    /// the background, so two of them run at once) and counts its starts in `starts`.
+    /// the background, so two of them run at once; `h_0000cafe` never) and counts its starts in `starts`.
     fn reader_hive(name: &str) -> (PathBuf, HiveCli) {
         let dir =
             std::env::temp_dir().join(format!("paseka-api-reader-{name}-{}", std::process::id()));
@@ -793,6 +818,7 @@ while IFS= read -r line; do
     *'"card":"h_00000e00"'*) printf '{"id":%s,"ok":{"inspect":{"card_id":"h_00000e00"},"report":null}}\n' "$id" ;;
     *'"card":"h_0000dead"'*) printf '{"id":%s,"error":"OperationalError: disk I/O error"}\n' "$id" ;;
     *'"card":"h_0000beef"'*) exit 1 ;;
+    *'"card":"h_0000cafe"'*) exec sleep 60 ;;
     *) printf '{"id":%s,"none":true}\n' "$id" ;;
   esac
 done
@@ -856,11 +882,25 @@ echo eof > "$(dirname "$HIVE_CONFIG")/ended"
     #[test]
     fn a_reader_that_does_not_answer_in_time_is_stopped_and_started_again() {
         let (dir, cli) = reader_hive("slow");
-        let board = Cli::with_timeouts(cli, FRESH, Duration::from_millis(300), QUIET);
-        let e = board.card("h_0000abcd").unwrap_err();
+        // Long enough for the second reader to start and answer on a loaded host.
+        let board = Cli::with_timeouts(cli, FRESH, Duration::from_secs(2), QUIET);
+        let e = board.card("h_0000cafe").unwrap_err();
         assert!(e.contains("did not answer"), "{e}");
+        // The stopped reader never answered. Its stdout thread, which sees the end about now,
+        // must not leave the reads to the CLI for that.
+        thread::sleep(Duration::from_millis(200));
+        assert!(lock(&board.inner.reader.off_until).is_none());
         assert_eq!(board.card("h_00000bad").unwrap(), None);
         assert_eq!(starts(&dir), 2);
+        // After two in a row without an answer the CLI serves, which this hive refuses.
+        for _ in 0..2 {
+            let e = board.card("h_0000cafe").unwrap_err();
+            assert!(e.contains("did not answer"), "{e}");
+        }
+        assert_eq!(starts(&dir), 3);
+        let e = board.card("h_00000bad").unwrap_err();
+        assert!(e.contains("the hive's CLI failed"), "{e}");
+        assert_eq!(starts(&dir), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
