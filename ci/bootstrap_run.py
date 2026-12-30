@@ -1494,7 +1494,8 @@ def run(release: Path, work: Path) -> bool:
 
     def install_refused() -> str:
         """A rerun whose install.sh fails leaves paseka.toml and the token as they were, without a
-        backup or a systemctl call, though this release's file differs; the next one writes it."""
+        backup or a systemctl call, though this release's file differs, and bootstrap.pending; the
+        next one writes both, restarts the services and removes the marker."""
         key = 'main_channel = "telegram"\n'
         original = toml.read_text(encoding="utf-8")
         if original.count(key) != 1:
@@ -1504,6 +1505,7 @@ def run(release: Path, work: Path) -> bool:
         other.write_text(TOKEN + "x\n", encoding="utf-8")
         flags = ("--release-dir", str(release), "--token-file", str(other))
         files = (toml, token, confdir / "bootstrap.sha256")
+        pending = confdir / "bootstrap.pending"
         before = [f.read_bytes() for f in files]
         present, calls = set(confdir.iterdir()), len(bootstrap.calls())
         binary = bindir / "paseka-web"
@@ -1519,17 +1521,17 @@ def run(release: Path, work: Path) -> bool:
                 not said[-1].startswith("bootstrap.sh: install: deploy/install.sh failed on "):
             raise Failure(f"want install.sh to fail, got exit {done.returncode}: {done.stderr!r}")
         if [f.read_bytes() for f in files] != before or new_calls(calls) or \
-                set(confdir.iterdir()) != present:
-            raise Failure(f"a refused install changed paseka.toml, the token, their record or the "
-                          f"files beside them, or called {new_calls(calls)}")
+                set(confdir.iterdir()) != present | {pending}:
+            raise Failure(f"a refused install left no {pending.name}, changed paseka.toml, the token, their "
+                          f"record or the files beside them, or called {new_calls(calls)}")
         done = bootstrap(home, flags)
         ok(done)
         if key not in toml.read_text(encoding="utf-8") or token.read_text(encoding="utf-8") != f"{TOKEN}x\n" \
                 or binary.read_bytes() != shipped:
             raise Failure("the next run does not put the binary, paseka.toml and the token in place")
-        want = ["--user restart " + " ".join(FULL_SERVICES)]
-        if new_calls(calls) != want:
-            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
+        want = ["--user daemon-reload", "--user restart " + " ".join(FULL_SERVICES)]
+        if new_calls(calls) != want or pending.exists():
+            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}; {pending.name} left: {pending.exists()}")
         toml.write_text(original, encoding="utf-8")
         token.write_text(TOKEN + "\n", encoding="utf-8")
         return f"{said[-1]!r} with paseka.toml and the token untouched, no call; the next run writes both and {want}"
