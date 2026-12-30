@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use paseka_civil::{self as civil, ZONEINFO_DIRS, Zone};
 use paseka_contracts::generated::c4g::{BlockType, CacheMode, Role, RoutesAnswer};
@@ -547,7 +547,7 @@ fn previous_day_summary(config: &Config) -> String {
         Err(e) => return format!("day summary skipped: {e}"),
     };
     let day = match summary_clock(config) {
-        Ok((zone, day_start)) => day_summary::previous_day(&zone, day_start, journal::unix_now()),
+        Ok((zone, day_start)) => day_summary::previous_day(&zone, day_start, unix_now()),
         Err(e) => return format!("day summary skipped: {e}"),
     };
     match day_summary::ask_engine(&socket, &day) {
@@ -577,7 +577,7 @@ fn night_model(settings: &night::Settings, socket: &Path) -> night::extract::Gat
         settings.route.clone(),
         settings.max_tokens,
         settings.timeout,
-        format!("{}-{}", journal::unix_now(), std::process::id()),
+        format!("{}-{}", unix_now(), std::process::id()),
     )
 }
 
@@ -2083,8 +2083,9 @@ fn connect_mcp(servers: &[Server], tools: &mut Registry, interrupt: &Interrupt) 
 
 /// The stored system prompt of `session`, or one built now with the core's texts in force in the
 /// prompts store beside the journal `db`, with the plugins' `catalog` in place of the one it has
-/// (kept when `None`) and the core profile block of the garden's file `config` names, read now,
-/// in place of the one it has; stored with the session when it changed.
+/// (kept when `None`), the guidance on sending files when the stored one lacks it, and the core
+/// profile block of the garden's file `config` names, read now, in place of the one it has; stored
+/// with the session when it changed.
 fn system_prompt(
     writer: &Writer,
     session: &Session,
@@ -2096,6 +2097,9 @@ fn system_prompt(
     let core = core_block(config)?;
     let stored = prompt::restore(session.system_prompt.as_deref(), has_history, cwd);
     let base = match stored {
+        Some(stored) if prompt::lacks_files_block(stored) => {
+            prompt::with_files_block(stored, &core_in_force(brain, (config, db))?)
+        }
         Some(stored) => stored.to_owned(),
         None => build_prompt(brain, zone, cwd, (config, db))?,
     };
@@ -2125,20 +2129,25 @@ fn build_prompt(
     (config, db): (&Config, &Path),
 ) -> Result<String, Box<dyn std::error::Error>> {
     let host = Host::detect(env("HOME"), cwd.to_owned())?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_secs()
-        .cast_signed();
+    let brain = Brain {
+        core: core_in_force(brain, (config, db))?,
+        ..brain.clone()
+    };
+    Ok(prompt::build(&brain, &host, zone, unix_now())?)
+}
+
+/// The core of `brain` with its texts in force in the prompts store beside the journal `db`, as
+/// [`build_prompt`] takes them.
+fn core_in_force(
+    brain: &Brain,
+    (config, db): (&Config, &Path),
+) -> Result<Core, Box<dyn std::error::Error>> {
     let seeds = Seed::of(Core::seeds(config, &env)?);
-    let (core, failed) = prompt_store::in_force(db, &seeds, &brain.core, now);
+    let (core, failed) = prompt_store::in_force(db, &seeds, &brain.core, unix_now());
     if let Some(e) = failed {
         eprintln!("paseka-engine: {e}; the prompt has the seed texts");
     }
-    let brain = Brain {
-        core,
-        ..brain.clone()
-    };
-    Ok(prompt::build(&brain, &host, zone, now)?)
+    Ok(core)
 }
 
 /// The zone named `timezone`, else the host's from [`LOCALTIME`], else UTC when that file is

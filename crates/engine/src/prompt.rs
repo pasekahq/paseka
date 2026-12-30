@@ -122,6 +122,9 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+/// The blank line and the start of the line that ends a built prompt, [`started`].
+const STARTED: &str = "\n\nConversation started: ";
+
 /// Why a prompt could not be built.
 #[derive(Debug)]
 pub enum Error {
@@ -223,6 +226,7 @@ pub fn build(brain: &Brain, host: &Host, zone: &Zone, now: i64) -> Result<String
         brain.name.as_deref().map_or_else(String::new, name_line),
         brain.core.render(),
         guidance(&brain.core, self::core::OWNER_CHANNEL),
+        files_block(&brain.core),
         guidance(&brain.core, self::core::TASK_COMPLETION),
         guidance(&brain.core, self::core::BACKGROUND_WORK),
         guidance(&brain.core, self::core::PARALLEL_TOOL_CALLS),
@@ -279,6 +283,36 @@ fn host_info_value<'a>(prompt: &'a str, label: &str) -> &'a str {
                 .find_map(|line| line.strip_prefix(label)?.strip_prefix(':'))
         })
         .map_or("", py_strip)
+}
+
+/// The tags around the text in force of `core::SENDING_FILES`, which mark it in a stored prompt
+/// whatever the owner made of the text.
+const FILES_TAGS: (&str, &str) = ("<sending-files>", "</sending-files>");
+
+/// The guidance on sending files between its tags, empty when `core` does not hold it.
+fn files_block(core: &Core) -> String {
+    match core.text(self::core::SENDING_FILES).map(py_strip) {
+        None | Some("") => String::new(),
+        Some(text) => format!("{}\n{text}\n{}", FILES_TAGS.0, FILES_TAGS.1),
+    }
+}
+
+/// Whether the stored `prompt` was built before `core::SENDING_FILES` existed: the owner's session
+/// lives for weeks, so an update has to reach it (ADR-0138 section 8).
+pub fn lacks_files_block(prompt: &str) -> bool {
+    !prompt.contains(&format!("\n\n{}\n", FILES_TAGS.0)) && prompt.contains(STARTED)
+}
+
+/// `prompt` with the guidance on sending files of `core` before its `Conversation started:` line,
+/// so that the parts after that line stay the last ones; unchanged when it has the guidance.
+pub fn with_files_block(prompt: &str, core: &Core) -> String {
+    let block = files_block(core);
+    match prompt.rfind(STARTED) {
+        Some(at) if !block.is_empty() && lacks_files_block(prompt) => {
+            format!("{}\n\n{block}{}", &prompt[..at], &prompt[at..])
+        }
+        _ => prompt.to_owned(),
+    }
 }
 
 /// The guidance text `id` of `core`, empty when the core does not hold it.

@@ -119,6 +119,8 @@ impl Offered {
 /// The id of the guidance on talking to the owner: whether to answer, how briefly, and when to
 /// stay silent.
 pub const OWNER_CHANNEL: &str = "owner_channel";
+/// The id of the guidance on sending the owner files with `MEDIA:` lines.
+pub const SENDING_FILES: &str = "sending_files";
 /// The id of the guidance on finishing the job with real results.
 pub const TASK_COMPLETION: &str = "task_completion";
 /// The id of the guidance on long tasks and the work the machinery moves to the background.
@@ -128,13 +130,14 @@ pub const PARALLEL_TOOL_CALLS: &str = "parallel_tool_calls";
 /// The id of the guidance that comes with the `memory` tool.
 pub const MEMORY_GUIDANCE: &str = "memory_guidance";
 
-/// The guidance texts in prompt order; the owner-channel, background-work and memory texts are set
-/// by [`Core::defaults`] in the install language. The background-work text reaches the system
-/// prompt only when the hive is offered ([`Core::seeds`]); the
-/// last one never reaches the system prompt: it frames the `<goals-today>` block of an owner turn
-/// with an offer (ADR-0143 section 6).
-const GUIDANCE: [(&str, &str); 6] = [
+/// The guidance texts in prompt order; the owner-channel, sending-files, background-work and memory
+/// texts are set by [`Core::defaults`] in the install language. The background-work text reaches
+/// the system prompt only when the hive is offered ([`Core::seeds`]); the last one never reaches
+/// the system prompt: it frames the `<goals-today>` block of an owner turn with an offer (ADR-0143
+/// section 6).
+const GUIDANCE: [(&str, &str); 7] = [
     (OWNER_CHANNEL, ""),
+    (SENDING_FILES, ""),
     (TASK_COMPLETION, super::TASK_COMPLETION_GUIDANCE),
     (BACKGROUND_WORK, ""),
     (PARALLEL_TOOL_CALLS, super::PARALLEL_TOOL_CALL_GUIDANCE),
@@ -216,6 +219,23 @@ bookkeeping. Mention one only when it changes what the owner gets or must do.
 /// The seed of `owner_channel` in Russian, a locale file.
 const OWNER_CHANNEL_RU: &str = include_str!("owner_channel.ru.md");
 
+/// The seed of `sending_files` in English: the `MEDIA:` lines of a final reply and the checks of
+/// `paseka-tg` (ADR-0052 sections 1 to 3), whose unit has a private `/tmp` and `/var/tmp`. An id of
+/// its own, so that it reaches an install whose owner edited `owner_channel`.
+const SENDING_FILES_EN: &str = "# Sending files to the owner
+You can send the owner files in this chat: photos, PDFs and other documents, audio, video. Never \
+say that you can only answer with text.
+- Put each file on a line of its own in your final reply, outside code blocks and quotations: \
+MEDIA:/absolute/path/report.pdf. The owner gets the file, not the line.
+- The file must exist before you reply: create it in your working directory and check it. A file \
+in /tmp or /var/tmp does not reach the owner.
+- A file may have at most 50 MB. Nothing is sent from /etc, /proc, /sys, /dev, /root, /boot, \
+/var/log, /var/lib and /var/run, nor from .ssh, .aws, .gnupg, .kube, .docker, .config, .azure, \
+.gcloud and Library/Keychains in the home directory.";
+
+/// The seed of `sending_files` in Russian, a locale file.
+const SENDING_FILES_RU: &str = include_str!("sending_files.ru.md");
+
 /// The seed of `background_work` in English: the owner's flow for long work (ADR-0140 section 8).
 const BACKGROUND_WORK_EN: &str = "# Long and background work
 A clearly big task: create a hive card for it at once with hive_create and say that the result \
@@ -235,6 +255,14 @@ fn owner_channel(language: Language) -> &'static str {
     match language {
         Language::En => OWNER_CHANNEL_EN,
         Language::Ru => py_strip(OWNER_CHANNEL_RU),
+    }
+}
+
+/// The seed of `sending_files` in `language`.
+fn sending_files(language: Language) -> &'static str {
+    match language {
+        Language::En => SENDING_FILES_EN,
+        Language::Ru => py_strip(SENDING_FILES_RU),
     }
 }
 
@@ -277,7 +305,7 @@ impl Core {
     /// when set, else to the hive's tools when `offered` has the hive, else says that no task
     /// board is configured. The search text names `web_search` only when `offered` has the web
     /// tools, the memory text ends with the skills guidance only when it has `skill_manage`, and
-    /// the owner-channel, background-work and memory texts are in `language`.
+    /// the owner-channel, sending-files, background-work and memory texts are in `language`.
     pub fn defaults(task_board: Option<&Path>, offered: Offered, language: Language) -> Self {
         let items = DEFAULTS
             .iter()
@@ -301,6 +329,7 @@ impl Core {
                 kind: Kind::Guidance,
                 text: match id {
                     OWNER_CHANNEL => owner_channel(language).to_owned(),
+                    SENDING_FILES => sending_files(language).to_owned(),
                     BACKGROUND_WORK => background_work(language).to_owned(),
                     MEMORY_GUIDANCE if offered.skills => {
                         format!("{}\n{}", memory_guidance(language), super::SKILLS_GUIDANCE)
