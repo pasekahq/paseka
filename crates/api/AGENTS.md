@@ -92,7 +92,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `#/board/<id>`): the reader's dashboard view of `inspect` and the card's REPORT.md, cards in
   parallel, not cached, the answer built field by field in `board::card_view` (no prompt, pid,
   unit, path or token count). The hive places each card; this crate only splits two of its
-  columns into five and writes every time as the install's wall time.
+  columns into five and writes every time as the install's wall time. `start_latency` of `/api/board` is the
+  hive's figures of the last day's head starts (`hive-py/AGENTS.md`, Start latency), absent without any.
 - **The core's prompts** (ADR-0138): with `engine.c6_socket` set, `src/engine.rs` asks the
   engine's C6 `core_prompts`, `core_prompt`, `core_prompt_set`, `core_prompt_restore` and
   `core_prompt_decide`; the engine keeps the store, this daemon checks each answer against C6 and adds

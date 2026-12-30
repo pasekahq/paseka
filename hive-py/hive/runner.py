@@ -13,12 +13,14 @@ A report file left in the workspace by an earlier run is moved into
 It never moves the card: that is the dispatcher's job.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import select
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -30,7 +32,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = 'hive'
 
-from hive import heads, isolate, liveness, store  # noqa: E402
+from hive import heads, isolate, liveness, start_latency, store  # noqa: E402
 
 HEARTBEAT_S = 15
 FIRST_ANSWER_CHARS = 1 << 20  # of a head's log, read for the model of its first answer while it runs
@@ -119,6 +121,13 @@ def outlive_leftovers(unit, stopping):
         pass
 
 
+def note_start(db, run_id, at):
+    """Keep that the head process of the run started at `at`. On a thread and connection of its own: the head waits for
+    its prompt meanwhile, and a store that stays locked must neither hold that back nor end the head."""
+    with contextlib.suppress(sqlite3.Error), contextlib.closing(store.connect(db)) as conn:
+        start_latency.head_started(conn, run_id, at)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--db', required=True)
@@ -132,7 +141,7 @@ def main(argv=None):
     run_dir = Path(row['run_dir'])
     job = json.loads((run_dir / 'job.json').read_text())
     script_cfg = store.load_config(a.config) if job.get('script', False) else None
-    proc, stopping = None, Stop()
+    proc, stopping, noted = None, Stop(), None
     session = None
 
     def term(*_):
@@ -199,6 +208,9 @@ def main(argv=None):
         except OSError as e:
             status, err = 'failed_launch', f'{type(e).__name__}: {e}'
         else:
+            if not is_script:
+                noted = threading.Thread(target=note_start, args=(a.db, a.run_id, time.time()), daemon=True)
+                noted.start()
             if not is_script and job['privileged']:
                 with store.tx(conn):
                     store.event(conn, row['card_id'], 'privileged_head', {'run': a.run_id}, actor='runner')
@@ -244,6 +256,8 @@ def main(argv=None):
             if stderr_log:
                 stderr_log.close()
         ended = time.time()
+        if noted is not None:
+            noted.join()
         text = (run_dir / ('stdout.log' if is_script else 'head.log')).read_text(errors='replace')
         tin, tout, detail, last = (None, None, None, text) if is_script else heads.parse_usage(job['vendor'], text, run_dir)
         models = [] if is_script else heads.answered_models(job['vendor'], text)

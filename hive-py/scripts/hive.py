@@ -69,7 +69,7 @@
                  restart only if unavailable; `show` prints delivery and the transport method
   hive.py tick              one dispatcher pass (the systemd service runs `daemon`)
   hive.py daemon [--interval 10]   a pass every INTERVAL seconds, or at once after a `turn-ended`
-  hive.py observe           anomalies JSON for the 30-min observer cron (exit 0 always)
+  hive.py observe           anomalies and the last day's head start latency, JSON for the 30-min observer cron (exit 0 always)
   hive.py ladder            the step -> heads table from the config
 """
 import argparse
@@ -83,7 +83,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, wake, watchdog  # noqa: E402
+from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, start_latency, wake, watchdog  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=1))
 # `create --hold` parks a card with not_before this far ahead, until `release`; the board reads a hold more than
@@ -968,7 +968,8 @@ def main(argv=None):
 
     if a.cmd == 'observe':
         cards = {s: conn.execute('SELECT count(*) FROM cards WHERE state=?', (s,)).fetchone()[0] for s in store.STATES}
-        print(json.dumps({'counts': cards, 'anomalies': dispatcher.observe(conn, cfg)}, ensure_ascii=False, indent=1))
+        print(json.dumps({'counts': cards, 'start_latency': start_latency.figures(conn, time.time()),
+                          'anomalies': dispatcher.observe(conn, cfg)}, ensure_ascii=False, indent=1))
         return 0
 
     if a.cmd == 'ladder':

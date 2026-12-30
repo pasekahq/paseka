@@ -118,6 +118,17 @@ const tests = {
     assert.equal(after.main.querySelector('span.board-questions').hidden, true);
   },
 
+  async 'how long agents took to start is said under the board, each part only once measured'() {
+    const lines = function (c) { return c.main.querySelectorAll('p.board-starts').map(function (p) { return p.textContent; }); };
+    assert.deepEqual(lines(await agents({ body: BOARD }, { body: HOME })), []);
+    const wait = { n: 42, p50_s: 4.4, p95_s: 180.5 };
+    assert.deepEqual(lines(await agents({ body: Object.assign({}, BOARD, { start_latency: { slot_wait: wait } }) }, { body: HOME })),
+      ['Agent starts in the last 24 h: 42. Wait for a slot: up to 4 s for half of them, up to 3 min for 95%']);
+    const both = { slot_wait: wait, bring_up: { n: 41, p50_s: 1, p95_s: 59.4 } };
+    assert.equal(lines(await agents({ body: Object.assign({}, BOARD, { start_latency: both }) }, { body: HOME }))[1],
+      'Bring-up of the agent itself: up to 1 s for half of them, up to 59 s for 95%');
+  },
+
   async 'what the owner had done today leads the done column, also a card the board no longer lists'() {
     const c = await agents({ body: BOARD }, { body: HOME });
     assert.deepEqual(column(c, 'done'), { ids: ['mine', 'cut', 'housekeeping'], count: '41', owners: [] });

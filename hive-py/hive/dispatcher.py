@@ -26,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, store, heads, reminder, resources, wait_nudge
+from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, store, heads, reminder, resources, start_latency, wait_nudge
 
 REPO = Path(__file__).resolve().parents[1]
 EXCERPT = 2500
@@ -2536,6 +2536,7 @@ class Dispatcher:
                 store.event(self.conn, c['id'], 'claim_failed', {'error': f'{type(e).__name__}: {e}'})
                 return None
             rid = rcur.lastrowid
+            start_latency.claimed(self.conn, rid, api.startable_since(self.conn, cur, now, round_no, claim.get('member')), now)
             if role == 'worker':
                 if not store.cas_card(self.conn, cur, 'running', round=round_no, workdir=str(root), executor_wait=None,
                                       retry_at=None):
@@ -3156,4 +3157,4 @@ def observe(conn, cfg, now=None):
                              WHERE e.kind='steer_stop' AND r.status IN ('starting','running')""").fetchall():
         if now - e['at'] > STOP_GRACE_S:
             out.append({'kind': 'steer_stop_stuck', 'card': e['card_id'], 'run': e['run'], 'age_s': int(now - e['at'])})
-    return out
+    return out + start_latency.anomalies(conn, cfg, now)

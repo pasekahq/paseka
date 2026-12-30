@@ -40,7 +40,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 | Path | What |
 |---|---|
-| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
+| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the head start latency (`start_latency.py`), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
@@ -65,7 +65,8 @@ outside sources, without which their condition is off (Watchdog, below). `[head_
 a non-negative interval, 0 for off, and a text naming no placeholder but `{minutes}`, `{command}` and `{silence}` (`hive/LIVE_STEER.md`, Wait nudge).
 `[head_liveness] quiet_s` (default 1200) is optional and checked at load: a non-negative number, 0 for off; a head
 of the systemd launcher quiet that long gets one `head_quiet` event, and one still quiet that long after it is stopped
-as crashed (`hive/RESULTS_AND_GATES.md`). `[timeouts]` stops no head: it is the expected length of a head run of each
+as crashed (`hive/RESULTS_AND_GATES.md`). `[start_latency]` (`bring_up_p95_s`, 60; `slot_wait_p95_s`, 0) is optional and checked at load: non-negative numbers,
+0 for no anomaly (Start latency, below). `[timeouts]` stops no head: it is the expected length of a head run of each
 step, which `hive.py observe` reads for its `stuck` anomaly and a watch lease must exceed. `[head_isolation]` (`enabled`,
 default true) is optional and checked at load (Head isolation, below). `HIVE_DB` overrides `db`.
 The live config and texts are the deployment's and are never in the tree; `config.example.toml` lists every key.
@@ -217,6 +218,21 @@ stays where it is (`steer`, `tagged`, `assigned`, `executor_wait`, `panel_wait`,
 `in_progress` is in queue order (priority, then age); `waiting` is longest waiting first (`waiting_since`, then
 `created_at`, then id); `done` and the archive are newest finish first, the archive cut to `archive_limit`. The
 text board prints each waiting entry's time since `waiting_since` (`for 3h`).
+
+## Start latency
+
+`hive/start_latency.py` measures how long head runs take to start; scripts, external executors and turn cards are left
+out. The claim writes one `head_starts` row per run: `waited_from`, since when the card could have started
+(`api.startable_since`: when it entered its state, a new card from its creation or its last blocker's end, or the end of
+its hold or backoff if that is later, a hold lifted by hand counting from then; the hold after a launch that raised is
+part of the wait; a further panel member as long as the round's first, its next attempt from the last one's end, the
+synthesis from the last report), and `claimed_at`. The runner adds
+`started_at` once the head's process runs, its isolation shim included; a process that could not be started has none. The slot wait is `claimed_at` minus
+`waited_from`, whatever held the card back (the slots, the resource gate, a vendor's limit); the bring-up is
+`started_at` minus `claimed_at`. `start_latency.figures` gives `n`, `p50_s` and `p95_s` of both over the last 24 hours, null for
+none: `hive.py observe` prints them, the board carries them as `start_latency` and the dashboard's Agents page shows them.
+`observe` lists an anomaly `start_latency` (`part` `bring_up` or `slot_wait`) above the limit of `[start_latency]`, of
+at least 10 starts.
 
 ## Reminders
 

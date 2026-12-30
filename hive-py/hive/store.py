@@ -181,8 +181,17 @@ CREATE TABLE IF NOT EXISTS reminders(card_id TEXT PRIMARY KEY REFERENCES cards(i
 CREATE INDEX IF NOT EXISTS reminders_open ON reminders(state) WHERE state IN ('due', 'claimed');
 """
 
-SCHEMA = TABLES + CLAIM_INDEXES + TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + OUTBOX_INDEXES + REMINDERS
-# The columns of SCHEMA a store of OLDEST_STORE_RELEASE lacks, as (table, column, definition): connect adds them.
+# One row per claimed head run (hive/start_latency.py): since when its card could have started, its claim and the start of
+# its head process. A table of its own: the board reads a day of rows by key, without the overflow pages of `runs`.
+HEAD_STARTS = """
+CREATE TABLE IF NOT EXISTS head_starts(run_id INTEGER PRIMARY KEY, waited_from REAL NOT NULL, claimed_at REAL NOT NULL, started_at REAL);
+"""
+
+SCHEMA = (TABLES + CLAIM_INDEXES + TICK_INDEXES + BOARD_INDEXES + ROTATION_INDEXES + OUTBOX_INDEXES + REMINDERS
+          + HEAD_STARTS)
+# The tables of SCHEMA a store of OLDEST_STORE_RELEASE lacks, as {name: definition}: connect adds them.
+ADDED_TABLES = {'head_starts': HEAD_STARTS.strip().rstrip(';')}
+# The columns of SCHEMA such a store lacks, as (table, column, definition): connect adds them.
 ADDED_COLUMNS = (('cards', 'privileged', 'INTEGER NOT NULL DEFAULT 0'), ('runs', 'end_notice', 'INTEGER'),
                  ('runs', 'replaced', 'INTEGER'), ('runs', 'answered_model', 'TEXT'))
 
@@ -212,9 +221,10 @@ def load_config(path=None):
     refuse_removed(cfg, path)
     cfg['admission'] = {**ADMISSION_DEFAULTS, **cfg.get('admission', {})}
     check_admission(cfg['admission'])
-    from . import head_liveness, wait_nudge, watchdog
+    from . import head_liveness, start_latency, wait_nudge, watchdog
     cfg['head_wait_nudge'] = wait_nudge.config(cfg)
     cfg['head_liveness'] = head_liveness.config(cfg)
+    cfg['start_latency'] = start_latency.config(cfg)
     cfg['watchdog'] = watchdog.config(cfg)
     cfg['head_isolation'] = check_head_isolation(cfg)
     check_deployment(cfg)
@@ -506,8 +516,9 @@ def lacking(conn):
     return lack
 
 
-def added_columns():
-    return {f'{table}.{column}' for table, column, _ in ADDED_COLUMNS}
+def added():
+    """The parts of SCHEMA connect adds to a store, as `lacking` names them."""
+    return {*ADDED_TABLES, *(f'{table}.{column}' for table, column, _ in ADDED_COLUMNS)}
 
 
 def earlier_indexes(conn):
@@ -517,12 +528,12 @@ def earlier_indexes(conn):
 
 
 def upgrade(conn):
-    """Bring a store that lacks nothing of SCHEMA but ADDED_COLUMNS to it, in one transaction: add those columns and make
-    its earlier_indexes anew. No row changes, and a stop part way leaves the store as it was. An older store stays as it
+    """Bring a store that lacks nothing of SCHEMA but ADDED_COLUMNS and ADDED_TABLES to it, in one transaction: add those
+    and make its earlier_indexes anew. No row changes, and a stop part way leaves the store as it was. An older store stays as it
     is."""
     lack = lacking(conn)
     earlier = earlier_indexes(conn)
-    if not set(lack) <= added_columns() or not (lack or earlier):
+    if not set(lack) <= added() or not (lack or earlier):
         return
     for table in earlier.values():
         # CREATE INDEX reads every page of the table. Read them into the page cache before the write lock: from a busy
@@ -533,6 +544,8 @@ def upgrade(conn):
             # Under the write lock: another opener of the same store may have added it first.
             if column not in columns(conn, table):
                 conn.execute(f'ALTER TABLE {table} ADD COLUMN {column} {definition}')
+        for definition in ADDED_TABLES.values():
+            conn.execute(definition)
         for name in earlier_indexes(conn):
             conn.execute(f'DROP INDEX {name}')
             conn.execute(schema()[1][name])
@@ -540,12 +553,12 @@ def upgrade(conn):
 
 def check_schema(conn, db_path):
     """Refuse, naming the file and what it lacks, a store that lacks part of SCHEMA (lacking): one that lacks only
-    ADDED_COLUMNS until this release's migrate (connect) adds them, any other as older than OLDEST_STORE_RELEASE."""
+    ADDED_COLUMNS or ADDED_TABLES until this release's migrate (connect) adds them, any other as older than OLDEST_STORE_RELEASE."""
     lack = lacking(conn)
-    if lack and set(lack) <= added_columns():
+    if lack and set(lack) <= added():
         raise OldStore(f"store {db_path} lacks {', '.join(lack)} of this release: open it once with this release's "
                        f'paseka-hive migrate')
-    lack = [part for part in lack if part not in added_columns()]
+    lack = [part for part in lack if part not in added()]
     if lack:
         shown = ', '.join(lack[:5]) + (f' and {len(lack) - 5} more' if len(lack) > 5 else '')
         raise OldStore(f'store {db_path} is older than {OLDEST_STORE_RELEASE} (it lacks {shown}): open it once with '
@@ -577,7 +590,7 @@ def connect(db_path, begin_retries=0):
     """WAL connection with a 30 s busy timeout. begin_retries: extra BEGIN IMMEDIATE attempts after a
     busy timeout (nothing is written when BEGIN fails, so a retry is safe). The CLI passes 2; the
     dispatcher keeps 0 and simply retries on its next tick. A new or empty file gets SCHEMA in one
-    transaction; a store that lacks only ADDED_COLUMNS gets them and this release's indexes (upgrade); any other store
+    transaction; a store that lacks only ADDED_COLUMNS and ADDED_TABLES gets them and this release's indexes (upgrade); any other store
     must hold all of SCHEMA, else OldStore (check_schema)."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_S, isolation_level=None, factory=Connection)

@@ -420,6 +420,15 @@
 
   // ---------- the agents' board ----------
 
+  // How long agents took to start in the last day, a line for each part the hive measured.
+  function startLatency(figures) {
+    const words = function (seconds) { return seconds < 59.5 ? t('dur_s', { n: Math.round(seconds) }) : duration(seconds + 0.5); };
+    const line = function (key, part) {
+      return part ? h('p.small.muted.board-starts', { text: t(key, { n: part.n, half: words(part.p50_s), most: words(part.p95_s) }) }) : null;
+    };
+    return [line('board_starts_wait', (figures || {}).slot_wait), line('board_starts_up', (figures || {}).bring_up)];
+  }
+
   function waitText(wait) {
     if (!wait) return '';
     const c = wait.cause;
@@ -706,7 +715,8 @@
     const questions = h('span.due.due-today.board-questions', { hidden: true });
     V.append(head, [questions, status]);
     const grid = h('div.board', null, h('p.muted', { text: t('loading') }));
-    main.appendChild(grid);
+    const starts = h('div');
+    V.append(main, [grid, starts]);
     let board = null;
     let doneToday = [];
     // Whether the owner has each column's long list open, by its key: the board is drawn again every 30 s.
@@ -714,6 +724,8 @@
     const show = function () {
       if (!board) return;
       V.clear(grid);
+      V.clear(starts);
+      V.append(starts, startLatency(board.start_latency));
       const drawn = agentColumns(board, doneToday);
       // One count of the questions, whichever column their cards are in.
       const asked = drawn.reduce(function (n, col) { return n + col.cards.filter(function (x) { return asksOwner(x.card); }).length; }, 0);
@@ -742,6 +754,7 @@
         board = null;
         status.textContent = '';
         questions.hidden = true;
+        V.clear(starts);
         V.clear(grid);
         grid.appendChild(h('p.notice', { text: err.code === 'not_configured' ? t('board_not_configured') : t('board_unavailable') }));
       });
