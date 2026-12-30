@@ -69,7 +69,8 @@ pub(crate) fn settings_in(root: &Path) -> Settings {
         listen: "127.0.0.1:0".parse().expect("address"),
         env_file: root.join("state/mcp.env"),
         skills_dir: None,
-        timezone: None,
+        // Not the machine's `/etc/localtime`: the tests' fixed times are in UTC (#1519).
+        timezone: Some("UTC".to_owned()),
         day_start: 0,
         lang: "en",
         launcher: PathBuf::from(env!("CARGO_BIN_EXE_paseka-plugins")),
