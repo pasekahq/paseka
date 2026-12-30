@@ -12,7 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use paseka_contracts::generated::c12::{Face, Refusal, RefusalCode};
-use paseka_contracts::plugin_client::{ClientOp, ClientRequest, ClientResponse, Lang};
+use paseka_contracts::plugin_client::{ClientOp, ClientRequest, ClientResponse, Lang, PluginEntry};
 use serde_json::Value;
 
 use super::Host;
@@ -291,6 +291,27 @@ fn custom(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {
     }
     let command = need(request.command.as_deref(), "command")?;
     to_value(&host.connector_custom_add(name, kind, command)?)
+}
+
+/// The names of the plugins that are on, as the host at `socket` says.
+///
+/// # Errors
+/// The host does not answer or refuses; one line.
+pub fn enabled(socket: &Path) -> Result<Vec<String>, String> {
+    let fault = |e: String| format!("{}: {e}", socket.display());
+    let request = serde_json::from_value(serde_json::json!({"op": "plugins"}))
+        .map_err(|e| fault(e.to_string()))?;
+    let answer = send(socket, &request).map_err(|e| fault(e.to_string()))?;
+    let entries: Vec<PluginEntry> = match (answer.result, answer.refusal) {
+        (Some(result), _) => serde_json::from_value(result).map_err(|e| fault(e.to_string()))?,
+        (None, Some(refusal)) => return Err(fault(refusal.message)),
+        (None, None) => Vec::new(),
+    };
+    Ok(entries
+        .into_iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| entry.name)
+        .collect())
 }
 
 /// Sends `request` to the host at `socket` and reads its answer.

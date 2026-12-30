@@ -307,7 +307,11 @@ install` prints and the owner approves by turning the plugin on:
   its reminders become hive series).
 - `[connector]` (ADR-0177 section 5, ADR-0159): `secrets`, `hosts`, the flat keys of the header
   check (`check_method`, `check_path`, `check_header`, `check_prefix`, `check_body`,
-  `check_accept`, `check_what_en`) and the owner's guide (`guide_en`, `guide_links`).
+  `check_accept`, `check_what_en`) and the owner's guide (`guide_en`, `guide_links`). It shows in
+  Settings, Connectors and in `paseka doctor` as soon as the package is installed, first with the
+  secrets the stash lacks. The check needs `check_path` and `check_header`, sends the first of
+  `secrets` to the first of `hosts`, and is made only while the plugin is on and `rights.secrets`
+  and `rights.network` list both; the line says why when it is not.
 
 ## 7. Evals
 
