@@ -13,6 +13,8 @@ use super::{Store, StoreError, invalid};
 use crate::model::{EntityId, Fact, FactId, Sensitivity, Source, Ttl, UnixTime};
 use crate::sort::sort_by;
 
+const DAY: UnixTime = 86_400;
+
 /// The attribute and the text of the current versions about `?1` recorded at or before `?2`. The
 /// index is named because it holds the current versions only: with the statistics of some stores
 /// SQLite would take `facts_entity` and read every closed version too.
@@ -26,8 +28,10 @@ impl Store {
     /// before a current version of the same entity and attribute is stored with `valid_to` at
     /// the earliest such start (a backfill never replaces a later version); then every current
     /// version whose validity overlaps it is superseded at `recorded_at` by it, and the parts
-    /// of its validity outside the new one are written back as closed copies. Without an
-    /// attribute the fact only adds.
+    /// of its validity outside the new one are written back as closed copies. A birth date (a
+    /// `birthday` that starts at a UTC midnight before it was observed) first supersedes whole,
+    /// without copies, the current ones of its entity: which of two is right is for the caller.
+    /// Without an attribute the fact only adds.
     ///
     /// # Errors
     ///
@@ -552,6 +556,28 @@ pub(crate) fn overlap(a: &Fact, b: &Fact) -> bool {
     a.valid_to.is_none_or(|t| b.valid_from < t) && b.valid_to.is_none_or(|t| a.valid_from < t)
 }
 
+/// Whether a fact with these values is a birthday given as a date: a UTC midnight before the fact
+/// was observed, as C7 `dated` reads it. Such a `valid_from` is when the person was born and not
+/// when a value began to hold, so another one corrects it as a whole and follows it at no time.
+pub(crate) fn is_birth_date(
+    attribute: Option<&str>,
+    valid_from: UnixTime,
+    observed_at: UnixTime,
+) -> bool {
+    attribute == Some("birthday") && valid_from % DAY == 0 && valid_from < observed_at
+}
+
+/// Whether both facts are birth dates ([`is_birth_date`]): of one person, at most one is right.
+pub(crate) fn both_births(a: &Fact, b: &Fact) -> bool {
+    [a, b].iter().all(|f| {
+        is_birth_date(
+            f.attribute.as_deref(),
+            f.valid_from,
+            f.provenance.observed_at,
+        )
+    })
+}
+
 fn insert_version(tx: &Connection, f: &Fact, sources: &[Source]) -> Result<(), StoreError> {
     let id = &f.id.0;
     if exists(tx, "SELECT 1 FROM facts WHERE id = ?1", id)? {
@@ -574,6 +600,17 @@ fn insert_version(tx: &Connection, f: &Fact, sources: &[Source]) -> Result<(), S
     }
     let mut clipped = None;
     if let Some(attr) = &f.attribute {
+        if is_birth_date(Some(attr), f.valid_from, f.provenance.observed_at) {
+            let sql = format!(
+                "SELECT {FACT_COLS} FROM facts f
+                 WHERE f.entity = ?1 AND f.attribute = ?2 AND f.superseded_at IS NULL
+                 ORDER BY f.seq"
+            );
+            let current = query_facts(tx, &sql, params![f.entity.0, attr])?;
+            for born in current.iter().filter(|o| both_births(o, f)) {
+                close(tx, born, f.recorded_at, Some(&f.id))?;
+            }
+        }
         // A backfilled open-ended version (it starts before a current one, learned later)
         // ends where the later version starts; it never replaces a later valid one.
         if f.valid_to.is_none() {

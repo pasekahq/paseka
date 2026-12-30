@@ -54,7 +54,7 @@ use crate::model::{Attrs, Domain, Entity, EntityId, EntityKind, ModelError, TtlT
 
 pub use self::entities::parse_domains;
 pub(crate) use self::entities::{load_entity, norm};
-pub(crate) use self::facts::overlap;
+pub(crate) use self::facts::{both_births, is_birth_date, overlap};
 pub(crate) use self::merges::merge_keys;
 pub use self::merges::{MergeOrigin, MergeRecord, MergeVerdict, Merged, Sameness};
 pub(crate) use self::rows::{COPIED_FROM, HOLDS, JUDGED, parse_source_kind, source_kind_str};

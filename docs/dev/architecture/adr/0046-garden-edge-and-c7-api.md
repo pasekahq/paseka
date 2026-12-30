@@ -90,7 +90,12 @@ bare `propose`.
      (`superseded_by`), through `Store::supersede_by`, which keeps copies over the slices
      outside the candidate's interval: the time before it always, the time after it unless
      the candidate took its start from the rival (then it only moves the end). A
-     restatement therefore never removes the present or earlier history.
+     restatement therefore never removes the present or earlier history. Of two birthdays given
+     as a date (ADR-0044 decision 2) at most one is right, so they are rivals whatever their
+     intervals: at an equal rank the one observed later wins, whichever day is the earlier, and
+     the loser keeps no slice, in a merge of two people too. One the owner accepted ranks as the
+     owner's here. A candidate that would lose to the same day is its `duplicate`, and an end given
+     with a birth date is left out.
    - `low_confidence`: `confidence` below `EdgeConfig::min_confidence` (default 0.6) goes to
      the digest; it wins over `contradiction` as the reason and keeps the conflicting id.
    - otherwise `accepted`: written with provenance and the lifetime of its `ttl_kind` from

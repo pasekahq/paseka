@@ -19,8 +19,8 @@ use crate::model::{
 };
 use crate::search::{self, SearchError};
 use crate::store::{
-    COPIED_FROM, LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, link, norm, source_kind_str,
-    sqlite_class,
+    COPIED_FROM, LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, both_births, is_birth_date,
+    link, norm, source_kind_str, sqlite_class,
 };
 use crate::translit;
 use crate::wire::c7;
@@ -1240,6 +1240,23 @@ impl<'a> Edge<'a> {
         Ok(())
     }
 
+    /// Whether a birth date of a source of `rank` observed at `observed` wins over the birth date
+    /// `old`, which ranks as the owner's once their decision wrote it or let it stand.
+    fn corrects_birth(&self, old: &Fact, rank: u8, observed: UnixTime) -> Result<bool, EdgeError> {
+        let accepted: bool = self.store.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM edge_proposal INDEXED BY edge_proposal_decided
+             WHERE owner_decided = 1 AND fact_id = ?1)",
+            [&old.id.0],
+            |r| r.get(0),
+        )?;
+        let old_rank = source_rank(if accepted {
+            SourceKind::Owner
+        } else {
+            old.provenance.kind
+        });
+        Ok(rank > old_rank || (rank == old_rank && observed >= old.provenance.observed_at))
+    }
+
     /// The part of the owner's decision on item `id`, a contradiction between the written fact
     /// `written` and `rival`, that differs from other items: `accept` retracts the rival and
     /// closes the item; `reject` retracts `written` and `replace` nothing, and both then close
@@ -1278,7 +1295,7 @@ impl<'a> Edge<'a> {
     }
 
     /// Retracts `old`, while it is current, at `now` in favour of `by`; with `keep_outside` it
-    /// stays believed outside the valid interval of `by`.
+    /// stays believed outside the valid interval of `by`, unless both are birth dates.
     pub(crate) fn retract(
         &mut self,
         old: &FactId,
@@ -1290,7 +1307,7 @@ impl<'a> Edge<'a> {
             return Ok(());
         };
         let keep = match self.store.fact(by)? {
-            Some(by) if keep_outside => kept_slices(
+            Some(by) if keep_outside && !both_births(&old, &by) => kept_slices(
                 &old,
                 Span {
                     from: by.valid_from,
@@ -1419,7 +1436,10 @@ impl<'a> Edge<'a> {
     /// store closes) and earlier statements of the same text. It ends no later than the next
     /// version of its attribute begins, unless it is the owner's with an end of its own. The
     /// candidate loses to a version of a higher-ranked source, and to one of an equal source that
-    /// starts later; without `owner_decided` the first loss is the conflict.
+    /// starts later; without `owner_decided` the first loss is the conflict. Of two birth dates
+    /// both are never right: whichever day is the earlier, the candidate loses to one of an equal
+    /// source that was observed later, and to one the owner accepted unless it is the owner's. One
+    /// that would lose to the same day repeats it, and a birth date has no end.
     /// Without `valid_from` it starts at `said`, when it was said ([`Edge::said`]).
     fn reconcile(
         &self,
@@ -1429,9 +1449,14 @@ impl<'a> Edge<'a> {
         now: UnixTime,
         owner_decided: bool,
     ) -> Result<(Verdict, Span), EdgeError> {
+        let observed = c.observed_at.map_or(now, secs);
+        let is_born = |from| is_birth_date(c.attribute.as_deref(), from, observed);
         let given = Span {
             from: c.valid_from.map_or(said, secs),
-            to: c.valid_to.map(secs),
+            to: c
+                .valid_to
+                .filter(|_| !c.valid_from.is_some_and(|from| is_born(secs(from))))
+                .map(secs),
         };
         let Some(entity) = entity else {
             return Ok((Verdict::Accept(Vec::new()), given));
@@ -1466,9 +1491,17 @@ impl<'a> Edge<'a> {
             .or_else(|| known.iter().filter(repeats).map(|f| f.valid_from).max())
             .unwrap_or(said);
         let rank = source_rank(source_kind(c));
+        let born = is_born(from);
+        let corrects = |f: &Fact| {
+            born && is_birth_date(
+                f.attribute.as_deref(),
+                f.valid_from,
+                f.provenance.observed_at,
+            )
+        };
         let later = known
             .iter()
-            .filter(|f| same_attribute(f) && f.valid_from > from)
+            .filter(|f| same_attribute(f) && f.valid_from > from && !corrects(f))
             .map(|f| f.valid_from)
             .min();
         // Old material fills in history, it does not replace the present. Only the owner's own
@@ -1482,6 +1515,7 @@ impl<'a> Edge<'a> {
         let span = Span { from, to };
         if let Some(f) = known
             .iter()
+            .filter(|f| !corrects(f) || f.valid_from == span.from)
             .find(|f| same_text(f) && f.valid_from <= span.from && f.valid_to == span.to)
         {
             let pinned = self.store.pinned_at(&f.id)?.is_some();
@@ -1491,12 +1525,25 @@ impl<'a> Edge<'a> {
         }
         let rivals: Vec<&Fact> = known
             .iter()
-            .filter(|f| span.overlaps(f) && (same_text(f) || same_attribute(f)))
+            .filter(|f| corrects(f) || (span.overlaps(f) && (same_text(f) || same_attribute(f))))
             .collect();
-        let loss = rivals.iter().find(|old| {
-            let old_rank = source_rank(old.provenance.kind);
-            !(rank > old_rank || (rank == old_rank && span.from >= old.valid_from))
-        });
+        let mut loss = None;
+        for old in &rivals {
+            let wins = if corrects(old) {
+                self.corrects_birth(old, rank, observed)?
+            } else {
+                let old_rank = source_rank(old.provenance.kind);
+                rank > old_rank || (rank == old_rank && span.from >= old.valid_from)
+            };
+            if wins {
+                continue;
+            }
+            if corrects(old) && old.valid_from == span.from && !owner_decided {
+                return Ok((Verdict::Duplicate(old.id.clone()), span));
+            }
+            loss = Some(old);
+            break;
+        }
         let restated: Vec<Fact> = rivals
             .iter()
             .filter(|f| same_text(f))
