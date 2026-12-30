@@ -3,6 +3,7 @@
 //! exactly one sha256, `export` writes the approved bytes, `sent` lists what left and `forget`
 //! deletes. The same answers serve bug reports, which are documents of kind `report`.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -204,64 +205,14 @@ pub fn digest(
 ) -> Result<Option<Built>, String> {
     collect::collect(store, settings, now_ms)?;
     let yesterday = time::day_of(now_ms) - 1;
-    let last_to: Option<String> = store
-        .conn
-        .query_row(
-            "SELECT max(period_to) FROM doc WHERE kind = 'batch' AND state != 'pending'
-             AND state != 'replaced'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(sql)?;
-    let first_day: Option<String> = store
-        .conn
-        .query_row("SELECT min(date) FROM day", [], |r| r.get(0))
-        .map_err(sql)?;
-    let from = match last_to.as_deref().and_then(time::day_of_date) {
-        Some(day) => day + 1,
-        None => first_day
-            .as_deref()
-            .and_then(time::day_of_date)
-            .unwrap_or(yesterday),
-    };
+    let from = first_day(&store.conn, yesterday)?;
     if from > yesterday {
         return Ok(None);
     }
     let (days, to) = days_of(&store.conn, from, yesterday)?;
     let (from_date, to_date) = (time::date_of_day(from), time::date_of_day(to));
-    let candidates: Vec<i64> = {
-        let mut stmt = store
-            .conn
-            .prepare(
-                "SELECT c.turn FROM \"case\" c JOIN turn t ON t.id = c.turn
-                 WHERE c.offered IS NULL AND t.date >= ?1 AND t.date <= ?2 ORDER BY t.at_ms, t.id",
-            )
-            .map_err(sql)?;
-        stmt.query_map(params![from_date, to_date], |r| r.get(0))
-            .map_err(sql)?
-            .collect::<Result<_, _>>()
-            .map_err(sql)?
-    };
-    let mut cases = Vec::new();
-    let mut turns = Vec::new();
-    let mut dropped = 0u64;
-    let mut per_day: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for id in candidates {
-        let turn = collect::load_turn(&store.conn, id)?;
-        let signals = outward::effective(&collect::signals_of(&store.conn, id)?, turn.positive);
-        if signals.is_empty() {
-            continue;
-        }
-        let count = per_day.entry(time::date_of(turn.at_ms)).or_default();
-        if *count >= CASES_PER_DAY {
-            dropped += 1;
-            continue;
-        }
-        *count += 1;
-        cases.push(outward::case(cases.len() as u64 + 1, &turn, &signals));
-        turns.push(id);
-    }
-    if days.iter().all(|d| d.turns == 0) && cases.is_empty() {
+    let chosen = cases_of(&store.conn, &from_date, &to_date)?;
+    if days.iter().all(|d| d.turns == 0) && chosen.cases.is_empty() {
         return Ok(None);
     }
     let batch = c13::Batch {
@@ -280,14 +231,88 @@ pub fn digest(
             optional_signals: Vec::new(),
         },
         days,
-        cases,
-        cases_dropped: dropped,
+        cases: chosen.cases,
+        cases_dropped: chosen.dropped,
     };
-    let mut batch = outward::sanitize_batch(batch);
+    let (batch, bytes) = fit(outward::sanitize_batch(batch))?;
+    // The cases that did not fit were dropped from the end.
+    let turns = &chosen.turns[..batch.cases.len()];
+    let sha256 = store_pending(store, &batch, &bytes, turns, now_ms)?;
+    Ok(Some(Built {
+        batch,
+        bytes,
+        sha256,
+    }))
+}
+
+/// The first UTC day of the next batch: the one after the last decided batch, else the first day
+/// with a turn, else `yesterday`.
+fn first_day(conn: &Connection, yesterday: i64) -> Result<i64, String> {
+    let day = |query: &str| {
+        conn.query_row(query, [], |r| r.get::<_, Option<String>>(0))
+            .map(|date| date.as_deref().and_then(time::day_of_date))
+            .map_err(sql)
+    };
+    let decided = day(
+        "SELECT max(period_to) FROM doc WHERE kind = 'batch' AND state != 'pending'
+         AND state != 'replaced'",
+    )?;
+    if let Some(decided) = decided {
+        return Ok(decided + 1);
+    }
+    Ok(day("SELECT min(date) FROM day")?.unwrap_or(yesterday))
+}
+
+/// The cases of a batch, oldest first.
+#[derive(Default)]
+struct Chosen {
+    cases: Vec<c13::Case>,
+    /// The turn of each case.
+    turns: Vec<i64>,
+    /// How many were left out as over [`CASES_PER_DAY`].
+    dropped: u64,
+}
+
+/// The cases of the days `from` to `to` that no batch offered yet and that still have a signal, at
+/// most [`CASES_PER_DAY`] of one day.
+fn cases_of(conn: &Connection, from: &str, to: &str) -> Result<Chosen, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.turn FROM \"case\" c JOIN turn t ON t.id = c.turn
+             WHERE c.offered IS NULL AND t.date >= ?1 AND t.date <= ?2 ORDER BY t.at_ms, t.id",
+        )
+        .map_err(sql)?;
+    let candidates: Vec<i64> = stmt
+        .query_map(params![from, to], |r| r.get(0))
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)?;
+    let mut chosen = Chosen::default();
+    let mut per_day: BTreeMap<String, usize> = BTreeMap::new();
+    for id in candidates {
+        let turn = collect::load_turn(conn, id)?;
+        let signals = outward::effective(&collect::signals_of(conn, id)?, turn.positive);
+        if signals.is_empty() {
+            continue;
+        }
+        let count = per_day.entry(time::date_of(turn.at_ms)).or_default();
+        if *count >= CASES_PER_DAY {
+            chosen.dropped += 1;
+            continue;
+        }
+        *count += 1;
+        let number = chosen.cases.len() as u64 + 1;
+        chosen.cases.push(outward::case(number, &turn, &signals));
+        chosen.turns.push(id);
+    }
+    Ok(chosen)
+}
+
+/// `batch` without the last cases that would take its bytes over [`MAX_BYTES`], and those bytes.
+fn fit(mut batch: c13::Batch) -> Result<(c13::Batch, Vec<u8>), String> {
     let mut bytes = batch_bytes(&batch)?;
     while bytes.len() > MAX_BYTES && !batch.cases.is_empty() {
         batch.cases.pop();
-        turns.pop();
         batch.cases_dropped += 1;
         bytes = batch_bytes(&batch)?;
     }
@@ -297,7 +322,19 @@ pub fn digest(
             bytes.len()
         ));
     }
-    let sha256 = crate::sha256_hex(&bytes);
+    Ok((batch, bytes))
+}
+
+/// Stores the `bytes` of `batch` with the `turns` of its cases as the pending batch, in place of
+/// the older one; their sha256.
+fn store_pending(
+    store: &mut Store,
+    batch: &c13::Batch,
+    bytes: &[u8],
+    turns: &[i64],
+    now_ms: i64,
+) -> Result<String, String> {
+    let sha256 = crate::sha256_hex(bytes);
     let tx = store.conn.transaction().map_err(sql)?;
     tx.execute(
         "UPDATE doc SET state = 'replaced', decided_ms = ?1 WHERE kind = 'batch' AND state = 'pending'",
@@ -313,16 +350,12 @@ pub fn digest(
             batch.header.period_to,
             bytes,
             sha256,
-            serde_json::to_string(&turns).map_err(|e| e.to_string())?,
+            serde_json::to_string(turns).map_err(|e| e.to_string())?,
         ],
     )
     .map_err(sql)?;
     tx.commit().map_err(sql)?;
-    Ok(Some(Built {
-        batch,
-        bytes,
-        sha256,
-    }))
+    Ok(sha256)
 }
 
 /// The stored bytes of `doc` parsed into their closed type and rebuilt through the projection;

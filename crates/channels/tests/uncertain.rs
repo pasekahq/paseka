@@ -233,6 +233,28 @@ fn a_failed_send_leaves_the_state_so_the_next_run_tells_again() {
 }
 
 #[test]
+fn a_run_that_cannot_write_its_state_sends_no_notice() {
+    let bed = Bed::new("alert-no-room");
+    bed.run(T0, listed(&[blocked()]), 1).expect("first");
+    let before = fs::read(bed.state()).expect("state");
+    // Nothing can be written beside the state, as on a full disk.
+    fs::create_dir(bed.dir.path("alert.json.tmp")).expect("in the way");
+
+    for now in [T0 + 600, T0 + 1200] {
+        let failed = bed
+            .run(now, error(500, "internal", "synthetic"), 2)
+            .expect_err("no room");
+        assert!(
+            matches!(failed, AlertError::Save { receipt: None, .. }),
+            "{failed}"
+        );
+    }
+
+    assert_eq!(bed.notices(), [ONE]);
+    assert_eq!(fs::read(bed.state()).expect("state"), before);
+}
+
+#[test]
 fn an_unreadable_inbox_sends_one_notice_repeated_every_24_h() {
     let unreadable = [
         (

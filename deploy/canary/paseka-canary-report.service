@@ -3,6 +3,8 @@
 [Unit]
 Description=paseka canary report to the owner inbox
 OnFailure=paseka-alert@%N.service
+# A run that is still going reports today, not tomorrow, and its report is not overwritten.
+After=paseka-canary.service
 
 [Service]
 Type=oneshot

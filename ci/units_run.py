@@ -43,7 +43,10 @@ in the owner inbox with that ``Result``, the host and a journal, and send nothin
 ``ExecMainStatus=1``, the exit of ``paseka-tg notify`` for a failed send, once, and nothing sent;
 then, with ``sendMessage`` answered, two failed runs must make the alert send one ``sendMessage``
 to the owner naming the unit and the inbox that did not take the event, the fallback's bound of
-one notice per unit, ``Result`` and UTC day; the inbox is started again (ADR-0097 section 6).
+one notice per unit, ``Result`` and UTC day; the same once more with ``/tmp`` full, where the
+backup, a unit with ``PrivateTmp=yes``, ends ``Result=resources`` before its process starts; the
+inbox is started again (ADR-0097 section 6). The uncertain alerter, the hive's watchdog and the
+replica watch in sync are started with ``/tmp`` full too.
 ``paseka-backup-replicate.service`` (ADR-0118 section 16) gets a ``backup.toml`` with replication
 on, a file replica directory and a sync interval of one second, a manifest replicating one
 synthetic WAL database under WORKDIR, the age key of ``paseka-backup init``, the drop-in
@@ -141,9 +144,9 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from annotations import Notices, annotate
 from connectors_run import Bed, run_records, script
@@ -1863,11 +1866,23 @@ def night_once(values: dict[str, str | int | bool]) -> str:
     )
 
 
+@contextmanager
+def full_tmp() -> Iterator[None]:
+    """`/tmp` as a file system without room for one more directory, as on a full disk: there a user
+    unit with `PrivateTmp=yes` fails before its process starts."""
+    root(["mount", "-t", "tmpfs", "-o", "nr_inodes=1,mode=1777", "tmpfs", "/tmp"])
+    try:
+        yield
+    finally:
+        root(["umount", "--lazy", "/tmp"])
+
+
 def uncertain_once(api: FakeBotApi) -> str:
-    """`paseka-uncertain.service` started once by hand on the running inbox, which holds no
-    uncertain event: the oneshot ends with `Result=success` and exit 0 and the fake Bot API gets
-    no `sendMessage`."""
-    done = systemctl("start", UNCERTAIN)
+    """`paseka-uncertain.service` started once by hand, with `/tmp` full, on the running inbox,
+    which holds no uncertain event: the oneshot ends with `Result=success` and exit 0 and the fake
+    Bot API gets no `sendMessage`."""
+    with full_tmp():
+        done = systemctl("start", UNCERTAIN)
     state = show(UNCERTAIN, "Result", "ExecMainStatus", "ActiveState")
     if done.returncode != 0 or state["Result"] != "success" or state["ExecMainStatus"] != "0":
         raise Failure(
@@ -1879,16 +1894,16 @@ def uncertain_once(api: FakeBotApi) -> str:
     return f"oneshot Result=success, exit 0, {state['ActiveState']} after the run; no notice"
 
 
-def backup_fails() -> None:
+def backup_fails(result: str = "exit-code") -> None:
     """Starts `paseka-backup.service`, whose `OnFailure=` must name `ALERT` before the start, and
-    which must run anew and end `Result=exit-code`."""
+    which must run anew and end with ``result``."""
     deps = show(BACKUP, "OnFailure", "LoadState")
     if ALERT not in deps["OnFailure"].split():
         raise Failure(f"{BACKUP} before its start: {deps}, without {ALERT}")
     before = show(BACKUP, "InvocationID")["InvocationID"]
     done = systemctl("start", BACKUP)
     state = show(BACKUP, "Result", "InvocationID")
-    if done.returncode == 0 or state["Result"] != "exit-code" or state["InvocationID"] == before:
+    if done.returncode == 0 or state["Result"] != result or state["InvocationID"] == before:
         raise Failure(
             f"systemctl --user start {BACKUP}: exit {done.returncode} {done.stderr.strip()}; "
             f"{state}, invocation before {before!r}"
@@ -2003,19 +2018,24 @@ def backup_alert_unsent(api: FakeBotApi) -> str:
         api.refuse.clear()
 
 
-def backup_alert_fallback(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
-    """With the inbox still stopped, the next failed backup's alert cannot publish its event and
-    sends the owner one notice naming the unit, its `Result`, the inbox that did not take the
-    event and its journal command, and ends with success; the failed run after it, the same unit,
-    `Result` and UTC day, makes the alert end with success and send nothing."""
-    systemctl("reset-failed", BACKUP, ALERT)
-    want = (f"paseka: {BACKUP} failed on ", "Result exit-code", INBOX_DOWN_LINE,
+def backup_alert_fallback(
+    api: FakeBotApi, values: dict[str, str | int | bool], result: str = "exit-code",
+) -> str:
+    """With the inbox still stopped, the next backup that fails with ``result`` has an alert that
+    cannot publish its event: it sends the owner one notice naming the unit, its `Result`, the
+    inbox that did not take the event and its journal command, and ends with success; the failed
+    run after it, the same unit, `Result` and UTC day, makes the alert end with success and send
+    nothing."""
+    systemctl("reset-failed", ALERT)
+    want = (f"paseka: {BACKUP} failed on ", f"Result {result}.", INBOX_DOWN_LINE,
             f"journalctl --user -u {BACKUP}")
     owner = values["telegram.owner_ids"]
     before = len(api.sent)
     for _ in (1, 2):
+        # A failed unit that fails before its process starts does not fail anew: no OnFailure=.
+        systemctl("reset-failed", BACKUP)
         cursor = journal_cursor()
-        backup_fails()
+        backup_fails(result)
         alert_ended(BACKUP, ALERT, True, api, cursor, ALERT_TIMEOUT)
     sent = api.sent[before:]
     if len(sent) != 1 or sent[0]["chat_id"] != owner or not all(w in sent[0]["text"] for w in want):
@@ -2217,6 +2237,13 @@ def oneshot(unit: str, ok: bool) -> str:
     return cursor
 
 
+def full_tmp_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
+    """With `/tmp` full and the inbox still stopped the backup, whose unit has `PrivateTmp=yes`,
+    fails with `Result=resources` before its process starts; its alert runs all the same."""
+    with full_tmp():
+        return backup_alert_fallback(api, values, "resources")
+
+
 def replica_units() -> str:
     """Each replica unit's `OnFailure=` names its own alert."""
     for unit, alert in REPLICA_ALERTS.items():
@@ -2227,10 +2254,11 @@ def replica_units() -> str:
 
 
 def watch_in_sync(api: FakeBotApi) -> str:
-    """With the replicate unit active and its replica in sync, the watch ends with success and
-    nothing is sent."""
+    """With the replicate unit active and its replica in sync, the watch ends with success, with
+    `/tmp` full too, and nothing is sent."""
     before = len(api.sent)
-    cursor = oneshot(REPLICA_WATCH, ok=True)
+    with full_tmp():
+        cursor = oneshot(REPLICA_WATCH, ok=True)
     line = printed_line(cursor, "databases within lag_alert", REPLICA_WATCH)[-1]
     time.sleep(ALERT_HOLD_SECONDS)
     if api.sent[before:]:
@@ -2367,9 +2395,10 @@ def watchdog_hive(dirs: dict[str, Path]) -> Path:
 
 
 def watchdog_start(root: Path) -> list[tuple[str, str, str]]:
-    """One start of `paseka-hive-watchdog.service`, which must end `Result=success` and exit 0;
-    the watchdog's cards in the store as (id, state, wait_reason)."""
-    done = systemctl("start", WATCHDOG)
+    """One start of `paseka-hive-watchdog.service`, with `/tmp` full, which must end
+    `Result=success` and exit 0; the watchdog's cards in the store as (id, state, wait_reason)."""
+    with full_tmp():
+        done = systemctl("start", WATCHDOG)
     state = show(WATCHDOG, "Result", "ExecMainStatus")
     if done.returncode != 0 or state["Result"] != "success" or state["ExecMainStatus"] != "0":
         raise Failure(
@@ -2550,6 +2579,10 @@ def run_checks(notices: Notices, mode: str, work: Path, bindir: Path) -> bool:
                         passed &= notices.check(
                             starts, f"{mode} {ALERT} with the inbox stopped: one notice a day",
                             lambda: backup_alert_fallback(api, values),
+                        )
+                        passed &= notices.check(
+                            starts, f"{mode} {ALERT} with /tmp full: one notice a day",
+                            lambda: full_tmp_alert(api, values),
                         )
                 finally:
                     systemctl("start", INBOX)

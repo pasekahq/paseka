@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from hive import api, classification, delivery, dispatcher, store
+from hive import api, classification, delivery, dispatcher, start_latency, store
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
@@ -22,7 +22,7 @@ ALPHA9_STORE = json.loads((HERE / 'alpha9_store.json').read_text())
 NARROW_CHECK = "CHECK(card_class IN ('owner_task','series_run','system','followup'))"
 # What this release's connect changes in a store of v0.1.0-alpha.9.
 UPGRADE = [*(f'ALTER TABLE {table} ADD COLUMN {column} {definition}' for table, column, definition in store.ADDED_COLUMNS),
-           'DROP INDEX runs_reviewer_claim', store.schema()[1]['runs_reviewer_claim']]
+           *store.ADDED_TABLES.values(), 'DROP INDEX runs_reviewer_claim', store.schema()[1]['runs_reviewer_claim']]
 
 
 def schema(path):
@@ -113,7 +113,7 @@ def test_statistics_of_analyze_are_not_a_schema_change(tmp_path):
 def test_a_store_of_alpha9_gains_the_added_columns_and_its_cards_read_and_take_new_ones(tmp_path):
     db = alpha9_store(tmp_path / 'hive.db')
     with pytest.raises(store.OldStore, match=f"^store {re.escape(str(db))} lacks cards.privileged, runs.end_notice, "
-                                             "runs.replaced, runs.answered_model of this release: open it once with this release's paseka-hive migrate$"):
+                                             "runs.replaced, runs.answered_model, head_starts of this release: open it once with this release's paseka-hive migrate$"):
         store.connect_readonly(db)
     conn = store.connect(db)
     assert store.lacking(conn) == []
@@ -161,11 +161,12 @@ def reviewed_store(path):
 
 
 def rows(path):
-    """Every row of the store by table, as {column: value} without the columns connect adds."""
+    """Every row of the store by table, as {column: value} without the columns and tables connect adds."""
     added = {(table, column) for table, column, _ in store.ADDED_COLUMNS}
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+              if r[0] not in store.ADDED_TABLES]
     out = {t: [{k: r[k] for k in r.keys() if (t, k) not in added} for r in conn.execute(f'SELECT * FROM {t} ORDER BY rowid')]
            for t in tables}
     conn.close()
@@ -177,7 +178,7 @@ def test_the_upgrade_changes_the_reviewer_index_and_no_row_and_one_reviewer_stil
     before, kept, card = schema(db), rows(db), ALPHA9_STORE['cards']['task']
     conn = store.connect(db)
     assert rows(db) == kept
-    assert {name for _, name, _, sql in set(schema(db)) ^ set(before)} == {'cards', 'runs', 'runs_reviewer_claim'}
+    assert {name for _, name, _, sql in set(schema(db)) ^ set(before)} == {'cards', 'runs', 'runs_reviewer_claim', 'head_starts'}
     assert "WHERE role='reviewer' AND replaced IS NULL" in dict((n, q) for _, n, _, q in schema(db))['runs_reviewer_claim']
     # Whatever its status, a reviewer run not marked replaced holds its round; an insert of an earlier release's
     # dispatcher, which knows no such column, is held to the same.
@@ -234,7 +235,7 @@ store.connect(sys.argv[2])
 
 
 @pytest.mark.parametrize('statement', [
-    'ALTER TABLE runs ADD COLUMN replaced', 'DROP INDEX runs_reviewer_claim', 'CREATE UNIQUE INDEX runs_reviewer_claim', 'COMMIT'])
+    'ALTER TABLE runs ADD COLUMN replaced', 'CREATE TABLE IF NOT EXISTS head_starts', 'DROP INDEX runs_reviewer_claim', 'CREATE UNIQUE INDEX runs_reviewer_claim', 'COMMIT'])
 def test_an_upgrade_killed_part_way_leaves_the_store_as_it_was_and_the_next_one_completes_it(tmp_path, statement):
     db = reviewed_store(tmp_path / 'hive.db')
     before, kept = schema(db), rows(db)
@@ -289,6 +290,7 @@ def test_config_example_loads_with_every_required_key():
 def test_config_example_shows_the_keys_a_hive_reads_with_a_default_of_its_own():
     cfg = store.load_config(EXAMPLE)
     assert cfg['provider_cooldown'] == {'base_s': 60, 'max_s': 3600}
+    assert cfg['start_latency'] == start_latency.DEFAULTS
     assert cfg['live_steer_grace_s'] == dispatcher.LIVE_STEER_GRACE_S
     assert {name: vendor['live_input'] for name, vendor in cfg['vendors'].items()} == {'claude': True, 'codex': True}
 

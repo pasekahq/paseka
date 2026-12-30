@@ -69,21 +69,24 @@ pub(crate) fn serve(fake: &FakeGateway, entries: &Entries) {
     let listed = Arc::clone(entries);
     fake.respond(
         "POST /v1/list",
-        Box::new(move |request| {
-            let list: c10::ListRequest = serde_json::from_slice(&request.body).unwrap();
-            let after = list.after.unwrap_or(0);
-            let limit = usize::try_from(list.limit.unwrap_or(100)).unwrap();
-            let entries = listed.lock().unwrap();
-            let rest: Vec<&c10::Listed> = entries
-                .iter()
-                .filter(|(source, e)| list.source == *source && e.seq > after)
-                .map(|(_, e)| e)
-                .collect();
-            let page: Vec<c10::Listed> = rest.iter().take(limit).map(|e| cut(e, &list)).collect();
-            let answer = json!({"entries": page, "more": rest.len() > limit});
-            json_bytes(200, &serde_json::to_vec(&answer).unwrap())
-        }),
+        Box::new(move |request| list(&listed, &request.body)),
     );
+}
+
+/// The answer of C10 `list` from `entries` to the request `body`.
+pub(crate) fn list(entries: &Entries, body: &[u8]) -> Vec<u8> {
+    let list: c10::ListRequest = serde_json::from_slice(body).unwrap();
+    let after = list.after.unwrap_or(0);
+    let limit = usize::try_from(list.limit.unwrap_or(100)).unwrap();
+    let entries = entries.lock().unwrap();
+    let rest: Vec<&c10::Listed> = entries
+        .iter()
+        .filter(|(source, e)| list.source == *source && e.seq > after)
+        .map(|(_, e)| e)
+        .collect();
+    let page: Vec<c10::Listed> = rest.iter().take(limit).map(|e| cut(e, &list)).collect();
+    let answer = json!({"entries": page, "more": rest.len() > limit});
+    json_bytes(200, &serde_json::to_vec(&answer).unwrap())
 }
 
 /// `entry` as a page of `list` carries it: the head of its text `text_chars` asks for, the whole

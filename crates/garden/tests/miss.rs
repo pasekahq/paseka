@@ -560,7 +560,13 @@ fn a_pin_query_leaves_no_unkeyed_digest_in_the_row_or_the_published_id() {
         assert!(!id.contains(digest.as_str()), "{digest} in {id}");
     }
     // The payload shows the query (ADR-0156 section 0.1); the id holds only the keyed hash.
-    assert!(!id.contains("4821"), "{id}");
+    // Its time is left out: a Unix time can hold the digits of the PIN by itself.
+    let (time, hash) = id
+        .strip_prefix("garden:miss:")
+        .and_then(|rest| rest.split_once(':'))
+        .unwrap();
+    assert!(time.parse::<u64>().is_ok(), "{id}");
+    assert!(!hash.contains("4821"), "{id}");
     assert!(
         row.contains("The garden has nothing for: PIN 4821"),
         "{row}"

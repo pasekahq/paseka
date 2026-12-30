@@ -33,6 +33,9 @@ pub struct Mark {
     pub kind: String,
     /// The C6 turn identity of the message it is about.
     pub turn: Option<String>,
+    /// When the message it is about was sent, in milliseconds since 1970: the answer the owner
+    /// replied to with `/bug` or reacted to.
+    pub answer_ms: Option<i64>,
     /// The owner's words of a `bug`.
     pub comment: Option<String>,
 }
@@ -54,6 +57,7 @@ impl Mark {
             "at": self.at_ms,
             "kind": self.kind,
             "turn": self.turn,
+            "answer_at": self.answer_ms,
             "comment": self.comment,
         })
     }
@@ -77,6 +81,7 @@ impl Mark {
             at_ms: value["at"].as_i64()?,
             kind: kind.to_owned(),
             turn,
+            answer_ms: value["answer_at"].as_i64(),
             comment,
         })
     }
@@ -149,6 +154,7 @@ mod tests {
             at_ms: 1_700_000_000_000,
             kind: "bug".to_owned(),
             turn: Some("t-1".to_owned()),
+            answer_ms: Some(1_699_999_990_000),
             comment: Some("it forgot the file".to_owned()),
         };
         let path = write(&dir, &mark).unwrap();

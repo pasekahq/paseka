@@ -1,7 +1,7 @@
 //! Fact versions: writing one, closing one and copying a slice, with the expiry, the rechecks and
 //! the pins.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::entities::{Standing, standing};
 use super::lexical::{entity_names, index_row};
@@ -11,6 +11,16 @@ use super::rows::{
 use super::unit::Unit;
 use super::{Store, StoreError, invalid};
 use crate::model::{EntityId, Fact, FactId, Sensitivity, Source, Ttl, UnixTime};
+use crate::sort::sort_by;
+
+const DAY: UnixTime = 86_400;
+
+/// The attribute and the text of the current versions about `?1` recorded at or before `?2`. The
+/// index is named because it holds the current versions only: with the statistics of some stores
+/// SQLite would take `facts_entity` and read every closed version too.
+const CURRENT_TEXTS: &str = "SELECT f.seq, f.attribute, f.text
+    FROM facts f INDEXED BY facts_current_attribute
+    WHERE f.entity = ?1 AND f.superseded_at IS NULL AND f.recorded_at <= ?2";
 
 impl Store {
     /// Records a new current version (`superseded_at` must be `None`). A missing `expires_at`
@@ -18,8 +28,10 @@ impl Store {
     /// before a current version of the same entity and attribute is stored with `valid_to` at
     /// the earliest such start (a backfill never replaces a later version); then every current
     /// version whose validity overlaps it is superseded at `recorded_at` by it, and the parts
-    /// of its validity outside the new one are written back as closed copies. Without an
-    /// attribute the fact only adds.
+    /// of its validity outside the new one are written back as closed copies. A birth date (a
+    /// `birthday` that starts at a UTC midnight before it was observed) first supersedes whole,
+    /// without copies, the current ones of its entity: which of two is right is for the caller.
+    /// Without an attribute the fact only adds.
     ///
     /// # Errors
     ///
@@ -284,6 +296,42 @@ impl Store {
         query_facts(&self.conn, &sql, params![e.0])
     }
 
+    /// The current versions about `e` recorded at or before `at` that carry `attribute`, when one
+    /// is given, or whose text `alike` picks, in the order of [`Store::history`]. The night asks
+    /// this once per record, so the rows it leaves out are read only as far as those two columns
+    /// and the closed versions not at all.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors or an undecodable row.
+    pub(crate) fn current_like(
+        &self,
+        e: &EntityId,
+        attribute: Option<&str>,
+        at: UnixTime,
+        alike: impl Fn(&str) -> bool,
+    ) -> Result<Vec<Fact>, StoreError> {
+        let picked = |r: &Row<'_>| -> rusqlite::Result<Option<i64>> {
+            let same = attribute.is_some() && r.get_ref(1)?.as_str_or_null()? == attribute;
+            let picked = same || alike(r.get_ref(2)?.as_str()?);
+            picked.then(|| r.get(0)).transpose()
+        };
+        let mut st = self.conn.prepare(CURRENT_TEXTS)?;
+        let rows = st.query_map(params![e.0, at], picked)?;
+        let found: Vec<i64> = rows
+            .filter_map(Result::transpose)
+            .collect::<Result<_, _>>()?;
+        let sql = format!("SELECT {FACT_COLS} FROM facts f WHERE f.seq = ?1");
+        let mut facts = Vec::with_capacity(found.len());
+        for seq in found {
+            let row = query_facts(&self.conn, &sql, [seq])?;
+            facts.extend(row.into_iter().map(|f| (seq, f)));
+        }
+        let key = |(seq, f): &(i64, Fact)| (f.recorded_at, f.valid_from, *seq);
+        sort_by(&mut facts, |a, b| key(a).cmp(&key(b)));
+        Ok(facts.into_iter().map(|(_, f)| f).collect())
+    }
+
     /// Current-belief facts recorded and expired at or before `now`, oldest expiry first.
     ///
     /// # Errors
@@ -508,6 +556,28 @@ pub(crate) fn overlap(a: &Fact, b: &Fact) -> bool {
     a.valid_to.is_none_or(|t| b.valid_from < t) && b.valid_to.is_none_or(|t| a.valid_from < t)
 }
 
+/// Whether a fact with these values is a birthday given as a date: a UTC midnight before the fact
+/// was observed, as C7 `dated` reads it. Such a `valid_from` is when the person was born and not
+/// when a value began to hold, so another one corrects it as a whole and follows it at no time.
+pub(crate) fn is_birth_date(
+    attribute: Option<&str>,
+    valid_from: UnixTime,
+    observed_at: UnixTime,
+) -> bool {
+    attribute == Some("birthday") && valid_from % DAY == 0 && valid_from < observed_at
+}
+
+/// Whether both facts are birth dates ([`is_birth_date`]): of one person, at most one is right.
+pub(crate) fn both_births(a: &Fact, b: &Fact) -> bool {
+    [a, b].iter().all(|f| {
+        is_birth_date(
+            f.attribute.as_deref(),
+            f.valid_from,
+            f.provenance.observed_at,
+        )
+    })
+}
+
 fn insert_version(tx: &Connection, f: &Fact, sources: &[Source]) -> Result<(), StoreError> {
     let id = &f.id.0;
     if exists(tx, "SELECT 1 FROM facts WHERE id = ?1", id)? {
@@ -530,6 +600,17 @@ fn insert_version(tx: &Connection, f: &Fact, sources: &[Source]) -> Result<(), S
     }
     let mut clipped = None;
     if let Some(attr) = &f.attribute {
+        if is_birth_date(Some(attr), f.valid_from, f.provenance.observed_at) {
+            let sql = format!(
+                "SELECT {FACT_COLS} FROM facts f
+                 WHERE f.entity = ?1 AND f.attribute = ?2 AND f.superseded_at IS NULL
+                 ORDER BY f.seq"
+            );
+            let current = query_facts(tx, &sql, params![f.entity.0, attr])?;
+            for born in current.iter().filter(|o| both_births(o, f)) {
+                close(tx, born, f.recorded_at, Some(&f.id))?;
+            }
+        }
         // A backfilled open-ended version (it starts before a current one, learned later)
         // ends where the later version starts; it never replaces a later valid one.
         if f.valid_to.is_none() {
@@ -724,4 +805,74 @@ fn write_row(tx: &Connection, f: &Fact) -> Result<(), StoreError> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edge::{Edge, EdgeConfig};
+    use crate::wire::c7;
+
+    /// The night reads a person's current texts for every record about that person (issue 365).
+    #[test]
+    fn the_current_texts_are_read_past_the_closed_versions() {
+        let store = Store::open_in_memory().unwrap();
+        let plan = || -> Vec<String> {
+            let sql = format!("EXPLAIN QUERY PLAN {CURRENT_TEXTS}");
+            let mut st = store.conn().prepare(&sql).unwrap();
+            let rows = st.query_map(params!["e", 0], |r| r.get(3)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        };
+        let named = ["SEARCH f USING INDEX facts_current_attribute (entity=?)"];
+        assert_eq!(plan(), named);
+        // Statistics by which SQLite would take `facts_entity`, were the index not named.
+        store
+            .conn()
+            .execute_batch(
+                "ANALYZE;
+                 INSERT INTO sqlite_stat1 VALUES ('facts', 'facts_current_attribute', '19800 9900 9900'),
+                     ('facts', 'facts_entity', '20000 10000 1');
+                 ANALYZE sqlite_schema;",
+            )
+            .unwrap();
+        assert_eq!(plan(), named);
+    }
+
+    #[test]
+    fn current_like_is_the_part_of_the_history_it_names() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        for i in 0..60_i64 {
+            let (text, attribute) = match i % 3 {
+                0 => (format!("Ada lives at {i} Sample Lane."), Some("address")),
+                1 => (format!("Ada keeps {} hens.", i % 7), None),
+                _ => (format!("Ada's phone is number {i}."), Some("phone")),
+            };
+            // Every other start goes back, so that the order of recording is not that of validity.
+            let from = 1_000 + if i % 2 == 0 { 10 * i } else { -10 * i };
+            let c: c7::ProposeRequest = serde_json::from_value(serde_json::json!({
+                "fact": text, "entity": "Ada Example", "kind": "person", "attribute": attribute,
+                "source_kind": "owner", "source_ref": "msg:1", "valid_from": from,
+            }))
+            .unwrap();
+            edge.propose(&c, 2_000 + i / 4).unwrap();
+        }
+        let ada = EntityId("ada-example".into());
+        let history = store.history(&ada).unwrap();
+        let closed = |f: &&Fact| f.superseded_at.is_some();
+        assert!(history.iter().filter(closed).count() > 10);
+        for at in [2_000, 2_007, 2_100] {
+            for attribute in [None, Some("address"), Some("phone"), Some("none")] {
+                let alike = |text: &str| text.contains("3 hens");
+                let found = store.current_like(&ada, attribute, at, alike).unwrap();
+                let named = |f: &Fact| attribute.is_some() && f.attribute.as_deref() == attribute;
+                let mut expected = history.clone();
+                expected.retain(|f| {
+                    f.superseded_at.is_none() && f.recorded_at <= at && (named(f) || alike(&f.text))
+                });
+                assert_eq!(found, expected, "{attribute:?} at {at}");
+                assert!(at < 2_100 || !found.is_empty(), "{attribute:?}");
+            }
+        }
+    }
 }

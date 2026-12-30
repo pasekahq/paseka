@@ -93,7 +93,9 @@ C1 only and never to the engine, and sends its notice in process through `notify
   of, the last notice of them and the last notice that the inbox could not be read. A missing
   file is the empty state; its directory must exist. It is written atomically: a temporary file
   of mode 0600 beside it, synced, renamed over it, then the directory synced. A run whose state
-  is unchanged does not write it.
+  is unchanged does not write it. The temporary file is written before the notice goes out
+  (amendment 2026-12-30): on a full disk the run sends nothing and ends with exit 1, so the
+  unit-failure alert tells the owner once a day instead of this one every 10 minutes.
 - The rules of one run at time `now`:
   - The inbox answers no events: no notice; `reported` and `notice_at` are cleared.
   - An event's id is not in `reported`: one notice of all the listed events.
@@ -155,8 +157,8 @@ unit, result and UTC day, below) and the direct notice (the same bound) keep wha
 agent and the owner to one each a day.
 
 - The template is a oneshot in `Slice=paseka.slice`, outside the IO-capped `background.slice` of
-  the units it watches, with the hardening of `paseka-uncertain.service`, the state directory
-  `%S/paseka/alert` its one written path, and `PASEKA_CONFIG=%E/paseka/paseka.toml`. It runs
+  the units it watches, with the hardening of `paseka-uncertain.service`, the runtime directory
+  `%t/paseka-alert` its one written path, and `PASEKA_CONFIG=%E/paseka/paseka.toml`. It runs
   `%h/.local/bin/paseka inbox unit-failed <unit>`, which puts the failure into the owner inbox for
   the agent (below), and ends with exit 0 when that exits 0.
 - Only when that exits non-zero, the inbox down or refusing, does it pipe a direct notice into
@@ -177,10 +179,12 @@ agent and the owner to one each a day.
   loop. Failures during the wait start nothing, as the template already runs; the bound below
   holds for this notice and the one above together, so a crash loop sends one a day per result.
 - The notice goes out at most once per unit, result and UTC day: after a notice notify sent, the
-  file `<unit>.<result>` of the state directory holds the day (`date -u +%F`), and a run that finds
+  file `<unit>.<result>` of the runtime directory holds the day (`date -u +%F`), and a run that finds
   today's day there sends nothing, prints one line saying the notice went out that day and ends
-  with exit 0. A failed notice writes no day, so the next failure tries again. The state lies in
-  the template's own state directory, not in the home, which it sees read-only.
+  with exit 0. A failed notice writes no day, so the next failure tries again. The runtime
+  directory is a tmpfs and outlives the run (`RuntimeDirectoryPreserve=yes`; amendment 2026-12-30, before
+  it was a state directory): on a full disk the alert still starts, and a crash loop still sends one
+  notice a day. After a reboot the same day the notice can go out once more.
 - A start by hand, without `MONITOR_SERVICE_RESULT`, fails with one line, publishes nothing and
   sends nothing.
 - A failed notice (exit 1 or 3) fails the template unit with notify's stderr line in its journal.
@@ -199,7 +203,7 @@ it runs the account's `paseka inbox unit-failed <unit> --system`, which reads th
 from the system journal, and only when that exits non-zero, or the engine is the failed unit and
 not up 30 s later, sends the account's `paseka-tg notify`
 the same three lines with `Its journal: journalctl -u <unit> -n 50 --no-pager`, with the same
-bound in its state directory `/var/lib/paseka-system-alert`. It runs with an empty capability
+bound in its runtime directory `/run/paseka-system-alert`. It runs with an empty capability
 bounding set and the kernel, clock, device and process protections of `paseka-qb-proxy.service`,
 sees the home and `/run/user` read-only and allows `AF_UNIX`, `AF_INET` and `AF_INET6` for the
 inbox's socket and the Bot API. `deploy/install.sh --system` fills its placeholders and installs

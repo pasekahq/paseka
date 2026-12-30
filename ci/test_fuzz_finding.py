@@ -67,6 +67,16 @@ class Stack(unittest.TestCase):
         self.assertIn("lines cut", "\n".join(s))
         self.assertEqual(s[-1], "SUMMARY: x")
 
+    def test_long_lines_and_long_reports_fit_an_issue(self):
+        one = ff.stack("panicked at x\n" + "a" * 200_000 + "\nSUMMARY: x\n").splitlines()
+        self.assertEqual((one[0], one[-1], len(one)), ("panicked at x", "SUMMARY: x", 3))
+        self.assertIn(" ... 199000 characters cut, see the run's log ... ", one[1])
+        line = "b" * 70_000 + "\n"
+        for log in ("panicked at x\n" + line * 500 + "SUMMARY: x\n", line * 500):
+            s = ff.stack(log)
+            self.assertLess(len(s), ff.MAX_STACK_CHARS + 100)
+            self.assertIn("characters cut", s)
+
 
 class Findings(unittest.TestCase):
     def setUp(self):
@@ -95,6 +105,24 @@ class Findings(unittest.TestCase):
         crash = next(f for f in ff.findings(self.art) if f.kind == "crash")
         self.assertEqual(crash.sha256, hashlib.sha256(b"01").hexdigest())
 
+    def test_the_last_of_several_reductions_is_the_input(self):
+        def digest(data):
+            return hashlib.sha1(data).hexdigest()
+        steps = [b"0123456789", b"012345", b"0123", b"01"]
+        (self.art / f"crash-{digest(steps[0])}").write_bytes(steps[0])
+        (self.art / f"oom-{digest(b'other')}").write_bytes(b"other")
+        tmin = self.root / "tmin"
+        tmin.mkdir()
+        for before, after in zip(steps, steps[1:]):
+            (tmin / f"minimized-from-{digest(before)}").write_bytes(after)
+        ff.collect(self.art, tmin)
+        self.assertEqual([(f.kind, f.data) for f in ff.findings(self.art)], [("crash", b"01"), ("oom", b"other")])
+        (self.art / f"minimized-from-{digest(b'01')}").write_bytes(b"")
+        self.assertEqual(ff.findings(self.art)[0].data, b"01")
+        # A step that leads back to an earlier input ends the search.
+        (self.art / f"minimized-from-{digest(b'01')}").write_bytes(steps[0])
+        self.assertEqual(len(ff.findings(self.art)), 2)
+
     def test_no_tmin_dir_and_no_findings(self):
         self.assertEqual(ff.collect(self.art, self.root / "missing"), [])
         self.assertEqual(ff.findings(self.art), [])
@@ -117,6 +145,13 @@ class Findings(unittest.TestCase):
         b = ff.body("t", big, "", "https://run", "https://artifact")
         self.assertIn("more than 4096 to inline", b)
         self.assertNotIn(base64.b64encode(b"aaaa").decode() * 3, b)
+
+    def test_the_body_of_the_longest_report_and_input_is_one_github_takes(self):
+        (self.art / "slow-unit-aaa").write_bytes(b"x" * ff.MAX_INLINE)
+        b = ff.body("t", ff.findings(self.art)[0], ff.stack("x" * 200_000 + "\n" + ("y" * 5_000 + "\n") * 500),
+                    "https://run", "https://artifact")
+        self.assertGreater(len(b), 50_000)
+        self.assertLess(len(b), 65_536 - 5_000)
 
 
 class Report(unittest.TestCase):

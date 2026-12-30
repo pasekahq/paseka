@@ -165,7 +165,7 @@ class FailureAlert(unittest.TestCase):
         state.mkdir(exist_ok=True)
         return subprocess.run(
             [*argv[:4], unit, "bee-host", str(self.root / "paseka-tg"), str(self.root / "paseka")],
-            env={"PATH": f"{self.root}:/usr/bin:/bin", "STATE_DIRECTORY": str(state),
+            env={"PATH": f"{self.root}:/usr/bin:/bin", "RUNTIME_DIRECTORY": str(state),
                  "MONITOR_SERVICE_RESULT": result},
             capture_output=True, text=True, check=False, timeout=30).returncode
 

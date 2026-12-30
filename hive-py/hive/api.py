@@ -14,7 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import liveness, store
+from . import liveness, start_latency, store
 from .classification import CLASSES, source_class
 
 KINDS = {'task': 'task', 'epic': 'epic', 'recurring': 'recurring'}   # kind -> lane. Only 'task' launches heads.
@@ -1355,11 +1355,53 @@ def waiting_since(conn, card, now):
     """When a card in the 'waiting' column entered the state it waits in: the latest of its WAITING_SINCE_EVENTS,
     else its updated_at; never after `now` nor before its created_at. One read of the card's events by events_card."""
     key = (card['state'], card['wait_reason']) if card['state'] == 'blocked' else card['state']
-    kinds = WAITING_SINCE_EVENTS[key]
-    row = conn.execute(f"SELECT at FROM events WHERE card_id=? AND kind IN ({','.join('?' * len(kinds))}) "
-                       'ORDER BY id DESC LIMIT 1', (card['id'], *kinds)).fetchone()
-    since = row['at'] if row is not None else card['updated_at']
+    event = last_event(conn, card, WAITING_SINCE_EVENTS[key])
+    since = event['at'] if event is not None else card['updated_at']
     return max(card['created_at'], min(since, now))
+
+
+# The events since which a queued card could start: those that queued it, but its creation (or its last blocker's end)
+# in place of the dispatcher's `queued`, which only the next tick writes, and a hold or backoff lifted by hand.
+STARTABLE_SINCE_EVENTS = (*WAITING_SINCE_EVENTS['created'], *(k for k in WAITING_SINCE_EVENTS['queued'] if k != 'queued'),
+                          'released', 'retry_now')
+
+
+def startable_since(conn, card, now, round_no, member=None):
+    """Since when a card about to be claimed at `now` could have started this head: when it entered its state
+    (STARTABLE_SINCE_EVENTS for a queued one), or the end of its hold or of its round's backoff if that is later. The
+    hold of a launch that raised (Dispatcher.card_error) is part of the wait. On a running panel card, `member` waits
+    from its own last attempt's end, the synthesis from the last report, any other member as long as the round's first."""
+    if card['state'] == 'running':
+        since = panel_since(conn, card, round_no, member)
+    else:
+        kinds = STARTABLE_SINCE_EVENTS if card['state'] == 'queued' else WAITING_SINCE_EVENTS[card['state']]
+        event = last_event(conn, card, kinds)
+        since = event['at'] if event is not None else card['updated_at']
+    # The card's own retry_at may be cleared by another member's claim or moved by card_error, and a later `retry` without
+    # a backoff leaves an earlier one in force.
+    backoff = conn.execute("""SELECT max(json_extract(data, '$.retry_at')) FROM events WHERE card_id=? AND kind='retry'
+                              AND id>(SELECT coalesce(max(id), 0) FROM events WHERE card_id=? AND kind='retry_now')""",
+                           (card['id'], card['id'])).fetchone()[0]
+    return max(card['created_at'], min(max(since, card['not_before'] or 0, backoff or 0), now))
+
+
+def panel_since(conn, card, round_no, member):
+    """`startable_since` of a head of a panel round that already has a run."""
+    ran = conn.execute('SELECT id, member, ended_at FROM runs WHERE card_id=? AND round=? AND member IS NOT NULL',
+                       (card['id'], round_no)).fetchall()
+    ended = [r for r in ran if r['ended_at'] is not None]
+    before = [r for r in ended if r['member'] == member] or (ended if member == store.SYNTHESIS else [])
+    if before:
+        return max(r['ended_at'] for r in before)
+    first = conn.execute(f"SELECT min(waited_from) FROM head_starts WHERE run_id IN ({','.join('?' * len(ran))})",
+                         [r['id'] for r in ran]).fetchone()[0]
+    return card['updated_at'] if first is None else first
+
+
+def last_event(conn, card, kinds):
+    """The card's latest event of `kinds`, None without one."""
+    return conn.execute(f"SELECT at FROM events WHERE card_id=? AND kind IN ({','.join('?' * len(kinds))}) "
+                        'ORDER BY id DESC LIMIT 1', (card['id'], *kinds)).fetchone()
 
 
 def finish_time(card):
@@ -1373,7 +1415,7 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
     `archive_limit` newest archived cards. Every entry says whether a head works on it (`working`) and what it asks the
     owner (`owner_question`), two facts that do not exclude each other.
     `alive(run, cgroup_root)` is the process probe of active runs. 'series' lists the open series off the board
-    (board_series)."""
+    (board_series), 'start_latency' the last day's head starts (start_latency.figures)."""
     columns = {name: [] for name in BOARD_COLUMNS}
     archive = []
     for card in conn.execute(BOARD_CARDS).fetchall():
@@ -1392,7 +1434,7 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
     columns['done'].sort(key=lambda e: e['finished_at'], reverse=True)
     archive.sort(key=lambda e: e['finished_at'], reverse=True)
     return {'now': now, 'done_window_s': DONE_WINDOW_S, 'columns': columns, 'archive': archive[:archive_limit],
-            'series': board_series(conn)}
+            'series': board_series(conn), 'start_latency': start_latency.figures(conn, now)}
 
 
 def wait(conn, card_id, timeout, poll=0.25):

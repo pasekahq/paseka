@@ -252,7 +252,8 @@ reason = """
 file = "hive/dispatcher.py"
 change = "hive.dispatcher.xǁDispatcherǁhandle_panel_run: self.record_provider_failure(r, c['via']) -> self.record_provider_failure(r, None)"
 code = '''
-"""Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
+self.refuse(c, r)
+return 1
 if r['provider_failure']:
 self.record_provider_failure(r, c['via'])'''
 reason = """
@@ -263,7 +264,8 @@ member of another vendor than the via's. `c['via']` is None here, which is also 
 file = "hive/dispatcher.py"
 change = "hive.dispatcher.xǁDispatcherǁhandle_panel_run: self.record_provider_failure(r, c['via']) -> self.record_provider_failure(r, )"
 code = '''
-"""Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
+self.refuse(c, r)
+return 1
 if r['provider_failure']:
 self.record_provider_failure(r, c['via'])'''
 reason = """

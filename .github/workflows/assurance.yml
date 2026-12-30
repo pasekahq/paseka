@@ -101,7 +101,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: encoder-e5
-          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/bert/convert.rs', 'crates/infer/src/weights/file.rs', 'crates/infer/src/text/convert.rs') }}
+          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/**', 'crates/garden-embed/src/**') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -506,7 +506,7 @@ jobs:
           python3 fuzz/make_seeds.py --repo . --e5 encoder-e5/model/model.paseka-infer \
             --texts encoder-e5/ref/texts/synthetic-664.jsonl --helper target/release/paseka-garden-embed \
             --out "$RUNNER_TEMP/seeds"
-          (cd fuzz/replay && cargo build --release --locked)
+          (cd fuzz/replay && cargo test --release --locked && cargo build --release --locked)
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus
@@ -535,10 +535,15 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
       - name: Minimise what it found
         if: failure()
+        # As in the search: without them the targets that read them crash on every input, and tmin
+        # takes that crash for the finding.
+        env:
+          PASEKA_FUZZ_TOKENIZER_FILE: ${{ runner.temp }}/seeds/tokenizer-only.uiw
+          PASEKA_FUZZ_REPLAY_HELPER: ${{ github.workspace }}/fuzz/replay/target/release/replay_helper
         run: |
           cd fuzz
           for a in ../artifacts/*; do
-            [ -f "$a" ] && timeout 300 cargo fuzz tmin -O "${{ matrix.target }}" "$a" > "$a.tmin.log" 2>&1 || true
+            [ -f "$a" ] && timeout 300 cargo fuzz tmin -O --debug-assertions "${{ matrix.target }}" "$a" > "$a.tmin.log" 2>&1 || true
           done
       # cargo fuzz tmin writes under fuzz/artifacts/<target>/; the artifact below holds only artifacts/.
       - name: Keep the minimised input

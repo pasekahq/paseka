@@ -26,6 +26,7 @@ use super::host::goals::GOAL_NUDGES_TOOL;
 use super::host::now;
 use super::host::plan::{DAY_PLAN, plan_tool};
 use super::manifest::text_in;
+use super::requests;
 use super::skill_curator::known_tools;
 use super::skill_manage::{self, SKILL_MANAGE};
 
@@ -519,7 +520,12 @@ impl Server {
         let params = object.get("params").cloned().unwrap_or(Value::Null);
         let answer = match method {
             "ping" => rpc_result(&id, json!({})),
-            "tools/list" => rpc_result(&id, self.list()),
+            "tools/list" => {
+                let request = requests::other("tools/list");
+                let listed = self.list();
+                request.end("ok");
+                rpc_result(&id, listed)
+            }
             "tools/call" => self.call(&id, &params),
             _ => rpc_error(&id, METHOD_NOT_FOUND, "Method not found"),
         };
@@ -594,16 +600,14 @@ impl Server {
             Some(Value::Object(map)) => map.clone(),
             Some(_) => return rpc_error(id, INVALID_PARAMS, "arguments must be an object"),
         };
+        let request = requests::call(name);
         if name == SKILL_MANAGE
             && let Some(dir) = &self.host.settings().skills_dir
         {
             let tools = known_tools(&self.host.packages());
             let output = skill_manage::call(dir, &arguments, &tools, now());
             let failed = output["success"] != json!(true);
-            eprintln!(
-                "paseka-plugins: {name} {}",
-                if failed { "refused" } else { "ok" }
-            );
+            request.end(if failed { "refused" } else { "ok" });
             return rpc_result(
                 id,
                 json!({
@@ -626,7 +630,7 @@ impl Server {
         if let Some(outcome) = host_tool {
             let result = match outcome {
                 Ok(output) => {
-                    eprintln!("paseka-plugins: {name} ok");
+                    request.end("ok");
                     json!({
                         "content": [{"type": "text", "text": output.to_string()}],
                         "structuredContent": output,
@@ -634,7 +638,7 @@ impl Server {
                     })
                 }
                 Err(refusal) => {
-                    eprintln!("paseka-plugins: {name} {}", refusal.code.as_str());
+                    request.end(refusal.code.as_str());
                     json!({
                         "content": [{"type": "text", "text": format!("{}: {}", refusal.code.as_str(), refusal.message)}],
                         "isError": true,
@@ -648,6 +652,7 @@ impl Server {
             .owner_of(name)
             .filter(|p| p.tool(name).is_some_and(|t| t.faces.contains(&Face::Agent)))
         else {
+            request.end("unknown");
             let shown: String = name.chars().take(64).collect();
             return rpc_error(id, INVALID_PARAMS, &format!("Unknown tool: {shown}"));
         };
@@ -656,7 +661,7 @@ impl Server {
             .call(package.name(), name, arguments, Face::Agent, lang)
         {
             Ok(output) => {
-                eprintln!("paseka-plugins: {name} ok");
+                request.end("ok");
                 json!({
                     "content": [{"type": "text", "text": output.to_string()}],
                     "structuredContent": output,
@@ -664,7 +669,7 @@ impl Server {
                 })
             }
             Err(refusal) => {
-                eprintln!("paseka-plugins: {name} {}", refusal.code.as_str());
+                request.end(refusal.code.as_str());
                 json!({
                     "content": [{"type": "text", "text": format!("{}: {}", refusal.code.as_str(), refusal.message)}],
                     "isError": true,

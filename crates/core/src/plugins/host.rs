@@ -50,6 +50,7 @@ use super::aims::{self, Aims};
 use super::layer::{Layer, is_date};
 use super::manifest::{self, Package, text_in};
 use super::registry::{self, Emitted, Registry, SeriesRow};
+use super::requests;
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
 use super::series::{self, Failure, HiveCli, Wanted};
 use paseka_civil::{Zone, civil_from_days};
@@ -118,6 +119,10 @@ pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
         return true;
     }
     let number = |v: &str| v.trim().parse::<f64>().is_ok_and(f64::is_finite);
+    let reversed = |lo: &str, hi: &str| {
+        let bound = |v: &str| v.trim().parse::<f64>();
+        matches!((bound(lo), bound(hi)), (Ok(lo), Ok(hi)) if lo > hi)
+    };
     match ty {
         SettingType::Int => value.parse::<i64>().is_ok(),
         SettingType::Decimal => number(value),
@@ -132,6 +137,7 @@ pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
             (lo.is_empty() || number(lo))
                 && (hi.is_empty() || number(hi))
                 && !(lo.is_empty() && hi.is_empty())
+                && !reversed(lo, hi)
         }),
         SettingType::Text => value.chars().count() <= TEXT_MAX && !value.contains(['\n', '\r']),
         SettingType::TextLong => value.chars().count() <= TEXT_LONG_MAX,
@@ -143,6 +149,11 @@ pub fn setting_line(key: &str, ty: SettingType) -> String {
     match ty {
         SettingType::Text => format!("{key} must be one line of at most {TEXT_MAX} characters"),
         SettingType::TextLong => format!("{key} must be at most {TEXT_LONG_MAX} characters"),
+        SettingType::Range => {
+            format!(
+                "{key} must be a range value: min-max with min not above max, or min- or -max for one bound"
+            )
+        }
         _ => format!("{key} must be a {} value", ty.as_str()),
     }
 }
@@ -583,7 +594,16 @@ impl Host {
         };
         let response = {
             let mut relay = |call: &Call| self.relay(package, face, call, lang, deadline);
+            // Named only when slow, from the lock on: the run others of this plugin wait for.
+            let running = requests::other(&format!(
+                "{name}'s program ({})",
+                tool.unwrap_or(op.as_str())
+            ));
             let response = run::run(&program, &request, deadline, &mut relay);
+            running.end(match &response {
+                Ok(_) => "ended",
+                Err(refusal) => refusal.code.as_str(),
+            });
             drop(broker);
             drop(held);
             response?
@@ -1557,6 +1577,8 @@ mod tests {
         assert!(valid_setting(SettingType::Range, &none, "1800-2200"));
         assert!(valid_setting(SettingType::Range, &none, "-2200"));
         assert!(!valid_setting(SettingType::Range, &none, "-"));
+        assert!(valid_setting(SettingType::Range, &none, "9-9"));
+        assert!(!valid_setting(SettingType::Range, &none, "9-7.5"));
         assert!(valid_setting(SettingType::Time, &none, "21:30"));
         assert!(!valid_setting(SettingType::Time, &none, "24:00"));
         assert!(valid_setting(SettingType::Bool, &none, "true"));
@@ -1591,6 +1613,10 @@ mod tests {
         assert_eq!(
             setting_line("reply_prompt", SettingType::TextLong),
             "reply_prompt must be at most 4000 characters"
+        );
+        assert_eq!(
+            setting_line("energy", SettingType::Range),
+            "energy must be a range value: min-max with min not above max, or min- or -max for one bound"
         );
     }
 

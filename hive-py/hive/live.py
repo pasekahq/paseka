@@ -4,16 +4,16 @@ Codex uses app-server turn/steer. Claude uses streaming input and UUID-correlate
 replay acknowledgements. A write alone is never proof of delivery. The dispatcher
 falls back to its existing stop/handoff path if acknowledgements do not arrive.
 """
+import contextlib
 import json
 import os
 import queue
 import select
-import threading
 import time
 import uuid
 from pathlib import Path
 
-from . import heads, store, wait_nudge
+from . import heads, redaction, store, wait_nudge
 
 
 ACTIVE_RUN_SQL = """SELECT 1 FROM runs r JOIN cards c ON c.id=r.card_id WHERE r.id=?
@@ -36,12 +36,13 @@ class ProtocolError(Exception):
 
 
 class Session:
-    def __init__(self, proc, conn, row, job, log, stopping):
+    def __init__(self, proc, conn, row, job, log, stopping, redactor):
         self.proc, self.conn, self.row, self.job = proc, conn, row, job
-        self.log, self.stopping = log, stopping
+        self.log, self.stopping, self.redactor = log, stopping, redactor
         self.messages = queue.Queue()
         self.seq, self.thread, self.turn = 0, None, None
         self.done, self.error, self.disabled = False, False, False
+        self.refused = False  # the vendor's policy refused an answer, and no clarification reached the head since
         self.model = None  # the model that answered last (heads.answered_model)
         self.pending, self.sent = {}, set()
         # A Claude head's unacknowledged wait nudges, and the journal mark after which this run's nudges are read
@@ -50,23 +51,18 @@ class Session:
         self.nudge_mark = conn.execute('SELECT coalesce(max(id), 0) FROM events WHERE card_id=?',
                                        (row['card_id'],)).fetchone()[0]
         self.tasks, self.woken = set(), None  # a Claude head's running background tasks; when one ended after a turn
-        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader = redaction.Pump(proc.stdout, log, redactor, self.heard)
         os.set_blocking(proc.stdin.fileno(), False)
         self.reader.start()
 
-    def read(self):
+    def heard(self, line):
+        """A line of the head's output, None at its end."""
         try:
-            for line in self.proc.stdout:
-                self.log.write(line)
-                self.log.flush()
-                try:
-                    msg = json.loads(line)
-                    if isinstance(msg, dict):
-                        self.messages.put(msg)
-                except ValueError:
-                    pass  # stderr shares the log; it is not protocol input
-        finally:
-            self.messages.put(None)
+            msg = None if line is None else json.loads(line)
+        except (ValueError, RecursionError):
+            return  # stderr shares the log; it is not protocol input
+        if line is None or isinstance(msg, dict):
+            self.messages.put(msg)
 
     def send(self, msg, timeout=5):
         data = memoryview((json.dumps(msg, ensure_ascii=False) + '\n').encode())
@@ -154,13 +150,16 @@ class Session:
                 self.answered(msg)
             if msg.get('type') == 'user' and msg.get('uuid') in self.pending:
                 self.acknowledge(self.pending.pop(msg['uuid']), msg['uuid'])
-                self.done = False
+                self.done = self.refused = False
             if msg.get('type') == 'user' and msg.get('uuid') in self.nudges:
                 self.acknowledge_nudge(self.nudges.pop(msg['uuid']), msg['uuid'])
                 self.done = False
             if msg.get('type') == 'result':
                 self.done = True
-                self.error = self.error or bool(msg.get('is_error'))
+                if heads.is_refusal(msg):
+                    self.refused = True
+                else:
+                    self.error = self.error or bool(msg.get('is_error'))
             return
         method, p = msg.get('method'), msg.get('params') or {}
         # Reject interactive requests even when they belong to a child thread.
@@ -176,7 +175,8 @@ class Session:
             self.error = p['turn']['status'] != 'completed'
         elif (method == 'item/completed' and p.get('turnId') == self.turn
               and p.get('item', {}).get('type') == 'agentMessage'):
-            (Path(self.row['run_dir']) / 'last-message.txt').write_text(heads.storable(p['item']['text']))
+            (Path(self.row['run_dir']) / 'last-message.txt').write_text(
+                self.redactor.text(heads.storable(p['item']['text'])))
         elif method == 'thread/tokenUsage/updated':
             u = p['tokenUsage']['total']
             # Keep the existing usage parser contract. Totals replace previous totals.
@@ -246,7 +246,8 @@ class Session:
             except ProtocolError as e:
                 with store.tx(self.conn):
                     store.event(self.conn, self.row['card_id'], 'wait_nudge_failed',
-                                {'run': self.row['id'], 'nudge': nudge, 'error': str(e)}, actor='runner')
+                                {'run': self.row['id'], 'nudge': nudge,
+                                 'error': self.redactor.text(str(e))}, actor='runner')
 
     def acknowledge_nudge(self, nudge, receipt):
         with store.tx(self.conn):
@@ -267,23 +268,27 @@ class Session:
                 if self.woken is not None and time.monotonic() - self.woken >= WAKE_GRACE_S:
                     self.done, self.woken = True, None  # no turn followed the task's end
                 if self.done and not self.pending and not self.tasks:
-                    return 1 if self.error else 0
+                    return self.exit_code()
         except ProtocolError as e:
             self.fail(e)
             return 1
         finally:
             if hasattr(self, 'usage'):
-                self.log.write((json.dumps({'type': 'turn.completed', 'usage': self.usage}) + '\n').encode())
-                self.log.flush()
+                with contextlib.suppress(OSError):
+                    self.log.write((json.dumps({'type': 'turn.completed', 'usage': self.usage}) + '\n').encode())
         return 1
+
+    def exit_code(self):
+        """The code of a session whose turns are done: a turn that ended on an error fails it, a refused one unless a
+        clarification followed; the turn after a nudge or a background task does not answer what was refused."""
+        return 1 if self.error or self.refused else 0
 
     def fail(self, error):
         if not self.disabled:
             with store.tx(self.conn):
                 store.event(self.conn, self.row['card_id'], 'steer_live_failed',
-                            {'run': self.row['id'], 'error': str(error)}, actor='runner')
+                            {'run': self.row['id'], 'error': self.redactor.text(str(error))}, actor='runner')
             self.disabled = True
 
     def close(self):
         self.proc.stdin.close()
-        self.reader.join(timeout=5)

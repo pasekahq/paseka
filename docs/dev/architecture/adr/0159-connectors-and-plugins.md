@@ -288,4 +288,5 @@ Each connector has a check (one cheap call) and, when known, the credential's en
   of those is a secret of its package's connector (ADR-0177 sections 3 and 5).
 - Section 6: a package declares its connector in a `[connector]` table (secrets, hosts, check,
   guide), and the host enters it into the registry at install; the compiled table `CONNECTORS`
-  stays only for the built-in connectors (ADR-0177 section 5).
+  stays only for the built-in connectors (ADR-0177 section 5). `paseka doctor` and the `connectors`
+  operation list it after them, with the further state `unchecked`.

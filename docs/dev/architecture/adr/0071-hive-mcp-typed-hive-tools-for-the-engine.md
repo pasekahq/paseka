@@ -141,7 +141,9 @@ read of stdout.
 Amendment (C2 0.8.0): `hive_cooldown_clear` (`HiveCooldownClearInput`: `name`, a vendor or executor name
 `^[a-z0-9][a-z0-9_-]*$` of at most 64 characters, so never an option, and `reason`, 1 to 1000 characters, not
 blank) runs the new hive flag `cooldown clear`, which lifts the provider and executor cooldowns of that name once
-their cause is fixed and journals `cooldown_cleared` with the server's actor.
+their cause is fixed and journals `cooldown_cleared` with the server's actor. Since 2026-12-30 it also takes a
+name whose login was refused (HTTP 401) and whose cooldown is over: a first failure pauses a vendor for one
+minute, so a login renewed later could not be told to the hive and its `vendor_auth` alert came back every hour.
 
 The calls work without a dispatcher: a card stays `created` or `queued`, `hive_steer` on it
 answers that the note is not delivered yet and the next head gets it, `hive_cancel` cancels it.

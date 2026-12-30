@@ -82,7 +82,10 @@ A connector is the owner's access to one external service: its key in the stash,
 reaches and one cheap call that tells whether the key works (ADR-0159). The registry
 `paseka_stash::connectors` lists them; `paseka doctor` prints one line per entry, the dashboard's
 Settings, Connectors page shows one row per entry, both from `paseka-tg connector NAME`, which sends
-the key only in the check's request and never prints it.
+the key only in the check's request and never prints it. After them comes the connector of each
+installed plugin that declares its own, under the plugin's name: the next key to send while the
+stash lacks one (the doctor names all of them), then what its check found, or why it is not checked
+(for example, the plugin is off or declares no check).
 
 | Name | Gives | Stash entry | Check |
 |---|---|---|---|

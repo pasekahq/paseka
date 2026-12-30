@@ -2,8 +2,9 @@
 writes (ADR-0079) on released binaries.
 
 ``python3 ci/night_run.py RELEASE_DIR WORKDIR`` runs ``paseka-garden serve`` and ``paseka-memory
-serve`` of RELEASE_DIR on fresh stores under WORKDIR, a scripted C4G gateway on a Unix socket
-there, and ``paseka-engine night`` of RELEASE_DIR against them, and checks:
+serve`` of RELEASE_DIR on fresh stores under WORKDIR, a scripted C4G gateway and the fake engine
+of ``ci/memory_run.py`` on Unix sockets there, and ``paseka-engine night`` of RELEASE_DIR against
+them, and checks:
 
 - a dry run prints its estimates per stage, calls no model and changes nothing;
 - stage a: seedbed records become facts through the model's candidates, a low-confidence one
@@ -14,7 +15,8 @@ there, and ``paseka-engine night`` of RELEASE_DIR against them, and checks:
   finds it;
 - stage c: three synthetic sessions of the archive become candidates and three forest records
   that ``forest_search`` finds with their span and links, tool output is left out, a rerun sends
-  nothing, and a forest record forgotten through ``forest_forget`` leaves the search;
+  nothing, the archive first pulls the dialogue the engine got since the archive's start, every
+  page of it once, and a forest record forgotten through ``forest_forget`` leaves the search;
 - the spend limit stops a run after the call that reaches it, and the next run sends only the
   rest;
 - stage d (ADR-0096): facts without an attribute get lexical hints from `reconcile_take`, none
@@ -47,6 +49,7 @@ from annotations import Notices, annotate
 from engine_idle import STREAM_HEAD
 from garden_run import spawn
 from inbox_load import Failure, call
+from memory_run import DIALOGUE_ROWS, FakeEngine, dialogue_row
 
 SOURCE = "old-runtime"
 RUN_TIMEOUT = 120.0
@@ -273,6 +276,8 @@ class Bed:
         self.garden_path = str(root / "run" / "garden.sock")
         self.memory_path = str(root / "run" / "memory.sock")
         self.gateway = FakeGateway(root / "run" / "qb.sock")
+        # Empty when the archive pulls at its start; `history` gives it the day's dialogue.
+        self.c6 = FakeEngine(str(root / "run" / "c6.sock"), rows=0)
         self.daemons = []
         self.daemons.append(spawn(str(release / "paseka-garden"), self.config, self.garden_path)[0])
         self.daemons.append(spawn(str(release / "paseka-memory"), self.config, self.memory_path)[0])
@@ -285,9 +290,12 @@ class Bed:
             except subprocess.TimeoutExpired:
                 daemon.kill()
         self.gateway.close()
+        self.c6.close()
 
-    def night(self, *args: str, env: dict[str, str] | None = None) -> tuple[str, dict | None]:
-        """Runs `paseka-engine night`; its stdout and the last line of its run report."""
+    def night(self, *args: str, env: dict[str, str] | None = None,
+              stop: str = "done") -> tuple[str, dict | None]:
+        """Runs `paseka-engine night`, which must end with ``stop`` and without a failed pull; its
+        stdout and the last line of its run report."""
         environment = {k: v for k, v in os.environ.items() if not k.startswith("PASEKA_")}
         environment.update(env or {})
         done = subprocess.run(
@@ -300,6 +308,9 @@ class Bed:
             return done.stdout, None
         report = done.stderr.strip().rsplit("; report ", 1)[-1]
         total = json.loads(Path(report).read_text(encoding="utf-8").splitlines()[-1])
+        self.c6.check()
+        if (total["stop"], total["pull_error"]) != (stop, None):
+            raise Failure(f"night {' '.join(args)}: {done.stderr.strip()}")
         return done.stdout, total
 
     def merge_pass(self, out: Path) -> tuple[str, list[dict]]:
@@ -417,7 +428,14 @@ def forget(bed: Bed) -> str:
 
 def history(bed: Bed) -> str:
     before = bed.gateway.count()
+    bed.c6.rows.extend(dialogue_row(n) for n in range(1, DIALOGUE_ROWS + 1))
+    dialogue = sum(kind == "messages" for kind, _ in bed.c6.rows)
     _, total = bed.night("--stage", "c")
+    if total["pulled"] != dialogue:
+        raise Failure(f"the pull put {total['pulled']} of {dialogue} dialogue messages")
+    skipped = len(bed.memory("health", {}).get("skipped", []))
+    if skipped != len(bed.c6.rows) - dialogue:
+        raise Failure(f"the archive names {skipped} skipped messages")
     turns = bed.gateway.turns[before:]
     if len(turns) != 3 or (total["sessions"], total["messages"]) != (3, 6):
         raise Failure(f"stage c: {len(turns)} calls, {total}")
@@ -446,16 +464,17 @@ def history(bed: Bed) -> str:
     if bed.memory("health", {}).get("forest") != 3:
         raise Failure(f"health: {bed.memory('health', {})}")
     _, again = bed.night("--stage", "c")
-    if bed.gateway.count() != before + 3 or again["sessions"] != 0:
-        raise Failure(f"a rerun sent {bed.gateway.count() - before - 3} sessions again")
+    if bed.gateway.count() != before + 3 or again["sessions"] != 0 or again["pulled"] != 0:
+        raise Failure(f"a rerun sent {bed.gateway.count() - before - 3} sessions and pulled "
+                      f"{again['pulled']} messages again")
     gone = records[0]
     bed.memory("forest_forget", {"ids": [gone], "reason": "synthetic", "provenance": "s1-t2"})
     left = bed.memory("forest_search", {"q": "Ilsa Varn"})["hits"]
     if gone in [h["id"] for h in left] or len(left) != 2:
         raise Failure(f"forest_search after forest_forget of {gone}: {left}")
-    return (f"stage c: 3 sessions into facts with archive evidence and 3 forest records; the "
-            f"rerun sent nothing; a forgotten record left the search; tokens "
-            f"{total['tokens_in']}/{total['tokens_out']}")
+    return (f"stage c: {dialogue} dialogue messages pulled from the engine; 3 sessions into facts "
+            f"with archive evidence and 3 forest records; the rerun sent nothing; a forgotten "
+            f"record left the search; tokens {total['tokens_in']}/{total['tokens_out']}")
 
 
 def spend(bed: Bed) -> str:
@@ -466,9 +485,10 @@ def spend(bed: Bed) -> str:
     # limit of 0.5 and reaches it. One caller, since calls in flight reserve only their estimates.
     bed.gateway.input = 400_000
     _, total = bed.night("--stage", "c", env={"PASEKA_NIGHT_MAX_USD": "0.5",
-                                              "PASEKA_NIGHT_CONCURRENCY": "1"})
+                                              "PASEKA_NIGHT_CONCURRENCY": "1"},
+                         stop="spend_limit")
     bed.gateway.input = 1_000
-    if total["stop"] != "spend_limit" or total["sessions"] != 2:
+    if total["sessions"] != 2:
         raise Failure(f"spend-limited run: {total}")
     _, rest = bed.night("--stage", "c")
     if rest["sessions"] != 1 or bed.gateway.count() - before != 3:

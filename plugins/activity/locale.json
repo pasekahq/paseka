@@ -274,5 +274,17 @@
   "days.weight.unit": {
     "en": "kg",
     "ru": "кг"
+  },
+  "days.weight.mean": {
+    "en": "mean of 7 days",
+    "ru": "среднее за 7 дней"
+  },
+  "days.below": {
+    "en": "below the goal",
+    "ru": "ниже цели"
+  },
+  "days.above": {
+    "en": "above the goal",
+    "ru": "выше цели"
   }
 }

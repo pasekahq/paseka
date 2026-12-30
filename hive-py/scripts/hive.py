@@ -57,7 +57,8 @@
   hive.py cooldown list [--json]   the active provider (vendor) and executor cooldowns: kind, name, until, failures
                  or reason
   hive.py cooldown clear NAME --reason TEXT [--by ACTOR]   lift the active cooldowns of vendor or executor NAME once
-                 its cause is fixed; journals cooldown_cleared; exit 2 when none is active
+                 its cause is fixed, or settle its refused login (HTTP 401) when the cooldown is over; journals
+                 cooldown_cleared; exit 2 when there is neither
   hive.py assign CARD (EXECUTOR | --none) [--on-unavailable wait|fallback] [--by ACTOR]
                  set or remove the worker executor (a [vendors.*] name) of a created, queued or waiting card
   hive.py tag CARD (TAG | --none) [--by ACTOR]   set or clear the user tag qb binds to a login; not on a final card
@@ -69,7 +70,7 @@
                  restart only if unavailable; `show` prints delivery and the transport method
   hive.py tick              one dispatcher pass (the systemd service runs `daemon`)
   hive.py daemon [--interval 10]   a pass every INTERVAL seconds, or at once after a `turn-ended`
-  hive.py observe           anomalies JSON for the 30-min observer cron (exit 0 always)
+  hive.py observe           anomalies and the last day's head start latency, JSON for the 30-min observer cron (exit 0 always)
   hive.py ladder            the step -> heads table from the config
 """
 import argparse
@@ -83,7 +84,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, wake, watchdog  # noqa: E402
+from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, start_latency, wake, watchdog  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=1))
 # `create --hold` parks a card with not_before this far ahead, until `release`; the board reads a hold more than
@@ -925,8 +926,9 @@ def main(argv=None):
         except api.CardError as e:
             print(f'hive: {e}', file=sys.stderr)
             return 2
-        kinds = ', '.join(k.split(':', 1)[0] for k in data['keys'])
-        print(f"cooldown of {a.name} cleared ({kinds}, was until {ts(data['until'], tz)}, by {a.by})")
+        was = (f"{', '.join(k.split(':', 1)[0] for k in data['keys'])}, was until {ts(data['until'], tz)}" if data['keys']
+               else 'a refused login')
+        print(f'cooldown of {a.name} cleared ({was}, by {a.by})')
         return 0
 
     if a.cmd == 'watchdog':
@@ -968,7 +970,8 @@ def main(argv=None):
 
     if a.cmd == 'observe':
         cards = {s: conn.execute('SELECT count(*) FROM cards WHERE state=?', (s,)).fetchone()[0] for s in store.STATES}
-        print(json.dumps({'counts': cards, 'anomalies': dispatcher.observe(conn, cfg)}, ensure_ascii=False, indent=1))
+        print(json.dumps({'counts': cards, 'start_latency': start_latency.figures(conn, time.time()),
+                          'anomalies': dispatcher.observe(conn, cfg)}, ensure_ascii=False, indent=1))
         return 0
 
     if a.cmd == 'ladder':

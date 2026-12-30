@@ -27,6 +27,12 @@ pub trait MessageTexts {
     /// Text and author of message `message_id` in `chat_id`, when known.
     fn text_of(&self, chat_id: i64, message_id: i64) -> Option<(String, Author)>;
 
+    /// When the bot's message `message_id` in `chat_id` was sent, Unix milliseconds, when known.
+    fn sent_ms(&self, chat_id: i64, message_id: i64) -> Option<i64> {
+        let _ = (chat_id, message_id);
+        None
+    }
+
     /// Records the plain `text` of owner message `message_id` in `chat_id`, so a later reaction
     /// to it shows its text, as the reference finds the owner's messages in its session store
     /// (ADR-0088). The default records nothing.

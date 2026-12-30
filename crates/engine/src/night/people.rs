@@ -80,6 +80,8 @@ pub enum Admitted {
     /// The person's held facts already state it in nearly the same words with the same
     /// identifiers, from a source of the same or a higher rank.
     Repeated,
+    /// As [`Admitted::Repeated`], and the person gets a card for it: propose their held facts now.
+    RepeatedDue,
 }
 
 /// The ledger's key of a person's name: lower case, letters and digits, one space between words.
@@ -235,7 +237,7 @@ impl Ledger {
     /// shows the person matters to the owner. A person with a card takes it at once; the held facts
     /// of a close one are due now, this one among them; any other waits until [`Ledger::due`]
     /// finds `least` facts held. A repeat of held facts takes the place of the first of them when
-    /// its source ranks above all of them, else it is dropped.
+    /// its source ranks above all of them, else it is dropped; of a close person it makes them due.
     #[cold]
     pub fn admit(
         &mut self,
@@ -265,7 +267,11 @@ impl Ledger {
             .collect();
         let above = |&n: &usize| rank(&request) > rank(&person.held[n].request);
         if !repeats.iter().all(above) {
-            return Admitted::Repeated;
+            if !close {
+                return Admitted::Repeated;
+            }
+            person.why = Some("close".to_owned());
+            return Admitted::RepeatedDue;
         }
         let fact = Held {
             topic: topic.to_owned(),
@@ -507,6 +513,18 @@ mod tests {
         assert_eq!(admit("Eve is ill", "archive:1"), Admitted::Repeated);
         assert_eq!(admit("Eve is ill.", "archive:2"), Admitted::Held);
         assert_eq!(ledger.counts(), (0, 1, 2));
+    }
+
+    #[test]
+    fn a_close_fact_that_repeats_a_held_one_makes_the_held_facts_due() {
+        let mut ledger = Ledger::default();
+        let fact = request("Bo is the owner's brother.");
+        let mut admit = |close| ledger.admit("Bo Example", "relation", close, fact.clone());
+        assert_eq!(admit(false), Admitted::Held);
+        assert_eq!(admit(true), Admitted::RepeatedDue);
+        assert_eq!(ledger.counts(), (0, 1, 1), "the fact is held once");
+        assert_eq!(ledger.due(3), ["bo example"]);
+        assert_eq!(ledger.people["bo example"].why.as_deref(), Some("close"));
     }
 
     #[test]

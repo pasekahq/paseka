@@ -38,7 +38,7 @@ garden (a plugin's `rights.garden` names only the fact kinds it may propose).
    A birthday counts only when its `valid_from` is before its `observed_at` (a birthday told
    without a date starts at the moment it was told). An item's `text` is cut to 240 characters. A birthday is a current `birthday` fact of a `person` given as a date, listed on
    each anniversary inside the range and never before the year of the date; 29 February falls on
-   28 February of a common year. A secret, superseded, expired or merged-away fact is never
+   28 February of a common year; of several the one observed last. A secret, superseded, expired or merged-away fact is never
    listed. The method only reads, and like every method but `search` and `pointers` it is the
    owner's. `paseka-garden serve` answers it from its read connection.
 2. **The core answers the layer.** The plugin host's `days` (ADR-0187 section 2) reads the new

@@ -9,9 +9,9 @@
 mod support;
 
 use paseka_garden::api::{ApiError, Garden};
-use paseka_garden::model::{EntityKind, Fact, FactId};
+use paseka_garden::model::{EntityId, EntityKind, Fact, FactId};
 use paseka_garden::wire::c7;
-use support::{attributed, entity, fact, lexical_garden, midnight};
+use support::{attributed, entity, fact, lexical_garden, midnight, settle};
 
 /// When the facts were written: 2026-12-01, before every day the tests ask for.
 fn recorded() -> i64 {
@@ -324,4 +324,224 @@ fn a_long_text_is_cut_to_240_characters() {
     let cut = &answer.items[0].text;
     assert_eq!(cut.chars().count(), 240);
     assert!(cut.ends_with('…'), "{cut}");
+}
+
+/// A birthday of Ada Example, `id`, given as `day` and observed at `observed`.
+fn ada_born(id: &str, day: &str, observed: i64) -> Fact {
+    let text = format!("Ada Example was born on {day}.");
+    attributed(
+        "birthday",
+        fact(id, "p-ada", &text, midnight(day), observed),
+    )
+}
+
+/// The days of December 2026 on which `g` lists a birthday, with their facts' ids.
+fn december(g: &Garden) -> Vec<(String, String)> {
+    dated(g, "2026-12-01", "2026-12-31")
+        .unwrap()
+        .items
+        .into_iter()
+        .filter(|i| i.kind == c7::DatedKind::Birthday)
+        .map(|i| (i.day, i.fact))
+        .collect()
+}
+
+/// The current birthdays of Ada Example as (id, `valid_from`, `valid_to`).
+fn current_spans(g: &Garden) -> Vec<(String, i64, Option<i64>)> {
+    g.store()
+        .history(&EntityId("p-ada".into()))
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.superseded_at.is_none())
+        .map(|f| (f.id.0, f.valid_from, f.valid_to))
+        .collect()
+}
+
+/// Ada Example born on `born`, from `source` observed at `observed`.
+fn says_born(born: &str, source: c7::SourceKind, observed: i64) -> c7::ProposeRequest {
+    serde_json::from_value(serde_json::json!({
+        "fact": format!("Ada Example was born on {born}."), "entity": "Ada Example",
+        "kind": "person", "attribute": "birthday", "source_kind": source,
+        "source_ref": format!("msg:{born}:{observed}"), "valid_from": midnight(born),
+        "observed_at": observed,
+    }))
+    .unwrap()
+}
+
+/// The outcome of `request` said at `at`, processed on the night path at once.
+fn decided(g: &mut Garden, request: &c7::ProposeRequest, at: i64) -> c7::ProposeResponse {
+    let written = g.garden_propose(request, at).unwrap();
+    assert_eq!(written.status, c7::ProposalStatus::Seeded, "{written:?}");
+    let done = c7::SeedbedDoneRequest {
+        items: vec![c7::SeedbedDoneItem {
+            r#ref: written.proposal_id,
+            candidates: None,
+        }],
+    };
+    let mut items = g.garden_seedbed_done(&done, at).unwrap().items;
+    settle(&mut g.store_mut(), at);
+    items.remove(0).outcomes.remove(0)
+}
+
+/// A garden where the owner said on 1 December that Ada Example was born on 14 December 1990.
+fn born_on_the_14th() -> Garden {
+    let mut g = lexical_garden(&[("p-ada", "Ada Example")], &[]);
+    let said = says_born("1990-12-14", c7::SourceKind::Owner, recorded());
+    let answer = decided(&mut g, &said, recorded());
+    assert_eq!(answer.status, c7::ProposalStatus::Accepted, "{answer:?}");
+    g
+}
+
+/// Checks that `day` is Ada Example's one birthday, open-ended, and the one the calendar lists.
+fn assert_born_on(g: &Garden, day: &str) {
+    let listed: Vec<String> = december(g).into_iter().map(|(day, _)| day).collect();
+    assert_eq!(listed, [day.replace("1990", "2026")]);
+    let current = current_spans(g);
+    assert_eq!(current.len(), 1);
+    assert_eq!((current[0].1, current[0].2), (midnight(day), None));
+}
+
+#[test]
+fn a_birthday_corrected_in_either_direction_is_listed_on_the_new_day_alone() {
+    let corrected = recorded() + 86_400;
+    for day in ["1990-12-15", "1990-12-13"] {
+        let mut g = born_on_the_14th();
+        let said = says_born(day, c7::SourceKind::Owner, corrected);
+        decided(&mut g, &said, corrected);
+        assert_born_on(&g, day);
+        // What was believed before the correction is still known.
+        let ada = EntityId("p-ada".into());
+        let before = g.store().facts_of(&ada, now(), corrected - 1).unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].valid_from, midnight("1990-12-14"));
+    }
+}
+
+#[test]
+fn a_weaker_or_older_source_of_another_birthday_waits_for_the_owner_who_may_take_it() {
+    let at = recorded() + 86_400;
+    for day in ["1990-12-15", "1990-12-13"] {
+        for (source, observed) in [
+            (c7::SourceKind::Internet, at),
+            (c7::SourceKind::Owner, recorded() - 86_400),
+        ] {
+            let mut g = born_on_the_14th();
+            let answer = decided(&mut g, &says_born(day, source, observed), at);
+            assert_eq!(answer.status, c7::ProposalStatus::Queued, "{answer:?}");
+            assert_born_on(&g, "1990-12-14");
+            let accept: c7::ResolveRequest = serde_json::from_value(serde_json::json!({
+                "proposal_id": answer.proposal_id, "action": "accept",
+            }))
+            .unwrap();
+            g.garden_resolve(&accept, at + 60).unwrap();
+            assert_born_on(&g, day);
+        }
+    }
+}
+
+#[test]
+fn a_birthday_moved_in_the_same_words_is_no_duplicate() {
+    let at = recorded() + 86_400;
+    let words = |born: &str, observed| c7::ProposeRequest {
+        fact: "Ada Example's birthday is 14 December.".into(),
+        ..says_born(born, c7::SourceKind::Owner, observed)
+    };
+    for year in ["1991-12-14", "1989-12-14"] {
+        let mut g = lexical_garden(&[("p-ada", "Ada Example")], &[]);
+        decided(&mut g, &words("1990-12-14", recorded()), recorded());
+        decided(&mut g, &words(year, at), at);
+        let current = current_spans(&g);
+        assert_eq!(current.len(), 1);
+        assert_eq!((current[0].1, current[0].2), (midnight(year), None));
+    }
+}
+
+#[test]
+fn a_birthday_the_owner_accepted_is_not_undone_by_an_archive_message() {
+    let at = recorded() + 86_400;
+    let mut g = born_on_the_14th();
+    let web = says_born("1990-12-15", c7::SourceKind::Internet, at);
+    let queued = decided(&mut g, &web, at);
+    let accept: c7::ResolveRequest = serde_json::from_value(serde_json::json!({
+        "proposal_id": queued.proposal_id, "action": "accept",
+    }))
+    .unwrap();
+    g.garden_resolve(&accept, at + 60).unwrap();
+    for day in ["1990-12-14", "1990-12-16"] {
+        let raw = says_born(day, c7::SourceKind::Raw, at + 120);
+        let answer = decided(&mut g, &raw, at + 120);
+        assert_eq!(answer.status, c7::ProposalStatus::Queued, "{answer:?}");
+        assert_born_on(&g, "1990-12-15");
+    }
+}
+
+#[test]
+fn the_same_birthday_in_other_words_repeats_it_and_never_ends_it() {
+    let at = recorded() + 86_400;
+    let mut g = born_on_the_14th();
+    let other = |source, observed, valid_to| c7::ProposeRequest {
+        fact: "14 December 1990 is the day Ada Example was born.".into(),
+        valid_to,
+        ..says_born("1990-12-14", source, observed)
+    };
+    for (source, observed) in [
+        (c7::SourceKind::Owner, recorded() - 86_400),
+        (c7::SourceKind::Internet, at),
+    ] {
+        let answer = decided(&mut g, &other(source, observed, None), at);
+        assert_eq!(answer.status, c7::ProposalStatus::Duplicate, "{answer:?}");
+    }
+    // 14 December 1992, 00:00 UTC.
+    let end = Some(724_291_200.0);
+    let answer = decided(&mut g, &other(c7::SourceKind::Owner, at, end), at);
+    assert_eq!(answer.status, c7::ProposalStatus::Accepted, "{answer:?}");
+    assert_born_on(&g, "1990-12-14");
+}
+
+#[test]
+fn a_birthday_told_without_a_date_replaces_no_date() {
+    let r = recorded();
+    let mut g = lexical_garden(
+        &[("p-ada", "Ada Example")],
+        &[ada_born("f-born", "1990-12-15", r)],
+    );
+    let vague = attributed(
+        "birthday",
+        fact(
+            "f-vague",
+            "p-ada",
+            "Ada Example has a birthday soon.",
+            r + 200,
+            r + 200,
+        ),
+    );
+    g.store_mut().insert_fact(&vague).unwrap();
+    let days: Vec<String> = december(&g).into_iter().map(|(day, _)| day).collect();
+    assert_eq!(days, ["2026-12-15"]);
+}
+
+/// A build before corrected birthdays were replaced whole left the old date current beside the
+/// new one, and written first.
+#[test]
+fn of_two_current_spans_the_one_observed_last_is_listed() {
+    let r = recorded();
+    let g = lexical_garden(
+        &[("p-ada", "Ada Example")],
+        &[
+            ada_born("f-old", "1990-12-14", r),
+            Fact {
+                attribute: None,
+                ..ada_born("f-new", "1990-12-15", r + 100)
+            },
+        ],
+    );
+    g.store()
+        .conn()
+        .execute(
+            "UPDATE facts SET attribute = 'birthday' WHERE id = 'f-new'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(current_spans(&g).len(), 2);
+    assert_eq!(december(&g), [("2026-12-15".into(), "f-new".into())]);
 }

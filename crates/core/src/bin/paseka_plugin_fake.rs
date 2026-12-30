@@ -12,7 +12,8 @@
 //! file), `fake_days` (`{"from", "to", "today"}`) with the `days.json` in its store or, without
 //! that file, C12 `Days` of `from` to `to` with one layer `fake` labelled `today <today>` whose one
 //! cell is `to`'s, `fake_goals` (`{"day"}`) with C12 `GoalState` of `day` holding the items of
-//! `goals.json` in its store (none without that file), and `fake_refuse` with a refusal.
+//! `goals.json` in its store (none without that file), `fake_refuse` with a refusal, and `fake_hang`
+//! never.
 
 #![forbid(unsafe_code)]
 
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
             })),
             Err(_) => return ExitCode::from(1),
         },
+        (Some("call"), "fake_hang") => return hang(lines),
         (Some("call"), "fake_refuse") => Some(json!({
             "type": "response", "ok": false,
             "refusal": {"code": "unavailable", "message": "the fake refuses"},
@@ -49,10 +51,7 @@ fn main() -> ExitCode {
         _ => None,
     };
     if let Some(response) = answered {
-        return match writeln!(out, "{response}").and_then(|()| out.flush()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(1),
-        };
+        return say(&mut out, &response);
     }
     if (request["op"].as_str(), tool) == (Some("call"), "fake_emit") {
         let days = request["args"]["days"].as_u64().unwrap_or(0).min(366);
@@ -65,10 +64,7 @@ fn main() -> ExitCode {
             })
             .collect();
         let response = json!({"type": "response", "ok": true, "result": {}, "events": events});
-        return match writeln!(out, "{response}").and_then(|()| out.flush()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(1),
-        };
+        return say(&mut out, &response);
     }
     let result = match (request["op"].as_str(), tool) {
         (Some("call"), "fake_context") => context_of(&request),
@@ -121,10 +117,21 @@ fn main() -> ExitCode {
         _ => json!({}),
     };
     let response = json!({"type": "response", "ok": true, "result": result});
+    say(&mut out, &response)
+}
+
+/// Writes the `response` line.
+fn say(out: &mut impl Write, response: &Value) -> ExitCode {
     match writeln!(out, "{response}").and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::from(1),
     }
+}
+
+/// Answers never, until the host is gone.
+fn hang(lines: impl Iterator<Item = io::Result<String>>) -> ExitCode {
+    lines.for_each(drop);
+    ExitCode::from(1)
 }
 
 /// The events `fake_data` answers: `args.events`, else those of `events.json` in the store.

@@ -9,7 +9,7 @@ the exact bytes.** The model cannot approve or send anything. It is on by defaul
 
 | You send | What happens |
 |---|---|
-| `/bug [what went wrong]` | the assistant drafts a bug report of the last finished turn (or of the bot's message you reply with `/bug`) and shows it to you |
+| `/bug [what went wrong]` | the assistant drafts a bug report of its turn on your last message (or of the answer you reply to with `/bug`) and shows it to you, with the time that turn began; a report of an older turn has your words and the numbers, but no description by the model |
 | a 👎 reaction on a bot message | marks that answer as bad; 👍 marks a good one |
 | `/feedback` | shows the statistics waiting for your answer and the reports of failed paseka services |
 | `/feedback send <hash>` | approves exactly the document with that hash and sends it to the developers' intake; repeat it after a failure |

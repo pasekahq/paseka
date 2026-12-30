@@ -254,6 +254,13 @@ text = "You have been waiting for a command for {minutes} minutes: {command}\nAr
 # 0 = off. A head of the popen launcher ends only when its process is gone.
 quiet_s = 1200
 
+[start_latency]
+# `hive.py observe` lists a start_latency anomaly when, of at least 10 head starts of the last 24 h, the 95th percentile
+# is above the limit, in seconds; 0 = never. bring_up: from the claim to the head process; slot_wait: from the moment
+# the card could start to the claim. With few slots a long slot wait is ordinary queueing, so its limit is off.
+bring_up_p95_s = 60
+slot_wait_p95_s = 0
+
 [head_isolation]
 # Heads of cards not created --privileged run with no_new_privs (no sudo) under a Landlock ruleset that refuses listing
 # `workspaces` beyond their own card. tick and daemon refuse to start without Landlock; false runs every head without it.

@@ -21,12 +21,12 @@ from pathlib import Path
 
 from . import api, head_liveness, heads, pipes, script, store
 from . import watch_gate as wg
+from .redaction import SECRET_NAME
 
 REPO = Path(__file__).resolve().parents[1]
 COLLECTOR_KEY = 'src:collector'
 SILENT = '[SILENT]'
 HOLD_S = 10 * 365 * 86400
-SECRET_NAME = re.compile(r'TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE|CREDENTIAL|COOKIE|AUTH', re.I)
 CONFIG_KEYS = {'job', 'collector', 'prefixes', 'policy', 'checkpoint', 'child'}
 COLLECTOR_KEYS = {'script', 'args', 'timeout'}
 POLICY_KEYS = {'news_destination', 'lease', 'quiet', 'wake_on_cleared', 'error_grace'}

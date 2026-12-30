@@ -313,6 +313,11 @@ impl Ingress {
         // A reaction on the bot's own message is also a feedback mark (ADR-0127 section 2,
         // ADR-0134); the wake-up below goes on as before.
         if matches!(record.text, Some((_, Author::Bot))) {
+            let answer_ms = self
+                .ports
+                .texts
+                .as_ref()
+                .and_then(|t| t.sent_ms(reaction.chat.id, reaction.message_id));
             for emoji in &record.emojis {
                 out.push(Output::Feedback {
                     chat_id: reaction.chat.id,
@@ -320,6 +325,7 @@ impl Ingress {
                     request: FeedbackRequest::Reaction {
                         emoji: emoji.clone(),
                         at_ms: reaction.date.saturating_mul(1000),
+                        answer_ms,
                     },
                 });
             }
@@ -483,7 +489,15 @@ impl Ingress {
             });
             return;
         }
-        if let Some(request) = FeedbackRequest::parse(&text) {
+        if let Some(mut request) = FeedbackRequest::parse(&text) {
+            if let FeedbackRequest::Bug { answer_ms, .. } = &mut request {
+                // Telegram gives a message it can no longer show the date 0.
+                *answer_ms = msg
+                    .reply_to_message
+                    .as_deref()
+                    .filter(|m| m.date > 0 && m.from_user.as_ref().is_some_and(|u| u.is_bot))
+                    .map(|m| m.date.saturating_mul(1000));
+            }
             out.push(Output::Feedback {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,

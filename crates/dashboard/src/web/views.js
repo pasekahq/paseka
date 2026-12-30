@@ -1092,8 +1092,13 @@ window.PasekaViews = (function () {
       if (entry.type === 'enum' && Array.isArray(entry.options) && entry.options.length < 2) return;
       let input;
       let input2 = null;
+      let single = '';
       if (entry.type === 'range') {
-        const parts = String(entry.value || '').split('-');
+        // One number, stored before the setting became a range, is not known here to be the least or the most:
+        // the boxes stay empty and the number is named beside them.
+        const stored = String(entry.value || '');
+        const parts = stored.indexOf('-') < 0 ? [] : stored.split('-');
+        if (stored && !parts.length) single = stored;
         input = fieldInput({ type: 'decimal' }, parts[0] || '');
         input2 = fieldInput({ type: 'decimal' }, parts[1] || '');
         input.setAttribute('aria-label', I.text(entry.label) + ' min');
@@ -1110,7 +1115,12 @@ window.PasekaViews = (function () {
         text: t('settings_save'),
         onclick: function () {
           let value;
-          if (entry.type === 'range') value = input.value + '-' + input2.value;
+          // Text that is no number reads as empty: it is sent as no range, which the host refuses, and never clears
+          // the goal; nor do empty boxes beside a number stored earlier.
+          if (entry.type === 'range') {
+            const bad = [input, input2].some(function (box) { return box.validity && box.validity.badInput; });
+            value = bad ? '-' : input.value || input2.value ? input.value + '-' + input2.value : single;
+          }
           else if (entry.type === 'bool') value = input.checked ? 'true' : 'false';
           else value = String(input.value);
           const body = { key: entry.key, value: value };
@@ -1118,12 +1128,16 @@ window.PasekaViews = (function () {
           note.textContent = t('loading');
           ctx.api('POST', path, body).then(function () {
             note.textContent = t('settings_saved');
+            single = '';
+            if (hint) hint.hidden = true;
           }, function (err) { note.textContent = t('component_failed', { m: err.message }); });
         },
       });
+      const hint = single ? h('p.small.muted', { text: t('settings_one_number', { v: single }) }) : null;
       list.appendChild(h('div.field.setting', null,
         h('label.field-label', { for: input.id }, I.text(entry.label) || entry.key, entry.unit && I.text(entry.label).indexOf(unitText(entry.unit)) < 0 ? h('span.unit', { text: ', ' + unitText(entry.unit) }) : null),
         h('div.setting-row', null, input, input2 ? h('span.range-dash', { text: '–' }) : null, input2, save, note),
+        hint,
         entry.dated && entry.valid_from ? h('p.small.muted', { text: t('settings_from', { d: dayLabel(entry.valid_from) }) }) : null));
     });
     return list;

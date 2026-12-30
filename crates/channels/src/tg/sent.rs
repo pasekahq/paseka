@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ingress::{Author, MessageTexts, REACTED_TEXT_CHARS};
 
@@ -20,6 +21,8 @@ struct Sent {
     message_id: i64,
     text: String,
     author: Author,
+    /// When it was recorded, Unix milliseconds: for a message of the bot, right after its sending.
+    at_ms: Option<i64>,
 }
 
 impl SentTexts {
@@ -44,6 +47,10 @@ impl SentTexts {
             message_id,
             text: text.chars().take(REACTED_TEXT_CHARS).collect(),
             author,
+            at_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|d| i64::try_from(d.as_millis()).ok()),
         });
     }
 }
@@ -55,6 +62,15 @@ impl MessageTexts for SentTexts {
             .rev()
             .find(|s| s.chat_id == chat_id && s.message_id == message_id)
             .map(|s| (s.text.clone(), s.author))
+    }
+
+    fn sent_ms(&self, chat_id: i64, message_id: i64) -> Option<i64> {
+        let sent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        sent.iter()
+            .rev()
+            .find(|s| s.chat_id == chat_id && s.message_id == message_id)
+            .filter(|s| s.author == Author::Bot)?
+            .at_ms
     }
 
     fn record_owner(&self, chat_id: i64, message_id: i64, text: &str) {
@@ -81,5 +97,11 @@ mod tests {
             Some(("owner request, edited".to_owned(), Author::Owner))
         );
         assert_eq!(texts.text_of(2, 11), None);
+        assert!(
+            texts
+                .sent_ms(1, 10)
+                .is_some_and(|ms| ms > 1_700_000_000_000)
+        );
+        assert_eq!(texts.sent_ms(1, 11), None);
     }
 }

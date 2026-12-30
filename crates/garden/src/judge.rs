@@ -14,7 +14,7 @@ use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::search::Basis;
 use crate::statements;
 use crate::store::{
-    LinkReason, Store, StoreError, add_sources, link, overlap, source_kind_str, unlink,
+    LinkReason, Store, StoreError, add_sources, both_births, link, overlap, source_kind_str, unlink,
 };
 use crate::wire::c7;
 
@@ -675,12 +675,14 @@ impl Applied {
 
 /// The supersede rule of a judge's verdict (ADR-0096 section 2): `new` wins over an `old` it
 /// [`outranks`], and a later dated `new` from a trusted source (rank at least `raw`) wins over an
-/// open-ended `old` whatever its rank, since a present-tense statement goes stale.
+/// open-ended `old` whatever its rank, since a present-tense statement goes stale; a birth date
+/// does not.
 fn supersedes(new: &Fact, old: &Fact) -> bool {
     outranks(new, old)
         || (source_rank(new.provenance.kind) >= source_rank(SourceKind::Raw)
             && new.valid_from > old.valid_from
-            && old.valid_to.is_none())
+            && old.valid_to.is_none()
+            && !both_births(new, old))
 }
 
 /// Whether `new` may supersede `old` by its date alone, once the check of a card has read what the
@@ -693,18 +695,19 @@ fn said_later(new: &Fact, old: &Fact) -> bool {
 }
 
 /// The rank order of facts (ADR-0046 section 2): whether `new` wins over `old` by the higher
-/// [`source_rank`], then the later `valid_from`, then the later `recorded_at`; a full tie goes to
-/// `new`.
+/// [`source_rank`], then the later `valid_from`, of two birth dates the one observed later, then
+/// the later `recorded_at`; a full tie goes to `new`.
 pub(crate) fn outranks(new: &Fact, old: &Fact) -> bool {
-    (
-        source_rank(new.provenance.kind),
-        new.valid_from,
-        new.recorded_at,
-    ) >= (
-        source_rank(old.provenance.kind),
-        old.valid_from,
-        old.recorded_at,
-    )
+    let births = both_births(new, old);
+    let key = |f: &Fact| {
+        let since = if births {
+            f.provenance.observed_at
+        } else {
+            f.valid_from
+        };
+        (source_rank(f.provenance.kind), since, f.recorded_at)
+    };
+    key(new) >= key(old)
 }
 
 /// Retracts `loser` in favour of `winner` at `now` as an applied supersede, kept outside the

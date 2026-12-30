@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 
 use crate::util::{self, Errors, Res};
 
+mod openapi;
+
 pub const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// What `gen-contracts` writes for a contract (index field `generate`, default `types`).
@@ -391,53 +393,96 @@ fn check_instance(
     }
 }
 
-/// Breaking changes between two versions of one schema, as human-readable paths.
+/// Keywords that say nothing about which instances a schema accepts; with every `x-*` one the
+/// only ones whose change is not judged.
+const ANNOTATIONS: [&str; 11] = [
+    "$comment",
+    "$id",
+    "$schema",
+    "default",
+    "deprecated",
+    "description",
+    "example",
+    "examples",
+    "externalDocs",
+    "summary",
+    "title",
+];
+
+/// Whether `key` of a schema or an `OpenAPI` object is an annotation.
+fn annotation(key: &str) -> bool {
+    key.starts_with("x-") || ANNOTATIONS.contains(&key)
+}
+
+/// The keys of `old` and `new` together, in order.
+fn keys<'a>(old: &'a Value, new: &'a Value) -> BTreeSet<&'a str> {
+    [old, new]
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|o| o.keys().map(String::as_str))
+        .collect()
+}
+
+/// Breaking changes between two versions of one schema, as human-readable paths. A keyword
+/// without a rule here is judged by its value: any change of it is breaking unless it is an
+/// [`annotation`].
 pub fn breaking(path: &str, old: &Value, new: &Value, out: &mut Vec<String>) {
-    for k in [
-        "type",
-        "$ref",
-        "const",
-        "pattern",
-        "minimum",
-        "maximum",
-        "minLength",
-        "maxLength",
-        "format",
-    ] {
-        if old.get(k) != new.get(k) {
-            out.push(format!("{path}: `{k}` changed"));
-        }
+    // `true`, `false` or no schema at all on one side.
+    if old != new && !(old.is_object() && new.is_object()) {
+        out.push(format!("{path}: schema changed"));
+        return;
     }
-    // A combinator or conditional added to or changed in an existing schema can only be judged
-    // by what it accepts, so any such change counts as breaking; only its removal is additive.
-    for k in [
-        "allOf",
-        "anyOf",
-        "oneOf",
-        "not",
-        "if",
-        "then",
-        "else",
-        "dependentRequired",
-        "dependentSchemas",
-    ] {
-        if new.get(k).is_some() && old.get(k) != new.get(k) {
-            out.push(format!("{path}: `{k}` added or changed"));
+    for k in keys(old, new) {
+        let (ov, nv) = (old.get(k), new.get(k));
+        if ov == nv || annotation(k) {
+            continue;
         }
-    }
-    if let (Some(o), Some(n)) = (old["enum"].as_array(), new["enum"].as_array()) {
-        for v in o {
-            if !n.contains(v) {
-                out.push(format!("{path}: enum value {v} removed"));
+        match k {
+            // Compared below.
+            "required" | "properties" => {}
+            // A combinator or conditional added to or changed in an existing schema can only be
+            // judged by what it accepts, so any such change counts as breaking; only its removal
+            // is additive.
+            "allOf" | "anyOf" | "oneOf" | "not" | "if" | "then" | "else" | "dependentRequired"
+            | "dependentSchemas" => {
+                if nv.is_some() {
+                    out.push(format!("{path}: `{k}` added or changed"));
+                }
             }
+            "enum" => match (ov.and_then(Value::as_array), nv.and_then(Value::as_array)) {
+                (Some(o), Some(n)) => out.extend(
+                    o.iter()
+                        .filter(|v| !n.contains(v))
+                        .map(|v| format!("{path}: enum value {v} removed")),
+                ),
+                _ => out.push(format!("{path}: enum added or removed")),
+            },
+            "additionalProperties" => additional(path, ov, nv, out),
+            "items" | "propertyNames" => match (ov, nv) {
+                (Some(o @ Value::Object(_)), Some(n @ Value::Object(_))) => {
+                    let at = if k == "items" { "[]" } else { "{name}" };
+                    breaking(&format!("{path}{at}"), o, n, out);
+                }
+                _ => out.push(format!("{path}: `{k}` changed")),
+            },
+            "prefixItems" => match (ov.and_then(Value::as_array), nv.and_then(Value::as_array)) {
+                (Some(o), Some(n)) if o.len() == n.len() => {
+                    for (i, (o, n)) in o.iter().zip(n).enumerate() {
+                        breaking(&format!("{path}[{i}]"), o, n, out);
+                    }
+                }
+                _ => out.push(format!("{path}: `{k}` changed")),
+            },
+            "patternProperties" => {
+                // It took no name at all, so a pattern can only let more in. Beside names it
+                // has, a pattern may also match one of them and narrow it.
+                let empty = old.get("additionalProperties") == Some(&json!(false))
+                    && old.get("properties").is_none()
+                    && ov.is_none();
+                patterns(path, empty, ov, nv, out);
+            }
+            _ => out.push(format!("{path}: `{k}` changed")),
         }
-    } else if old.get("enum").is_some() != new.get("enum").is_some() {
-        out.push(format!("{path}: enum added or removed"));
-    }
-    if old.get("additionalProperties") != Some(&json!(false))
-        && new.get("additionalProperties") == Some(&json!(false))
-    {
-        out.push(format!("{path}: additionalProperties became false"));
     }
     let req = |v: &Value| -> BTreeSet<String> {
         v["required"]
@@ -462,8 +507,41 @@ pub fn breaking(path: &str, old: &Value, new: &Value, out: &mut Vec<String>) {
             }
         }
     }
-    if old.get("items").is_some() || new.get("items").is_some() {
-        breaking(&format!("{path}[]"), &old["items"], &new["items"], out);
+}
+
+/// The breaking changes of `additionalProperties`: `false` or a schema where any value was
+/// taken, and those within a schema that stays one.
+fn additional(path: &str, old: Option<&Value>, new: Option<&Value>, out: &mut Vec<String>) {
+    let closed = |v: Option<&Value>| v == Some(&json!(false));
+    match (old, new) {
+        _ if closed(old) => {}
+        _ if closed(new) => out.push(format!("{path}: additionalProperties became false")),
+        (Some(o @ Value::Object(_)), Some(n @ Value::Object(_))) => {
+            breaking(&format!("{path}{{*}}"), o, n, out);
+        }
+        (_, Some(Value::Object(_))) => {
+            out.push(format!("{path}: additionalProperties became a schema"));
+        }
+        _ => {}
+    }
+}
+
+/// The breaking changes of `patternProperties`: a pattern removed, one added unless the object was
+/// `empty` (it took no name before), and those within the schema of one that stays.
+fn patterns(
+    path: &str,
+    empty: bool,
+    old: Option<&Value>,
+    new: Option<&Value>,
+    out: &mut Vec<String>,
+) {
+    let (old, new) = (old.unwrap_or(&Value::Null), new.unwrap_or(&Value::Null));
+    for p in keys(old, new) {
+        match (old.get(p), new.get(p)) {
+            (Some(o), Some(n)) => breaking(&format!("{path}{{{p}}}"), o, n, out),
+            (None, _) if empty => {}
+            _ => out.push(format!("{path}: pattern `{p}` added or removed")),
+        }
     }
 }
 
@@ -521,19 +599,7 @@ fn compare(old: &Contract, new: &Contract, adr_covers: &dyn Fn() -> bool, errors
         breaking("root", &o, &n, &mut breaks);
     }
     if old.kind == "openapi" {
-        let empty = Map::new();
-        let np = new.doc["paths"].as_object().unwrap_or(&empty);
-        for (p, ops) in old.doc["paths"].as_object().unwrap_or(&empty) {
-            for m in ops
-                .as_object()
-                .map(|o| o.keys().collect::<Vec<_>>())
-                .unwrap_or_default()
-            {
-                if np.get(p).and_then(|x| x.get(m)).is_none() {
-                    breaks.push(format!("{m} {p}: operation removed"));
-                }
-            }
-        }
+        openapi::operations(&old.doc, &new.doc, &mut breaks);
     }
     if breaks.is_empty() {
         return;
@@ -757,6 +823,182 @@ mod tests {
         assert_eq!(
             toml_instance("[garden.owner]\naliases = [\"Ada\", \"A. Example\"]\n"),
             Ok(json!({"garden": {"owner": {"aliases": ["Ada", "A. Example"]}}}))
+        );
+    }
+
+    /// What [`breaking`] says of `old` changed to `new`.
+    fn breaks(old: &Value, new: &Value) -> Vec<String> {
+        let mut out = Vec::new();
+        breaking("T", old, new, &mut out);
+        out
+    }
+
+    #[test]
+    fn every_keyword_that_is_not_an_annotation_is_judged() {
+        for (key, old, new) in [
+            ("type", json!("string"), json!("integer")),
+            ("$ref", json!("#/$defs/A"), json!("#/$defs/B")),
+            ("const", json!(1), json!(2)),
+            ("pattern", json!("^a$"), json!("^b$")),
+            ("minimum", json!(1), json!(2)),
+            ("maximum", json!(2), json!(1)),
+            ("exclusiveMinimum", json!(0), json!(1)),
+            ("exclusiveMaximum", json!(9), json!(8)),
+            ("multipleOf", json!(1), json!(2)),
+            ("minLength", json!(1), json!(2)),
+            ("maxLength", json!(2), json!(1)),
+            ("format", json!("date"), json!("date-time")),
+            ("minItems", json!(1), json!(2)),
+            ("maxItems", json!(100), json!(1)),
+            ("uniqueItems", json!(false), json!(true)),
+            ("minContains", json!(1), json!(2)),
+            ("maxContains", json!(2), json!(1)),
+            ("minProperties", json!(1), json!(2)),
+            ("maxProperties", json!(2), json!(1)),
+            ("contentEncoding", json!("base64"), json!("base64url")),
+            ("prefixItems", json!([{}]), json!([{}, {}])),
+            ("unevaluatedProperties", json!(true), json!(false)),
+            ("not_known_yet", json!(1), json!(2)),
+        ] {
+            let with = |v: &Value| json!({"title": "a", key: v});
+            let want = [format!("T: `{key}` changed")];
+            assert_eq!(breaks(&with(&old), &with(&new)), want);
+            assert_eq!(breaks(&json!({"title": "a"}), &with(&new)), want);
+            // The same inside a property and an item.
+            for (outer, at) in [("properties", "T.a"), ("items", "T[]")] {
+                let nested = |v: &Value| match outer {
+                    "properties" => json!({"properties": {"a": with(v)}}),
+                    _ => json!({"items": with(v)}),
+                };
+                assert_eq!(
+                    breaks(&nested(&old), &nested(&new)),
+                    [format!("{at}: `{key}` changed")]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn annotations_are_not_judged() {
+        let old = json!({"type": "string", "description": "a", "default": "a", "x-note": 1,
+                         "items": {"title": "a"}, "additionalProperties": {"description": "a"},
+                         "propertyNames": {"description": "a"},
+                         "patternProperties": {"^a": {"description": "a"}}});
+        let new = json!({"type": "string", "description": "b", "examples": ["b"], "x-note": {"n": 2},
+                         "items": {"title": "b"}, "additionalProperties": {"description": "b"},
+                         "propertyNames": {"description": "b"},
+                         "patternProperties": {"^a": {"description": "b"}}});
+        assert!(breaks(&old, &new).is_empty(), "{:?}", breaks(&old, &new));
+    }
+
+    #[test]
+    fn the_schemas_of_unnamed_properties_are_judged() {
+        let number = json!({"type": "integer"});
+        let text = json!({"type": "string"});
+        let with = |k: &str, v: &Value| json!({"type": "object", k: v});
+        for (key, old, new, want) in [
+            (
+                "additionalProperties",
+                &number,
+                &text,
+                vec!["T{*}: `type` changed"],
+            ),
+            (
+                "additionalProperties",
+                &json!(true),
+                &text,
+                vec!["T: additionalProperties became a schema"],
+            ),
+            (
+                "additionalProperties",
+                &text,
+                &json!(false),
+                vec!["T: additionalProperties became false"],
+            ),
+            ("additionalProperties", &json!(false), &text, vec![]),
+            ("additionalProperties", &text, &json!(true), vec![]),
+            (
+                "propertyNames",
+                &json!({"pattern": "^a"}),
+                &json!({"pattern": "^b"}),
+                vec!["T{name}: `pattern` changed"],
+            ),
+            (
+                "contains",
+                &json!({"type": "string"}),
+                &json!({"type": "null"}),
+                vec!["T: `contains` changed"],
+            ),
+            (
+                "prefixItems",
+                &json!([{}, number]),
+                &json!([{"description": "a"}, text]),
+                vec!["T[1]: `type` changed"],
+            ),
+            (
+                "patternProperties",
+                &json!({"^a": number, "^b": number}),
+                &json!({"^a": text, "^c": number}),
+                vec![
+                    "T{^a}: `type` changed",
+                    "T: pattern `^b` added or removed",
+                    "T: pattern `^c` added or removed",
+                ],
+            ),
+            (
+                "properties",
+                &json!({"a": true}),
+                &json!({"a": text}),
+                vec!["T.a: schema changed"],
+            ),
+        ] {
+            assert_eq!(breaks(&with(key, old), &with(key, new)), want, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_pattern_is_additive_only_to_an_object_that_took_no_name() {
+        let closed = json!({"additionalProperties": false});
+        let named =
+            json!({"additionalProperties": false, "patternProperties": {"^a": {"type": "string"}}});
+        assert!(breaks(&closed, &named).is_empty());
+        assert_eq!(
+            breaks(&named, &closed),
+            ["T: pattern `^a` added or removed"]
+        );
+        // Beside a name or a pattern the object has, the new one may narrow what that takes.
+        for (key, had) in [
+            ("properties", json!({"ab": {"type": "integer"}})),
+            ("patternProperties", json!({"^ab": {"type": "integer"}})),
+        ] {
+            let mut old = closed.clone();
+            old[key] = had;
+            let mut new = old.clone();
+            new["patternProperties"]["^a"] = json!({"type": "string"});
+            assert_eq!(
+                breaks(&old, &new),
+                ["T: pattern `^a` added or removed"],
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_operation_that_loses_a_response_field_needs_a_major_bump() {
+        let with = |answer: Value| {
+            let mut c = gateway("draft", "qb@aaaa", &["auto"]);
+            c.doc["paths"] = json!({"/v1/state": {"get": {"responses": {"200": {
+                "description": "ok", "content": {"application/json": {"schema": answer}}}}}}});
+            c
+        };
+        let old = with(json!({"properties": {"a": {"type": "string"}, "b": {"type": "string"}}}));
+        let mut new = with(json!({"properties": {"a": {"type": "string"}}}));
+        new.version = "1.0.1".into();
+        let errors = compare_errors(&old, &new);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors[0].ends_with("get /v1/state 200 application/json.b: property removed"),
+            "{errors:?}"
         );
     }
 

@@ -40,8 +40,11 @@ uses bundled SQLite through `rusqlite` (ADR-0007), compiled without FTS5 to save
    Then the version supersedes, at its `recorded_at`, every current version of the same
    entity and attribute whose validity overlaps it, and the parts of their validity outside
    its interval are written back as closed copies (`<old id>~<recorded_at>`, recorded at the
-   new `recorded_at`, vectors copied). A bounded version wins for its interval. Facts without
-   an attribute only add. A new version older on the transaction axis than the one it
+   new `recorded_at`, vectors copied). A bounded version wins for its interval. A `birthday`
+   given as a date (a UTC midnight before it was observed) says when the person was born, not
+   when a value began to hold: it supersedes the entity's current ones whole, without copies and
+   whichever day is the earlier; the edge decides first which of the two stands (ADR-0046
+   section 2). Facts without an attribute only add. A new version older on the transaction axis than the one it
    replaces is refused.
 3. Fact lifetimes are a typed table (`TtlTable`) keyed by `TtlKind`, overridable per kind:
    weather 3 h; FX rates, pharmacies on duty, news 1 day; prices, availability, timetables 7

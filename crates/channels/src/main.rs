@@ -6,7 +6,8 @@
 //! `paseka-tg getme` checks the token with `getMe` and prints the bot's name, never the token.
 //! `paseka-tg connector NAME` runs the live check of one connector of the registry (ADR-0159);
 //! `paseka-tg connector-grant NAME` exchanges an OAuth connector's consent code read on stdin into
-//! its stored grant.
+//! its stored grant; `paseka-tg connector-check` runs the header check of a connector that a
+//! plugin's package declares, read on stdin (ADR-0177 section 5).
 
 #![forbid(unsafe_code)]
 
@@ -32,7 +33,7 @@ use paseka_channels::tg::{
 };
 use paseka_stash::Store;
 use paseka_stash::connectors::{
-    self, CONFIG_EXIT, Check, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT, UNGRANTED_EXIT,
+    self, CONFIG_EXIT, Check, HeaderCall, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT, UNGRANTED_EXIT,
 };
 use signal_hook::consts::{SIGINT, SIGTERM};
 
@@ -41,7 +42,8 @@ const USAGE: &str = "usage: paseka-tg [--config PATH] | paseka-tg --version\n   
                      paseka-tg uncertain [--config PATH] --state PATH\n       \
                      paseka-tg getme [--config PATH]\n       \
                      paseka-tg connector NAME [--config PATH]\n       \
-                     paseka-tg connector-grant NAME [--config PATH] < REDIRECT_URI LF CODE\n";
+                     paseka-tg connector-grant NAME [--config PATH] < REDIRECT_URI LF CODE\n       \
+                     paseka-tg connector-check [--config PATH] < CALL_JSON\n";
 
 const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
@@ -58,6 +60,7 @@ fn main() -> ExitCode {
         Some("getme") => return getme_main(&args[1..]),
         Some("connector") => return connector_main(&args[1..], false),
         Some("connector-grant") => return connector_main(&args[1..], true),
+        Some("connector-check") => return connector_check_main(&args[1..]),
         _ => {}
     }
     let path = match args.as_slice() {
@@ -175,17 +178,47 @@ fn connector_main(args: &[OsString], grant: bool) -> ExitCode {
         },
         (true, Check::Header(_)) => return usage(),
     };
-    let outcome = match load_stash(config).map(|settings| settings.dir) {
+    let outcome = stash_store(config).map(|store| match &consent {
+        Some((flow, (uri, code))) => oauth::token(found, flow, &store, Some((uri, code))),
+        None => connector::check(found, &store),
+    });
+    let sub = if grant {
+        "connector-grant"
+    } else {
+        "connector"
+    };
+    report(sub, outcome)
+}
+
+/// `paseka-tg connector-check [--config PATH]`: the header check of a connector that a plugin's
+/// package declares, its `HeaderCall` as JSON on stdin, with the outputs of `connector`.
+fn connector_check_main(args: &[OsString]) -> ExitCode {
+    let Some([config]) = path_flags(args, ["--config"]) else {
+        return usage();
+    };
+    let call = read_bounded(io::stdin().lock())
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| HeaderCall::parse(&text));
+    let Some(call) = call else {
+        return usage();
+    };
+    let outcome = stash_store(config).map(|store| connector::check_call(&call, &store));
+    report("connector-check", outcome)
+}
+
+/// The stash of `config`, else the line saying why its settings cannot be used.
+fn stash_store(config: Option<&Path>) -> Result<Store, String> {
+    match load_stash(config).map(|settings| settings.dir) {
         Err(e) => Err(e.to_string()),
         Ok(None) => Err("no stash directory: set stash.dir, XDG_STATE_HOME or HOME".to_owned()),
-        Ok(Some(dir)) => {
-            let store = Store::new(dir);
-            Ok(match &consent {
-                Some((flow, (uri, code))) => oauth::token(found, flow, &store, Some((uri, code))),
-                None => connector::check(found, &store),
-            })
-        }
-    };
+        Ok(Some(dir)) => Ok(Store::new(dir)),
+    }
+}
+
+/// Prints the `outcome` of the subcommand `sub`, or the line of an unusable config, and gives its
+/// exit code, as [`connector_main`] says.
+fn report(sub: &str, outcome: Result<Outcome, String>) -> ExitCode {
     let print = |line: &str, code: ExitCode| match writeln!(io::stdout().lock(), "{line}") {
         Ok(()) => code,
         Err(_) => ExitCode::from(EXIT_FAILURE),
@@ -199,11 +232,6 @@ fn connector_main(args: &[OsString], grant: bool) -> ExitCode {
         Ok(Outcome::NotConnected(line)) => {
             return print(&line, ExitCode::from(NOT_CONNECTED_EXIT));
         }
-    };
-    let sub = if grant {
-        "connector-grant"
-    } else {
-        "connector"
     };
     let _ = writeln!(io::stderr().lock(), "paseka-tg {sub}: {line}");
     ExitCode::from(code)

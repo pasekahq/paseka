@@ -2,6 +2,7 @@
 //! of the replicate unit, which alerts once per episode of bad checks, and the restore of each
 //! replica's latest position into the cache directory, checked by size within its budget.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io::{ErrorKind, Write};
@@ -17,11 +18,11 @@ use crate::config::{Check, Config, Replicated, duration_seconds};
 use crate::litestream::{Litestream, prepare};
 use crate::replicate::OFF;
 use crate::restic::ended;
-use crate::restore::Utc;
 use crate::run::Report;
+use crate::shadow::copied_at;
 use crate::spool::{Spool, write_atomic};
 use crate::sqlite::{self, LIMITS};
-use crate::{Dirs, shown, unwritable};
+use crate::{Dirs, escape_controls, shown, unwritable};
 
 /// The unit of `paseka-backup replicate` the watch asks systemd about.
 const REPLICATE_UNIT: &str = "paseka-backup-replicate.service";
@@ -29,6 +30,12 @@ const REPLICATE_UNIT: &str = "paseka-backup-replicate.service";
 const WATCH_STATE: &str = "paseka-backup/replica-watch.state";
 /// The directory of the restored copies under the cache directory, made fresh by each check.
 const CHECK_DIR: &str = "paseka-backup/replica-check";
+/// The oldest change of each database that its replica lacked at the last check, beside
+/// [`WATCH_STATE`], which earlier releases refuse with any other line.
+const UNSHIPPED: &str = "paseka-backup/replica-watch.unshipped";
+/// How far a change's time may lie after its segment's: the bucket's clock stamps the segment, in
+/// whole seconds, this host's clock the change.
+const CLOCKS_DIFFER_S: u64 = 10;
 
 /// The replicate unit as systemd reports it.
 struct UnitState {
@@ -44,6 +51,10 @@ struct Watched {
     bad: u64,
     restarts: Option<u64>,
 }
+
+/// By [`key`], the time of the oldest change a check saw that the replica did not hold yet, in
+/// seconds since 1970.
+type Unshipped = BTreeMap<String, u64>;
 
 /// `paseka-backup replica-watch`: the lag of each replicated database behind its replica and the
 /// state of `REPLICATE_UNIT` from `systemctl --user show`. The second bad check in a row starts an episode and exits 1 with
@@ -76,6 +87,8 @@ fn watch(
     let step = "replica-watch";
     let file = dirs.cache.join(WATCH_STATE);
     let before = read_watched(&file)?;
+    let unshipped_file = dirs.cache.join(UNSHIPPED);
+    let seen = read_unshipped(&unshipped_file)?;
     let lag_alert = &config.replication.lag_alert;
     let limit = duration_seconds(lag_alert)
         .ok_or_else(|| format!("paseka-backup: {step}: lag_alert {lag_alert} is not a duration"))?;
@@ -83,14 +96,21 @@ fn watch(
     let unit = systemd_state(REPLICATE_UNIT)?;
     let mut causes = Vec::new();
     let mut largest = 0;
+    let mut unshipped = Unshipped::new();
     for db in &config.replication.databases {
-        let Some(modified) = modified(db)? else {
+        let Some(changed) = changed(db)? else {
             continue;
         };
         match litestream.last_end(&db.path, step)? {
             None => causes.push(format!("{} has no generation in its replica", named(db))),
             Some(end) => {
-                let lag = lag_seconds(modified, end);
+                let end = u64::try_from(end.seconds).unwrap_or_default();
+                let seen = seen.get(&key(db)).copied();
+                let Some(oldest) = oldest_unshipped(seen, changed, end) else {
+                    continue;
+                };
+                unshipped.insert(key(db), oldest);
+                let lag = now()?.saturating_sub(oldest);
                 largest = largest.max(lag);
                 if lag > limit {
                     causes.push(format!(
@@ -118,6 +138,7 @@ fn watch(
     } else {
         before.bad.saturating_add(1)
     };
+    write_unshipped(&unshipped_file, &unshipped)?;
     write_watched(&file, bad, unit.restarts)?;
     match bad {
         0 if before.bad >= 2 => report.line(format_args!(
@@ -155,8 +176,15 @@ fn named(db: &Replicated) -> String {
     format!("{}/{} {}", db.module, db.name, shown(&db.path))
 }
 
-/// The newer modification time of `db` and its `-wal`; none while `db` does not exist.
-fn modified(db: &Replicated) -> Result<Option<Utc>, String> {
+/// The key of `db` in [`Unshipped`].
+fn key(db: &Replicated) -> String {
+    escape_controls(&format!("{}/{}", db.module, db.name))
+}
+
+/// When `db` last changed in a way its replica must follow, in seconds since 1970: when Litestream
+/// last copied its WAL, if it copied all of it, else the newer modification time of `db` and its
+/// `-wal`. None while `db` does not exist.
+fn changed(db: &Replicated) -> Result<Option<u64>, String> {
     let fail = |e: std::io::Error| {
         format!(
             "paseka-backup: replica-watch: {} cannot be read: {e}",
@@ -165,59 +193,53 @@ fn modified(db: &Replicated) -> Result<Option<Utc>, String> {
     };
     let mut wal = db.path.as_os_str().to_owned();
     wal.push("-wal");
-    let mut newest = None;
-    for (n, path) in [db.path.as_os_str(), &wal].into_iter().enumerate() {
-        match fs::metadata(path).and_then(|m| m.modified()) {
-            Ok(time) => {
-                let time = utc(time).ok_or_else(|| {
-                    format!(
-                        "paseka-backup: replica-watch: {} was modified before 1970",
-                        named(db)
-                    )
-                })?;
-                newest = newest.max(Some(time));
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound && n == 0 => return Ok(None),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(fail(e)),
-        }
+    let mut newest = match fs::metadata(&db.path).and_then(|m| m.modified()) {
+        Ok(time) => time,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(fail(e)),
+    };
+    match fs::metadata(wal).and_then(|m| m.modified()) {
+        Ok(time) => newest = newest.max(time),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(fail(e)),
     }
-    Ok(newest)
+    copied_at(&db.path)
+        .unwrap_or(newest)
+        .duration_since(UNIX_EPOCH)
+        .map(|since| Some(since.as_secs()))
+        .map_err(|_| {
+            format!(
+                "paseka-backup: replica-watch: {} was modified before 1970",
+                named(db)
+            )
+        })
 }
 
-/// `time` in UTC; none before 1970.
-fn utc(time: SystemTime) -> Option<Utc> {
-    let since = time.duration_since(UNIX_EPOCH).ok()?;
-    Some(Utc {
-        seconds: i64::try_from(since.as_secs()).ok()?,
-        nanos: since.subsec_nanos(),
-    })
+/// The seconds since 1970 of this host's clock.
+fn now() -> Result<u64, String> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .map_err(|_| "paseka-backup: replica-watch: the system time is before 1970".to_owned())
 }
 
-/// The whole seconds `modified` lies after `end`, 0 when it does not.
-pub fn lag_seconds(modified: Utc, end: Utc) -> u64 {
-    let nanos = |t: Utc| i128::from(t.seconds) * 1_000_000_000 + i128::from(t.nanos);
-    let lag = (nanos(modified) - nanos(end)).max(0) / 1_000_000_000;
-    u64::try_from(lag).unwrap_or(u64::MAX)
+/// The oldest change known that a replica ending at `end` lacks: `seen`, the one the previous
+/// check left, until the replica passes it, else `changed`, the newest one. None when the replica
+/// holds `changed`. A database written all the time keeps its oldest change this way, though its
+/// newest one is always recent.
+fn oldest_unshipped(seen: Option<u64>, changed: u64, end: u64) -> Option<u64> {
+    let lacks = |time: &u64| *time > end.saturating_add(CLOCKS_DIFFER_S);
+    lacks(&changed).then(|| seen.filter(lacks).map_or(changed, |seen| seen.min(changed)))
 }
 
 /// The watch's state in `file`, none bad and no `NRestarts` while it does not exist.
 fn read_watched(file: &Path) -> Result<Watched, String> {
-    let fail = |reason: String| {
-        format!(
-            "paseka-backup: replica-watch: {} {reason}; remove it to start afresh",
-            shown(file)
-        )
-    };
-    let text = match fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Ok(Watched {
-                bad: 0,
-                restarts: None,
-            });
-        }
-        Err(e) => return Err(fail(format!("cannot be read: {e}"))),
+    let fail = |reason: String| refused(file, &reason);
+    let Some(text) = read_state(file)? else {
+        return Ok(Watched {
+            bad: 0,
+            restarts: None,
+        });
     };
     let mut bad = None;
     let mut restarts = None;
@@ -241,8 +263,50 @@ fn read_watched(file: &Path) -> Result<Watched, String> {
 
 /// Writes the watch's state: `bad` checks in a row and the unit's `restarts`.
 fn write_watched(file: &Path, bad: u64, restarts: u64) -> Result<(), String> {
+    write_state(file, &format!("bad {bad}\nnrestarts {restarts}\n"))
+}
+
+/// The changes in `file`, one `<seconds> <key>` line each; none while it does not exist.
+fn read_unshipped(file: &Path) -> Result<Unshipped, String> {
+    let text = read_state(file)?.unwrap_or_default();
+    text.lines()
+        .map(|line| {
+            line.split_once(' ')
+                .and_then(|(time, db)| Some((db.to_owned(), time.parse().ok()?)))
+                .ok_or_else(|| refused(file, &format!("holds \"{}\"", printable(line.as_bytes()))))
+        })
+        .collect()
+}
+
+/// Writes `unshipped` as [`read_unshipped`] reads it.
+fn write_unshipped(file: &Path, unshipped: &Unshipped) -> Result<(), String> {
+    let lines: Vec<String> = unshipped
+        .iter()
+        .map(|(db, time)| format!("{time} {db}\n"))
+        .collect();
+    write_state(file, &lines.concat())
+}
+
+/// The one line of a state file the watch cannot use.
+fn refused(file: &Path, reason: &str) -> String {
+    format!(
+        "paseka-backup: replica-watch: {} {reason}; remove it to start afresh",
+        shown(file)
+    )
+}
+
+/// The text of a state file of the watch; none while it does not exist.
+fn read_state(file: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(refused(file, &format!("cannot be read: {e}"))),
+    }
+}
+
+/// Writes a state file of the watch, its directory made 0700.
+fn write_state(file: &Path, text: &str) -> Result<(), String> {
     let fail = |e: std::io::Error| unwritable("replica-watch", file, &e);
-    let text = format!("bad {bad}\nnrestarts {restarts}\n");
     if let Some(dir) = file.parent() {
         DirBuilder::new()
             .recursive(true)

@@ -118,7 +118,10 @@ The sections named below are those of the retired record, so an old reference st
 - Decision 1, the drop-ins of the system unit, installed only with `--sandbox` (decision above) and
   read in name order. `10-host.conf` denies more paths of the host, the parameter
   `PASEKA_HOST_DENY`. `20-home-allowlist.conf` hides the home behind a read-only tmpfs and binds
-  back the engine's binary, its web helper, the config, the state directory and the attachments.
+  back the engine's binary, its web helper, the config, the state directory and, read-only,
+  the attachments, the stash (ADR-0128) and the bearer files of the engine's MCP servers,
+  `plugins/mcp.env` and `secrets/hive-mcp.env`. The engine's own tools (`terminal`, `read_file`)
+  can read those two as well, which ADR-0071 section 7 accepts for the hive's token.
   `30-secretary-health.conf` binds the data of the owner's assistant. `40-owner-full-access.conf`,
   only with `--owner-full-access`, resets the tmpfs and the denials of 10 to 30 and sets the
   runtime directory's tmpfs and the Docker socket's denial again; it keeps the binds, so what 20

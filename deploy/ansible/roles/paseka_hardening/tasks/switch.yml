@@ -123,34 +123,26 @@
             content: "paseka-live {{ (_ph_hostkey_pub.content | b64decode).split()[:2] | join(' ') }}\n"
             mode: "0600"
 
+        # By the way Ansible itself comes in: with the connection's ssh options and the owner's
+        # ssh config, where a jump host is set. ssh takes the first value it gets for an option,
+        # so the ones set here stand. A later -S replaces an earlier one, so -S none comes last:
+        # it makes this a new login, never a session of an open connection.
         - name: Log in
           ansible.builtin.command:
-            argv:
-              - "{{ paseka_hardening_controller_ssh }}"
-              - -F
-              - none
-              - -o
-              - BatchMode=yes
-              - -o
-              - ConnectTimeout=30
-              - -o
-              - StrictHostKeyChecking=yes
-              - -o
-              - "UserKnownHostsFile={{ _ph_live_known.path }}"
-              - -o
-              - GlobalKnownHostsFile=/dev/null
-              - -o
-              - HostKeyAlias=paseka-live
-              - -o
-              - IdentitiesOnly=yes
-              - -i
-              - "{{ paseka_hardening_probe_private_key | expanduser }}"
-              - -p
-              - "{{ paseka_hardening_ssh_port | int }}"
-              - -l
-              - "{{ _ph_admin }}"
-              - "{{ _ph_connection_host }}"
-              - "true"
+            cmd: >-
+              {{ paseka_hardening_controller_ssh | quote }}
+              -o BatchMode=yes -o ConnectTimeout=30
+              -o StrictHostKeyChecking=yes
+              -o {{ ('UserKnownHostsFile=' ~ _ph_live_known.path) | quote }}
+              -o GlobalKnownHostsFile=/dev/null
+              -o KnownHostsCommand=none -o VerifyHostKeyDNS=no
+              -o HostKeyAlias=paseka-live
+              -o IdentitiesOnly=yes
+              -i {{ paseka_hardening_probe_private_key | expanduser | quote }}
+              -p {{ paseka_hardening_ssh_port | int }}
+              -l {{ _ph_admin | quote }}
+              {{ _ph_connection_args }} -S none
+              {{ _ph_connection_host | quote }} true
           changed_when: false
 
       always:

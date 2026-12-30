@@ -20,8 +20,8 @@ Relates to: ADR-0068 (the Python hive), ADR-0069 (user namespaces off in user un
    default. The runner starts it through the stdlib exec shim `hive-py/hive/isolate.py` (`ctypes`, no new
    package), which sets no_new_privs, restricts itself with a Landlock ruleset and execs the head. It covers both
    vendors and both launchers; a script card runs without it.
-2. The ruleset handles `LANDLOCK_ACCESS_FS_READ_DIR` only. Reading and writing files stay as they are, so a
-   head reads another card's file by its exact path.
+2. The ruleset handles `LANDLOCK_ACCESS_FS_READ_DIR` and, from ABI 2 on, `LANDLOCK_ACCESS_FS_REFER` (amendment of
+   2026-12-30). Reading and writing files stay as they are, so a head reads another card's file by its exact path.
 3. Listing is granted beneath every directory present at the head's start at each level from `/` down to the
    workspaces root, except the root and its ancestors, and beneath the card's own directory and the head's
    working directory. A head therefore cannot list the root's ancestors, nor a directory created beside one of
@@ -44,3 +44,11 @@ Relates to: ADR-0068 (the Python hive), ADR-0069 (user namespaces off in user un
 - A head cannot list the root's ancestors, such as the hive's state directory, nor a sibling created after its
   start.
 - A kernel without Landlock stops the hive at start until the owner enables it or turns isolation off.
+
+## Amendment of 2026-12-30: files move between directories
+
+Landlock refuses to rename or link a file into another directory (`EXDEV`) under every ruleset that does not handle and
+grant `LANDLOCK_ACCESS_FS_REFER`, so `cargo` and a `git push` to a repository on the same host failed in a head. From
+ABI 2 (Linux 5.19) on, the ruleset handles that right and grants it beneath `/`. Listing stays as limited as before: the
+kernel refuses to move a directory to a place that grants more on it, such as another card's into the head's own. ABI 1
+has no such right; the hive runs there as before, and `docs/install.md` names what fails.

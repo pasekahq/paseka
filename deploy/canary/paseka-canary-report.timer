@@ -1,4 +1,5 @@
-# paseka-canary-report.timer: the canary's report in the morning, at about 08:00 local time.
+# paseka-canary-report.timer: the canary's report in the morning, at about 08:00 local time,
+# or once a run that is still going then has ended.
 [Unit]
 Description=paseka canary report every morning at about 08:00
 

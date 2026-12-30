@@ -5,8 +5,10 @@
 //! loop's inputs, so a replayed conversation sends the same bytes.
 
 mod command;
+pub(crate) mod cut;
 mod dispatch;
 pub(crate) mod empty;
+mod repetition;
 pub mod steer;
 pub(crate) mod summary;
 pub(crate) mod think;
@@ -32,6 +34,7 @@ use crate::tools::{
     Context, Interrupt, Output, Registry, VIEW_IMAGE, py_strip, squeeze, thousands,
 };
 use crate::trace::{self, Trace};
+use cut::Cut;
 use empty::{EMPTY_REPLY, EMPTY_TOOL_RESPONSE_NUDGE, Guard, Recovery};
 use steer::Steers;
 
@@ -316,6 +319,8 @@ enum Kind {
     /// The `(empty)` stand-in of a reply to tool results, a reply that stopped for tool use
     /// without a call, or the nudge after either.
     Nudge,
+    /// A part of a reply cut by the output limit, or the request to continue it.
+    Cut,
 }
 
 /// The messages of the turn so far; of those after the history, the turn keeps the
@@ -344,6 +349,8 @@ struct Live {
     image_ids: images::Ids,
     /// The text blocks of the history the labels changed, as they were.
     labelled: Vec<images::Original>,
+    /// The reply the output limit cut, until its rest came.
+    cut: Cut,
 }
 
 /// The turn's input when the request carries it with the turn's images, and its context as the
@@ -390,6 +397,7 @@ impl Live {
             images: false,
             image_ids: Vec::new(),
             labelled: Vec::new(),
+            cut: Cut::default(),
         };
         live.label();
         live
@@ -415,6 +423,7 @@ impl Live {
         let Some(steers) = steers.filter(|steers| !steers.is_empty()) else {
             return false;
         };
+        self.cut.steered = self.is_cut();
         let blocks = steers.iter().map(|text| steer::block(text));
         match (self.kinds.last(), self.request.messages.last_mut()) {
             (Some(Kind::Kept), Some(last)) if last.role == Role::User => {
@@ -599,6 +608,7 @@ impl Live {
             }
         }
         self.label();
+        self.resume_cut();
     }
 
     fn outcome(mut self, steps: Vec<Step>, ended: Ended) -> Outcome {
@@ -642,6 +652,7 @@ impl Agent<'_> {
     /// `tool_use` without visible text takes the text of the last step whose calls were all
     /// housekeeping as its reply, which the stop policies then see, else is nudged, kept as a
     /// prefill or retried; a `tool_use` reply without a call is nudged up to 3 times in a row;
+    /// a reply cut by the output limit is continued up to 3 times and its parts joined;
     /// any other step ends the loop with its stop reason unless `end` or `tool_use` and a policy
     /// continues. A steer that waits when the loop would end, also on empty replies, joins the turn
     /// for one more step. After `max_steps` steps one more request without tools, with the steers
@@ -679,11 +690,7 @@ impl Agent<'_> {
                 Ok(step) => step,
                 Err(ended) => break ended,
             };
-            let Reply {
-                mut message,
-                calls,
-                reason,
-            } = match self.answer(&mut live, interrupt, sleeper, &mut step) {
+            let reply = match self.answer(&mut live, interrupt, sleeper, &mut step) {
                 Ok(reply) => reply,
                 Err(ended) => {
                     steps.push(step);
@@ -694,9 +701,12 @@ impl Agent<'_> {
                     continue;
                 }
             };
-            if let Some(usage) = &step.usage {
-                self.observe(usage, &mut compactions);
-            }
+            self.observe(step.usage.as_ref(), &mut compactions);
+            let calls = reply.calls;
+            let Some((mut message, reason)) = live.complete(reply.message, reply.reason) else {
+                steps.push(step);
+                continue;
+            };
             if !calls.is_empty() {
                 steps.push(step);
                 let prefilled = live.drop_trailing(&[Kind::Prefill]);
@@ -834,8 +844,11 @@ impl Agent<'_> {
 
     /// The turn's outcome, its steers closed, a steer left untaken said in one stderr line; with a
     /// trace, its `turn_end` line written first.
-    fn finish(&self, live: Live, steps: Vec<Step>, ended: Ended) -> Outcome {
+    fn finish(&self, mut live: Live, steps: Vec<Step>, mut ended: Ended) -> Outcome {
         let untaken = self.steers.map_or(0, |steers| steers.close().len());
+        if live.is_cut() {
+            ended = live.end_cut(ended, untaken > 0);
+        }
         if untaken > 0 {
             eprintln!("paseka-engine: {untaken} queued steers were not taken: {ended}");
         }
@@ -889,9 +902,9 @@ impl Agent<'_> {
     /// Takes a step's usage; the first prompt size after a compaction that is under the limit
     /// of [`compress::Window::emergency_tokens`] in the window in use proves the compaction worked and
     /// gives the turn its compactions back. A rough estimate never does.
-    fn observe(&mut self, usage: &Usage, compactions: &mut usize) {
+    fn observe(&mut self, usage: Option<&Usage>, compactions: &mut usize) {
         let max_tokens = self.template.max_tokens;
-        let Some(compaction) = &mut self.compaction else {
+        let (Some(usage), Some(compaction)) = (usage, &mut self.compaction) else {
             return;
         };
         let limit = compaction.overflow_window(max_tokens).emergency_tokens();

@@ -1,7 +1,6 @@
 //! `paseka-feedback`: feedback and anonymous statistics (ADR-0127, ADR-0131).
 
 #![allow(
-    clippy::too_many_lines,
     clippy::cast_possible_wrap,
     clippy::redundant_closure,
     clippy::format_push_string,
@@ -25,9 +24,11 @@ const HELP: &str = "\
 paseka-feedback: feedback and anonymous statistics; nothing leaves without your yes.
 
   collect                 read the engine's event journal and the marks into cases
-  mark --kind K [--turn ID] [--comment TEXT] [--at MS] | mark --reaction EMOJI [--turn ID]
+  mark --kind K [--turn ID] [--comment TEXT] [--at MS] [--answer-at MS]
+  mark --reaction EMOJI [--turn ID] [--at MS] [--answer-at MS]
                           one mark for the channel: bug, reaction_negative,
-                          reaction_positive, edited_after_reply, stopped
+                          reaction_positive, edited_after_reply, stopped; of the
+                          owner's last turn, or of the answer sent at --answer-at
   digest                  build the pending batch and print its summary, and the
                           anonymous reports of new failures of paseka's units
   preview [--json] [SHA]  the pending batch (or the document SHA): summary or exact bytes
@@ -135,214 +136,47 @@ fn read_json(path: &str) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("{path}: {e}"))
 }
 
+/// Runs one command; none for a refused command line.
 fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
     let now = time::now_ms();
     let (command, rest) = words.split_first().ok_or("no command")?;
-    let mut rest: Vec<&str> = rest.to_vec();
-    let out = match *command {
-        "mark" => {
-            let (Ok(kind), Ok(turn), Ok(comment), Ok(at), Ok(reaction)) = (
-                take(&mut rest, "--kind"),
-                take(&mut rest, "--turn"),
-                take(&mut rest, "--comment"),
-                take(&mut rest, "--at"),
-                take(&mut rest, "--reaction"),
-            ) else {
-                return Ok(None);
-            };
-            if !rest.is_empty() {
-                return Ok(None);
-            }
-            if !settings.collect {
-                // A reaction stands for itself; a mark the owner asked for says why there is none.
-                return match reaction {
-                    Some(_) => Ok(Some(format!("ignored: {}\n", collect::OFF))),
-                    None => Err(format!("{}: nothing was recorded", collect::OFF)),
-                };
-            }
-            let kind = match (kind, reaction) {
-                (Some(k), None) => k,
-                (None, Some(emoji)) => {
-                    let e = bare_emoji(&emoji);
-                    if settings.negative.contains(&e) {
-                        "reaction_negative".to_owned()
-                    } else if settings.positive.contains(&e) {
-                        "reaction_positive".to_owned()
-                    } else {
-                        return Ok(Some("ignored: the reaction is in neither set\n".to_owned()));
-                    }
-                }
-                _ => return Ok(None),
-            };
-            if !spool::KINDS.contains(&kind.as_str()) {
-                return Err(format!("--kind must be one of {}", spool::KINDS.join(", ")));
-            }
-            if turn.as_deref().is_some_and(|t| !spool::is_turn_id(t)) {
-                return Err("--turn must be a C6 turn identity".to_owned());
-            }
-            let at_ms = match at {
-                Some(a) => a
-                    .parse()
-                    .map_err(|_| "--at must be milliseconds since 1970")?,
-                None => now,
-            };
-            let id = format!("{at_ms}-{}", &paseka_feedback::random_id()?[..8]);
-            let mark = Mark {
-                id: id.clone(),
-                at_ms,
-                kind,
-                turn,
-                comment: comment.map(|c| paseka_feedback::cut(&c, spool::COMMENT_CHARS)),
-            };
-            spool::write(&settings.spool(), &mark)?;
-            format!("{id}\n")
-        }
+    let rest = &mut rest.to_vec();
+    match *command {
+        "mark" => mark(settings, rest, now),
         "collect" if rest.is_empty() => {
             let mut store = Store::open(&settings.dir)?;
             let o = collect::collect(&mut store, settings, now)?;
-            format!(
+            Ok(Some(format!(
                 "collected: {} journal lines, {} marks, {} new cases\n",
                 o.lines, o.marks, o.cases
-            )
+            )))
         }
         "digest" if rest.is_empty() => {
             let mut store = Store::open(&settings.dir)?;
-            text::digest(&mut store, settings, paseka_contracts::BUILD_VERSION, now)?
+            text::digest(&mut store, settings, paseka_contracts::BUILD_VERSION, now).map(Some)
         }
-        "preview" => {
-            let json = switch(&mut rest, "--json");
-            if rest.len() > 1 {
-                return Ok(None);
-            }
-            let store = Store::open(&settings.dir)?;
-            let doc = match rest.first() {
-                Some(sha) => batch::find(&store.conn, sha)?.ok_or("no document has that hash")?,
-                None => match batch::pending_batch(&store.conn)? {
-                    Some(doc) => doc,
-                    None => return Err(batch::no_pending_batch(&store.conn)?),
-                },
-            };
-            if json {
-                let mut b = doc.bytes.clone();
-                b.push(b'\n');
-                String::from_utf8(b).map_err(|e| e.to_string())?
-            } else if doc.kind == "report" {
-                let r = serde_json::from_slice(&doc.bytes).map_err(|e| e.to_string())?;
-                format!(
-                    "state {}\n{}",
-                    doc.state,
-                    report::render(&r, &doc.sha256, settings.language, settings.intake_host())
-                )
-            } else {
-                let b = serde_json::from_slice(&doc.bytes).map_err(|e| e.to_string())?;
-                format!(
-                    "state {}\n{}",
-                    doc.state,
-                    text::summary(&b, &doc.sha256, settings.language, settings.intake_host())
-                )
-            }
-        }
-        "approve" | "reject" if rest.len() == 1 => {
-            let mut store = Store::open(&settings.dir)?;
-            let answer = if *command == "approve" {
-                Answer::Approve
-            } else {
-                Answer::Reject
-            };
-            // A yes whose upload got no answer may have arrived all the same.
-            let tried = settings.endpoint.is_some()
-                && batch::find(&store.conn, rest[0])?.is_some_and(|d| d.state == "approved");
-            let doc = batch::answer(&mut store, rest[0], answer, now)?;
-            let next = match (answer, settings.intake_host()) {
-                (Answer::Approve, Some(host)) => format!(
-                    "run `paseka feedback upload {}` to send it to {host}",
-                    &doc.sha256[..8]
-                ),
-                (Answer::Approve, None) => {
-                    "run `paseka feedback export` to write it to a file".to_owned()
-                }
-                (Answer::Reject, Some(host)) if tried => format!(
-                    "it will not be sent again; if an earlier upload got no answer, {host} may have it"
-                ),
-                (Answer::Reject, _) => "it will not be offered again".to_owned(),
-            };
-            format!("{} {} {}: {next}\n", doc.state, doc.kind, doc.sha256)
-        }
-        "export" => {
-            let Ok(out) = take(&mut rest, "--out") else {
-                return Ok(None);
-            };
-            if rest.len() > 1 {
-                return Ok(None);
-            }
-            let mut store = Store::open(&settings.dir)?;
-            let (doc, path) = batch::export(
-                &mut store,
-                settings,
-                rest.first().copied(),
-                out.as_deref().map(Path::new),
-                now,
-            )?;
-            let mut text = format!("{}\n", path.display());
-            let link = if doc.kind == "report" && settings.gives_issue_link() {
-                report::issue_url(&doc.bytes)?
-            } else {
-                None
-            };
-            if let Some(url) = link {
-                text.push_str(&format!(
-                    "open this link to file the PUBLIC issue, then attach the file above:\n{url}\n"
-                ));
-            } else {
-                text.push_str("forward this file to the developers\n");
-            }
-            text
-        }
-        "upload" if rest.len() <= 1 => {
-            let mut store = Store::open(&settings.dir)?;
-            let (done, failed) = upload::upload(
-                &mut store,
-                settings,
-                rest.first().copied(),
-                now,
-                &upload::helper()?,
-            )?;
-            let mut out = String::new();
-            for u in &done {
-                out.push_str(&text::delivered(&u.id, settings.language));
-                if u.doc.kind == "report"
-                    && settings.issue_link
-                    && let Some(url) = report::issue_url(&u.doc.bytes)?
-                {
-                    out.push_str(&text::issue_link(&url, settings.language));
-                }
-            }
-            if let Some(e) = failed {
-                let _ = std::io::stdout().write_all(out.as_bytes());
-                return Err(e);
-            }
-            if done.is_empty() {
-                out.push_str("nothing is approved and unsent\n");
-            }
-            out
-        }
+        "preview" => preview(settings, rest, now),
+        "approve" if rest.len() == 1 => answer(settings, rest[0], Answer::Approve, now).map(Some),
+        "reject" if rest.len() == 1 => answer(settings, rest[0], Answer::Reject, now).map(Some),
+        "export" => export(settings, rest, now),
+        "upload" if rest.len() <= 1 => upload(settings, rest.first().copied(), now).map(Some),
         "sent" if rest.is_empty() => {
             let store = Store::open(&settings.dir)?;
             let lines = batch::sent(&store.conn)?;
-            if lines.is_empty() {
+            Ok(Some(if lines.is_empty() {
                 "nothing has left this host\n".to_owned()
             } else {
                 lines.join("\n") + "\n"
-            }
+            }))
         }
         "forget" => {
-            let all = switch(&mut rest, "--all");
+            let all = switch(rest, "--all");
             if !rest.is_empty() {
                 return Ok(None);
             }
             let mut store = Store::open(&settings.dir)?;
             batch::forget(&mut store, settings, all)?;
-            "forgotten\n".to_owned()
+            Ok(Some("forgotten\n".to_owned()))
         }
         "insights" | "cases" if rest.len() <= 1 => {
             let default = if *command == "insights" { 30 } else { 7 };
@@ -353,47 +187,242 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             let mut store = Store::open(&settings.dir)?;
             collect::collect(&mut store, settings, now)?;
             if *command == "insights" {
-                insights::insights(&store.conn, days, now)?
+                insights::insights(&store.conn, days, now).map(Some)
             } else {
-                cases(&store, days, now)?
+                cases(&store, days, now).map(Some)
             }
         }
-        "draft" => {
-            let (Ok(words_flag), Ok(story), Ok(exact), Ok(window)) = (
-                take(&mut rest, "--words"),
-                take(&mut rest, "--story"),
-                take(&mut rest, "--exact"),
-                take(&mut rest, "--window"),
-            ) else {
-                return Ok(None);
-            };
-            let no_error_texts = switch(&mut rest, "--no-error-texts");
-            let [case] = rest.as_slice() else {
-                return Ok(None);
-            };
-            let input = report::Input {
-                words: words_flag,
-                story: story.as_deref().map(read_json).transpose()?,
-                exact: exact
-                    .as_deref()
-                    .map(|p| report::read_exact(Path::new(p)))
-                    .transpose()?
-                    .unwrap_or_default(),
-                window: window
-                    .as_deref()
-                    .map(read_json)
-                    .transpose()?
-                    .and_then(|v| v.as_array().cloned())
-                    .unwrap_or_default(),
-                no_error_texts,
-            };
-            let mut store = Store::open(&settings.dir)?;
-            let (doc, r) = report::draft(&mut store, settings, case, &input, now)?;
-            report::render(&r, &doc.sha256, settings.language, settings.intake_host())
-        }
+        "draft" => draft(settings, rest, now),
+        _ => Ok(None),
+    }
+}
+
+/// `mark`: one mark into the spool; its id, or why a reaction is ignored.
+fn mark(settings: &Settings, rest: &mut Vec<&str>, now: i64) -> Result<Option<String>, String> {
+    let (Ok(kind), Ok(turn), Ok(comment), Ok(at), Ok(answer_at), Ok(reaction)) = (
+        take(rest, "--kind"),
+        take(rest, "--turn"),
+        take(rest, "--comment"),
+        take(rest, "--at"),
+        take(rest, "--answer-at"),
+        take(rest, "--reaction"),
+    ) else {
+        return Ok(None);
+    };
+    if !rest.is_empty() {
+        return Ok(None);
+    }
+    if !settings.collect {
+        // A reaction stands for itself; a mark the owner asked for says why there is none.
+        return match reaction {
+            Some(_) => Ok(Some(format!("ignored: {}\n", collect::OFF))),
+            None => Err(format!("{}: nothing was recorded", collect::OFF)),
+        };
+    }
+    let kind = match (kind, reaction) {
+        (Some(kind), None) => kind,
+        (None, Some(emoji)) => match kind_of(settings, &emoji) {
+            Some(kind) => kind.to_owned(),
+            None => {
+                return Ok(Some("ignored: the reaction is in neither set\n".to_owned()));
+            }
+        },
         _ => return Ok(None),
     };
-    Ok(Some(out))
+    if !spool::KINDS.contains(&kind.as_str()) {
+        return Err(format!("--kind must be one of {}", spool::KINDS.join(", ")));
+    }
+    if turn.is_some() && answer_at.is_some() {
+        return Err("--turn and --answer-at both name the turn: give one".to_owned());
+    }
+    if turn.as_deref().is_some_and(|t| !spool::is_turn_id(t)) {
+        return Err("--turn must be a C6 turn identity".to_owned());
+    }
+    let ms = |flag: &str, value: Option<String>| {
+        value
+            .map(|v| v.parse::<i64>())
+            .transpose()
+            .map_err(|_| format!("{flag} must be milliseconds since 1970"))
+    };
+    let at_ms = ms("--at", at)?.unwrap_or(now);
+    let answer_ms = ms("--answer-at", answer_at)?;
+    let id = format!("{at_ms}-{}", &paseka_feedback::random_id()?[..8]);
+    let mark = Mark {
+        id: id.clone(),
+        at_ms,
+        kind,
+        turn,
+        answer_ms,
+        comment: comment.map(|c| paseka_feedback::cut(&c, spool::COMMENT_CHARS)),
+    };
+    spool::write(&settings.spool(), &mark)?;
+    Ok(Some(format!("{id}\n")))
+}
+
+/// The kind of mark a reaction with `emoji` is; none when it is in neither set.
+fn kind_of(settings: &Settings, emoji: &str) -> Option<&'static str> {
+    let emoji = bare_emoji(emoji);
+    if settings.negative.contains(&emoji) {
+        Some("reaction_negative")
+    } else if settings.positive.contains(&emoji) {
+        Some("reaction_positive")
+    } else {
+        None
+    }
+}
+
+/// `preview`: the summary or the exact bytes of the pending batch or of the document asked for.
+fn preview(settings: &Settings, rest: &mut Vec<&str>, now: i64) -> Result<Option<String>, String> {
+    let json = switch(rest, "--json");
+    if rest.len() > 1 {
+        return Ok(None);
+    }
+    let store = Store::open(&settings.dir)?;
+    let doc = match rest.first() {
+        Some(sha) => batch::find(&store.conn, sha)?.ok_or("no document has that hash")?,
+        None => match batch::pending_batch(&store.conn)? {
+            Some(doc) => doc,
+            None => return Err(batch::no_pending_batch(&store.conn)?),
+        },
+    };
+    let text = if json {
+        let mut b = doc.bytes.clone();
+        b.push(b'\n');
+        String::from_utf8(b).map_err(|e| e.to_string())?
+    } else if doc.kind == "report" {
+        let r = serde_json::from_slice(&doc.bytes).map_err(|e| e.to_string())?;
+        format!(
+            "state {}\n{}{}",
+            doc.state,
+            report::about(&store, &doc, settings.language, now)?,
+            report::render(&r, &doc.sha256, settings.language, settings.intake_host())
+        )
+    } else {
+        let b = serde_json::from_slice(&doc.bytes).map_err(|e| e.to_string())?;
+        format!(
+            "state {}\n{}",
+            doc.state,
+            text::summary(&b, &doc.sha256, settings.language, settings.intake_host())
+        )
+    };
+    Ok(Some(text))
+}
+
+/// `approve` or `reject` of the document whose hash starts with `sha`.
+fn answer(settings: &Settings, sha: &str, answer: Answer, now: i64) -> Result<String, String> {
+    let mut store = Store::open(&settings.dir)?;
+    // A yes whose upload got no answer may have arrived all the same.
+    let tried = settings.endpoint.is_some()
+        && batch::find(&store.conn, sha)?.is_some_and(|d| d.state == "approved");
+    let doc = batch::answer(&mut store, sha, answer, now)?;
+    let next = match (answer, settings.intake_host()) {
+        (Answer::Approve, Some(host)) => format!(
+            "run `paseka feedback upload {}` to send it to {host}",
+            &doc.sha256[..8]
+        ),
+        (Answer::Approve, None) => "run `paseka feedback export` to write it to a file".to_owned(),
+        (Answer::Reject, Some(host)) if tried => format!(
+            "it will not be sent again; if an earlier upload got no answer, {host} may have it"
+        ),
+        (Answer::Reject, _) => "it will not be offered again".to_owned(),
+    };
+    Ok(format!(
+        "{} {} {}: {next}\n",
+        doc.state, doc.kind, doc.sha256
+    ))
+}
+
+/// `export`: the approved document as a file, and how to hand it over.
+fn export(settings: &Settings, rest: &mut Vec<&str>, now: i64) -> Result<Option<String>, String> {
+    let Ok(out) = take(rest, "--out") else {
+        return Ok(None);
+    };
+    if rest.len() > 1 {
+        return Ok(None);
+    }
+    let mut store = Store::open(&settings.dir)?;
+    let (doc, path) = batch::export(
+        &mut store,
+        settings,
+        rest.first().copied(),
+        out.as_deref().map(Path::new),
+        now,
+    )?;
+    let mut text = format!("{}\n", path.display());
+    let link = if doc.kind == "report" && settings.gives_issue_link() {
+        report::issue_url(&doc.bytes)?
+    } else {
+        None
+    };
+    if let Some(url) = link {
+        text.push_str(&format!(
+            "open this link to file the PUBLIC issue, then attach the file above:\n{url}\n"
+        ));
+    } else {
+        text.push_str("forward this file to the developers\n");
+    }
+    Ok(Some(text))
+}
+
+/// `upload` of the approved document `sha`, or of every approved one.
+fn upload(settings: &Settings, sha: Option<&str>, now: i64) -> Result<String, String> {
+    let mut store = Store::open(&settings.dir)?;
+    let (done, failed) = upload::upload(&mut store, settings, sha, now, &upload::helper()?)?;
+    let mut out = String::new();
+    for u in &done {
+        out.push_str(&text::delivered(&u.id, settings.language));
+        if u.doc.kind == "report"
+            && settings.issue_link
+            && let Some(url) = report::issue_url(&u.doc.bytes)?
+        {
+            out.push_str(&text::issue_link(&url, settings.language));
+        }
+    }
+    if let Some(e) = failed {
+        let _ = std::io::stdout().write_all(out.as_bytes());
+        return Err(e);
+    }
+    if done.is_empty() {
+        out.push_str("nothing is approved and unsent\n");
+    }
+    Ok(out)
+}
+
+/// `draft`: a bug report of one case, as the owner sees it before the yes.
+fn draft(settings: &Settings, rest: &mut Vec<&str>, now: i64) -> Result<Option<String>, String> {
+    let (Ok(words_flag), Ok(story), Ok(exact), Ok(window)) = (
+        take(rest, "--words"),
+        take(rest, "--story"),
+        take(rest, "--exact"),
+        take(rest, "--window"),
+    ) else {
+        return Ok(None);
+    };
+    let no_error_texts = switch(rest, "--no-error-texts");
+    let [case] = rest.as_slice() else {
+        return Ok(None);
+    };
+    let input = report::Input {
+        words: words_flag,
+        story: story.as_deref().map(read_json).transpose()?,
+        exact: exact
+            .as_deref()
+            .map(|p| report::read_exact(Path::new(p)))
+            .transpose()?
+            .unwrap_or_default(),
+        window: window
+            .as_deref()
+            .map(read_json)
+            .transpose()?
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default(),
+        no_error_texts,
+    };
+    let mut store = Store::open(&settings.dir)?;
+    let (doc, r) = report::draft(&mut store, settings, case, &input, now)?;
+    let text = report::about(&store, &doc, settings.language, now)?
+        + &report::render(&r, &doc.sha256, settings.language, settings.intake_host());
+    Ok(Some(text))
 }
 
 fn cases(store: &Store, days: u64, now: i64) -> Result<String, String> {

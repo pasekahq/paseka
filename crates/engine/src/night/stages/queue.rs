@@ -61,6 +61,13 @@ const PACK_SMALL: u64 = 2_500;
 /// Most units of one pack.
 const PACK_UNITS: usize = 16;
 
+/// The most entries a forest record links (C10 `forest_put`), so the most one call holds.
+const RECORD_ENTRIES: usize = 1_000;
+
+/// The least estimated tokens of messages a call has room for, however small
+/// `night.max_prompt_tokens`: the system prompt alone can pass it.
+const LEAST_TRANSCRIPT: u64 = 1_000;
+
 /// What became of a unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -99,8 +106,10 @@ struct Unit {
     tokens: u64,
     at: f64,
     remember: bool,
-    /// Sent alone: its pack's answer hit `max_tokens` in this run.
+    /// Sent alone: its pack's answer hit `max_tokens` in this run, or a call cut it.
     alone: bool,
+    /// The messages of it the calls of this run sent, when one call did not hold them all.
+    sent: usize,
     state: State,
 }
 
@@ -113,6 +122,13 @@ impl Unit {
             return session;
         }
         &self.key
+    }
+
+    /// Puts the unit back in the queue after a call that held only its next `kept` messages.
+    fn cut(&mut self, kept: usize) {
+        self.state = State::Pending;
+        self.alone = true;
+        self.sent += kept;
     }
 }
 
@@ -338,6 +354,14 @@ impl Night<'_> {
                 self.estimate_call(&mut estimate, QUEUE_SYSTEM, &job.prompt);
                 for &sent in &job.units {
                     stock.units[sent].state = State::Sent;
+                }
+                if job.ends[0] > job.kept {
+                    for &rest in &job.units {
+                        stock.units[rest].state = State::Pending;
+                    }
+                    stock.units[job.units[0]].cut(job.kept);
+                    estimate.sessions -= job.units.len() as u64;
+                    next = 0;
                 }
             }
         }
@@ -720,8 +744,16 @@ impl Night<'_> {
                     stop = Some(Stop::SessionLimit);
                     break;
                 }
-                let job = self.prepare(archive, stock, &units)?;
-                blank_parts_done(stock, &units, dir)?;
+                let prepared = self
+                    .prepare(archive, stock, &units)
+                    .and_then(|job| blank_parts_done(stock, &units, dir).map(|()| job));
+                let job = match prepared {
+                    Ok(job) => job,
+                    Err(e) => {
+                        self.drain(pool, &mut flight);
+                        return Err(e);
+                    }
+                };
                 let Some(job) = job else {
                     continue;
                 };
@@ -751,17 +783,22 @@ impl Night<'_> {
                 reply,
                 tries,
             ) {
-                // The calls still in flight are charged before the run stops.
-                while flight.count > 0 {
-                    let Ok((id, reply, _)) = pool.answer(self) else {
-                        break;
-                    };
-                    let job = self.land(&mut flight, id);
-                    if let (Some(job), Ok(reply)) = (job, reply) {
-                        let _ = self.charge(&reply, job.estimate);
-                    }
-                }
+                self.drain(pool, &mut flight);
                 return Err(e);
+            }
+        }
+    }
+
+    /// Waits for the calls still in flight and charges them, before an error stops the run.
+    #[cold]
+    fn drain(&mut self, pool: &mut Pool, flight: &mut Flight) {
+        while flight.count > 0 {
+            let Ok((id, reply, _)) = pool.answer(self) else {
+                break;
+            };
+            let job = self.land(flight, id);
+            if let (Some(job), Ok(reply)) = (job, reply) {
+                let _ = self.charge(&reply, job.estimate);
             }
         }
     }
@@ -775,14 +812,20 @@ impl Night<'_> {
         *next += 1;
         let unit = &stock.units[u];
         let limit = self.settings.pack_tokens;
-        if limit == 0 || unit.tokens >= PACK_SMALL || unit.remember || unit.alone {
+        let single = |unit: &Unit| {
+            unit.tokens >= PACK_SMALL
+                || unit.remember
+                || unit.alone
+                || unit.seqs.len() > RECORD_ENTRIES
+        };
+        if limit == 0 || single(unit) {
             return vec![u];
         }
         let most = usize::try_from(self.settings.max_tokens / PACK_ANSWER_TOKENS)
             .unwrap_or(PACK_UNITS)
             .min(PACK_UNITS);
         let mut units = vec![u];
-        let mut tokens = unit.tokens;
+        let (mut tokens, mut entries) = (unit.tokens, unit.seqs.len());
         while *next < queue.len() && units.len() < most {
             let v = queue[*next];
             let other = &stock.units[v];
@@ -790,15 +833,15 @@ impl Night<'_> {
                 *next += 1;
                 continue;
             }
-            if other.tokens >= PACK_SMALL
-                || other.remember
-                || other.alone
+            if single(other)
                 || other.source != unit.source
                 || tokens + other.tokens > limit
+                || entries + other.seqs.len() > RECORD_ENTRIES
             {
                 break;
             }
             tokens += other.tokens;
+            entries += other.seqs.len();
             units.push(v);
             *next += 1;
         }
@@ -834,7 +877,8 @@ impl Night<'_> {
         };
         for &u in units {
             let unit = stock.units[u].clone();
-            let messages = self.read_unit(archive, &job.source, &unit)?;
+            let mut messages = self.read_unit(archive, &job.source, &unit)?;
+            messages.drain(..unit.sent.min(messages.len()));
             if messages.is_empty() {
                 stock.units[u].state = State::Blank;
                 continue;
@@ -861,7 +905,8 @@ impl Night<'_> {
         let budget = self
             .settings
             .max_prompt_tokens
-            .saturating_sub(estimate_tokens(QUEUE_SYSTEM));
+            .saturating_sub(estimate_tokens(QUEUE_SYSTEM))
+            .max(LEAST_TRANSCRIPT);
         let marks: Vec<(usize, &str)> = if labels.len() > 1 {
             std::iter::once(0)
                 .chain(job.ends.iter().copied())
@@ -870,7 +915,7 @@ impl Night<'_> {
         } else {
             Vec::new()
         };
-        let (prompt, kept) = transcript_marked(&header, &job.messages, &marks, budget);
+        let (prompt, kept) = transcript_of_entries(&header, &job.messages, &marks, budget);
         job.prompt = prompt;
         job.kept = kept;
         self.price(&mut job);
@@ -901,7 +946,7 @@ impl Night<'_> {
     /// Takes the answer of call `id`: charges it, asks once more after a malformed answer (as
     /// [`Night::extract`] does), puts the units of a pack whose answer hit `max_tokens` back in
     /// their group's queue (rewinding its `next`), and stores the facts and records of an answer
-    /// that parses.
+    /// that parses, a unit the call cut going back in the queue the same way.
     #[allow(
         clippy::too_many_arguments,
         reason = "the stage's clients, stock and state with the pool and one answer"
@@ -947,7 +992,13 @@ impl Night<'_> {
             "the model refused"
         } else {
             match extract::parse_history(&reply.text, job.kept) {
-                Ok(history) => return self.store(garden, archive, stock, dir, &job, history),
+                Ok(history) => {
+                    self.store(garden, archive, stock, dir, &job, history)?;
+                    if stock.units[job.units[0]].state == State::Pending {
+                        next[job.group as usize] = 0;
+                    }
+                    return Ok(());
+                }
                 Err(e) => {
                     if job.attempt == 1 {
                         job.prompt = extract::retry_prompt(&job.prompt, e);
@@ -1059,6 +1110,12 @@ impl Night<'_> {
                             self.totals.people_released -= u64::from(took > 0);
                             continue;
                         }
+                        people::Admitted::RepeatedDue => {
+                            self.totals.people_held += 1;
+                            let key = people::key(&candidate.entity);
+                            self.propose_held(garden, &key, seeded, refused)?;
+                            continue;
+                        }
                         people::Admitted::Held | people::Admitted::Repeated => {
                             self.totals.people_held += 1;
                             continue;
@@ -1072,8 +1129,9 @@ impl Night<'_> {
     }
 
     /// Proposes the candidates of `job`'s answer, hands the seeded ones to `seedbed_done`, and
-    /// writes a forest record of each unit the transcript held whole (the first always), each
-    /// unit then done.
+    /// writes a forest record of each unit the transcript held whole, each then done. Of a first
+    /// unit it did not, the record is of the messages it held, and the rest stays pending: the
+    /// unit is done only when all of it was sent.
     #[cold]
     fn store(
         &mut self,
@@ -1121,6 +1179,11 @@ impl Night<'_> {
             );
             let put = self.send(Repeat::Always, || archive.forest_put(&record))?;
             forest.get_or_insert(put.id);
+            if end > kept {
+                stock.units[u].cut(kept);
+                start = end;
+                continue;
+            }
             stock.units[u].state = State::Sent;
             whole += 1;
             append_done(dir, &job.source, &unit)
@@ -1130,6 +1193,9 @@ impl Night<'_> {
         self.totals.sessions += whole;
         self.totals.messages += kept as u64;
         line["outcome"] = "done".into();
+        if whole == 0 {
+            line["rest"] = "queued".into();
+        }
         line["forest"] = forest.into();
         line["candidates"] = candidates.len().into();
         line["refused_at_propose"] = refused.into();
@@ -1633,6 +1699,7 @@ fn take(
         at,
         remember,
         alone: false,
+        sent: 0,
         state: State::Pending,
     };
     match key.shape {
@@ -1792,6 +1859,7 @@ fn resolve_slices(stock: &mut Stock, done: &Done) {
             at: slice.at,
             remember: false,
             alone: false,
+            sent: 0,
             state: State::Pending,
         };
         let open = format!("{}\u{1f}{}", row.source, slice.file);
@@ -2122,6 +2190,30 @@ fn transcript_marked(
         text.push_str(&line);
     }
     (text, kept)
+}
+
+/// [`transcript_marked`] of at most [`RECORD_ENTRIES`] entries, ending where an entry ends unless
+/// the first alone passes `budget`: the forest records of two calls that link one entry replace
+/// each other.
+fn transcript_of_entries(
+    header: &str,
+    messages: &[Message],
+    marks: &[(usize, &str)],
+    budget: u64,
+) -> (String, usize) {
+    let starts = (0..messages.len()).filter(|&n| n == 0 || messages[n].seq != messages[n - 1].seq);
+    let most = starts.clone().nth(RECORD_ENTRIES);
+    let messages = &messages[..most.unwrap_or(messages.len())];
+    let (prompt, kept) = transcript_marked(header, messages, marks, budget);
+    if kept == messages.len() {
+        return (prompt, kept);
+    }
+    match starts.take_while(|&n| n <= kept).last() {
+        Some(end) if 0 < end && end < kept => {
+            transcript_marked(header, &messages[..end], marks, budget)
+        }
+        _ => (prompt, kept),
+    }
 }
 
 /// The lines of a document's text as messages of its item: a chat export one line per message, any
@@ -2542,6 +2634,16 @@ mod tests {
         let (text, kept) = transcript("Source: s\n", &messages, 200);
         assert_eq!(kept, 1);
         assert!(text.contains("[1] user: one"));
+        let kept = |messages: &[Message], budget| {
+            transcript_of_entries("Source: s\n", messages, &[], budget).1
+        };
+        let long = "x".repeat(400);
+        let lines = [m(1, "one"), m(2, &long), m(2, &long), m(3, &long)];
+        assert_eq!(kept(&lines, 200), 1, "an entry is not cut");
+        assert_eq!(kept(&lines, 350), 3);
+        assert_eq!(kept(&lines[1..], 200), 1, "but one too long alone");
+        let many: Vec<Message> = (1..=1_200).map(|n| m(n, "hi")).collect();
+        assert_eq!(kept(&many, 100_000), RECORD_ENTRIES);
         let docs = lines_of("# Title\nline\n\nmore", 7, "id", None, "notes/a.md");
         assert_eq!(docs.len(), 1);
         assert_eq!(docs[0].who, "a.md");

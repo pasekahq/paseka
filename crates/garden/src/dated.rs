@@ -5,8 +5,9 @@
 //! moment the source was observed, so a meeting, a deadline or a party announced before its day
 //! counts and the record of what happened that day does not. A person's `birthday` given as a
 //! date (before the moment it was observed: a birthday without a date starts then) falls on each
-//! of its anniversaries, 29 February on 28 February of a common year. Only
-//! current facts count: never a secret, superseded, expired or merged-away one, nor one waiting
+//! of its anniversaries, 29 February on 28 February of a common year; of several the one observed
+//! last counts, since a store written before a corrected birthday replaced the old one whole
+//! holds both. Only current facts count: never a secret, superseded, expired or merged-away one, nor one waiting
 //! for the night's judge.
 
 use rusqlite::params;
@@ -126,7 +127,8 @@ const CURRENT: &str = "f.superseded_at IS NULL AND f.sensitivity <> 'secret'
 
 /// The dated facts of the days `first` to `last` (day counts since 1970-01-01, a range the
 /// caller checked) at `now`: by day, birthdays before events, then by name; each entity's event
-/// once a day, by its earliest fact; at most [`MAX_ITEMS`], the earliest kept.
+/// once a day, by its earliest fact; a person's birthday by the fact observed last; at most
+/// [`MAX_ITEMS`], the earliest kept.
 ///
 /// # Errors
 ///
@@ -164,7 +166,7 @@ pub fn dated(
              JOIN entities e ON e.id = f.entity
              WHERE e.kind = 'person' AND f.attribute = 'birthday' AND {CURRENT} AND {JUDGED}
                AND f.valid_from < f.observed_at
-             ORDER BY f.seq"
+             ORDER BY f.observed_at DESC, f.seq DESC"
         ),
         params![now],
     )?;

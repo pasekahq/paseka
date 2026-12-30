@@ -13,12 +13,14 @@ A report file left in the workspace by an earlier run is moved into
 It never moves the card: that is the dispatcher's job.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import select
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -30,7 +32,7 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     __package__ = 'hive'
 
-from hive import heads, isolate, liveness, store  # noqa: E402
+from hive import heads, isolate, liveness, redaction, start_latency, store  # noqa: E402
 
 HEARTBEAT_S = 15
 FIRST_ANSWER_CHARS = 1 << 20  # of a head's log, read for the model of its first answer while it runs
@@ -119,6 +121,17 @@ def outlive_leftovers(unit, stopping):
         pass
 
 
+def owner_only(path, flags):
+    return os.open(path, flags, 0o600)
+
+
+def note_start(db, run_id, at):
+    """Keep that the head process of the run started at `at`. On a thread and connection of its own: the head waits for
+    its prompt meanwhile, and a store that stays locked must neither hold that back nor end the head."""
+    with contextlib.suppress(sqlite3.Error), contextlib.closing(store.connect(db)) as conn:
+        start_latency.head_started(conn, run_id, at)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--db', required=True)
@@ -132,8 +145,8 @@ def main(argv=None):
     run_dir = Path(row['run_dir'])
     job = json.loads((run_dir / 'job.json').read_text())
     script_cfg = store.load_config(a.config) if job.get('script', False) else None
-    proc, stopping = None, Stop()
-    session = None
+    proc, stopping, noted = None, Stop(), None
+    session = reader = None
 
     def term(*_):
         stopping.set()
@@ -151,7 +164,7 @@ def main(argv=None):
     # Installed before the head starts: a stop that lands first still reaches the head, and the run row is still written.
     signal.signal(signal.SIGTERM, term)
     is_script = job.get('script', False)
-    log = (run_dir / ('stdout.log' if is_script else 'head.log')).open('wb')
+    log = open(run_dir / ('stdout.log' if is_script else 'head.log'), 'wb', buffering=0, opener=owner_only)
     stderr_log = (run_dir / 'stderr.log').open('wb') if is_script else None
     stop = threading.Event()
 
@@ -189,16 +202,21 @@ def main(argv=None):
                 from .script import environment
                 env = environment(script_cfg, row['card_id'])
             else:
-                env = dict(job['env'], **read_env_files(job.get('env_files') or {}))
+                keys = read_env_files(job.get('env_files') or {})
+                env = dict(job['env'], **keys)
+                redactor = redaction.Redactor(redaction.head_secrets(job['env'], keys))
             env = with_tmpdir(env, tmpdir)
             argv = (job['argv'] if is_script or job['isolation'] is None
                     else isolate.command(job['isolation'], job['cwd'], job['argv']))
             proc = subprocess.Popen(argv, cwd=job['cwd'], env=env, stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE if job.get('live_input') else log,
+                                    stdout=log if is_script else subprocess.PIPE,
                                     stderr=stderr_log if is_script else subprocess.STDOUT, start_new_session=True)
         except OSError as e:
             status, err = 'failed_launch', f'{type(e).__name__}: {e}'
         else:
+            if not is_script:
+                noted = threading.Thread(target=note_start, args=(a.db, a.run_id, time.time()), daemon=True)
+                noted.start()
             if not is_script and job['privileged']:
                 with store.tx(conn):
                     store.event(conn, row['card_id'], 'privileged_head', {'run': a.run_id}, actor='runner')
@@ -207,7 +225,8 @@ def main(argv=None):
             try:
                 if job.get('live_input'):
                     from .live import Session
-                    session = Session(proc, conn, row, job, log, stopping)
+                    session = Session(proc, conn, row, job, log, stopping, redactor)
+                    reader = session.reader
                     code = session.run()
                     proc.stdin.close()
                     try:
@@ -220,6 +239,9 @@ def main(argv=None):
                             os.killpg(proc.pid, signal.SIGKILL)
                             proc.wait()
                 else:
+                    if not is_script:
+                        reader = redaction.Pump(proc.stdout, log, redactor)
+                        reader.start()
                     try:
                         proc.stdin.write(job['prompt'].encode())
                         proc.stdin.close()
@@ -240,10 +262,22 @@ def main(argv=None):
             stop.set()
             if session:
                 session.close()
-            log.close()
+            if reader:
+                reader.settle()
+            if not (reader and reader.is_alive()):  # else a process the head left running goes on writing its log
+                log.close()
             if stderr_log:
                 stderr_log.close()
         ended = time.time()
+        if noted is not None:
+            noted.join()
+        last_message = run_dir / 'last-message.txt'
+        if not is_script and last_message.is_file():  # `codex exec` writes it itself
+            said = last_message.read_text(errors='replace')
+            shown = redactor.text(said)
+            if shown != said:
+                with contextlib.suppress(OSError):  # a full disk must not cost the run its record
+                    last_message.write_text(shown)
         text = (run_dir / ('stdout.log' if is_script else 'head.log')).read_text(errors='replace')
         tin, tout, detail, last = (None, None, None, text) if is_script else heads.parse_usage(job['vendor'], text, run_dir)
         models = [] if is_script else heads.answered_models(job['vendor'], text)
@@ -254,7 +288,9 @@ def main(argv=None):
                    if status == 'exited' and not is_script and heads.TAG_ENV in job['env'] and not stopping.is_set()
                    else None)
         provider_failure = (heads.provider_failure(job['vendor'], status, code, text, tout, stopping.is_set())
-                            if job['role'] == 'worker' and not is_script and refusal is None else None)
+                            if not is_script and refusal is None else None)
+        if job['role'] != 'worker' and provider_failure != heads.REFUSAL:
+            provider_failure = None  # a reviewer's other failures only fail its round
         if is_script:
             source, report = 'stdout', text
             report_file.write_text(text)

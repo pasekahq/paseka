@@ -91,9 +91,13 @@
 #                                   processed record of the fill and of
 #                                   both night phases                      (default 128 KiB)
 # The night phases run on a copy of the filled store: 500 new records over all 200 people (the
-# control), then 500 naming one person by its Cyrillic name, its Latin spelling and that
-# spelling with a typo. The p50 of a propose into the seedbed and of `seedbed_done` per batch of
-# 100 in each phase are printed without a limit.
+# control) and 500 about one person, in turns of one batch; in both, three records in five give the
+# name in Cyrillic, one in Latin and one in Latin with a typo. The p50 of a propose into the
+# seedbed and of `seedbed_done` per batch of 100 in each phase are printed without a limit; what one
+# person costs over many has one:
+#   PASEKA_GARDEN_MAX_CROWDED_PERCENT `seedbed_done` of a batch about one person,
+#                                   in percent of the control's batch before
+#                                   it, median                             (default 150)
 # The places phase runs a daemon of its own on a fresh store, without the embedder helper:
 # 1000 synthetic places through C7 `places_write` with a profile and a few verdicts, then 100
 # `places_search` calls mixing the filters, `open_now` and `vibe` (ADR-0080 section 5):
@@ -554,13 +558,14 @@ if selected paseka-garden; then
   garden_max_search_us="${PASEKA_GARDEN_MAX_SEARCH_P50_US:-20000}"
   garden_max_write_bytes="${PASEKA_GARDEN_MAX_WRITE_BYTES:-131072}"
   garden_max_places_us="${PASEKA_GARDEN_MAX_PLACES_SEARCH_P95_US:-100000}"
+  garden_max_crowded_percent="${PASEKA_GARDEN_MAX_CROWDED_PERCENT:-150}"
 
   size=$(stat -c %s "$garden")
   echo "binary: $garden $size bytes (budget $garden_max_bytes)"
   if [ "$size" -gt "$garden_max_bytes" ]; then echo "::error::paseka-garden binary size $size > $garden_max_bytes"; fail=1; fi
   static_or_fail "$garden" "paseka-garden"
 
-  drive "paseka-garden" "vmhwm_kb=$garden_max_rss_kb ready_us=$garden_max_ready_us pointers_p50_us=$garden_max_pointers_us search_p50_us=$garden_max_search_us places_search_p95_us=$garden_max_places_us" \
+  drive "paseka-garden" "vmhwm_kb=$garden_max_rss_kb ready_us=$garden_max_ready_us pointers_p50_us=$garden_max_pointers_us search_p50_us=$garden_max_search_us places_search_p95_us=$garden_max_places_us crowded_done_percent=$garden_max_crowded_percent" \
     python3 "$(dirname "$0")/garden_run.py" "$garden" @work
   requests=$(measured requests)
   idle_seconds=$(measured idle_seconds)
@@ -577,7 +582,7 @@ if selected paseka-garden; then
   if [ "$ready" -gt "$garden_max_ready_us" ]; then echo "::error::paseka-garden ready ${ready} us > ${garden_max_ready_us} us"; fail=1; fi
 
   pointers=$(measured pointers_p50_us)
-  echo "paseka-garden pointers p50 over $(measured pointers_requests) connections: ${pointers} us, $(measured pointers_answered) answered with pointers (budget ${garden_max_pointers_us} us)"
+  echo "paseka-garden pointers p50 over $(measured pointers_requests) connections: ${pointers} us, $(measured pointers_answered) answered with pointers, $(measured pointers_records_answered) with one to an unprocessed record (budget ${garden_max_pointers_us} us)"
   if [ "$pointers" -gt "$garden_max_pointers_us" ]; then echo "::error::paseka-garden pointers p50 ${pointers} us > ${garden_max_pointers_us} us"; fail=1; fi
 
   search=$(measured search_p50_us)
@@ -594,7 +599,9 @@ if selected paseka-garden; then
   if [ "$control_bytes" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${control_bytes} B per processed record of the control night > ${garden_max_write_bytes} B"; fail=1; fi
   crowded_bytes=$(measured crowded_write_bytes_per_processed)
   crowded_done=$(measured crowded_done_p50_us)
-  echo "paseka-garden crowded night over ${night_records} records of one person: ${crowded_bytes} B per processed record (budget ${garden_max_write_bytes} B), seedbed_done p50 ${crowded_done} us per batch of $(measured night_batch) (no budget)"
+  crowded_percent=$(measured crowded_done_percent)
+  echo "paseka-garden crowded night over ${night_records} records of one person: ${crowded_bytes} B per processed record (budget ${garden_max_write_bytes} B), seedbed_done p50 ${crowded_done} us per batch of $(measured night_batch), median ${crowded_percent}% of the control batch before it (budget ${garden_max_crowded_percent}%)"
+  if [ "$crowded_percent" -gt "$garden_max_crowded_percent" ]; then echo "::error::paseka-garden seedbed_done of the crowded night takes a median ${crowded_percent}% of the control batch before it > ${garden_max_crowded_percent}%"; fail=1; fi
   if [ "$crowded_bytes" -gt "$garden_max_write_bytes" ]; then echo "::error::paseka-garden writes ${crowded_bytes} B per processed record of the crowded night > ${garden_max_write_bytes} B"; fail=1; fi
 
   places=$(measured places_search_p95_us)
@@ -609,7 +616,7 @@ if selected paseka-garden; then
   wakeups=$(measured idle_wakeups)
   echo "paseka-garden voluntary context switches of all $(measured idle_threads) threads in ${idle_seconds} s idle after $(measured published_misses) misses published: ${wakeups} (budget ${garden_max_idle_wakeups})"
   if [ "$wakeups" -gt "$garden_max_idle_wakeups" ]; then echo "::error::paseka-garden woke ${wakeups} times in ${idle_seconds} s idle"; fail=1; fi
-  notice paseka-garden "binary $size B (budget $garden_max_bytes B); VmHWM after $requests requests $hwm kB (budget $garden_max_rss_kb kB); ready median $ready us (budget $garden_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $garden_max_idle_wakeups); pointers p50 $pointers us (budget $garden_max_pointers_us us); search p50 $search us (budget $garden_max_search_us us); write $seeded B per seedbed write and $processed B per processed record (budget $garden_max_write_bytes B each); propose p50 $propose us (no budget); crowded night of $night_records records on one person $crowded_bytes B per processed record and seedbed_done p50 $crowded_done us per batch, control night on $(measured control_entities) people $control_bytes B and $control_done us (budget $garden_max_write_bytes B each, p50 no budget); places_search p95 $places us over $(measured places_search_calls) calls on $(measured places_count) places, $(measured places_search_hits) answered with a place (budget $garden_max_places_us us)"
+  notice paseka-garden "binary $size B (budget $garden_max_bytes B); VmHWM after $requests requests $hwm kB (budget $garden_max_rss_kb kB); ready median $ready us (budget $garden_max_ready_us us); idle wakeups $wakeups in $idle_seconds s (budget $garden_max_idle_wakeups); pointers p50 $pointers us (budget $garden_max_pointers_us us); search p50 $search us (budget $garden_max_search_us us); write $seeded B per seedbed write and $processed B per processed record (budget $garden_max_write_bytes B each); propose p50 $propose us (no budget); crowded night of $night_records records on one person $crowded_bytes B per processed record and seedbed_done p50 $crowded_done us per batch, control night on $(measured control_entities) people $control_bytes B and $control_done us (budget $garden_max_write_bytes B each; a batch on one person takes a median ${crowded_percent}% of the control batch before it, budget ${garden_max_crowded_percent}%); places_search p95 $places us over $(measured places_search_calls) calls on $(measured places_count) places, $(measured places_search_hits) answered with a place (budget $garden_max_places_us us)"
 fi
 
 # Both builds of the helper share the size budget.

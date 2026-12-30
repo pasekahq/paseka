@@ -20,7 +20,8 @@ older; the fake GitHub lists TARGET as the newest release and serves the assets 
    is ``restored`` again, FROM installed and every unit active, the engine too.
 4. The green night: the real doctor; the service updates to TARGET and keeps it (report
    ``updated``), and only the new snapshot keeps the tag ``canary``.
-5. The morning: ``paseka-canary-report.service`` publishes the report to the owner inbox once.
+5. The morning: ``paseka-canary-report.service``, asked for while the green night's run goes on, waits
+   for it and publishes the report of each night to the owner inbox once.
 
 Exit 0 when every check passed.
 """
@@ -78,9 +79,14 @@ def canary_snapshots() -> list[dict]:
     return json.loads(done.stdout or "[]")
 
 
-def night(title: str) -> dict:
-    """One run of paseka-canary.service as its timer starts it; its report."""
-    done = up.as_account("systemctl", "--user", "start", "paseka-canary.service", timeout=3000)
+def night(title: str, then: str = "") -> dict:
+    """One run of paseka-canary.service as its timer starts it; its report. ``then``: a unit started
+    while the run goes on."""
+    if then:
+        up.as_account("systemctl", "--user", "start", "--no-block", "paseka-canary.service")
+        up.info(f"{title}: paseka-canary.service is "
+                + up.as_account("systemctl", "--user", "is-active", "paseka-canary.service").stdout.strip())
+    done = up.as_account("systemctl", "--user", "start", then or "paseka-canary.service", timeout=3000)
     journal = up.as_account("journalctl", "--user", "-u", "paseka-canary.service", "--no-pager", "-o", "cat",
                             "-n", "200")
     up.show(f"{title}: paseka-canary.service", journal)
@@ -183,7 +189,7 @@ exec "$HOME/.local/bin/paseka" doctor
 """, mode="0700")
     common = (f'[canary]\nenabled = true\nbootstrap = "root"\nbootstrap_url = "{base}/canary/bootstrap.sh"\n'
               f'bootstrap_args = ["--github", "{base}", "--github-api", "{base}"]\ngithub_api = "{base}"\n'
-              'candidate_days = []\ndoctor_wait = 120\n')
+              'candidate_days = []\ndoctor_wait = 120\nnightly_wait = 0\n')
     write_as_account(f"{home}/.config/paseka/canary.toml", common + f'doctor = ["{red_doctor}"]\n')
 
     red = night("red night")
@@ -230,7 +236,7 @@ ls "{garden}".before-restore-*
     checks.run("failed install: paseka doctor after the restore", lambda: up.doctor(120))
 
     write_as_account(f"{home}/.config/paseka/canary.toml", common)
-    green = night("green night")
+    green = night("green night", then="paseka-canary-report.service")
 
     def green_checks() -> str:
         if green.get("outcome") != "updated":
@@ -247,17 +253,19 @@ ls "{garden}".before-restore-*
     checks.run("green night: paseka doctor", lambda: up.doctor(120))
 
     def morning() -> str:
-        done = up.as_account("systemctl", "--user", "start", "paseka-canary-report.service", timeout=300)
         journal = up.as_account("journalctl", "--user", "-u", "paseka-canary-report.service", "--no-pager",
                                 "-o", "cat", "-n", "20").stdout
-        if done.returncode != 0 or "published canary:" not in journal or not last_report().get("published"):
-            raise Failure(f"exit {done.returncode}: {journal[-800:]}")
+        if "published canary:" not in journal or not green.get("published"):
+            raise Failure(f"the report did not wait for the run: {journal[-800:]}")
         again = up.as_account(f"{home}/.local/bin/paseka-canary", "report")
         if "reported already" not in again.stdout:
             raise Failure(f"a second report: {again.stdout} {again.stderr}")
-        return [x for x in journal.splitlines() if x.startswith("published")][-1]
+        published = [x for x in journal.splitlines() if x.startswith("published")]
+        if len(published) != 3:
+            raise Failure(f"{len(published)} of the 3 nights reported: {journal[-800:]}")
+        return published[-1]
 
-    checks.run("morning: the report published to the owner inbox once", morning)
+    checks.run("morning: the report of each night published to the owner inbox once", morning)
     up.info(f"all {time.monotonic() - started:.0f} s")
     if checks.passed:
         annotate("notice", f"canary {source} -> {target} passed", "\n".join(checks.passed))

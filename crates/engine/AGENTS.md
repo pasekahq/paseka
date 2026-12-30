@@ -244,6 +244,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `owner_channel`, the rules of every turn with the owner of ADR-0138
   section 7, in the install language (the Russian one in `src/prompt/owner_channel.ru.md`),
+  `sending_files`, the `MEDIA:` lines and limits of `paseka-tg` (ADR-0138 section 8; Russian in
+  `src/prompt/sending_files.ru.md`; keep it equal to the checks of `crates/channels/src/tg/media.rs`),
+  which a stored prompt without it gets once,
   `background_work`, the owner's flow for long work of ADR-0140 section 8,
   with its seed in the install language of `engine.language`, the Russian one in the locale file
   `src/prompt/background_work.ru.md`, enabled only with an MCP server `hive`; a seed names an

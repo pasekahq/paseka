@@ -228,6 +228,28 @@ fn a_stored_prompt_is_reused_while_it_has_history_and_names_this_working_directo
 }
 
 #[test]
+fn a_stored_prompt_without_the_files_guidance_gets_it_before_its_last_parts_once() {
+    let s = setup();
+    let built = prompt::build(&s.brain, &s.host, &s.zone, WINTER).unwrap();
+    let text = s.brain.core.text("sending_files").unwrap();
+    let block = format!("\n\n<sending-files>\n{text}\n</sending-files>");
+    let bare = built.replacen(&block, "", 1);
+    let last = "\n\n# Plugins you can turn on\nThe catalog.\n\nThe core profile.";
+    let stored = format!("{bare}{last}");
+    assert!(prompt::lacks_files_block(&stored));
+    let with = prompt::with_files_block(&stored, &s.brain.core);
+    let started = bare.rfind("\n\nConversation started: ").unwrap();
+    assert_eq!(
+        with,
+        format!("{}{block}{}{last}", &bare[..started], &bare[started..])
+    );
+    assert!(!prompt::lacks_files_block(&with));
+    assert_eq!(prompt::with_files_block(&with, &s.brain.core), with);
+    assert_eq!(prompt::with_files_block(&built, &s.brain.core), built);
+    assert!(!prompt::lacks_files_block("Identity only."));
+}
+
+#[test]
 fn a_missing_skills_directory_or_one_without_skills_leaves_the_index_out() {
     let mut s = setup();
     s.brain.skills_index = true;
@@ -469,6 +491,7 @@ fn a_core_item_is_replaced_from_its_file_or_disabled_by_its_id_and_the_task_boar
             "no_irreversible_deletion",
             "task_delegation",
             "owner_channel",
+            "sending_files",
             "task_completion",
             "parallel_tool_calls",
             "memory_guidance",

@@ -27,7 +27,7 @@ name: Release gate
 #   starts release.yml, which publishes it as a pre-release for the canary (ADR-0153, amendment of
 #   2026-12-08, automation). A failed token or ref call fails the run with the `gh api` commands
 #   that make the tag by hand (ci/release_cycle.py ref-failure). A newer push cancels this run, so
-#   only the newest head of the branch becomes a candidate.
+#   only the newest head of the branch becomes a candidate; a run by hand cancels no run of a push.
 on:
   push:
     branches: ["release/**"]
@@ -46,7 +46,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

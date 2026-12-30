@@ -24,6 +24,7 @@ Affects: contract:C1, contract:C2, contract:C3, contract:C4, contract:C5, contra
   alone checks its fixtures and its example against the schema.
 - Each contract has its own semver. Any schema change bumps the version. A breaking change
   (removed field/definition/enum value/operation, newly required field, changed type or
-  validation keyword, `additionalProperties` becoming `false`) needs a major bump (minor
+  validation keyword, `additionalProperties` becoming `false`; the same in an operation's
+  parameters, request body and responses, and one of these removed) needs a major bump (minor
   while `0.x`) and an ADR with `Affects: contract:<id>`. CI checks it against the base revision.
 - C1 starts at 1.0.0 because it describes the packet already stored in production.

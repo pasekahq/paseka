@@ -325,6 +325,39 @@ fn a_clashing_fact_is_superseded_by_rank_before_the_merge_and_can_be_undone() {
 }
 
 #[test]
+fn a_merge_keeps_one_birth_date_whole_the_one_observed_later() {
+    const DAY: i64 = 86_400;
+    // Days since 1970 of the two births; the earlier one was observed later.
+    for (kept, lost) in [(7_652, 7_653), (7_653, 7_652)] {
+        let born = |id: &str, who: &str, day: i64, observed| {
+            let text = format!("Was born on day {day}.");
+            attributed("birthday", fact(id, who, &text, day * DAY, observed))
+        };
+        let mut g = lexical_garden(
+            &[("p-alex", "Alexander Kern"), ("p-sasha", "Sasha")],
+            &[
+                fact("f-mill", "p-alex", "Works at the mill.", T, T),
+                born("f-born-a", "p-alex", lost, T),
+                born("f-born-s", "p-sasha", kept, T + 50),
+            ],
+        );
+        let same = vec![judged("p-alex", "p-sasha", c7::MergeDecision::Same)];
+        let answer = done(&mut g, same);
+        assert_eq!(answer[0].outcome, c7::MergeOutcome::Merged);
+        assert_eq!(answer[0].superseded, ["f-born-a"]);
+        let births: Vec<(i64, Option<i64>)> = g
+            .store()
+            .history(&entity_id("p-alex"))
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.superseded_at.is_none() && f.attribute.is_some())
+            .map(|f| (f.valid_from, f.valid_to))
+            .collect();
+        assert_eq!(births, [(kept * DAY, None)]);
+    }
+}
+
+#[test]
 fn a_pair_still_clashing_after_a_round_is_settled_until_it_merges() {
     let mut g = tenants([
         address("f-flat", "p-mikhail", FLAT, (0, None)),

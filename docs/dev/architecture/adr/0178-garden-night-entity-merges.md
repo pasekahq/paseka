@@ -71,7 +71,8 @@ that `Store::unmerge` reverses, and `merge_verdicts` keeps every verdict on a pa
      `judge::outranks`): the higher source rank wins, then the later `valid_from`, then the later
      recording, then the survivor's fact. The dated supersede of an open-ended fact needs a
      judge's verdict and does not apply here. The loser is retracted as stage d retracts it,
-     kept outside the winner's valid interval, with a `reconcile_judgement` row (relation and
+     kept outside the winner's valid interval (of two birthdays given as a date the one observed
+     later wins and the other is retracted whole, ADR-0046 section 2), with a `reconcile_judgement` row (relation and
      outcome `supersedes`, basis `lexical`, a note naming the merge), so `reconcile_review`
      lists it and `reconcile_undo` reverses it; an undo writes the fact back on the entity its
      own entity was merged into. The merge is then tried again. The kept part of a loser may
