@@ -151,8 +151,9 @@ kind; its block in the evening summary is each goal against the day. Steps and
 workouts come from any connected data connector (Garmin below) by type; the calorie balance is out
 of scope. Its rows in the calendar are "Sport / steps" (the day's steps against the steps goal,
 the day's workouts beside them), "Sleep" and "Weight", judged only against the goals you set in
-Settings → Plugins → "Sport and movement" (`sleep_goal_hours`, hours a night at least, and
-`weight_goal_kg`, kg at most), open without them.
+Settings → Plugins → "Sport and movement" (`sleep_goal_hours`, hours a night, and `weight_goal_kg`,
+kg: each a least and a most, either may stay empty), open without them. Weight is judged by the
+mean of the last 7 days, so one odd weigh-in does not change the colour.
 
 ## Garmin
 

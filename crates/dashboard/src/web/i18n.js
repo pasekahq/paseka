@@ -446,6 +446,7 @@ window.PasekaI18n = (function () {
       settings_save: 'Сохранить',
       settings_saved: 'Сохранено.',
       settings_from: 'с {d}',
+      settings_one_number: 'Сейчас одно число: {v}. Впишите минимум, максимум или оба: они его заменят.',
       settings_none: 'У этого плагина нет настроек.',
 
       set_title: 'Настройки',
@@ -1162,6 +1163,7 @@ window.PasekaI18n = (function () {
       settings_save: 'Save',
       settings_saved: 'Saved.',
       settings_from: 'from {d}',
+      settings_one_number: 'One number now: {v}. Enter a least, a most or both: they replace it.',
       settings_none: 'This plugin has no settings.',
 
       set_title: 'Settings',

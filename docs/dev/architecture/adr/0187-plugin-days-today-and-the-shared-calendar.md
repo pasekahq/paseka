@@ -52,7 +52,9 @@ must compute nothing of a plugin's domain (`crates/api/AGENTS.md`).
 3. **The plugins.** Nutrition answers the layer `food` (kcal against its kcal goal, lines with
    protein and meals); activity `steps` (steps against the steps goal, workouts in the lines),
    `sleep` (against the new optional setting `sleep_goal_hours`) and `weight` (against the new
-   optional setting `weight_goal_kg`, a ceiling); finances `money` (the day's spending against
+   optional setting `weight_goal_kg`), both ranges `min-max` since 2026-12-30 (issue #976; a single
+   number stored before is the least sleep and the most weight), the weight by the mean of the 7 days
+   up to the day, and a missed day's line says whether it is below or above the goal; finances `money` (the day's spending against
    the new optional setting `daily_budget`). A layer without its goal set is `open` on a day with
    data, never judged by a default the owner did not choose. Each of these five layers names its
    goal; the core's own layers `goals` and `important` have none.

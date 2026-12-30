@@ -7,7 +7,8 @@ chat and the web. Every number is computed by the program; the agent and the cli
 it. A day without an entry is 0; a week is the ISO week, Monday to Sunday.
 
 - `plugin.toml`: the manifest (C12 `Manifest`); three typed settings, `primary_source` and the
-  calendar's optional goals `sleep_goal_hours` and `weight_goal_kg`.
+  calendar's optional goals `sleep_goal_hours` and `weight_goal_kg`, ranges `min-max` with either
+  side empty.
 - `locale.json`: the Russian of the texts the program builds that are not in the manifest;
   a file that does not parse or is not an object of `{en, ru}` texts is named on stderr, and
   the texts stay English.
@@ -66,6 +67,6 @@ the tab shows last night's duration and interval, the form and the period's reco
 The dashboard's calendar, the Today page and the day page read the plugin's days (`[days]`,
 `activity_days`, ADR-0187): for each day of the range asked, at most 42, the layer `steps` (the
 built-in "Steps" against its day goal, the day's other kinds as its lines), `sleep` (the day's night
-in hours against the optional setting `sleep_goal_hours`) and `weight` (the day's last weigh-in
-against the optional ceiling `weight_goal_kg`), each day `met`, `missed`, `open` (no goal set, or
+in hours against the optional range `sleep_goal_hours`) and `weight` (the day's last weigh-in; the
+mean of the 7 days up to it is judged against the optional range `weight_goal_kg`), each day `met`, `missed`, `open` (no goal set, or
 today still running) or `no_data`, with the sum and the mean of the days before today.

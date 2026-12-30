@@ -10,7 +10,7 @@
 //! - `activity_sleep` reads with `data_query`: last night is the latest night by its end.
 //!
 //! Sleep is not a kind: it has no day's sum and no place in the week's matrix; its only goal is
-//! the calendar's optional minimum `sleep_goal_hours` (`crate::days`, ADR-0187).
+//! the calendar's optional range `sleep_goal_hours` (`crate::days`, ADR-0187).
 
 use std::collections::BTreeMap;
 

@@ -9,7 +9,7 @@
 //! - `activity_weight` reads with `data_query`: the day's weight is the day's last record by time.
 //!
 //! A weigh-in is not a kind: it has no day's sum and no place in the week's matrix; its only goal
-//! is the calendar's optional ceiling `weight_goal_kg` (`crate::days`, ADR-0187).
+//! is the calendar's optional range `weight_goal_kg` (`crate::days`, ADR-0187).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

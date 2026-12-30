@@ -256,6 +256,40 @@ const tests = {
     }), [['POST', '/api/plugins/watch/settings', { key: 'days', value: '7' }], ['POST', '/api/plugins/watch/toggle', { enabled: false }]]);
   },
 
+  async 'a range: its two bounds, both empty to clear it, and one number stored before it was a range'() {
+    const range = function (key, value) { return setting(key, value, { type: 'range', dated: true, valid_from: '2030-01-01' }); };
+    const c = await openClient(process.argv[2], '#/settings/plugins/alpha', function (method, target) {
+      if (target === '/api/plugins/alpha/settings') return { body: [range('sleep', '7.5-9'), range('weight', '81.5')] };
+      return { body: structuredClone(ANSWERS[target]) };
+    });
+    const row = function (key) {
+      const field = c.main.querySelectorAll('div.setting').find(function (e) { return e.textContent.startsWith('Label of ' + key); });
+      const boxes = field.querySelectorAll('input');
+      return {
+        text: field.textContent,
+        values: boxes.map(function (b) { return b.value; }),
+        boxes,
+        save: async function (min, max) { boxes[0].value = min; boxes[1].value = max; await c.pressIn(field, 'Save'); },
+      };
+    };
+    assert.deepEqual(row('sleep').values, ['7.5', '9']);
+    assert.doesNotMatch(row('sleep').text, /One number/);
+    // The number may be the least or the most, so it is named and no box takes it.
+    assert.deepEqual(row('weight').values, ['', '']);
+    assert.match(row('weight').text, /One number now: 81\.5\./);
+    // Empty boxes beside that number, or text that is no number, clear nothing: the host refuses what is sent.
+    await row('weight').save('', '');
+    row('sleep').boxes[0].validity = { badInput: true };
+    await row('sleep').save('', '9');
+    row('sleep').boxes[0].validity = { badInput: false };
+    await row('weight').save('', '83');
+    await row('weight').save('77', '83');
+    await row('weight').save('', '');
+    await row('sleep').save('', '');
+    const sent = c.requests.filter(function (r) { return r[0] !== 'GET'; });
+    assert.deepEqual(sent.map(function (r) { return [r[2].key, r[2].value]; }), [['weight', '81.5'], ['sleep', '-'], ['weight', '-83'], ['weight', '77-83'], ['weight', ''], ['sleep', '']]);
+  },
+
   async 'Connectors: a service asks for consent once'() {
     assert.deepEqual(await written('#/settings/connectors', async function (p) {
       p.c.main.querySelector('input.conn-service-box').click();
