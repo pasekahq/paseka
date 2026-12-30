@@ -17,8 +17,8 @@ then the snapshot tagged ``canary`` and ``canary-<local time>``), updates with `
 and gives the older ``canary`` snapshots back to the retention. A failed update (also one stopped
 after an hour) or a red doctor (also one that does not end) is rolled back with what the run kept
 of before the update in ``<STATE_HOME>/paseka-canary/previous``, so it needs nothing of the new
-release: the units stopped, the config directory put back, each database whose schema the new
-release changed put back from its copy of before the update, the replaced files kept, the previous release installed again with ``--tag <previous>``,
+release: the units and the Hive's runs stopped, the config directory put back, each database whose
+schema the new release changed put back from its copy of before the update, the replaced files kept, the previous release installed again with ``--tag <previous>``,
 the units started and the doctor run again. The snapshot stays for a rollback by hand. Every run
 writes its report to ``<STATE_HOME>/paseka-canary/last.json``.
 The release: on the days of ``candidate_days`` (Friday and Saturday by default, after the
@@ -86,6 +86,9 @@ TAG_KEEP = "canary"
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 UNITS = ("paseka-canary.service", "paseka-canary.timer", "paseka-canary-report.service",
          "paseka-canary-report.timer")
+
+# The Hive's runs, each a transient unit.
+RUNS = "hive-run-*.service"
 
 DEFAULTS = {
     "enabled": False,
@@ -429,13 +432,32 @@ def release_older(backup: dict, repository: str, run_tag: str) -> None:
             log(f"snapshot {snap['short_id']}: tag {TAG_KEEP} removed")
 
 
-def units_in(states: str) -> list[str]:
-    """The account's units of paseka and qb in ``states`` but the canary's own, timers first."""
+def units_in(states: str, *more: str) -> list[str]:
+    """The account's units of paseka and qb, and of the patterns ``more``, in ``states`` but the
+    canary's own, timers first."""
     done = systemctl("list-units", f"--state={states}", "--plain", "--no-legend", "--type=service,timer",
-                     "paseka-*", "qb-*")
+                     "paseka-*", "qb-*", *more)
     names = [line.split()[0] for line in done.stdout.splitlines() if line.strip()]
     names = [n for n in names if not n.startswith("paseka-canary") and not n.startswith("paseka-alert@")]
     return sorted(names, key=lambda n: (not n.endswith(".timer"), n))
+
+
+def stop_units() -> None:
+    """Stops every unit that could write to what `roll_back` replaces, the Hive's runs too, timers
+    first so that none starts another. Raises when one still runs."""
+    running = "active,activating,deactivating,reloading"
+    # Listed again for what was started meanwhile. The list says what runs, not the exit code: a
+    # transient unit that ended since it was listed is gone, and its stop fails.
+    for _ in range(5):
+        units = units_in(running, RUNS)
+        if not units:
+            return
+        timers = [u for u in units if u.endswith(".timer")]
+        for group in (timers, units[len(timers):]):
+            if group:
+                systemctl("stop", *group, timeout=900, check=False)
+    if units := units_in(running, RUNS):
+        raise CanaryError(f"nothing was put back, since these units still run: {', '.join(units)}")
 
 
 def schema(db: Path) -> tuple[int, list[str]] | None:
@@ -643,9 +665,7 @@ def command_run(config: dict, mode: str | None, dry_run: bool) -> int:
     units = before
     try:
         units = before + [u for u in units_in("active") if u not in before]
-        running = units_in("active,activating")
-        if running:
-            systemctl("stop", *running, timeout=900)
+        stop_units()
         well, steps = roll_back(kept)
         report["steps"] += steps
         again = bootstrap(config, previous, script)

@@ -41,13 +41,15 @@ the canary reports `failed` with `is no release` until you install a release tha
 4. **Doctor.** `paseka doctor`, retried for `doctor_wait` seconds while the units start; one that
    does not end within 5 minutes is red.
    **Green:** the update stays, and the older snapshots tagged `canary` go back to the retention.
-   **Red** (or a failed update): the account's running units of paseka and qb stopped, the config
-   directory put back, each database whose schema the update changed put back as it was before the
-   update, the previous release installed again with `--tag <previous>`, the units started, and the
-   doctor again. Nothing of this needs the new release to work. A replaced file stays as
+   **Red** (or a failed update): the account's running units of paseka and qb and the Hive's runs
+   (`hive-run-*`) stopped, timers first, the config directory put back, each database whose schema
+   the update changed put back as it was before the update, the previous release installed again
+   with `--tag <previous>`, the units started, and the doctor again. Nothing of this needs the new release to work. A replaced file stays as
    `<path>.before-restore-<STAMP>`. What was written since the update stays, but for the config and
    those databases. A database that cannot be put back does not stop the rest; the outcome is then
-   `restore-failed`, as it is when the doctor is still red.
+   `restore-failed`, as it is when the doctor is still red. While a unit still runs after its stop,
+   nothing is put back: the new release stays, its units are started again, and the outcome is
+   `restore-failed` with the units that ran on.
 5. **Report.** The run's report goes to `~/.local/state/paseka-canary/last.json` and a line to `history.log` beside it. `paseka-canary-report.timer` at about
    08:00 publishes it once to the owner inbox as a `task_result` event, so the secretary tells
    the owner in the morning which release runs, or what failed and what was restored.

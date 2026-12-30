@@ -2,6 +2,7 @@
 fails: `python3 -m unittest ci.test_canary`."""
 
 import datetime
+import fnmatch
 import hashlib
 import hmac
 import importlib.util
@@ -213,10 +214,13 @@ class Night(unittest.TestCase):
         self.installs: list[str] = []
         self.install_codes = {"v0.2.0": 0, "v0.1.0": 0}
         self.doctors = [(False, ["FAIL synthetic"]), (True, [])]
-        self.systemctl = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "", ""))
+        self.systemctl = mock.Mock(side_effect=self.manager)
+        self.units = {"paseka-night.timer": "active", "paseka-engine.service": "active",
+                      "paseka-canary.service": "activating"}
         # A cut-short install left the engine restarting in a loop: active before the update, not after it.
-        self.units = [["paseka-hive.timer", "paseka-engine.service"], ["paseka-hive.timer"],
-                      ["paseka-hive.timer", "paseka-engine.service"]]
+        self.after_update = {"paseka-engine.service": "activating"}
+        self.started_by_stop: dict[str, str] = {}
+        self.unstoppable: set[str] = set()
         self.has_code = True
         self.config = {**canary.DEFAULTS, "enabled": True, "repository": "local"}
         backup = {"repositories": {"local": "repo"}, "keep_tags": ["canary"], "spool": spool, "replication": True}
@@ -234,16 +238,37 @@ class Night(unittest.TestCase):
             "installed_tag": lambda: "v0.1.0", "github_releases": lambda config: ["v0.2.0"],
             "contains": lambda config, target, installed: self.has_code,
             "backup_config": lambda: backup, "fetch_bootstrap": lambda config: b"",
-            "units_in": lambda states: self.units.pop(0), "doctor": lambda config: self.doctors.pop(0),
+            "doctor": lambda config: self.doctors.pop(0),
             "take_snapshot": lambda *args: {"id": "0123456789"}, "release_older": lambda *args: None,
         }.items():
             patch = mock.patch.object(canary, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
+    def manager(self, verb, *args, timeout=600, check=True):
+        """systemctl on ``self.units``, each unit's state by its name."""
+        names = [a for a in args if not a.startswith("--")]
+        code, out = 0, ""
+        if verb == "list-units":
+            states = next(a for a in args if a.startswith("--state=")).removeprefix("--state=").split(",")
+            out = "".join(f"{u} loaded {state} x {u}\n" for u, state in self.units.items()
+                          if state in states and any(fnmatch.fnmatch(u, n) for n in names))
+        elif verb == "stop":
+            code = 0 if self.units.keys() >= set(names) else 5
+            for unit in set(names) - self.unstoppable:
+                self.units.pop(unit, None)
+            self.units |= self.started_by_stop
+            self.started_by_stop = {}
+        else:
+            self.units |= dict.fromkeys(names, "active")
+        if check and code:
+            raise canary.CanaryError(f"systemctl {verb}: exit {code}")
+        return subprocess.CompletedProcess([], code, out, "")
+
     def bootstrap(self, config, tag, script):
         self.installs.append(tag)
         if tag == "v0.2.0":
+            self.units |= self.after_update
             (self.conf / "paseka.toml").write_text("old = 1\nnew = 2\n")
             for db in (self.pages, self.rows, self.shipped):
                 make(db, 2 if db in self.migrates else 1, "after")
@@ -277,8 +302,40 @@ class Night(unittest.TestCase):
         self.assertEqual(len(list(self.home.glob("conf/paseka.before-restore-*"))), 1)
         self.assertEqual(list(self.home.glob("data/*.canary-part*")), [])
         self.assertFalse((self.home / "canary/previous").exists())
-        self.assertEqual(self.calls("stop"), ["paseka-hive.timer", "paseka-engine.service"])
-        self.assertEqual(self.calls("start"), ["paseka-engine.service", "paseka-hive.timer"])
+        self.assertEqual(self.calls("stop"), ["paseka-night.timer", "paseka-engine.service"])
+        self.assertEqual(self.calls("start"), ["paseka-engine.service", "paseka-night.timer"])
+
+    def test_everything_that_could_write_is_stopped_before_the_rollback(self):
+        self.after_update |= {"paseka-backup.service": "activating", "paseka-tg.service": "deactivating",
+                              "paseka-garden.service": "reloading", "qb-gateway.service": "active",
+                              "hive-run-7.service": "active"}
+        # The Hive claimed a card just before its own stop.
+        self.started_by_stop = {"hive-run-8.service": "activating"}
+        real, left = canary.roll_back, []
+
+        def roll_back(kept):
+            left.append(dict(self.units))
+            return real(kept)
+
+        with mock.patch.object(canary, "roll_back", roll_back):
+            code, report = self.night()
+        self.assertEqual((code, report["outcome"]), (0, "restored"), report)
+        self.assertEqual(left, [{"paseka-canary.service": "activating"}])
+        self.assertEqual(self.calls("stop")[0], "paseka-night.timer")
+        self.assertEqual([u for u in self.calls("start") if u.startswith("hive-run-")], [])
+
+    def test_nothing_is_put_back_while_a_unit_still_runs(self):
+        for unit in ("paseka-engine.service", "paseka-backup.service", "hive-run-7.service"):
+            with self.subTest(unit=unit):
+                self.setUp()
+                self.after_update[unit] = "activating"
+                self.unstoppable = {unit}
+                code, report = self.night()
+                self.assertEqual((code, report["outcome"]), (1, "restore-failed"), report)
+                self.assertIn(unit, report["summary"])
+                self.assertEqual((self.conf / "paseka.toml").read_text(), "old = 1\nnew = 2\n")
+                self.assertEqual((self.texts(), self.installs), (["after"] * 3, ["v0.2.0"]))
+                self.assertEqual(self.units["paseka-night.timer"], "active")
 
     def test_a_database_whose_schema_stayed_keeps_what_was_written_since(self):
         self.migrates = [self.shipped]
