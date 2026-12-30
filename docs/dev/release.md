@@ -60,8 +60,8 @@ date and release of its last run, and so does one whose newest run is an ancesto
 than the run in the previous release's file; a line under the table names the date and commit of an
 ancestor's run that is taken. A previous release without the file means no comparison. The same job
 attaches `paseka-metrics.jsonl` (ADR-0180 section 5 item 4): the `paseka-metric` records of the
-newest artifacts `metrics-evals-snapshot` and `metrics-night-replay` of a run of the tagged commit
-or an ancestor, one record per line (one without a `subject.commit` gets the run's), and the records
+newest artifacts `metrics-evals-fast`, `metrics-evals-long`, `metrics-evals-snapshot` and
+`metrics-night-replay` of a run of the tagged commit or an ancestor, one record per line (one without a `subject.commit` gets the run's), and the records
 of runs outside CI: those of `results/metrics/` in paseka-evals at `ci/paseka-evals.pin` that were
 not there at the pin of the previous release (the newest one with a metrics file, so a failed job
 loses none) and whose `subject.commit` is the tagged commit or an ancestor. A run merged into

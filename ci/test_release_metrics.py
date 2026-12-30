@@ -16,8 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 from ci.github_api import ApiError
-from ci.release_metrics import (ASSET, EVALS_PIN, EVALS_RECORDS, EVALS_REPO, MARKER, RECORDS_ASSET,
-                                GitHub, _blob_id, main)
+from ci.release_metrics import (ASSET, EVALS_PIN, EVALS_RECORDS, EVALS_REPO, MARKER, RECORD_ARTIFACTS,
+                                RECORDS_ASSET, GitHub, _blob_id, main)
 
 ROOT = Path(__file__).resolve().parent.parent
 SHA = "c" * 40
@@ -436,6 +436,23 @@ class Records(Case):
         # A record without a commit gets its run's head; a record with one keeps it.
         self.assertEqual([r["subject"]["commit"] for r in got], [SHA, SHA, OTHER])
         self.assertIn("3 records in paseka-metrics.jsonl", out)
+
+    def test_the_records_of_the_profiles_reach_the_asset(self):
+        gh, code, out = self.drive_records(
+            [artifact(11, "metrics-evals-fast", 1, {"records.jsonl": record("retrieval.recall@3", 0.5)}),
+             artifact(12, "metrics-evals-long", 2, {"records.jsonl": record("retrieval.recall@10", 0.7)})])
+        self.assertEqual(code, 0, out)
+        got = self.uploaded_records(gh)
+        self.assertEqual([(r["metric"], r["value"], r["subject"]["commit"]) for r in got],
+                         [("retrieval.recall@3", 0.5, SHA), ("retrieval.recall@10", 0.7, SHA)])
+
+    def test_the_workflows_upload_the_records_of_both_profiles(self):
+        for workflow, name in (("ci.yml", "metrics-evals-fast"), ("assurance.yml", "metrics-evals-long")):
+            with self.subTest(name=name):
+                self.assertIn(name, RECORD_ARTIFACTS)
+                text = (ROOT / ".github/workflows" / workflow).read_text("utf-8")
+                self.assertIn(f"          name: {name}\n", text)
+                self.assertIn(f"--records {name}/records.jsonl", text)
 
     def test_the_newest_live_artifact_of_the_commit_or_an_ancestor_is_taken(self):
         name = "metrics-evals-snapshot"

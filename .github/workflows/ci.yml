@@ -671,7 +671,8 @@ jobs:
   # The eval profile `fast`, informational: garden-eval without an embedder at k 3 and k 10 on the
   # 188 synthetic questions of each language of paseka-evals (no filler) and the turn-context
   # token count, turned into one `fast` report by the runner at the pin of ci/paseka-evals.pin.
-  # The artifact `evals-fast` (report.json, the inputs under raw/) is what release.yml reads.
+  # release.yml reads the artifact `evals-fast` (report.json, the inputs under raw/) and the
+  # artifact `metrics-evals-fast` (records.jsonl, the report's figures as records, ADR-0180).
   evals-fast:
     needs: evals-fast-bin
     if: ${{ !cancelled() && needs.evals-fast-bin.result == 'success' }}
@@ -716,21 +717,46 @@ jobs:
           bin/turn-tokens --inputs crates/engine/tests/fixtures/turn-context --out evals-fast/raw/turn-tokens.json
       # Exit 1 is a failed `gate` entry of the pinned thresholds.toml: the report is written and
       # this job gates nothing, so it is a warning. Exit 2 writes no report.
+      # A dataset's sha256 is that of its gold file's and its corpus files' sums, the recipe of
+      # evals-long in assurance.yml. The records name no commit: release.yml fills in the run's.
       - name: Profile fast
+        env:
+          PIN: ${{ steps.pin.outputs.sha }}
         run: |
+          set -o pipefail
           inputs=()
           for f in evals-fast/raw/synthetic-*.json; do
             name=$(basename "$f" .json)
             inputs+=(--input "${name%.k*}=$f")
           done
+          sums() { # of the files of directory $1 named like $2, in one order whatever the locale
+            (cd "$1" && find . -type f -name "$2" -printf '%P\n' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum)
+          }
+          datasets=()
+          for lang in ru en; do
+            sha=$({
+              sha256sum < "$RUNNER_TEMP/synth/$lang/gold.jsonl" &&
+                sums "$RUNNER_TEMP/synth/corpus" '*.md'
+            } | sha256sum | cut -c1-64)
+            datasets+=(--dataset "synthetic-$lang=synthetic:$sha")
+          done
+          sha=$(sums crates/engine/tests/fixtures/turn-context '*' | sha256sum | cut -c1-64)
+          datasets+=(--dataset "turns=synthetic:$sha")
+          mkdir -p metrics-evals-fast
           rc=0
-          paseka-evals/paseka-evals profile fast "${inputs[@]}" --input tokens=evals-fast/raw/turn-tokens.json \
-            --thresholds paseka-evals/thresholds.toml --out evals-fast/report.json || rc=$?
+          paseka-evals/paseka-evals profile fast "${inputs[@]}" --input turns=evals-fast/raw/turn-tokens.json \
+            --thresholds paseka-evals/thresholds.toml --out evals-fast/report.json \
+            --records metrics-evals-fast/records.jsonl "${datasets[@]}" --producer-commit "$PIN" \
+            --run-id "evals-fast-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-source "$GITHUB_REPOSITORY $GITHUB_WORKFLOW evals-fast" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            || rc=$?
           case "$rc" in
             0) ;;
             1) echo "::warning title=evals-fast::a gate entry of the pinned thresholds.toml failed; see report.json" ;;
             *) exit "$rc" ;;
           esac
+          paseka-evals/paseka-evals records validate metrics-evals-fast/records.jsonl
       - name: Figures per dataset and per turn
         run: |
           figures=$(python3 -I - evals-fast/report.json <<'PY'
@@ -758,6 +784,12 @@ jobs:
         with:
           name: evals-fast
           path: evals-fast/
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metrics-evals-fast
+          path: metrics-evals-fast/
           retention-days: 90
           if-no-files-found: error
       - name: Unit tests of the release notes' eval metrics, with the pinned paseka-evals runner

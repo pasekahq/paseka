@@ -930,10 +930,26 @@ jobs:
           bin/garden-eval --gold "$DIR/gold.jsonl" --corpus "$CORPUS" --files "$DIR/$FILES" --k "$K" \
             --embedder helper --helper bin/paseka-garden-embed --model-dir encoder-e5/model \
             --ort-lib encoder-e5/model/no-onnxruntime.so --threads 2 --out "reports/$LABEL.k$K.json"
+      # The recipe of evals-fast in ci.yml: the sums of the gold file and of the listed corpus files.
+      - name: sha256 of ${{ matrix.dataset.label }}
+        env:
+          LABEL: ${{ matrix.dataset.label }}
+          K: ${{ matrix.k }}
+          DIR: ${{ matrix.dataset.dir }}
+          CORPUS: ${{ matrix.dataset.corpus }}
+          FILES: ${{ matrix.dataset.files }}
+        run: |
+          set -o pipefail
+          {
+            sha256sum < "$DIR/gold.jsonl"
+            LC_ALL=C sort "$DIR/$FILES" | (cd "$CORPUS" && tr '\n' '\0' | xargs -0 sha256sum)
+          } | sha256sum | cut -c1-64 > "reports/$LABEL.k$K.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: evals-long-raw-${{ matrix.dataset.label }}-k${{ matrix.k }}
-          path: reports/${{ matrix.dataset.label }}.k${{ matrix.k }}.json
+          path: |
+            reports/${{ matrix.dataset.label }}.k${{ matrix.k }}.json
+            reports/${{ matrix.dataset.label }}.k${{ matrix.k }}.sha256
           retention-days: 3
           if-no-files-found: error
 
@@ -957,21 +973,34 @@ jobs:
           merge-multiple: true
       # Exit 1 is a failed `gate` entry of the pinned thresholds.toml: the report is written and
       # this job gates nothing, so it is a warning. Exit 2 writes no report.
+      # The records name no commit: release.yml fills in the run's.
       - name: Profile long
+        env:
+          PIN: ${{ needs.evals-long-prep.outputs.pin }}
         run: |
           inputs=()
+          datasets=()
           for f in evals-long/raw/*.json; do
             name=$(basename "$f" .json)
-            inputs+=(--input "${name%.k*}=$f")
+            label=${name%.k*}
+            case "$label" in synthetic-*) origin=synthetic ;; *) origin=public ;; esac
+            inputs+=(--input "$label=$f")
+            datasets+=(--dataset "$label=$origin:$(cat "${f%.json}.sha256")")
           done
+          mkdir -p metrics-evals-long
           rc=0
           paseka-evals/paseka-evals profile long "${inputs[@]}" --thresholds paseka-evals/thresholds.toml \
-            --out evals-long/report.json || rc=$?
+            --out evals-long/report.json --records metrics-evals-long/records.jsonl "${datasets[@]}" \
+            --producer-commit "$PIN" --run-id "evals-long-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-source "$GITHUB_REPOSITORY $GITHUB_WORKFLOW evals-long" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            || rc=$?
           case "$rc" in
             0) ;;
             1) echo "::warning title=evals-long::a gate entry of the pinned thresholds.toml failed; see report.json" ;;
             *) exit "$rc" ;;
           esac
+          paseka-evals/paseka-evals records validate metrics-evals-long/records.jsonl
       - name: Figures per dataset
         run: |
           figures=$(python3 -I - evals-long/report.json <<'PY'
@@ -1003,6 +1032,12 @@ jobs:
         with:
           name: evals-long
           path: evals-long/
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metrics-evals-long
+          path: metrics-evals-long/
           retention-days: 90
           if-no-files-found: error
 

@@ -35,8 +35,9 @@ from ci.release_cycle import parse, sort_key
 
 ASSET = "paseka-evals-release-metrics.json"
 RECORDS_ASSET = "paseka-metrics.jsonl"
-# ADR-0180 section 5: the artifacts of the snapshot eval jobs of ci.yml and assurance.yml.
-RECORD_ARTIFACTS = ("metrics-evals-snapshot", "metrics-night-replay")
+# ADR-0180 section 5: the artifacts of the eval jobs of ci.yml and assurance.yml.
+RECORD_ARTIFACTS = ("metrics-evals-fast", "metrics-evals-long", "metrics-evals-snapshot",
+                    "metrics-night-replay")
 RECORDS = "records.jsonl"
 EVALS_REPO = "pasekahq/paseka-evals"
 EVALS_PIN = "ci/paseka-evals.pin"

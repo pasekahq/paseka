@@ -1,8 +1,10 @@
 # ADR-0180: Metrics strategy: one minimal model run, a snapshot after every stage, partial reruns as CI jobs, one metric record
 
-Status: accepted
+Status: accepted, partly built
 Date: 2026-12-12
 Affects: none
+Not built: the records of the plugins' mechanical scenarios (section 5, item 3) and those of
+`judge-eval.yml` (section 6), whose figures stay in that workflow's own artifact.
 Amends: ADR-0125 (section 5: new snapshot kinds of the memory chain; section 9: the metric record beside `report.json`; section 10.3: no run that spends tokens without the owner's word)
 Relates to: ADR-0050 (the owner's garden stays on the owner's host and is not a metric input; section 1), ADR-0045 (`garden-eval`), ADR-0096 (the night's judge and `judge-eval.yml`), ADR-0142 and ADR-0133 (the finances and nutrition plugins and their evals)
 
