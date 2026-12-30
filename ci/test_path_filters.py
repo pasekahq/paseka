@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github/workflows"
 # Helpers of most drivers: ci.yml runs them on every pull request.
-SHARED = {"ci/annotations.py", "ci/inbox_load.py"}
+SHARED = {"ci/annotations.py", "ci/github_api.py", "ci/inbox_load.py"}
 
 
 def text(workflow: str) -> str:
