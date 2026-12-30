@@ -266,6 +266,7 @@ fn answered_turn(tx: &Transaction<'_>, sent_ms: i64) -> Result<Option<i64>, Stri
     Ok(ended(ANSWER_DELAY_MS)?.or(Some(newest)))
 }
 
+/// Applies one journal line to the store and adds the turns it changed to `touched`.
 fn apply_line(
     tx: &Transaction<'_>,
     line: &Map<String, Value>,
@@ -280,186 +281,256 @@ fn apply_line(
         .and_then(Value::as_f64)
         .filter(|s| s.is_finite() && *s >= 0.0)
         .map_or(0, |s| (s * 1000.0).round() as i64);
-    let window_s = settings.retry_window_s;
-    let ids = (number(line, "session"), number(line, "turn"));
-    let turn = |tx: &Transaction<'_>| match ids {
-        (Some(session), Some(n)) => upsert_turn(tx, session, n, at_ms).map(Some),
-        _ => Ok(None),
-    };
+    let ids = number(line, "session").zip(number(line, "turn"));
     match kind {
-        "turn" => {
-            let Some(id) = turn(tx)? else { return Ok(()) };
-            let text = |key: &str| line.get(key).and_then(Value::as_str);
-            tx.execute(
-                "UPDATE turn SET at_ms = ?2, date = ?3, route = ?4, input_chars = ?5,
-                 images = ?6, queue_ms = ?7, stt_ms = ?8,
-                 c6_turn = COALESCE(?9, c6_turn) WHERE id = ?1",
-                params![
-                    id,
-                    at_ms,
-                    time::date_of(at_ms),
-                    outward::token(text("route")),
-                    number(line, "input_chars").map(|n| n as i64),
-                    number(line, "images").unwrap_or(0) as i64,
-                    number(line, "queue_ms").map(|n| n as i64),
-                    number(line, "stt_ms").map(|n| n as i64),
-                    text("c6_turn").filter(|t| spool::is_turn_id(t)),
-                ],
-            )
-            .map_err(sql)?;
-            touched.insert(id);
-            let similar = line.get("similar_to_previous").and_then(Value::as_bool) == Some(true);
-            if similar
-                && number(line, "gap_s").is_some_and(|gap| gap <= window_s)
-                && let Some(previous) = turn_before(tx, at_ms, id)?
-            {
-                add_signal(tx, previous, "rephrased", at_ms)?;
-                touched.insert(previous);
-            }
-        }
-        "request" => {
-            let Some(id) = turn(tx)? else { return Ok(()) };
-            let usage = line.get("usage").and_then(Value::as_object);
-            let tokens = |keys: &[&str]| {
-                usage.map_or(0, |u| keys.iter().filter_map(|k| number(u, k)).sum::<u64>()) as i64
+        "turn" | "request" | "tool" | "compaction" | "turn_end" | "timing" => {
+            let Some((session, n)) = ids else {
+                return Ok(());
             };
-            let route = line.get("route").and_then(Value::as_object);
-            let part =
-                |key: &str| outward::token(route.and_then(|r| r.get(key)).and_then(Value::as_str));
-            tx.execute(
-                "UPDATE turn SET requests = requests + 1, tokens_in = tokens_in + ?2,
-                 tokens_out = tokens_out + ?3, vendor = COALESCE(?4, vendor),
-                 model = COALESCE(?5, model) WHERE id = ?1",
-                params![
-                    id,
-                    tokens(&["input", "cache_read", "cache_write"]),
-                    tokens(&["output"]),
-                    part("vendor"),
-                    part("model"),
-                ],
-            )
-            .map_err(sql)?;
-            if let Some(class) = line
-                .get("error")
-                .and_then(Value::as_str)
-                .filter(|c| outward::error_class(c).is_some())
-            {
-                push_json(tx, id, "request_errors", json!(class))?;
+            let id = upsert_turn(tx, session, n, at_ms)?;
+            match kind {
+                "turn" => {
+                    begin(tx, id, line, at_ms)?;
+                    touched.extend(rephrased(tx, id, line, at_ms, settings)?);
+                }
+                "request" => request(tx, id, line)?,
+                "tool" => tool(tx, id, line)?,
+                "compaction" => compaction(tx, id)?,
+                "turn_end" => {
+                    end(tx, id, line, at_ms)?;
+                    signal_shape(tx, id, at_ms, settings)?;
+                }
+                _ => {
+                    timing(tx, id, line)?;
+                    signal_shape(tx, id, at_ms, settings)?;
+                }
             }
             touched.insert(id);
         }
-        "tool" => {
-            let Some(id) = turn(tx)? else { return Ok(()) };
-            let name = line
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|n| outward::is_token(n))
-                .unwrap_or("other");
-            let call = json!({
-                "name": name,
-                "ms": number(line, "ms").unwrap_or(0),
-                "is_error": line.get("is_error").and_then(Value::as_bool).unwrap_or(false),
-            });
-            push_json(tx, id, "tools", call)?;
-            touched.insert(id);
-        }
-        "compaction" => {
-            let Some(id) = turn(tx)? else { return Ok(()) };
-            tx.execute(
-                "UPDATE turn SET compactions = compactions + 1 WHERE id = ?1",
-                [id],
-            )
-            .map_err(sql)?;
-            touched.insert(id);
-        }
-        "turn_end" => {
-            let Some(id) = turn(tx)? else { return Ok(()) };
-            let one_of = |key: &str, set: &[&str]| {
-                line.get(key)
-                    .and_then(Value::as_str)
-                    .filter(|v| set.contains(v))
-                    .map(str::to_owned)
-            };
-            tx.execute(
-                "UPDATE turn SET steps = ?2, end_kind = ?3, error = ?4, ended_ms = ?5,
-                 first_visible_ms = ?6, total_ms = ?7, reply_chars = ?8 WHERE id = ?1",
-                params![
-                    id,
-                    number(line, "steps").unwrap_or(0) as i64,
-                    one_of("end", &["stopped", "max_steps", "halted", "error"]),
-                    line.get("error")
-                        .and_then(Value::as_str)
-                        .filter(|c| outward::error_class(c).is_some()),
-                    at_ms,
-                    number(line, "first_visible_ms").map(|n| n as i64),
-                    number(line, "total_ms").map(|n| n as i64),
-                    number(line, "reply_chars").map(|n| n as i64),
-                ],
-            )
-            .map_err(sql)?;
-            let shape = load_turn(tx, id)?;
-            for name in turn_signals(&shape, settings) {
-                add_signal(tx, id, name, at_ms)?;
-            }
-            touched.insert(id);
-        }
-        "timing" => {
-            let Some(id) = turn(tx)? else { return Ok(()) };
-            tx.execute(
-                "UPDATE turn SET first_visible_ms = ?2, total_ms = ?3, reply_chars = ?4 WHERE id = ?1",
-                params![
-                    id,
-                    number(line, "first_visible_ms").map(|n| n as i64),
-                    number(line, "total_ms").map(|n| n as i64),
-                    number(line, "reply_chars").map(|n| n as i64),
-                ],
-            )
-            .map_err(sql)?;
-            let shape = load_turn(tx, id)?;
-            for name in turn_signals(&shape, settings) {
-                add_signal(tx, id, name, at_ms)?;
-            }
-            touched.insert(id);
-        }
-        "interrupt" => {
-            let target = match ids {
-                (Some(session), Some(n)) => tx
-                    .query_row(
-                        "SELECT id FROM turn WHERE session = ?1 AND number = ?2",
-                        params![session as i64, n as i64],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(sql)?,
-                _ => None,
-            };
-            if let Some(id) = match target {
-                Some(id) => Some(id),
-                None => turn_before(tx, at_ms, -1)?,
-            } {
-                add_signal(tx, id, "stopped", at_ms)?;
-                touched.insert(id);
-            }
-        }
-        "reset" => {
-            if number(line, "gap_s").is_some_and(|gap| gap <= window_s)
-                && let Some(id) = tx
-                    .query_row(
-                        "SELECT id FROM turn WHERE ended_ms <= ?1 AND queue_ms IS NOT NULL
-                         ORDER BY ended_ms DESC, id DESC LIMIT 1",
-                        [at_ms],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(sql)?
-            {
-                add_signal(tx, id, "reset_after_reply", at_ms)?;
-                touched.insert(id);
-            }
-        }
+        "interrupt" => touched.extend(interrupted(tx, ids, at_ms)?),
+        "reset" => touched.extend(reset(tx, line, at_ms, settings)?),
         _ => {}
     }
     Ok(())
+}
+
+/// The `turn` line: what turn `id` began with.
+fn begin(
+    tx: &Transaction<'_>,
+    id: i64,
+    line: &Map<String, Value>,
+    at_ms: i64,
+) -> Result<(), String> {
+    let text = |key: &str| line.get(key).and_then(Value::as_str);
+    tx.execute(
+        "UPDATE turn SET at_ms = ?2, date = ?3, route = ?4, input_chars = ?5,
+         images = ?6, queue_ms = ?7, stt_ms = ?8,
+         c6_turn = COALESCE(?9, c6_turn) WHERE id = ?1",
+        params![
+            id,
+            at_ms,
+            time::date_of(at_ms),
+            outward::token(text("route")),
+            number(line, "input_chars").map(|n| n as i64),
+            number(line, "images").unwrap_or(0) as i64,
+            number(line, "queue_ms").map(|n| n as i64),
+            number(line, "stt_ms").map(|n| n as i64),
+            text("c6_turn").filter(|t| spool::is_turn_id(t)),
+        ],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// The turn before `id`, marked `rephrased` when the `turn` line says that the owner soon asked
+/// much the same again.
+fn rephrased(
+    tx: &Transaction<'_>,
+    id: i64,
+    line: &Map<String, Value>,
+    at_ms: i64,
+    settings: &Settings,
+) -> Result<Option<i64>, String> {
+    let similar = line.get("similar_to_previous").and_then(Value::as_bool) == Some(true);
+    if !similar || !soon(line, settings) {
+        return Ok(None);
+    }
+    let previous = turn_before(tx, at_ms, id)?;
+    if let Some(previous) = previous {
+        add_signal(tx, previous, "rephrased", at_ms)?;
+    }
+    Ok(previous)
+}
+
+/// Whether the `gap_s` of `line` is within the retry window.
+fn soon(line: &Map<String, Value>, settings: &Settings) -> bool {
+    number(line, "gap_s").is_some_and(|gap| gap <= settings.retry_window_s)
+}
+
+/// A `request` line of turn `id`: its tokens, model and error class.
+fn request(tx: &Transaction<'_>, id: i64, line: &Map<String, Value>) -> Result<(), String> {
+    let usage = line.get("usage").and_then(Value::as_object);
+    let tokens = |keys: &[&str]| {
+        usage.map_or(0, |u| keys.iter().filter_map(|k| number(u, k)).sum::<u64>()) as i64
+    };
+    let route = line.get("route").and_then(Value::as_object);
+    let part = |key: &str| outward::token(route.and_then(|r| r.get(key)).and_then(Value::as_str));
+    tx.execute(
+        "UPDATE turn SET requests = requests + 1, tokens_in = tokens_in + ?2,
+         tokens_out = tokens_out + ?3, vendor = COALESCE(?4, vendor),
+         model = COALESCE(?5, model) WHERE id = ?1",
+        params![
+            id,
+            tokens(&["input", "cache_read", "cache_write"]),
+            tokens(&["output"]),
+            part("vendor"),
+            part("model"),
+        ],
+    )
+    .map_err(sql)?;
+    if let Some(class) = line
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|c| outward::error_class(c).is_some())
+    {
+        push_json(tx, id, "request_errors", json!(class))?;
+    }
+    Ok(())
+}
+
+/// A `tool` line of turn `id`.
+fn tool(tx: &Transaction<'_>, id: i64, line: &Map<String, Value>) -> Result<(), String> {
+    let name = line
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| outward::is_token(n))
+        .unwrap_or("other");
+    let call = json!({
+        "name": name,
+        "ms": number(line, "ms").unwrap_or(0),
+        "is_error": line.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+    });
+    push_json(tx, id, "tools", call)
+}
+
+/// A `compaction` line of turn `id`.
+fn compaction(tx: &Transaction<'_>, id: i64) -> Result<(), String> {
+    tx.execute(
+        "UPDATE turn SET compactions = compactions + 1 WHERE id = ?1",
+        [id],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// The `turn_end` line of turn `id`.
+fn end(tx: &Transaction<'_>, id: i64, line: &Map<String, Value>, at_ms: i64) -> Result<(), String> {
+    let one_of = |key: &str, set: &[&str]| {
+        line.get(key)
+            .and_then(Value::as_str)
+            .filter(|v| set.contains(v))
+            .map(str::to_owned)
+    };
+    tx.execute(
+        "UPDATE turn SET steps = ?2, end_kind = ?3, error = ?4, ended_ms = ?5,
+         first_visible_ms = ?6, total_ms = ?7, reply_chars = ?8 WHERE id = ?1",
+        params![
+            id,
+            number(line, "steps").unwrap_or(0) as i64,
+            one_of("end", &["stopped", "max_steps", "halted", "error"]),
+            line.get("error")
+                .and_then(Value::as_str)
+                .filter(|c| outward::error_class(c).is_some()),
+            at_ms,
+            number(line, "first_visible_ms").map(|n| n as i64),
+            number(line, "total_ms").map(|n| n as i64),
+            number(line, "reply_chars").map(|n| n as i64),
+        ],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// The `timing` line of turn `id`, whose reply was seen after its end.
+fn timing(tx: &Transaction<'_>, id: i64, line: &Map<String, Value>) -> Result<(), String> {
+    tx.execute(
+        "UPDATE turn SET first_visible_ms = ?2, total_ms = ?3, reply_chars = ?4 WHERE id = ?1",
+        params![
+            id,
+            number(line, "first_visible_ms").map(|n| n as i64),
+            number(line, "total_ms").map(|n| n as i64),
+            number(line, "reply_chars").map(|n| n as i64),
+        ],
+    )
+    .map_err(sql)?;
+    Ok(())
+}
+
+/// Adds the signals the shape of turn `id` gives.
+fn signal_shape(
+    tx: &Transaction<'_>,
+    id: i64,
+    at_ms: i64,
+    settings: &Settings,
+) -> Result<(), String> {
+    let shape = load_turn(tx, id)?;
+    for name in turn_signals(&shape, settings) {
+        add_signal(tx, id, name, at_ms)?;
+    }
+    Ok(())
+}
+
+/// The turn an `interrupt` line stopped: the one it names by session and number, else the
+/// owner's last one.
+fn interrupted(
+    tx: &Transaction<'_>,
+    ids: Option<(u64, u64)>,
+    at_ms: i64,
+) -> Result<Option<i64>, String> {
+    let named = match ids {
+        Some((session, n)) => tx
+            .query_row(
+                "SELECT id FROM turn WHERE session = ?1 AND number = ?2",
+                params![session as i64, n as i64],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)?,
+        None => None,
+    };
+    let stopped = match named {
+        Some(id) => Some(id),
+        None => turn_before(tx, at_ms, -1)?,
+    };
+    if let Some(id) = stopped {
+        add_signal(tx, id, "stopped", at_ms)?;
+    }
+    Ok(stopped)
+}
+
+/// The turn of the owner whose reply a `reset` line soon followed.
+fn reset(
+    tx: &Transaction<'_>,
+    line: &Map<String, Value>,
+    at_ms: i64,
+    settings: &Settings,
+) -> Result<Option<i64>, String> {
+    if !soon(line, settings) {
+        return Ok(None);
+    }
+    let answered: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM turn WHERE ended_ms <= ?1 AND queue_ms IS NOT NULL
+             ORDER BY ended_ms DESC, id DESC LIMIT 1",
+            [at_ms],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if let Some(id) = answered {
+        add_signal(tx, id, "reset_after_reply", at_ms)?;
+    }
+    Ok(answered)
 }
 
 /// Appends `value` to the JSON array in column `column` of turn `id`.

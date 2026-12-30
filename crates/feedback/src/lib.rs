@@ -15,7 +15,6 @@
     clippy::cast_precision_loss,
     clippy::cast_sign_loss,
     clippy::missing_errors_doc,
-    clippy::too_many_lines,
     clippy::format_push_string,
     clippy::needless_pass_by_value,
     clippy::similar_names,
