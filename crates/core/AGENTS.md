@@ -121,7 +121,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka-plugins exec`, which takes the connectors' `Launch` argv and Landlock rules
   (`connectors::confine`): the store directory writable, the program file executable, the package
   readable, no TCP connect from ABI 4. A program is found beside the host's binary, never on
-  `PATH`; one run per call, the plugin's lock held, killed at 30 s. The day of every request comes
+  `PATH`; one run per call, the plugin's lock held, killed at 30 s. Its journal (`plugins/requests.rs`) names each tool call
+  asked over MCP or the client socket when it starts and, with its duration, when it ends, and any request or
+  program run, the host's own included, still going after 5 s; never arguments. The day of every request comes
   from `engine.timezone` and `engine.day_start` (the TZif reader of `paseka-civil`,
   ADR-0166). Its MCP face lists only the `agent` tools of enabled plugins and its own
   `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,

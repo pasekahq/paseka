@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::Host;
 use super::host::now;
+use super::requests;
 use super::run::refusal;
 use crate::connectors::Api;
 
@@ -140,10 +141,28 @@ where
 
 /// The answer of `host` to one client request.
 pub fn handle(host: &Host, request: &ClientRequest) -> ClientResponse {
+    let running = match (request.op, request.tool.as_deref()) {
+        (ClientOp::Call, Some(tool)) => requests::call(tool),
+        (op, _) => requests::other(&op_name(op)),
+    };
     match answer(host, request) {
-        Ok(value) => ok(value),
-        Err(refusal) => refused(refusal),
+        Ok(value) => {
+            running.end("ok");
+            ok(value)
+        }
+        Err(refusal) => {
+            running.end(refusal.code.as_str());
+            refused(refusal)
+        }
     }
+}
+
+/// The name of `op` on the wire.
+fn op_name(op: ClientOp) -> String {
+    serde_json::to_value(op)
+        .ok()
+        .and_then(|name| name.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn answer(host: &Host, request: &ClientRequest) -> Result<Value, Refusal> {

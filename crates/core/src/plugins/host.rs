@@ -50,6 +50,7 @@ use super::aims::{self, Aims};
 use super::layer::{Layer, is_date};
 use super::manifest::{self, Package, text_in};
 use super::registry::{self, Emitted, Registry, SeriesRow};
+use super::requests;
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
 use super::series::{self, Failure, HiveCli, Wanted};
 use paseka_civil::{Zone, civil_from_days};
@@ -583,7 +584,16 @@ impl Host {
         };
         let response = {
             let mut relay = |call: &Call| self.relay(package, face, call, lang, deadline);
+            // Named only when slow, from the lock on: the run others of this plugin wait for.
+            let running = requests::other(&format!(
+                "{name}'s program ({})",
+                tool.unwrap_or(op.as_str())
+            ));
             let response = run::run(&program, &request, deadline, &mut relay);
+            running.end(match &response {
+                Ok(_) => "ended",
+                Err(refusal) => refusal.code.as_str(),
+            });
             drop(broker);
             drop(held);
             response?
