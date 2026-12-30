@@ -82,5 +82,5 @@ also the `SHA256SUMS` notice of the `release` job, readable without a login, bes
 notice with the `rustc` and `cargo` versions the build used.
 `unzip paseka-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
 check and `tar` of the release's install commands in [`docs/install.md`](../install.md), from a checkout of `<commit>`. `ci/release.sh <out-dir>` in a checkout of a
-tag or commit, with that toolchain, its musl target and `musl-tools`, builds the same files and
-`SHA256SUMS`.
+tag or commit, with that toolchain, its musl target and `musl-tools` and without `SOURCE_DATE_EPOCH`
+in the environment, builds the same files and `SHA256SUMS`.

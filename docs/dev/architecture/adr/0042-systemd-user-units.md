@@ -167,7 +167,8 @@ Job `systemd-units`, parallel to the others:
   (amendment 2026-12-06: this job builds `ci/release.sh` with a faster profile, LTO off and 16
   codegen units through `CARGO_PROFILE_RELEASE_LTO=false` and
   `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` in its environment, in place of the fat-LTO build of
-  about 4 minutes, and runs its checks in four matrix shards (amendment 2026-12-07: `default`,
+  about 4 minutes (amendment 2026-12-30, issue #880: and with a constant `SOURCE_DATE_EPOCH`, so that
+  the cached build of the bundled C code serves the next commit), and runs its checks in four matrix shards (amendment 2026-12-07: `default`,
   `connectors`, `sandbox` and `root`, in place of two), each with its own user manager and all but
   `connectors`, whose connector runs take the debug binaries, with their own build and install; the
   units therefore run on bytes that differ from the shipped ones, and the shipped bytes are checked
@@ -200,8 +201,8 @@ The release is the five static `x86_64-unknown-linux-musl` binaries the units an
 ADR-0001 section 8 and ADR-0027.
 
 - Reproducibility: `ci/release.sh` builds with `--locked`, `CARGO_INCREMENTAL=0`,
-  `SOURCE_DATE_EPOCH` set to the commit time, and the checkout, `CARGO_HOME` and the target
-  directory remapped to `/ulei`, `/cargo` and `/target` by `--remap-path-prefix` for Rust code and
+  `SOURCE_DATE_EPOCH` set to the commit time (a build with a rebuild refuses another), and the
+  checkout, `CARGO_HOME` and the target directory remapped to `/ulei`, `/cargo` and `/target` by `--remap-path-prefix` for Rust code and
   `-ffile-prefix-map` (through `TARGET_CFLAGS`) for the bundled C code, so neither the checkout path
   nor the target directory reaches a binary. The same commit and toolchain give the same
   `SHA256SUMS`.

@@ -1141,6 +1141,11 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic; }
       - name: Release build with the faster profile
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
+        env:
+          # A constant date for a build that is never shipped (ci/release.sh): with the commit's
+          # time each commit would compile the cached SQLite, ring and aws-lc again. Job `upgrade`
+          # restores this cache, so its date is the same.
+          SOURCE_DATE_EPOCH: "1700000000"
         run: ci/release.sh "$RUNNER_TEMP/release"
       # The holder of the runner's grant with its loopback test switch, for the Gmail and Calendar
       # connectors' keyed runs against a fake Google.
@@ -1579,6 +1584,8 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3; }
       - name: Release build with the faster profile
         id: release
+        env:
+          SOURCE_DATE_EPOCH: "1700000000" # the date of systemd-units, whose cache this job restores
         run: ci/release.sh "$RUNNER_TEMP/release"
       # ADR-0140: the release's paseka-engine, paseka-hive-mcp, hive daemon, paseka-inbox and
       # paseka-tg on a scratch root with a fake gateway and Bot API; fails when a detached owner
