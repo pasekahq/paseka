@@ -82,7 +82,7 @@ and keeps
 `paseka.toml`, the token file, the state directory and the directories of `paseka-backup`,
 `~/.local/share/paseka-backup` and `~/.cache/paseka-backup`, naming each: the local backup
 repository there holds copies of `paseka.toml` and the bot token, so remove it by hand when no
-copy may stay. The engine still needs the qb gateway,
+copy may stay. Claude Code stays too, and is named when the install added it for the hive. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
 As root, with `--user <account>`, it creates the account with its home (or takes an existing
@@ -170,7 +170,8 @@ system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the sy
 binary, qbd files, group and gateway files it installed new and the usage ledger, runs the
 account's uninstall and
 turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
-the state, the qb credentials and a qb or qbd that was there before, and names them. The record
+the state, the qb credentials, a qb or qbd that was there before and the Ubuntu packages `restic` and
+`sqlite3` when it installed them, and names them. The record
 is `/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
 
 Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of

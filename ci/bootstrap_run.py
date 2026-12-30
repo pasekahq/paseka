@@ -88,7 +88,10 @@ manager for the unit file, a rerun from a release whose hive has another build i
 the enabled services, ``paseka-hive.service`` and ``paseka-hive-mcp.service`` among them, once
 ``install.sh`` pointed ``hive/current`` at it, and a rerun of that release restarting none, a
 corrupted archive refused before any write, a repository without a release
-refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
+refused with one line naming ``--release-dir``, a 403 of the API refused with one line naming
+``--tag``, for ``--uninstall`` without it, profile full with ``TMPDIR`` on a ``noexec`` mount refused
+before any write with one line naming ``TMPDIR`` and profile minimal installed there, an uninstall
+naming the Claude Code the install added and not one that was there before, an uninstall removing the binaries, the backup
 ``paseka-backup`` among them, through the install record, the units, and the plugin and
 connector files of ``install.manifest`` with the manifest and, untouched, the connectors'
 directory, and keeping an edited file of each, named, a file of the
@@ -106,7 +109,8 @@ Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, 
 and qb's source archive ``source.tar.gz`` at the pin, which the fake GitHub serves at the paths of
 ``ecosystem.lock``; a fake OAuth token endpoint on loopback port 443 is the login's token_url and
 a fake Bot API answers the account's ``paseka-tg``. Root without ``--user`` refused; a corrupted
-qb download refused before any write; profile ``full`` on a PATH without ``restic`` asking a
+qb download refused before any write; profile ``full`` with ``TMPDIR`` on a ``noexec`` mount refused
+before any write; profile ``full`` on a PATH without ``restic`` asking a
 recording ``apt-get`` for exactly ``restic`` and refused with one line when it fails, naming the
 ``universe`` component and ``add-apt-repository universe`` when apt cannot locate ``restic`` or has
 no installation candidate for it, and with both tools calling no ``apt-get`` before the missing
@@ -451,16 +455,18 @@ SECRETS = {"bot token": TOKEN.split(":")[1]}
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
-    """GitHub's release downloads, source archives and releases listing from ``routes``."""
+    """GitHub's release downloads, source archives and releases listing from ``routes``, or the
+    error ``errors`` holds for a path."""
 
     routes: dict[str, bytes] = {}
+    errors: dict[str, int] = {}
     seen: list[str] = []
 
     def do_GET(self) -> None:  # noqa: N802 - the handler's name is fixed by http.server
         self.seen.append(self.path)
         body = self.routes.get(self.path)
-        if body is None:
-            self.send_error(404)
+        if body is None or self.path in self.errors:
+            self.send_error(self.errors.get(self.path, 404))
             return
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -1016,6 +1022,15 @@ def serve(release: Path, work: Path) -> tuple[http.server.ThreadingHTTPServer, s
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def noexec_dir() -> Path:
+    """A new directory on a file system mounted noexec that the current account may write to:
+    /run/lock on Ubuntu."""
+    for root in ("/run/lock", "/dev/shm"):
+        if os.access(root, os.W_OK) and os.statvfs(root).f_flag & os.ST_NOEXEC:
+            return Path(tempfile.mkdtemp(prefix="paseka-noexec-", dir=root))
+    raise Failure("neither /run/lock nor /dev/shm is a writable noexec mount")
 
 
 def run(release: Path, work: Path) -> bool:
@@ -2318,6 +2333,71 @@ def run(release: Path, work: Path) -> bool:
             raise Failure("the refused run wrote into HOME or called systemctl")
         return f"an empty releases listing: {message!r}"
 
+    def api_limit() -> str:
+        """GitHub answers 403 once the address has used up its anonymous API requests: the message
+        names --tag, which an install takes and an uninstall does not."""
+        empty = work / "home-limit"
+        empty.mkdir()
+        calls = len(bootstrap.calls())
+        latest, releases = f"/repos{REPO}/releases/latest", f"/repos{REPO}/releases?per_page=30"
+        Fake.errors.update({latest: 403, releases: 403})
+        try:
+            stable = refused(bootstrap(empty, answers, piped=True), "release", latest, "HTTP 403", "--tag")
+            nightly = refused(bootstrap(empty, ("--channel", "nightly", *answers), piped=True),
+                              "release", releases, "HTTP 403", "--tag")
+            removal = refused(bootstrap(empty, ("--uninstall",), piped=True), "release", "HTTP 403")
+            printed = refused(bootstrap(empty, ("--print-tag",), piped=True), "release", "HTTP 403")
+        finally:
+            Fake.errors.clear()
+        if "--tag" in removal + printed:
+            raise Failure(f"--tag helps neither --uninstall nor --print-tag: {removal!r}, {printed!r}")
+        if any(empty.iterdir()) or new_calls(calls):
+            raise Failure("a refused run wrote into HOME or called systemctl")
+        return f"HTTP 403 of the API: {stable!r}; {nightly!r}; with --uninstall {removal!r}"
+
+    def no_exec() -> str:
+        """Profile full with a temporary directory mounted noexec stops before any write and names
+        TMPDIR; profile minimal, which runs nothing from there, installs."""
+        where = noexec_dir()
+        other = work / "home-noexec"
+        other.mkdir()
+        calls = len(bootstrap.calls())
+        try:
+            env = {"TMPDIR": str(where)}
+            message = refused(bootstrap(other, ("--profile", "full", *answers), env=env),
+                              "work", "noexec", "TMPDIR", "nothing was installed")
+            if any(other.iterdir()) or new_calls(calls) or any(where.iterdir()):
+                raise Failure(f"the refused run wrote into HOME or {where} or called systemctl")
+            ok(bootstrap(other, ("--release-dir", str(release), "--profile", "minimal", *answers), env=env))
+        finally:
+            shutil.rmtree(where, ignore_errors=True)
+        return f"TMPDIR on a noexec mount: {message!r}, nothing written; profile minimal installs"
+
+    def additions_named() -> str:
+        """The uninstall names the Claude Code the install added, and does not name one that was
+        there before."""
+        named = {}
+        for had in (False, True):
+            other = work / f"home-claude-{had}"
+            claude, added = other / ".local/bin/claude", other / ".config/paseka/bootstrap.claude"
+            if had:
+                claude.parent.mkdir(parents=True)
+                claude.write_text("#!/bin/sh\necho the owner\'s own\n", encoding="utf-8")
+                claude.chmod(0o755)
+            else:
+                other.mkdir()
+            ok(bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers)))
+            if added.exists() == had:
+                raise Failure(f"with a claude there before ({had}) {added} exists: {added.exists()}")
+            done = bootstrap(other, ("--uninstall",))
+            ok(done)
+            named[had] = [x for x in done.stdout.splitlines() if x.startswith(f"kept {claude}")]
+            if not claude.exists() or added.exists():
+                raise Failure(f"the uninstall removed {claude} or left {added}")
+        if len(named[False]) != 1 or "Claude Code" not in named[False][0] or named[True]:
+            raise Failure(f"the uninstall names claude as {named}")
+        return f"claude added by the install: {named[False][0]!r}; one that was there before: not named"
+
     def uninstall() -> str:
         listed = [line.partition("  ")[2] for line in
                   (home / MANIFEST).read_text(encoding="utf-8").splitlines()
@@ -2418,6 +2498,9 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap restarts the hive's services onto a switched release", hive_switched),
             check("bootstrap corrupted asset", corrupted),
             check("bootstrap no release", no_release),
+            check("bootstrap GitHub's API limit", api_limit),
+            check("bootstrap a noexec temporary directory", no_exec),
+            check("bootstrap uninstall names the Claude Code it added", additions_named),
             check("bootstrap uninstall", uninstall),
             check("bootstrap uninstall again", uninstall_again),
         ]
@@ -2732,6 +2815,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     rrecord = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.record")
     chatgpt_rrecord = Path(f"/var/lib/paseka/bootstrap.{CHATGPT_ACCOUNT}.record")
     rsums = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256")
+    rpackages = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.packages")
     kept_locale = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.ru.txt")
     linger = Path(f"/var/lib/systemd/linger/{ACCOUNT}")
     github = ("--github", base, "--github-api", base)
@@ -2902,6 +2986,28 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     def apt_calls(log: Path) -> list[str]:
         return log.read_text(encoding="utf-8").splitlines()
 
+    def root_no_exec() -> str:
+        """Profile full as root with a temporary directory mounted noexec stops before any write."""
+        where = noexec_dir()
+        try:
+            done = sudo("env", f"TMPDIR={where}", "sh", str(SCRIPT), "--user", ACCOUNT, "--profile", "full",
+                        "--tag", TAG, *github, *answers)
+            message = refused(done, "work", "noexec", "TMPDIR", "nothing was installed")
+            if any(where.iterdir()):
+                raise Failure(f"the refused run left files in {where}")
+        finally:
+            sudo("rm", "-rf", str(where))
+        try:
+            pwd.getpwnam(ACCOUNT)
+        except KeyError:
+            pass
+        else:
+            raise Failure("the refused run created the account")
+        left = qb_absent() + [str(p) for p in (rrecord, linger) if p.exists()]
+        if left:
+            raise Failure(f"the refused run wrote {left}")
+        return f"TMPDIR on a noexec mount: {message!r}; no account, qb file, group or record made"
+
     def backup_packages() -> str:
         """Profile full as root asks apt-get for exactly the missing one of the backup tools, names
         the universe component when apt has no candidate for it, and with both on PATH calls no
@@ -2970,8 +3076,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         absent, _ = apt_full(f"touch {packages}/sqlite3; chmod 0755 {packages}/sqlite3", args=())
         message = refused(absent, "packages", "restic is not on PATH after apt-get install restic")
         diff = changed(before, installed_files())
-        if diff or timer() == "enabled":
-            raise Failure(f"the refused run changed {diff[:5]} or enabled {BACKUP_TIMER}")
+        if diff != [str(rpackages)] or root_read(str(rpackages)) != "sqlite3\n" or timer() == "enabled":
+            raise Failure(f"the refused run changed {diff[:5]}, not only {rpackages} naming sqlite3, or "
+                          f"enabled {BACKUP_TIMER}")
         (packages / "sqlite3").unlink()
         put = " ".join(f"touch {packages}/{c}; chmod 0755 {packages}/{c};" for c in BACKUP_TOOLS)
         done, _ = apt_full(put, args=(), source=("--tag", TAG))
@@ -3010,8 +3117,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"paseka-plugins.service is {host!r}, paseka plugin list: "
                           f"{listing.stdout.strip()} {listing.stderr.strip()}")
         hive = hive_running(home)
-        return (f"apt-get install leaving restic absent: {message!r}, nothing written, "
-                f"{BACKUP_TIMER} not enabled; one putting both on PATH: {line!r}, "
+        return (f"apt-get install leaving restic absent: {message!r}, nothing written "
+                f"but the sqlite3 it added recorded, {BACKUP_TIMER} not enabled; one putting both on PATH: {line!r}, "
                 f"{BACKUP_TIMER} and {NIGHT_TIMER} enabled for {ACCOUNT} in {home}, "
                 f"paseka-plugins.service active with {plugins}; the model asset handed over "
                 f"and installed with [garden.embedder], {dense}; {hive}")
@@ -3779,9 +3886,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     def qb_uninstall() -> str:
         _, home = account()
         paths = qb_paths(home)
-        done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
+        # backup_installed left the two packages its apt-get installed on this PATH.
+        done = sudo("env", f"PATH={packages}:{farm}", "sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
         ok(done)
-        lines_of(done, f"removed {paths['usage']}")
+        lines_of(done, f"removed {paths['usage']}", f"removed {rpackages}",
+                 f"kept the Ubuntu packages {' '.join(BACKUP_TOOLS)}, which bootstrap.sh installed")
         listed = entries(str(home))
         left = qb_absent() + [p for p in (paths["gateway"], paths["unit"], paths["dropin"], paths["usage"])
                               if p in listed]
@@ -4103,6 +4212,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             p.startswith(units) and listed[p].split()[2] == "f") or p == paths["usage"])
         if left:
             raise Failure(f"the uninstall left {left[:5]}")
+        if "Ubuntu packages" in done.stdout:
+            raise Failure("the uninstall names packages this install did not add")
         keep = (f"{home}/.config/paseka/paseka.toml", f"{home}/.config/paseka/telegram.token",
                 f"{home}/.local/state/paseka")
         for path in keep:
@@ -4409,6 +4520,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     try:
         results = [notices.check(qb_fold, "root without --user", no_user),
                    notices.check(qb_fold, "corrupted qb download", corrupted_qb),
+                   notices.check(qb_fold, "a noexec temporary directory", root_no_exec),
                    notices.check(qb_fold, "backup packages", backup_packages)]
         made = notices.check(qb_fold, "symbolic link and foreign owner refused", account_files)
         results.append(made)

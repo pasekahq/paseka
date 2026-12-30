@@ -28,6 +28,8 @@
 # its .sha256 line before it is unpacked into a temporary directory. --release-dir takes an
 # unpacked release directory instead. install.sh
 # --verify checks SHA256SUMS before anything is written, then install.sh installs the release.
+# Profile full runs a program of the release from the temporary directory, so before it downloads the
+# release it checks that one can run there; on a noexec mount it fails naming TMPDIR.
 # install.sh, the units and paseka.toml.in come from the directory of this script when $0 names a
 # readable file bootstrap.sh beside them (a checkout), else from the source archive of TAG. The
 # base URLs are --github (or PASEKA_GITHUB, default https://github.com) and --github-api (or
@@ -219,11 +221,13 @@
 # and keeps hive.toml, paseka.toml, the token file, the state directory and paseka-backup's
 # ~/.local/share/paseka-backup and ${XDG_CACHE_HOME:-$HOME/.cache}/paseka-backup, whose repository
 # holds copies of paseka.toml and the token, naming them; it removes
-# bootstrap.sha256, bootstrap.channel and bootstrap.pending with the record. As root it first
+# bootstrap.sha256, bootstrap.channel, bootstrap.claude and bootstrap.pending with the record. It
+# keeps, and names, the Claude Code it installed, which bootstrap.claude says. As root it first
 # disables and removes the system units of the root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
 # linger off only when it turned it on, removes the usage ledger's directory, and
-# keeps the account, its home and the qb credentials, naming them. A failure exits 1 (2 for usage)
+# keeps the account, its home, the qb credentials and the Ubuntu packages it installed, which
+# bootstrap.NAME.packages beside the root record lists, naming them. A failure exits 1 (2 for usage)
 # with one line naming the step.
 set -eu
 
@@ -318,6 +322,7 @@ packages_step() {
     # shellcheck disable=SC2086 # package names hold no space
     if ! reason=$(DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get $args 2>&1 < /dev/null); then
       said=$(printf '%s\n' "$reason" | tail -n 2)
+      (packages_record) || true
       case "$reason" in
         *"has no installation candidate"* | *"Unable to locate package"*)
           fail packages "apt-get $args: $said; the apt sources lack Ubuntu's universe component, which holds restic: enable it with add-apt-repository universe, then rerun bootstrap.sh" ;;
@@ -326,9 +331,53 @@ packages_step() {
     fi
   done
   for cmd in $missing; do
-    command -v "$cmd" > /dev/null 2>&1 || fail packages "$cmd is not on PATH after apt-get install $cmd"
+    command -v "$cmd" > /dev/null 2>&1 || {
+      (packages_record) || true
+      fail packages "$cmd is not on PATH after apt-get install $cmd"
+    }
   done
   echo "installed the Ubuntu packages $missing for paseka-backup.timer"
+  (packages_record)
+}
+
+# Adds those of $missing that are on PATH now, which apt-get installed, to $rpackages: at once and
+# also for a run that fails, since the next one finds them there and would not know whose they are.
+# Call it in a subshell: it sets variables its callers use.
+packages_record() {
+  read_packages
+  added=""
+  for cmd in restic sqlite3; do
+    if has "$cmd" "$packages" || { has "$cmd" "$missing" && command -v "$cmd" > /dev/null 2>&1; }; then
+      added="$added${added:+ }$cmd"
+    fi
+  done
+  [ -n "$added" ] || return 0
+  reason=$(mkdir -p "$rootdir" 2>&1 && chmod 0755 "$rootdir" 2>&1) || fail record "$reason"
+  for cmd in $added; do echo "$cmd"; done > "$work/packages" || fail record "cannot write $work/packages"
+  put "$work/packages" "$rpackages" 0600
+}
+
+# Sets $packages to the Ubuntu packages packages_step installed for $user, as $rpackages lists them,
+# one per line. The root record keeps the lines of v0.1.0-alpha.9, so they have a file of their own.
+read_packages() {
+  packages=""
+  [ -e "$rpackages" ] || return 0
+  { [ -f "$rpackages" ] && [ -r "$rpackages" ]; } || fail record "cannot read $rpackages"
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      restic | sqlite3) if ! has "$line" "$packages"; then packages="$packages${packages:+ }$line"; fi ;;
+      *) fail record "$rpackages has a malformed line: $line" ;;
+    esac
+  done < "$rpackages"
+}
+
+# Names, for the uninstall, those of $packages whose command is still there.
+packages_kept() {
+  still=""
+  for cmd in $packages; do
+    if command -v "$cmd" > /dev/null 2>&1; then still="$still${still:+ }$cmd"; fi
+  done
+  if [ -n "$still" ]; then echo "kept the Ubuntu packages $still, which bootstrap.sh installed"; fi
 }
 
 # The line scanner of paseka.toml, awk functions toml_keys and merge begin their programs with.
@@ -575,6 +624,17 @@ fetch() {
   reason=$(download -fsSL -o "$2" "$1" 2>&1) || fail "$3" "cannot fetch $1: $reason"
 }
 
+# Fails the step work unless a program runs from $work, where the release is unpacked; the message
+# names TMPDIR. Profile full runs the release's paseka-garden-embed from there, in root mode from the
+# account's copy beside $work.
+work_runs() {
+  { printf '#!/bin/sh\nexit 0\n' > "$work/runs" && chmod 0700 "$work/runs"; } || fail work "cannot write $work/runs"
+  if ! reason=$("$work/runs" 2>&1 < /dev/null); then
+    fail work "no program can run from the temporary directory $work (${reason##*: }), as on a file system mounted noexec: rerun with TMPDIR set to a directory where one can, as in ... | TMPDIR=/var/tmp sh -s -- ... or, as root, ... | sudo TMPDIR=/var/tmp sh -s -- ...; nothing was installed"
+  fi
+  rm -f "$work/runs"
+}
+
 # Sets $want to the sha256 of the sha256sum line in the file $1, which must name the file $2;
 # fails the step model otherwise.
 model_line() {
@@ -595,7 +655,8 @@ model_line() {
 # model_put. The model comes from --model FILE, checked against FILE.sha256 beside it, else from
 # the release downloaded by tag: its asset's .sha256 line, and the asset only when $model lacks
 # those bytes. A file that does not match its line fails the run before any write; no source
-# leaves the model in place to verify.
+# leaves the model in place to verify. Root's account install takes --model too, after root's own
+# writes, so a refusal of that file does not say that nothing was installed.
 model_step() {
   embedder="" staged=""
   if [ "$profile" != full ]; then return 0; fi
@@ -606,7 +667,7 @@ model_step() {
     model_line "$model_from.sha256" "${model_from##*/}"
     got=$(sha256sum < "$model_from" 2>&1) || fail model "$got"
     [ "${got%% *}" = "$want" ] ||
-      fail model "$model_from does not match its .sha256; nothing was installed"
+      fail model "$model_from does not match its .sha256"
     staged=$model_from
   elif [ -n "$base" ]; then
     mkdir "$work/model"
@@ -629,7 +690,7 @@ model_step() {
     return 0
   fi
   if ! said=$("$helper" verify "$mfile" 2>&1 < /dev/null); then
-    [ -z "$staged" ] || fail model "$helper verify refused $mfile: $said; nothing was installed"
+    [ -z "$staged" ] || fail model "$helper verify refused $mfile: $said"
     echo "the garden searches by words only: $helper verify refused $model: $(printf '%s' "$said" | tr '\n' ' ')"
     return 0
   fi
@@ -1054,7 +1115,8 @@ cleanup() {
 }
 
 # Prints the paths of the kept configuration, token, state and paseka-backup's directories that
-# exist; the backup's hold copies of the configuration and the token.
+# exist, the backup's holding copies of the configuration and the token, and Claude Code's when
+# claude_step installed it, which $claude_was says.
 kept() {
   for path in "$toml" "$tokenfile" "$confdir/hive.toml" "$statedir"; do
     if [ -e "$path" ]; then echo "kept $path"; fi
@@ -1065,10 +1127,15 @@ kept() {
   if [ -e "$backup_cache" ]; then
     echo "kept $backup_cache: the backup's cache and spool, with copies of the state"
   fi
+  if [ "$claude_was" -eq 1 ] && { [ -e "$bindir/claude" ] || [ -L "$bindir/claude" ]; }; then
+    echo "kept $bindir/claude: Claude Code, which bootstrap.sh installed for the hive's heads"
+  fi
 }
 
 uninstall() {
   read_record
+  claude_was=0
+  if [ -f "$claude_added" ]; then claude_was=1; fi
   unstage
   if [ ! -e "$own" ] && [ ! -e "$record" ]; then
     echo "nothing to uninstall: neither $own nor $record exists"
@@ -1177,7 +1244,7 @@ uninstall() {
   if [ -d "$hivedir" ] && [ -z "$(ls -A "$hivedir")" ]; then
     rmdir "$hivedir" || fail hive "cannot remove $hivedir"
   fi
-  for path in "$own" "$sums" "$channel_file" "$pending"; do
+  for path in "$own" "$sums" "$channel_file" "$claude_added" "$pending"; do
     if [ -e "$path" ]; then
       rm -f "$path" || fail record "cannot remove $path"
       echo "removed $path"
@@ -1232,6 +1299,25 @@ highest_tag() {
   [ -z "$best" ] || printf '%s\n' "$best"
 }
 
+# Requests $1 of the GitHub API into the file $2 and sets $code to the HTTP status, failing the step
+# release for one other than 200 and 404. The message for 403 and 429, GitHub's answer once the
+# address has used up its anonymous requests, names --tag, except for a run of --uninstall,
+# --qb-code-file or --print-tag, which it does not help.
+api_get() {
+  code=$(download -sSL -o "$2" -w '%{http_code}' "$1" 2> "$work/api.err") ||
+    fail release "cannot fetch $1: $(cat "$work/api.err")"
+  case "$code" in
+    200 | 404) return 0 ;;
+    403 | 429) ;;
+    *) fail release "cannot fetch $1: HTTP $code" ;;
+  esac
+  hint=""
+  if [ "${install:-1}" -eq 1 ] && [ "$print_tag" -eq 0 ]; then
+    hint=", or now with --tag TAG, a tag of $github/$repo/releases, which needs no API request"
+  fi
+  fail release "cannot fetch $1: HTTP $code, probably GitHub's limit of 60 anonymous API requests an hour for this address; rerun in an hour$hint"
+}
+
 # Sets an empty $tag to the newest release of $channel (ADR-0153, amendment of 2026-12-08):
 # stable, the release GitHub marks latest, or nightly, the highest by semver of the first page of
 # the API's list, pre-releases included (the list is ordered by creation, not by version), which
@@ -1240,18 +1326,18 @@ highest_tag() {
 release_tag() {
   if [ -z "$tag" ] && [ "$channel" != nightly ]; then
     url=$api/repos/$repo/releases/latest
-    code=$(download -sSL -o "$work/latest.json" -w '%{http_code}' "$url" 2> "$work/latest.err") ||
-      fail release "cannot fetch $url: $(cat "$work/latest.err")"
+    api_get "$url" "$work/latest.json"
     case "$code" in
       200)
         tag=$(tag_name "$work/latest.json")
         [ -n "$tag" ] || fail release "$url names no tag_name" ;;
       404) echo "$repo has no stable release yet: channel stable takes the newest release, as channel nightly does" >&2 ;;
-      *) fail release "cannot fetch $url: HTTP $code" ;;
     esac
   fi
   if [ -z "$tag" ]; then
-    fetch "$api/repos/$repo/releases?per_page=30" "$work/releases.json" release
+    url="$api/repos/$repo/releases?per_page=30"
+    api_get "$url" "$work/releases.json"
+    [ "$code" != 404 ] || fail release "cannot fetch $url: HTTP 404"
     tag_names "$work/releases.json" > "$work/releases.tags"
     tag=$(highest_tag "$work/releases.tags")
     [ -n "$tag" ] || fail release "$repo has no release yet; pass --release-dir DIR, an unpacked release directory such as the artifact paseka-x86_64-unknown-linux-musl of the latest green main"
@@ -1606,6 +1692,9 @@ claude_step() {
     echo "no Claude Code for the hive's heads: $claude_installer did not install $claude: $(printf '%s' "$said" | tail -n 1); $how"
     return 0
   fi
+  # The uninstall names it by this file; the record keeps the lines of v0.1.0-alpha.9.
+  printf '%s\n' "$claude" > "$work/claude-added"
+  put "$work/claude-added" "$claude_added" 0600
   echo "installed Claude Code into $claude for the hive's heads with $claude_installer"
 }
 
@@ -1878,6 +1967,7 @@ account_main() {
   sums=$confdir/bootstrap.sha256
   pending=$confdir/bootstrap.pending
   channel_file=$confdir/bootstrap.channel
+  claude_added=$confdir/bootstrap.claude
   channel_default "$confdir"
   bindir=$HOME/.local/bin
   record=$bindir/paseka-install.record
@@ -1902,6 +1992,9 @@ account_main() {
   need tar tar
   need systemctl systemd
 
+  read_record
+  if [ -z "$profile" ]; then profile=${recorded_profile:-full}; fi
+  if [ "$profile" = full ] && [ -z "$release" ]; then work_runs; fi
   release_step
   deploy_step
   locale=$deploy/bootstrap.ru.txt
@@ -1912,8 +2005,6 @@ account_main() {
   fi
   printf '%s\n' "$verified"
 
-  read_record
-  if [ -z "$profile" ]; then profile=${recorded_profile:-full}; fi
   engine=$recorded_engine
   if [ "$system_engine" -eq 1 ]; then engine=system; fi
   if [ "$engine" = system ] && [ ! -f "$system_unit" ]; then
@@ -3251,8 +3342,15 @@ qb_system_uninstall() {
 }
 
 root_uninstall() {
+  read_packages
   if [ ! -e "$rrecord" ]; then
     echo "nothing to uninstall: no $rrecord"
+    packages_kept
+    # A run that failed before its root record left only this file.
+    rm -f "$rpackages" || fail record "cannot remove $rpackages"
+    if [ -d "$rootdir" ] && [ -z "$(ls -A "$rootdir")" ]; then
+      rmdir "$rootdir" || fail record "cannot remove $rootdir"
+    fi
     if [ -n "$home" ]; then echo "kept the account $user and its home $home"; fi
     return 0
   fi
@@ -3311,7 +3409,7 @@ root_uninstall() {
     reason=$(loginctl disable-linger "$user" 2>&1 < /dev/null) || fail linger "loginctl disable-linger $user: $reason"
     echo "turned linger off for $user"
   fi
-  for path in "$rsums" "$rpending"; do
+  for path in "$rsums" "$rpending" "$rpackages"; do
     if [ -e "$path" ]; then
       rm -f "$path" || fail record "cannot remove $path"
       echo "removed $path"
@@ -3326,6 +3424,7 @@ root_uninstall() {
   if [ -z "$(ls -A "$rootdir")" ]; then
     rmdir "$rootdir" || fail record "cannot remove $rootdir"
   fi
+  packages_kept
   echo "kept the account $user and its home $home"
   echo "uninstalled for $user: the account, its home and its kept files above stay"
 }
@@ -3373,6 +3472,7 @@ root_main() {
   rrecord=$rootdir/bootstrap.$user.record
   rsums=$rootdir/bootstrap.$user.sha256
   rpending=$rootdir/bootstrap.$user.pending
+  rpackages=$rootdir/bootstrap.$user.packages
   kept_script=$rootdir/bootstrap.$user.sh
   kept_locale=$rootdir/bootstrap.$user.ru.txt
   waitunit=paseka-qb-login-$user
@@ -3422,6 +3522,9 @@ root_main() {
   need groupadd passwd
   need usermod passwd
   need cmp diffutils
+  # With --release-dir and no --model nothing of the release runs from there but the check of a model
+  # the account has, whose refusal only leaves the garden to search by words.
+  if [ "$profile" = full ] && { [ -z "$release" ] || [ -n "$model_from" ]; }; then work_runs; fi
 
   if [ "$profile" = system ] && [ -n "$home" ] && ! getent group "$user" > /dev/null; then
     fail account "profile system runs the engine with Group=$user, and $user has no group of that name"

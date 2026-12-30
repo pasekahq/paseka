@@ -614,3 +614,21 @@ nothing changed, while the old code ran on.
 
 Tests: `ci/bootstrap_run.py` cuts a run in the wait for the owner's turn and lets `enable --now` fail; its
 mode root lets qbd's restart fail, and then the engine's after the restart of the account's manager.
+
+## Amendment 2026-12-30 (second): messages of a refused install and of the uninstall
+
+Issue #1251.
+
+- **A `noexec` temporary directory.** Profile full runs the release's `paseka-garden-embed` from the
+  temporary directory. With `/tmp` mounted `noexec` a root install stopped there, in the account's part,
+  after root had written its files. The script now runs a small program from the directory before it
+  downloads the release or installs anything, and when that fails stops with a line that names `TMPDIR`.
+  Profiles minimal and system run nothing from there and are not refused.
+- **GitHub's API limit.** The message for a 403 or 429 of the API names `--tag`, which needs no API request.
+- **What the uninstall leaves.** It also names the Claude Code and the Ubuntu packages the install added.
+  The records keep the lines of v0.1.0-alpha.9, so each has a file of its own: `bootstrap.claude` beside
+  `bootstrap.record`, and `/var/lib/paseka/bootstrap.NAME.packages`, one package per line, written as soon as
+  `apt-get` ends, also in a run that fails. Both go with the records. An install of an earlier release has neither file, so its uninstall names neither.
+
+Tests: `ci/bootstrap_run.py` in both modes, with a temporary directory on a `noexec` mount, a fake GitHub
+that answers 403, and an uninstall with and without a `claude` of the owner's.
