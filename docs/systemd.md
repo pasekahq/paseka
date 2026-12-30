@@ -171,10 +171,11 @@ unit with the two timers below once replication is on, the age key exists and th
 [docs/runbooks/backup-restore.md](runbooks/backup-restore.md) part 9.
 
 `paseka-backup-replica-watch.timer` starts the oneshot `paseka-backup-replica-watch.service` every
-30 minutes: `paseka-backup replica-watch` compares each replicated database's modification time with
-its replica's end, alerts above `[replication] lag_alert` (default 20 minutes), and alerts when the
-replicate unit is not active or restarted since the last run; only the second bad check in a row
-fails the unit, once per episode, and starts `paseka-alert@paseka-backup-replica-watch.service`.
+30 minutes: `paseka-backup replica-watch` finds the oldest change of each replicated
+database that its replica lacks, alerts when it is older than `[replication] lag_alert` (default 20
+minutes), and alerts when the replicate unit is not active or restarted since the last run; only the
+second bad check in a row fails the unit, once per episode, and starts
+`paseka-alert@paseka-backup-replica-watch.service`.
 `paseka-backup-replica-check.timer` starts the oneshot `paseka-backup-replica-check.service` each
 Wednesday: `paseka-backup replica-check` waits for the nightly backup's spool lock, restores each
 replica's latest position into its cache directory, checks it by size and removes it; a failure

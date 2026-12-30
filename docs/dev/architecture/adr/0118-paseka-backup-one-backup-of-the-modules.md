@@ -735,20 +735,31 @@ daily change), Litestream ships only the WAL frames written since its last sync.
   gets the same signal and ships its last WAL segments. Amended 2026-12-24 (issue #943): it
   replaced itself with Litestream before, and Litestream 0.3.14 exits 1 when its closing
   checkpoint is cancelled at a stop, which failed the unit on every planned stop.
-- `replica-watch` runs once. A database's lag is the newer modification time of it and its `-wal`
-  minus the latest `end` of `litestream generations` (0 when later; that output must be the header
-  `name generation lag start end` and five columns per generation with RFC 3339 times). A check is
-  bad when a lag exceeds `lag_alert`, a replica has no generation, `paseka-backup-replicate.service`
-  is not `active` or its `NRestarts` (`ActiveState` and `NRestarts` of `systemctl --user show`) is
-  above the previous run's; a lower one (a start by hand) is the new base. The first bad check
-  prints its causes, exit 0; the second in a row starts an episode, one stderr line `paseka-backup:
+- `replica-watch` runs once. A database's lag is the age of the oldest change seen by a check that
+  its replica lacks, 0 when it lacks none. A change's time is when Litestream last wrote the newest
+  shadow WAL of the current generation, if the live `-wal` has the same header and no commit after
+  the shadow's end; otherwise the newer modification time of the database and its `-wal`. The
+  replica lacks a change more than 10 s later than the latest `end` of `litestream generations`
+  (that output must be the header `name generation lag start end` and five columns per generation
+  with RFC 3339 times): the bucket's clock stamps the `end`. So a last change within those 10 s, or
+  one made while the last segment was uploaded, counts as shipped until the next change. While the
+  replica does not pass the oldest change a check saw, the next check keeps that time, so a database
+  written all the time has a lag too, counted from the first check after its replica stopped.
+  Amended 2026-12-30 (issue #1506): the lag was the modification time minus the `end`, which called
+  an idle period before a write, or a checkpoint without new data, a lag. A check is bad when a lag
+  exceeds `lag_alert`, a replica has no generation, `paseka-backup-replicate.service` is not
+  `active` or its `NRestarts` (`ActiveState` and `NRestarts` of `systemctl --user show`) is above
+  the previous run's; a lower one (a start by hand) is the new base. The first bad check prints its
+  causes, exit 0; the second in a row starts an episode, one stderr line `paseka-backup:
   replica-watch: <cause>` per cause and exit 1, which `OnFailure=` turns into the one notice; later
   bad checks print that the episode goes on, exit 0; a good check prints one line, after an episode
   that it ended. The bad count and `NRestarts` are
-  `$XDG_CACHE_HOME/paseka-backup/replica-watch.state` (`bad <n>`, `nrestarts <n>`), written through
-  a temporary file and a rename. A watch that cannot run (Litestream missing or of another version,
-  an unreadable `generations` output or state file, `systemctl` failing) exits 1 with one line,
-  which alerts too, and leaves the state as it was.
+  `$XDG_CACHE_HOME/paseka-backup/replica-watch.state` (`bad <n>`, `nrestarts <n>`), the oldest
+  changes not shipped `replica-watch.unshipped` beside it (`<seconds since 1970> <module>/<name>`;
+  its own file, since earlier releases refuse another line in the first), each written through a
+  temporary file and a rename. A watch that cannot run (Litestream missing or of another version, an
+  unreadable `generations` output or state file, `systemctl` failing) exits 1 with one line, which
+  alerts too, and leaves the state as it was.
 - `replica-check` runs once. It takes the spool's lock of section 6, waiting while the nightly run
   holds it, so the two heavy jobs never share background.slice's IO (a nightly run started meanwhile
   stops with its line of section 6). In a fresh `$XDG_CACHE_HOME/paseka-backup/replica-check` it
