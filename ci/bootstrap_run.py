@@ -1754,7 +1754,7 @@ def run(release: Path, work: Path) -> bool:
         if "nothing changed" not in done.stdout or new_calls(calls) or changed(before, snapshot(home)):
             raise Failure(f"a rerun without --lang changed {changed(before, snapshot(home))}, "
                           f"called {new_calls(calls)}: {done.stdout[-800:]}")
-        prompt = "Language / Язык (ru, en) ["
+        prompt = f"{russian_text('ask_language')} ["
 
         def enter(seen: str, typed: int) -> bytes | None:
             return b"\n" if typed == 0 and prompt in seen else None
@@ -1802,7 +1802,7 @@ def run(release: Path, work: Path) -> bool:
     chooser_args = ("--release-dir", str(release), "--profile", "minimal", "--token-file",
                     str(bootstrap.token_file), "--owner-id", OWNER, "--bot-name", RU_NAME)
 
-    language = "Language / "
+    language = f"{russian_text('ask_language')} ["
 
     def choose(provider: bytes) -> Callable[[str, int], bytes | None]:
         """Types ru at the language prompt, then ``provider`` at the Russian provider question."""

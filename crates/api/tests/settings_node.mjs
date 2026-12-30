@@ -411,6 +411,47 @@ const tests = {
     }
   },
 
+  async 'the language is offered by its own name and changes the page, its title and the skip link'() {
+    const c = await openClient(process.argv[2], '#/settings', function (method, target) { return { body: structuredClone(ANSWERS[target]) }; });
+    const { document, PasekaI18n: I } = c.window;
+    const chrome = function () { return [document.documentElement.getAttribute('lang'), document.title, document.getElementById('skip').textContent]; };
+    // The page names them before any script runs.
+    const html = fs.readFileSync(path.join(process.argv[2], 'index.html'), 'utf8');
+    assert.ok(html.includes('<title>' + I.t('brand') + '</title>') && html.includes('>' + I.t('skip') + '</a>'), 'index.html in English');
+    assert.deepEqual(chrome(), ['en', I.t('brand'), I.t('skip')]);
+    const select = document.getElementById('lang');
+    assert.deepEqual(select.querySelectorAll('option').map(function (o) { return [o.value, o.textContent]; }),
+      [['ru', '\u0420\u0443\u0441\u0441\u043a\u0438\u0439'], ['en', 'English']]);
+    const english = chrome();
+    select.value = 'ru';
+    select.dispatch('change');
+    await c.settle();
+    assert.deepEqual(chrome(), ['ru', I.t('brand'), I.t('skip')]);
+    assert.ok(chrome().every(function (text, i) { return text && text !== english[i]; }), 'every text of the page changed');
+  },
+
+  async 'the search finds the language by the own name of each, and the letter yo typed as ye'() {
+    // A setting labelled with the Russian word for ice, which has the letter.
+    const ice = setting('ice', '1', { label: '\u041b\u0451\u0434' });
+    const c = await openClient(process.argv[2], '#/settings', function (method, target) {
+      return { body: target === '/api/plugins/alpha/settings' ? [ice] : structuredClone(ANSWERS[target]) };
+    });
+    c.window.setTimeout = function (run, ms) { if (ms < 1000) run(); return 0; };
+    const found = async function (typed) {
+      const search = c.window.document.getElementById('set-search');
+      search.value = typed;
+      search.dispatch('input');
+      await c.settle();
+      const box = c.main.querySelector('div.search-results');
+      const general = box.querySelectorAll('ul.search-general').flatMap(function (ul) { return ul.querySelectorAll('a'); });
+      return [general.map(function (a) { return a.textContent; }), box.querySelectorAll('div.setting').length];
+    };
+    const language = c.window.PasekaI18n.t('set_language');
+    assert.deepEqual(await found('english'), [[language], 0]);
+    assert.deepEqual(await found('\u0440\u0443\u0441\u0441\u043a\u0438\u0439'), [[language], 0]);
+    assert.deepEqual(await found('\u043b\u0435\u0434'), [[], 1]);
+  },
+
   async 'the search saves a plugin\'s setting in place'() {
     assert.deepEqual(await written('#/settings', async function (p) {
       p.c.window.setTimeout = function (run, ms) { if (ms < 1000) run(); return 0; };

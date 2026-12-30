@@ -120,10 +120,11 @@ Before a ChatGPT sign-in the install prints one `warning:` line: qb signs in as 
 CLI client (the Codex CLI), which OpenAI's terms may not allow for other software; OpenAI's
 documented route for self-hosted machines is Sign in with ChatGPT, which qb does not offer; the
 owner decides whether to sign in this way. A Claude sign-in prints no such line.
-With `--lang ru`, or `ru` at the language prompt, the sign-in's instructions and warnings and the
-summary line are in Russian, from `deploy/bootstrap.ru.txt`; the root record keeps that file
-beside its copy of the script as `/var/lib/paseka/bootstrap.<account>.ru.txt`, and
-`--qb-code-file` speaks the account's `engine.language`.
+With `--lang ru`, or `ru` at the language prompt, the install's questions, the sign-in's
+instructions and warnings and the summary line are in Russian, from `deploy/bootstrap.ru.txt`; the
+root record keeps that file beside its copy of the script as
+`/var/lib/paseka/bootstrap.<account>.ru.txt`, and `--qb-code-file` speaks the account's
+`engine.language`.
 
 Without a terminal, as when an agent runs the install over ssh, the sign-in takes two steps and
 nobody needs a shell on the host. The install starts `qb login` as the account in the transient

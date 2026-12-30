@@ -39,6 +39,7 @@
     I.setLang(lang);
     document.documentElement.setAttribute('lang', I.lang());
     document.title = t('brand');
+    document.getElementById('skip').textContent = t('skip');
   }
 
   applyLang(store.get('lang') || document.documentElement.getAttribute('lang') || 'ru');
@@ -1864,7 +1865,7 @@
     hostDown(main);
     // This browser's preferences: the language and the calendar's week.
     const browser = block(t('set_browser'), '.blk-browser');
-    const langSelect = h('select', { id: 'lang' }, I.LANGS.map(function (l) { return h('option', { value: l, text: l === 'ru' ? 'Русский' : 'English' }); }));
+    const langSelect = h('select', { id: 'lang' }, I.LANGS.map(function (l) { return h('option', { value: l, text: I.LANG_NAMES[l] }); }));
     langSelect.value = I.lang();
     langSelect.addEventListener('change', function () {
       store.set('lang', langSelect.value);
@@ -2196,7 +2197,8 @@
 
   // ---------- Settings → search over every setting (ADR-0130 section 10) ----------
 
-  function norm(text) { return String(text || '').toLowerCase().replace(/ё/g, 'е'); }
+  // Lower case, with the Russian letter yo as ye, as most people type it.
+  function norm(text) { return String(text || '').toLowerCase().replace(/\u0451/g, '\u0435'); }
 
   // Every general setting by its words: its section, its name, the words of its values and where it lives.
   function generalSettings() {
@@ -2204,7 +2206,7 @@
     const browser = t('set_browser');
     const goals = t('set_goals');
     const list = [
-      { section: browser, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
+      { section: browser, title: t('set_language'), words: t('set_language_words') + ' ' + Object.values(I.LANG_NAMES).join(' ') + ' ' + t('set_language_note', { l: '' }), href: '#/settings' },
       { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
       { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_summary_time'), words: t('set_summary_words') + ' ' + t('set_summary_note'), href: '#/settings' },
@@ -3048,8 +3050,6 @@
     renderTop();
     renderNav();
     renderFoot();
-    const skip = document.getElementById('skip');
-    if (skip) skip.textContent = t('skip');
   }
 
   // The pages drawn from the logical today that are drawn again when it has changed; a plugin's settings are not, they

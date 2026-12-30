@@ -189,9 +189,10 @@
 # vendor's terms may not allow for other software, and the owner decides. When that unit
 # cannot start, or qb login fails on a terminal (an empty paste skips it), it prints the root
 # command that runs the login as NAME and reloads the gateway. Either way the run ends as one
-# that signed in. For language ru the lines of the sign-in and the summary line come from
-# bootstrap.ru.txt beside this script, which the root record keeps beside its copy as
-# bootstrap.NAME.ru.txt; --qb-code-file speaks engine.language of NAME's paseka.toml.
+# that signed in. The language question, and for language ru the other questions, the default bot
+# name, the lines of the sign-in and the summary line come from bootstrap.ru.txt beside this script,
+# which the root record keeps beside its copy as bootstrap.NAME.ru.txt; --qb-code-file speaks
+# engine.language of NAME's paseka.toml.
 # --sandbox with --profile minimal or full runs
 # the account install with --sandbox. --profile system first installs the engine's system unit
 # and its qb proxy through install.sh --system NAME, without a sandbox (ADR-0117), or with
@@ -1472,33 +1473,23 @@ deploy_step() {
   fi
 }
 
-# Sets $tty, $lang with its texts and $provider from the flags, the record, the terminal or the
-# current $toml, and checks them.
+# Sets $tty, $lang with its $language_name, and $provider from the flags, the record, the terminal
+# or the current $toml, and checks them.
 language_step() {
   tty=0
   if (true < /dev/tty) 2> /dev/null; then tty=1; fi
   if [ -z "$lang" ]; then
     lang_default
     if [ "$tty" -eq 1 ]; then
-      ask "Language / Язык (ru, en)" "$lang"
+      # In both languages, so the line of the locale file whatever the default is.
+      text=$(sed -n 's/^ask_language=//p' "$locale" 2> /dev/null | head -n 1)
+      ask "${text:-Language (ru, en)}" "$lang"
       lang=$answer
     fi
   fi
   case "$lang" in
-    ru)
-      default_name="Ботик"
-      ask_token="Токен Telegram-бота от @BotFather"
-      ask_keep=" (Enter оставит текущий)"
-      ask_owner="Ваш id пользователя Telegram (цифры; отправьте /start боту @userinfobot, он ответит вашим id)"
-      ask_name="Имя бота"
-      language_name=Russian ;;
-    en)
-      default_name="Buzz"
-      ask_token="Telegram bot token from @BotFather"
-      ask_keep=" (Enter keeps the current one)"
-      ask_owner="Your Telegram user id (digits; send /start to the bot @userinfobot and it replies with your id)"
-      ask_name="Bot name"
-      language_name=English ;;
+    ru) language_name=Russian ;;
+    en) language_name=English ;;
     *) fail answers "the language must be ru or en, got $lang" ;;
   esac
   provider_step
@@ -1551,11 +1542,13 @@ answers_step() {
     token=$(head -n 1 "$token_from" | tr -d ' \t\r')
   elif [ "$tty" -eq 1 ]; then
     if [ -f "$tokenfile" ]; then
-      ask_secret "$ask_token$ask_keep"
+      message ask_token_keep "Telegram bot token from @BotFather (Enter keeps the current one)"
+      ask_secret "$text"
       token=$answer
       if [ -z "$token" ]; then token=$(head -n 1 "$tokenfile" | tr -d ' \t\r'); fi
     else
-      ask_secret "$ask_token"
+      message ask_token "Telegram bot token from @BotFather"
+      ask_secret "$text"
       token=$answer
     fi
   elif [ -f "$tokenfile" ]; then
@@ -1581,7 +1574,8 @@ answers_step() {
   if [ -z "$owner" ]; then
     owner=$(toml_string "$toml" telegram owner_ids)
     if [ "$tty" -eq 1 ]; then
-      ask "$ask_owner" "$owner"
+      message ask_owner "Your Telegram user id (digits; send /start to the bot @userinfobot and it replies with your id)"
+      ask "$text" "$owner"
       owner=$answer
     fi
     [ -n "$owner" ] || fail answers "no terminal to ask for the owner's Telegram id: pass --owner-id ID"
@@ -1593,9 +1587,13 @@ answers_step() {
     if [ -z "$name" ] && [ "$tty" -eq 0 ] && toml_keys | grep -qx 'engine\.bot_name'; then
       fail answers "engine.bot_name of $toml is not a name in double quotes without \\: pass --bot-name NAME"
     fi
-    name=${name:-$default_name}
+    if [ -z "$name" ]; then
+      message default_name "Buzz"
+      name=$text
+    fi
     if [ "$tty" -eq 1 ]; then
-      ask "$ask_name" "$name"
+      message ask_name "Bot name"
+      ask "$text" "$name"
       name=$answer
     fi
   fi
