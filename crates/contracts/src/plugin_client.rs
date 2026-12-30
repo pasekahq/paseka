@@ -36,14 +36,13 @@ pub enum ClientOp {
     GoalsContext,
     /// Reports whether the reply `used` the offer `offer_id`, a `GoalsNudged`.
     GoalsNudged,
-    /// The connector registry with each live check's state, a `ConnectorEntry` list.
+    /// The connectors, built in then of the packages, with their checks' state, a `ConnectorEntry` list.
     Connectors,
     /// The consent page of the OAuth `connector`, a `ConnectorAuthorization`.
     ConnectorAuthorize,
     /// Spends the consent's `state` and stores the grant of `code`, a `ConnectorGrant`.
     ConnectorGrant,
-    /// Registers `connector`, the user's source of `kind` that `command` runs, or of kind `api`
-    /// that `args` registers, its C11 `Manifest`.
+    /// Registers the user's `connector` by `command`, or `args` for `kind` `api`, its C11 `Manifest`.
     ConnectorCustomAdd,
     /// Removes the `connector` that `connector_custom_add` registered and its state, its name.
     ConnectorCustomRemove,
@@ -226,8 +225,7 @@ pub struct PluginEntry {
     /// True when the owner turned it off or declined the offer to turn it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined: Option<bool>,
-    /// The line the package fails to load with; it is then off and the fields but `name` and
-    /// `declined` hold nothing of its manifest. The host's own field, not in C12.
+    /// The line it fails to load with; it is then off, with nothing of its manifest. Not in C12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
 }
@@ -632,17 +630,17 @@ pub enum ConnectorCapability {
     Service,
 }
 
-/// One connector of the registry with the state of its live check; it never carries a secret.
+/// One connector, built in or of a package, with its live check's state; it never carries a secret.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorEntry {
-    /// The connector's name, as `paseka doctor` prints it.
+    /// The connector's name, or its package's, as `paseka doctor` prints it.
     pub name: String,
     /// Its title in the request's language.
     pub title: String,
     /// What it gives.
     pub capabilities: Vec<ConnectorCapability>,
-    /// The stash name of the secret its check sends.
+    /// The stash name of the secret to send next: a package's first missing one, else its check's.
     pub secret: String,
     /// What its live check found.
     pub state: ConnectorState,
@@ -718,6 +716,8 @@ pub enum ConnectorState {
     Connected,
     /// The check failed or could not run.
     Failing,
+    /// A package's connector with its secrets in the stash whose check is not made; `observed` says why.
+    Unchecked,
 }
 
 /// The cause of a write of a goal: exactly one of `actor` and `source`, and a reason.

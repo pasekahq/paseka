@@ -30,7 +30,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 ReadWritePaths=%S/paseka/hive
-PrivateTmp=yes
+# Not PrivateTmp=yes: with a full /tmp a user unit that has it does not start (ADR-0042 section 8).
+InaccessiblePaths=-/tmp -/var/tmp
 # The owner inbox's C1 socket, and the Bot API that paseka-tg notify reaches.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service

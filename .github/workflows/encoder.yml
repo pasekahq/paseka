@@ -19,6 +19,8 @@ on:
       - "crates/garden/**"
       - "crates/garden-embed/**"
       - "ci/encoder_*.py"
+      - "ci/encoder-ref/**"
+      - "ci/requirements-encoder-ref.txt"
       - ".github/workflows/encoder.yml"
       - "Cargo.lock"
   # Pull requests into main only: a stack of drafts runs it once, on the PR that targets main.
@@ -29,6 +31,8 @@ on:
       - "crates/garden/**"
       - "crates/garden-embed/**"
       - "ci/encoder_*.py"
+      - "ci/encoder-ref/**"
+      - "ci/requirements-encoder-ref.txt"
       - ".github/workflows/encoder.yml"
       - "Cargo.lock"
   workflow_dispatch:
@@ -59,7 +63,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: encoder-e5
-          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/bert/convert.rs', 'crates/infer/src/weights/file.rs', 'crates/infer/src/text/convert.rs') }}
+          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/**', 'crates/garden-embed/src/**') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
         if: steps.cache.outputs.cache-hit != 'true'
         with:

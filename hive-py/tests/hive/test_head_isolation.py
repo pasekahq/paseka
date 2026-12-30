@@ -2,6 +2,8 @@
 privileged card's heads run without either."""
 import json
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -51,6 +53,52 @@ def test_an_isolated_head_lists_its_own_card_but_neither_a_sibling_nor_the_root(
     [run] = api.get(conn, cid)['runs']
     assert run['prompt'].endswith(heads.NO_ROOT_NOTE)
     assert 'privileged_head' not in [e['kind'] for e in api.get(conn, cid)['events']]
+
+
+def in_the_shim(tmp_path, code, abi=None):
+    """What `code` prints in the exec shim, in a card's directory beside another card's; `abi` replaces the version of
+    Landlock that the kernel offers."""
+    own, other = tmp_path / 'cards' / 'own', tmp_path / 'cards' / 'other'
+    for directory in (own / 'a', own / 'b', other / 'sub', tmp_path / 'open'):
+        directory.mkdir(parents=True)
+    (own / 'a' / 'file').write_text('text')
+    start = [sys.executable, '-c', 'import sys; from hive import isolate\nif sys.argv[1] != "None": '
+             'isolate.probe = lambda: int(sys.argv[1])\nsys.exit(isolate.main(sys.argv[2:]))', str(abi)]
+    code = f"""import errno, os
+def outcome(call, *paths):
+    try:
+        call(*paths)
+    except OSError as e:
+        return errno.errorcode[e.errno]
+    return 'ok'
+{code}"""
+    done = subprocess.run([*start, '--root', str(own.parent), '--own', str(own), '--', sys.executable, '-c', code],
+                          cwd=own, env={'PYTHONPATH': str(Path(isolate.__file__).parents[1])}, capture_output=True,
+                          text=True, timeout=60)
+    assert (done.returncode, done.stderr) == (0, '')
+    return done.stdout.split()
+
+
+MOVES = """os.mkdir('a/dir')
+print(outcome(os.link, 'a/file', 'b/link'))
+print(outcome(os.rename, 'a/file', 'b/file'), outcome(os.rename, 'a/dir', 'b/dir'))
+"""
+
+
+def test_an_isolated_head_moves_and_links_files_across_directories(tmp_path):
+    assert isolate.probe() >= 2
+    assert in_the_shim(tmp_path, MOVES) == ['ok', 'ok', 'ok']
+
+
+def test_with_the_first_landlock_a_head_starts_but_moves_nothing_across_directories(tmp_path):
+    assert in_the_shim(tmp_path, MOVES, abi=1) == ['EXDEV', 'EXDEV', 'EXDEV']
+
+
+def test_an_isolated_head_cannot_list_another_card_by_moving_it(tmp_path):
+    assert in_the_shim(tmp_path, """
+for path, target in ('../other', 'b/moved'), ('../other/sub', 'b/moved'), ('../../cards', '../../open/moved'):
+    print(outcome(os.rename, path, target), outcome(os.listdir, path))
+""") == ['EXDEV', 'EACCES'] * 3
 
 
 def test_an_isolated_heads_sudo_fails_for_no_new_privileges(env, tmp_path):

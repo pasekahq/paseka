@@ -46,8 +46,9 @@ is `replicate`, which checks each database's WAL header and runs `litestream rep
 child, so that a stop's SIGTERM ends it cleanly whatever Litestream exits with, and
 `replica-restore`, which runs `litestream restore`, checks the output and checkpoints its WAL into
 it, leaving no `-wal` or `-shm` beside it; `src/replica.rs` is
-`replica-watch`, the lag of each replica from `litestream generations` and the replicate unit's
-state from `systemctl --user show`, alerting once per episode through its
+`replica-watch`, the lag of each replica, the age of the oldest change it lacks, from `litestream
+generations` and the shadow WAL that `src/shadow.rs` compares with the live one, and the
+replicate unit's state from `systemctl --user show`, alerting once per episode through its
 state file in the cache directory, and `replica-check`, which restores each replica after the
 spool's lock and checks the copy as `src/sqlite.rs` checks one. They find Litestream as restic
 is found, require v0.3.14 or a later 0.3, write the config 0600 under the cache directory and give

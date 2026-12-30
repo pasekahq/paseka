@@ -593,3 +593,24 @@ steps of a ChatGPT install and the ladder of `hive.toml`.
 
 Tests: `ci/bootstrap_run.py` moves a ladder of 5.5 and 5.6 once with a backup and keeps other and later
 ids; its mode root checks the ChatGPT templates, the move of an edited file and a pin in it.
+
+## Amendment 2026-12-30: a run finishes the restarts that the run before it left
+
+A run replaced the files first and restarted the services last, and only what it had changed itself.
+When the ssh connection dropped in between, which the wait for the owner's turn makes likely, or a
+`systemctl` call failed, the rerun found every file as it should be, restarted nothing and said that
+nothing changed, while the old code ran on.
+
+- **The marker.** From before its first change until its last restart is done, a run keeps an empty
+  file: `bootstrap.pending` beside `bootstrap.record`, and `/var/lib/paseka/bootstrap.NAME.pending` in
+  root mode. A run that finds it says so and does what a run that changed everything does: it reloads the
+  managers and restarts the enabled services, in root mode qbd, the gateway and the system engine too.
+- **Root has its own.** Its restarts come after those of the account install, whose marker is gone by
+  then. A line `regroup` in it says that the account's manager has to restart to be in the group
+  `qb-clients`; the account's groups do not show that. The line goes as soon as the manager has
+  restarted, so when that run fails later, the next one does not restart it again.
+- A run that ends before it changed anything leaves the marker too, and costs one restart that was not
+  needed. `--uninstall` removes both.
+
+Tests: `ci/bootstrap_run.py` cuts a run in the wait for the owner's turn and lets `enable --now` fail; its
+mode root lets qbd's restart fail, and then the engine's after the restart of the account's manager.

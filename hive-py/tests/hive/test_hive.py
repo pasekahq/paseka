@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from hive import api, liveness, store, heads, dispatcher  # noqa: E402
-from fake_head import CREDIT_400, POISONED, QUOTE_REPORTS, STEER, WORK_401, head_stream  # noqa: E402
+from fake_head import CREDIT_400, POISONED, QUOTE_REPORTS, REFUSED, STEER, WORK_401, head_stream  # noqa: E402
 
 REAL_SCHEDULE_GATE = dispatcher.Dispatcher.schedule_gate
 
@@ -528,6 +528,56 @@ def test_a_log_without_a_terminal_event_is_classified_by_its_lines_outside_the_s
     work = head_stream(vendor, WORK_401, None)[:-1]
     assert heads.provider_failure(vendor, 'exited', 1, '\n'.join(work), 3) is None
     assert heads.provider_failure(vendor, 'exited', 1, '\n'.join(work + ['HTTP 429: too many requests']), 3) == 'http_429'
+
+
+def test_a_refusal_is_read_from_the_stop_reason_of_the_last_error_never_from_its_text():
+    refusal = head_stream('claude', WORK_401, REFUSED, stop_reason='refusal')
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(refusal), 3) == heads.REFUSAL
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(refusal), 3, stopped=True) is None
+    nudged = refusal + head_stream('claude', WORK_401, None)  # a live session's turn after a nudge; it exits 1
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(nudged), 3) == heads.REFUSAL
+    assert heads.refusal('claude', '\n'.join(nudged)) == REFUSED
+    failed = refusal + head_stream('claude', WORK_401, CREDIT_400)
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(failed), 3) == 'usage_limit'
+    said = head_stream('claude', 'stop_reason: refusal', REFUSED, stop_reason='end_turn')
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(said), 3) is None
+    answered = head_stream('claude', WORK_401, None, stop_reason='end_turn')  # its turn after a clarification
+    assert heads.provider_failure('claude', 'exited', 0, '\n'.join(refusal + answered), 3) is None
+
+
+def test_a_refused_head_leaves_its_card_waiting_after_one_run(env):
+    cfg, conn, d = env
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [refused] the policy forbids it', assignee='claude', executors=EXECUTORS)
+    for _ in range(3):
+        d.tick()
+    c = api.get(conn, cid)
+    [run] = workers(c)
+    assert (run['provider_failure'], run['exit_code']) == (heads.REFUSAL, 1)
+    reason = f"worker: the vendor {run['vendor']} refused to answer: {REFUSED}"
+    assert (c['state'], c['block_reason']) == ('blocked', reason)
+    column, wait = api.placement(conn, api.card_row(conn, cid), time.time(), alive=lambda r: False)
+    assert (column, wait['cause'], wait['reason']) == ('waiting', 'failure', reason)
+    assert conn.execute("SELECT key FROM meta WHERE key LIKE 'provider_cooldown:%'").fetchall() == []
+    assert not {'retry', 'provider_failover', 'provider_outage_wait', 'assignee_provider_wait'} & set(kinds(conn, cid))
+    [told] = c['outbox']
+    assert (told['kind'], json.loads(told['payload'])['reason']) == ('task_blocked', reason)
+
+
+def test_a_refused_reviewer_leaves_its_card_waiting_and_other_failures_of_a_reviewer_have_no_class(env):
+    cfg, conn, d = env
+    cfg['review_same_vendor_fallback'] = True
+    cfg['vendors']['codex']['disabled'] = True  # only Claude names a refusal
+    run_heads_inline(cfg, d)
+    classes = []
+    for token in ('[review-refused]', '[review-exit1]'):
+        cid = mk(conn, f'[ok] {token} reviewed', review=True)
+        tick_until_terminal(d, conn, cid)
+        c = api.get(conn, cid)
+        classes.append([r['provider_failure'] for r in c['runs'] if r['role'] == 'reviewer'])
+        if token == '[review-refused]':
+            assert c['block_reason'] == f'reviewer: the vendor claude refused to answer: {REFUSED}'
+    assert classes == [[heads.REFUSAL], [None, None]]
 
 
 def test_a_poisoned_session_is_retried_at_once_without_cooldown_or_failover(env):

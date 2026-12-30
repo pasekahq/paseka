@@ -101,6 +101,8 @@
         - name: Log in with the post-quantum key
           ansible.builtin.command:
             argv: "{{ _ph_probe_argv }}"
+          # %% : ssh expands the % of a ProxyCommand, and one inside the connection's own options
+          # (a jump host's -W %h:%p) is for the inner ssh.
           vars:
             _ph_proxy: >-
               {{ paseka_hardening_controller_ssh | quote }} {{ _ph_connection_args }}
@@ -123,7 +125,7 @@
                   '-i', paseka_hardening_probe_private_key | expanduser,
                   '-p', paseka_hardening_probe_port | string,
                   '-l', _ph_admin]
-                 + (['-o', 'ProxyCommand=' ~ (_ph_proxy | trim)] if _ph_probe_loopback | bool else [])
+                 + (['-o', 'ProxyCommand=' ~ (_ph_proxy | trim | replace('%', '%%'))] if _ph_probe_loopback | bool else [])
                  + ['127.0.0.1' if _ph_probe_loopback | bool else _ph_connection_host, 'true'] }}
           changed_when: false
           failed_when: false

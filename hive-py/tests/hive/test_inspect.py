@@ -7,7 +7,7 @@ import pytest
 from test_hive import env, hive_cli, mk, mk_series  # noqa: F401
 from test_liveness import manager, start_unit, unit_dir
 from fake_delivery import FakeAdapter
-from hive import api, inspect, store
+from hive import api, inspect, redaction, store
 
 NOW = 2_000_000_000.0
 HZ = os.sysconf('SC_CLK_TCK')
@@ -446,15 +446,15 @@ LEAKS = list(V.values())
 
 @pytest.mark.parametrize('name', sorted(SECRETS))
 def test_redact_masks_every_credential_form(name):
-    out = inspect.redact(SECRETS[name])
-    assert inspect.MASK in out
+    out = redaction.redact(SECRETS[name])
+    assert redaction.MASK in out
     assert not [leak for leak in LEAKS if leak in out], out
 
 
 def test_redact_keeps_ordinary_command_lines():
     for line in ('gh pr checks 42 -R org/repo --watch', 'pytest -q tests/hive/test_inspect.py -k redact',
                  'git log -1 --format=%H', 'sort --key=2 file.txt', 'curl https://example.com/path?q=1'):
-        assert inspect.redact(line) == line
+        assert redaction.redact(line) == line
 
 
 def claude_line(at, *content, parent=None):

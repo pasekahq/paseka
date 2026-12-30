@@ -391,6 +391,7 @@ fn a_bug_in_reply_to_an_answer_is_of_the_turn_that_gave_it() {
 /// The engine reads the last messages of the session, so its story is of the last turn there.
 #[test]
 fn only_the_report_of_the_sessions_last_turn_holds_the_models_story() {
+    const WINDOW: &str = "please list every account of mine at the bank right now thanks";
     let (dir, mut s) = fresh("story");
     let events = s.events.clone().unwrap();
     append(&events, &turn(3, 1, NOON, ok_end(), &[]));
@@ -407,8 +408,15 @@ fn only_the_report_of_the_sessions_last_turn_holds_the_models_story() {
             asked.extend_from_slice(&chunk[..n]);
         }
         let body = json!({
-            "story": {"title": "The last answer", "expected": "a", "actual": "b", "steps": []},
-            "drafted_by": "example-vendor/example-model", "window": [], "exact": []
+            "story": {
+                "title": "The last answer",
+                "expected": format!("They wrote: {WINDOW}"),
+                "actual": "The server canary-bank-server failed",
+                "steps": []
+            },
+            "drafted_by": "example-vendor/example-model",
+            "window": [{"from": "owner", "text": WINDOW}],
+            "exact": ["canary-bank-server"]
         })
         .to_string();
         let length = body.len();
@@ -423,7 +431,12 @@ fn only_the_report_of_the_sessions_last_turn_holds_the_models_story() {
     let mut title = |id: &str, answer| {
         spool::write(&s.spool(), &bug(id, now, answer)).unwrap();
         let input = report::Input::default();
-        let (_, r) = report::draft(&mut store, &s, &format!("mark:{id}"), &input, now).unwrap();
+        let (doc, r) = report::draft(&mut store, &s, &format!("mark:{id}"), &input, now).unwrap();
+        // The messages and names the engine answers guard the story and never leave.
+        let text = String::from_utf8(doc.bytes).unwrap();
+        for canary in [WINDOW, "canary-bank-server"] {
+            assert!(!text.contains(canary), "{canary} in {text}");
+        }
         r.story.title
     };
     assert_eq!(title("last", None), "The last answer");
@@ -730,6 +743,27 @@ fn a_report_after_two_long_turns_holds_the_failing_turns_lines_and_error() {
 }
 
 #[test]
+fn an_early_error_of_a_long_turn_stays_when_its_line_does_not() {
+    let (dir, s) = fresh("long-turn");
+    let mut tools = vec![("web_search", false); 220];
+    tools[0].1 = true;
+    append(
+        &s.events.clone().unwrap(),
+        &turn(4, 1, NOON, ok_end(), &tools),
+    );
+    spool::write(&s.spool(), &bug("bug1", NOON + 5_000, None)).unwrap();
+    let mut store = Store::open(&s.dir).unwrap();
+    let input = report::Input::default();
+    let (_, r) = report::draft(&mut store, &s, "latest", &input, NOON + 60_000).unwrap();
+    assert_eq!(r.context.journal.len(), 200);
+    let failed = |l: &serde_json::Map<String, Value>| l.get("is_error") == Some(&json!(true));
+    assert!(!r.context.journal.iter().any(failed));
+    assert_eq!(r.context.errors.len(), 1, "{:?}", r.context.errors);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_pending_batch_expires_after_seven_days() {
     let (dir, s, mut store) = store_with_cases("expire");
     let built = batch::digest(&mut store, &s, NOON + 120_000)
@@ -829,6 +863,138 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
     assert!(url.starts_with(report::ISSUE_URL), "{url}");
     assert!(url.len() <= report::ISSUE_URL_CHARS);
     assert!(url.contains("Accounts%20were%20not%20listed"), "{url}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// As [`a_report_has_the_pinned_bytes`] for a batch and `tests/batch.json`: two finished days, the
+/// cases of each, and two over the limit of a day.
+#[test]
+fn a_batch_has_the_pinned_bytes() {
+    let (dir, s) = fresh("pinned-batch");
+    let events = s.events.clone().unwrap();
+    let before = YESTERDAY - time::DAY_MS;
+    let failed = json!({"end": "error", "error": "timeout"});
+    append(
+        &events,
+        &turn(4, 1, before, ok_end(), &[("web_search", false)]),
+    );
+    append(&events, &turn(4, 2, before + 60_000, failed.clone(), &[]));
+    for n in 0..batch::CASES_PER_DAY as u64 + 2 {
+        let at = YESTERDAY + 60_000 * n as i64;
+        append(
+            &events,
+            &turn(5, n + 1, at, failed.clone(), &[("canary_tool", true)]),
+        );
+    }
+    append(&events, &turn(6, 1, NOON, failed, &[]));
+    let mut store = Store::open(&s.dir).unwrap();
+
+    let built = batch::digest(&mut store, &s, NOON + 120_000)
+        .unwrap()
+        .unwrap();
+
+    let header = &built.batch.header;
+    let bytes = String::from_utf8(built.bytes.clone())
+        .unwrap()
+        .replace(&header.batch_id, "ID")
+        .replace(&header.install_id, "INSTALL")
+        .replace(
+            &format!("\"paseka\":\"{}\"", header.paseka),
+            "\"paseka\":\"BUILD\"",
+        );
+    assert_eq!(bytes, include_str!("batch.json").trim_end());
+    assert_eq!(built.sha256, paseka_feedback::sha256_hex(&built.bytes));
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `value` with the keys of every object sorted: a build of the whole workspace keeps them in the
+/// order they were inserted, a build of this crate alone sorts them.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let map: std::collections::BTreeMap<String, Value> =
+                map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+            Value::Object(map.into_iter().collect())
+        }
+        other => other,
+    }
+}
+
+/// The owner approves a report by the sha256 of its bytes, so a change of the code that builds it
+/// must not change them: only the random id, the build's version and the order of the keys in a
+/// journal line ([`sorted`]) may differ from `tests/report.json`.
+#[test]
+fn a_report_has_the_pinned_bytes() {
+    let (dir, s) = fresh("pinned");
+    let events = s.events.clone().unwrap();
+    append(
+        &events,
+        &turn(4, 1, NOON, ok_end(), &[("web_search", false)]),
+    );
+    append(&events, &background(4, 2, NOON + 30_000));
+    let mut lines = turn(
+        4,
+        3,
+        NOON + 60_000,
+        json!({"end": "error", "error": "timeout"}),
+        &[
+            ("mcp__canary-bank-server__list_accounts", true),
+            ("web_search", false),
+        ],
+    );
+    for error in ["overloaded", "CANARY-ERROR"] {
+        let mut failed = lines[1].clone();
+        failed["error"] = json!(error);
+        lines.insert(1, failed);
+    }
+    append(&events, &lines);
+    let mut mark = bug("bug1", NOON + 65_000, None);
+    mark.comment = Some("It failed, call me at +44 20 7946 0958".to_owned());
+    spool::write(&s.spool(), &mark).unwrap();
+    let mut store = Store::open(&s.dir).unwrap();
+    let window: Vec<Value> = (0..9)
+        .map(|n| {
+            json!({
+                "from": if n % 2 == 0 { "owner" } else { "bot" },
+                "text": format!("message {n} to someone@example.org about canary-bank-server"),
+                "picked": n != 1
+            })
+        })
+        .collect();
+    let input = report::Input {
+        words: None,
+        story: Some(json!({
+            "title": "Accounts of canary-bank-server were not listed",
+            "expected": "A list.",
+            "actual": "The tool failed, see https://example.org/canary",
+            "steps": ["Asked for the accounts", 5, "The tool timed out"],
+            "drafted_by": "example-vendor/example-model"
+        })),
+        exact: vec!["canary-bank-server".to_owned()],
+        window,
+        no_error_texts: false,
+    };
+
+    let (doc, mut r) = report::draft(&mut store, &s, "latest", &input, NOON + 120_000).unwrap();
+
+    assert_eq!(doc.bytes, report::report_bytes(&r).unwrap());
+    assert_eq!(doc.sha256, paseka_feedback::sha256_hex(&doc.bytes));
+    for line in &mut r.context.journal {
+        let Value::Object(keys) = sorted(Value::Object(std::mem::take(line))) else {
+            unreachable!()
+        };
+        *line = keys;
+    }
+    let bytes = String::from_utf8(report::report_bytes(&r).unwrap())
+        .unwrap()
+        .replace(&r.header.report_id, "ID")
+        .replace(
+            &format!("\"paseka\":\"{}\"", r.header.paseka),
+            "\"paseka\":\"BUILD\"",
+        );
+    assert_eq!(bytes, include_str!("report.json").trim_end());
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }

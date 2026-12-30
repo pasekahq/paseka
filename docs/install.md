@@ -67,7 +67,8 @@ keeps the provider, a rerun takes it unasked, and a `--provider` other than the 
 fails before any write: an installed provider is not switched. To install
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
-same answers changes nothing and says so. A rerun keeps every section, key and value of the
+same answers changes nothing and says so. After a run that was interrupted or failed, the same
+command again finishes its restarts, also when every file is already in place. A rerun keeps every section, key and value of the
 current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
 named and `LANG` gives the default), rewrites only the
 keys of the answers, and of these only a line whose value changes, adds the template's keys it lacks
@@ -592,4 +593,6 @@ gives a head `sudo`.
 `paseka-hive tick` and `daemon`, so `paseka-hive.service`, refuse to start with one line naming the cause
 when the kernel has no Landlock or does not enable it. Landlock needs Linux 5.13 or later with `landlock`
 among the security modules of `/sys/kernel/security/lsm`, as on Ubuntu 24.04. Enable it, or set
-`enabled = false` to run every head without isolation.
+`enabled = false` to run every head without isolation. Before Linux 5.19 Landlock also refuses to rename or
+hard-link a file into another directory ("Invalid cross-device link"), so `cargo` and a `git push` to a
+repository on the same host fail in an isolated head there.

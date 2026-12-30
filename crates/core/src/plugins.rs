@@ -11,6 +11,7 @@ pub mod install;
 pub mod layer;
 pub mod manifest;
 pub mod mcp;
+pub mod package_connector;
 pub mod registry;
 pub mod requests;
 mod rights;
@@ -106,6 +107,21 @@ pub fn packages_dir(
     )
 }
 
+/// `plugins.socket` of `config`, else its default under the runtime directory of `env`.
+///
+/// # Errors
+/// The key is not an absolute path, or the environment gives no default; one line.
+pub fn client_socket(
+    config: &Config,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<PathBuf, String> {
+    let runtime = env("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("paseka/plugins.sock"));
+    absolute(config, "plugins.socket", runtime)
+}
+
 /// `$<var>/<rest>` when the variable is an absolute path, else `$HOME/<home_rest>`.
 fn xdg(
     env: &dyn Fn(&str) -> Option<OsString>,
@@ -139,11 +155,7 @@ impl Settings {
             "plugins.state",
             xdg(env, "XDG_STATE_HOME", ".local/state", "paseka/plugins"),
         )?;
-        let runtime = env("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .map(|p| p.join("paseka/plugins.sock"));
-        let socket = path("plugins.socket", runtime)?;
+        let socket = client_socket(config, env)?;
         let env_file = path("plugins.env_file", Some(state.join("mcp.env")))?;
         let listen_text =
             optional(config, "plugins.listen")?.unwrap_or_else(|| DEFAULT_LISTEN.to_owned());

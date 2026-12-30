@@ -332,6 +332,14 @@ its own of a replicated one, since a restore from the replica takes every WAL si
 snapshot (over 9 GB for a store of 0.6 GB). A rollback puts the config back, and each database whose
 schema the update changed, then installs the previous release. What was written since to every other file stays. The snapshot is for a rollback by hand.
 
+**The canary's night** (changed on 2026-12-30, issue #1295). GitHub starts the scheduled nightly three
+to five hours late, after the canary's 04:00. The run now waits for tonight's nightly for up to 3.5
+hours when `main` has something newer than the newest release, and the report says when it did not
+come. The unit's limit is 13 hours, above the limits of the script's steps together, so systemd does
+not cut a rollback; a run that is stopped all the same leaves its report. A report that has not gone
+out is kept until it has, not overwritten by the next night's, and the morning report waits for a
+run that is still going.
+
 ## Amendment 2026-12-13: the bot pushes with the org's GitHub App
 
 The owner's decision in chat on 2026-12-13 (msg 19432). It replaces the paragraph **Tokens** of
@@ -348,10 +356,10 @@ with an installation token of the organization's GitHub App paseka-bot, made in 
 variable `PASEKA_BOT_CLIENT_ID` and the repository secret `PASEKA_BOT_PRIVATE_KEY`. Each token is
 scoped to this repository and to the permissions its step needs (`contents: write`, and
 `pull-requests: write` for the backport's pull request); the job's own token keeps only the rest
-(checkout, comments, issues, `assurance.yml`). Pushes and pull requests made with the App's
+(checkout, comments, issues). Pushes and pull requests made with the App's
 token start workflows as any other does, so `gen.yml` no longer asks the worker for a commit of
-its own and `backport.yml` no longer starts `ci.yml` by hand; it still starts `assurance.yml`,
-which has no `pull_request` trigger. The backport's token asks for no `workflows` permission, so
+its own and `backport.yml` starts neither `ci.yml` nor `assurance.yml` by hand: both run on its
+pull request. The backport's token asks for no `workflows` permission, so
 a backport that changes `.github/workflows` still fails its push and opens an issue. A fork's pull
 request gets no secrets: its backport is still run by hand.
 

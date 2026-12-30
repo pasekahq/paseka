@@ -79,7 +79,8 @@ python3 -m venv ~/.venvs/paseka-ansible
 ```
 
 A fresh VPS usually has only root. Make the admin account as root first; it logs in with the key
-only, so give it sudo without a password (or set a password and run the playbook with `-K`):
+only, so give it sudo without a password (or set a password and run the playbook with `-K`). The
+run checks this first and changes nothing when the account could not use sudo:
 
 ```sh
 adduser --disabled-password --gecos "" admin
@@ -117,7 +118,8 @@ The first run may connect with your current (classic) key; it authorizes the pos
 Before sshd changes, the playbook starts a temporary sshd with exactly the new settings on port
 22022 and logs in to it with your post-quantum key, through your current ssh connection (no port
 is opened). Only when that login works does the real sshd switch; after the switch it checks the
-real port again and rolls back if that fails. If the probe fails the run stops with
+real port again and rolls back if that fails. Both logins take the way your connection takes, a
+jump host included. If the probe fails the run stops with
 `STOPPED, NOTHING CHANGED IN SSHD` and the reason. Common reasons: the client is older than
 10.6, the key is passphrase-protected and not in `ssh-agent`, the `.pub` is not the key's.
 

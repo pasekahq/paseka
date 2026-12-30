@@ -147,7 +147,9 @@ impl<'a> Alerter<'a> {
     }
 
     /// One run at Unix time `now`: reads the state, asks the inbox, sends the notice that is due
-    /// and writes the new state, which a failed send leaves as it was.
+    /// and puts the new state in place, which a failed send leaves as it was. The new state is
+    /// written beside the old one before the notice goes out: a disk without room for it would
+    /// otherwise make each run send the same notice again.
     ///
     /// # Errors
     /// [`AlertError`].
@@ -156,17 +158,23 @@ impl<'a> Alerter<'a> {
         let read = self.inbox.uncertain(LIMIT);
         let inbox_error = read.as_ref().err().map(ToString::to_string);
         let (text, next) = decide(&state, read, now, self.language);
+        let unsaved = |receipt: Option<Receipt>, e: &io::Error| AlertError::Save {
+            receipt,
+            error: format!("{}: {e}", self.state.display()),
+        };
+        let written = if next == state {
+            None
+        } else {
+            Some(write_beside(&self.state, &next).map_err(|e| unsaved(None, &e))?)
+        };
         let receipt = match text {
             Some(text) => {
                 Some(notify::notify(self.sender, self.owner_ids, &text).map_err(AlertError::Send)?)
             }
             None => None,
         };
-        if next != state {
-            save(&self.state, &next).map_err(|e| AlertError::Save {
-                receipt: receipt.clone(),
-                error: format!("{}: {e}", self.state.display()),
-            })?;
+        if let Some(tmp) = written {
+            put_in_place(&tmp, &self.state).map_err(|e| unsaved(receipt.clone(), &e))?;
         }
         Ok(Run {
             receipt,
@@ -278,9 +286,8 @@ fn load(path: &Path) -> Result<State, String> {
     }
 }
 
-/// Writes `state` to `path` atomically: a temporary file of mode 0600 beside it, synced and
-/// renamed over it, then the directory synced.
-fn save(path: &Path, state: &State) -> io::Result<()> {
+/// Writes `state` to a temporary file of mode 0600 beside `path`, synced; its path.
+fn write_beside(path: &Path, state: &State) -> io::Result<PathBuf> {
     let mut bytes = serde_json::to_vec(state).map_err(io::Error::other)?;
     bytes.push(b'\n');
     let mut name = path
@@ -297,7 +304,12 @@ fn save(path: &Path, state: &State) -> io::Result<()> {
         .open(&tmp)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
-    fs::rename(&tmp, path)?;
+    Ok(tmp)
+}
+
+/// Renames the written `tmp` over `path`, then syncs the directory.
+fn put_in_place(tmp: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(tmp, path)?;
     File::open(parent(path))?.sync_all()
 }
 

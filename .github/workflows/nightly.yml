@@ -9,7 +9,8 @@ name: Nightly
 # it as a pre-release. A manual run with dry_run only says what it would tag.
 on:
   schedule:
-    # 23:17 UTC, 01:17 in Nicosia in winter: published before the canary's update at about 04:00.
+    # 23:17 UTC, 01:17 in Nicosia in winter. GitHub often starts it hours late, so the canary waits
+    # for it from about 04:00 (NIGHTLY_AT in deploy/canary/paseka-canary.py is this time).
     - cron: "17 23 * * *"
   workflow_dispatch:
     inputs:

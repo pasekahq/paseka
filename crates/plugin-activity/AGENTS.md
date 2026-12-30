@@ -37,7 +37,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - `activity_days` is the C12 `Days` of the dashboard's calendar (`[days]`, ADR-0187, `src/days.rs`):
   the layers `steps` (the built-in "Steps" against its day goal, judged as `activity_period`
   judges it), `sleep` and `weight` (read with `data_query`, judged against the optional dated
-  settings `sleep_goal_hours`, a minimum, and `weight_goal_kg`, a ceiling). A layer without its goal
+  settings `sleep_goal_hours` and `weight_goal_kg`, ranges `min-max`; a single number, stored before
+  they were ranges, is the least sleep and the most weight). Weight is judged by the mean of the 7
+  days up to the day. A layer without its goal
   is `open`, never judged by a default; the totals count only the days before `today`.
 - `activity_goals` is the C12 `GoalState` of the core's goal nudges (ADR-0143): at most 64 items,
   the `under` ones kept first. No schedule reminds about a goal; the core's nudges do.

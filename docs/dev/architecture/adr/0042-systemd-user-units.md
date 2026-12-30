@@ -144,6 +144,18 @@ In a user unit the four namespace options (`ProtectSystem`, `ProtectHome`, `Read
 `PrivateTmp`) apply only where the user manager may create an unprivileged user namespace; the
 other options of the deployment goal always apply.
 
+Amendment 2026-12-30 (issue #1510): the units that report trouble, `paseka-alert@.service`,
+`paseka-uncertain.service`, `paseka-hive-watchdog.service` and `paseka-backup-replica-watch.service`,
+have `InaccessiblePaths=-/tmp -/var/tmp` in place of `PrivateTmp=yes`. The manager makes the
+directories of `PrivateTmp=` on the disk before the process starts. When `/tmp` is full, systemd 255
+turns to `/run/systemd/empty`, which a user manager may not create, so the unit ends with
+`Result=resources` and its `OnFailure=` meets the same end. `InaccessiblePaths=` hides the host's `/tmp`
+as well and needs nothing on the disk; the four units write no temporary file. A `TemporaryFileSystem=`
+would stop them wherever the user manager may not create a user namespace, since systemd leaves out
+`InaccessiblePaths=` there but not a tmpfs. The other units keep `PrivateTmp=yes`: such a start fails there, and the alert
+reports it. `systemd-analyze security` does not count the replacement, so the exposure limits of the four
+units are one tenth higher. `ci/units_run.py` starts the four with a full `/tmp`.
+
 ### 9. CI
 
 Job `systemd-units`, parallel to the others:

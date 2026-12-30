@@ -32,6 +32,7 @@ pub mod restic;
 pub mod restore;
 pub mod rows;
 pub mod run;
+mod shadow;
 pub mod spool;
 pub mod sqlite;
 

@@ -1058,6 +1058,45 @@ fn a_step_answered_context_too_long_is_compacted_and_retried_once() {
 }
 
 #[test]
+fn a_compaction_between_the_parts_of_a_cut_reply_sends_them_again_and_keeps_one_reply() {
+    let dir = Scratch::new();
+    let cwd = Scratch::new();
+    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 14);
+    append_usage_turn(&mut journal, session, 100);
+    let fake = FakeGateway::start(vec![
+        Answer::Events(vec![route(), text("First, "), stop(StopReason::MaxTokens)]),
+        too_long(),
+        text_step(MODEL_SUMMARY),
+        text_step("second."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+
+    let out = compacting_turn(
+        &mut journal,
+        &mut compressor,
+        &fake,
+        Some(wide()),
+        "What next?",
+        &cwd.0,
+        &mut Recorder::default(),
+    );
+
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::End)));
+    let sent = turns(&fake);
+    assert_eq!(sent.len(), 4);
+    let live = out.compacted.clone().unwrap().live;
+    let resumed = request(&sent[3]).messages;
+    assert_eq!(resumed[..live.len()], live);
+    assert_eq!(resumed.len(), live.len() + 2);
+    assert_eq!(resumed[live.len()], assistant(vec![text_block("First, ")]));
+    assert!(text_of(&resumed[live.len() + 1]).contains("Continue exactly where you left off"));
+    assert_eq!(
+        out.messages,
+        [assistant(vec![text_block("First, second.")])]
+    );
+}
+
+#[test]
 fn a_compacted_turn_sends_its_image_after_the_input_again_and_its_context_last() {
     let dir = Scratch::new();
     let cwd = Scratch::new();

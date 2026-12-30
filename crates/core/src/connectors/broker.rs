@@ -77,7 +77,7 @@ pub(crate) fn labels(host: &str) -> Option<usize> {
 /// Whether the listed `rule` admits the requested `entry`: the same text; for a mask
 /// `*.domain:port` a host name under `domain`, not `domain` itself, at that port; for `*:port`
 /// any host name at that port.
-fn admits(rule: &str, entry: &str) -> bool {
+pub(crate) fn admits(rule: &str, entry: &str) -> bool {
     if rule == entry {
         return true;
     }

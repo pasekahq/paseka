@@ -10,7 +10,7 @@ use std::io::{BufRead as _, BufReader};
 use std::path::Path;
 
 use paseka_contracts::generated::{c13, c14};
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 use serde_json::{Map, Value};
 
 use crate::batch::{self, Doc, MAX_BYTES};
@@ -61,7 +61,7 @@ pub struct Input {
 
 /// The turn a case reference names: a turn number of `cases`, `mark:<id>`, or `latest` (the
 /// newest `bug` mark's turn).
-pub fn resolve(conn: &rusqlite::Connection, case: &str) -> Result<i64, String> {
+pub fn resolve(conn: &Connection, case: &str) -> Result<i64, String> {
     let found: Option<i64> = if case == "latest" {
         conn.query_row(
             "SELECT turn FROM mark WHERE kind = 'bug' AND turn IS NOT NULL
@@ -123,6 +123,10 @@ fn drafted_by(value: Option<&str>) -> String {
 
 /// The most journal lines a report holds (C14).
 const JOURNAL_LINES: usize = 200;
+/// The most errors a report holds.
+const ERRORS: usize = 32;
+/// The most messages of the window a report holds.
+const PICKED: usize = 6;
 
 /// The projected journal lines of `turns` (oldest first, the case's own last).
 fn journal_lines(
@@ -183,251 +187,327 @@ pub fn draft(
         signals.push("bug".to_owned());
     }
     let shape: c13::Case = outward::case(1, &turn, &signals);
-    let (session, number): (i64, i64) = store
-        .conn
+    let turns = last_turns(&store.conn, turn_id, turn.at_ms)?;
+    let journal = settings
+        .events
+        .as_deref()
+        .map(|e| journal_lines(e, &turns, turn.at_ms))
+        .unwrap_or_default();
+    let errors = if input.no_error_texts {
+        Vec::new()
+    } else {
+        errors_of(&journal)
+    };
+    let mut input = input.clone();
+    input.words = Some(owner_words(&store.conn, turn_id, input.words)?);
+    let may_draft = drafts_today(&store.conn, now_ms)?.unsigned_abs() < settings.bug_drafts_per_day;
+    if input.story.is_none()
+        && may_draft
+        && !went_on(&store.conn, turn_id)?
+        && let Some(socket) = &settings.c6_socket
+    {
+        let session = turns.last().map_or(0, |t| t.0);
+        ask_engine(&mut input, settings, socket, session)?;
+    }
+    input.exact.extend(settings.owner_names.iter().cloned());
+    let told = tell(&input, may_draft);
+    let report = c14::Report {
+        contract: c14::ReportContract::C14,
+        version: C14_VERSION.to_owned(),
+        header: header(store, settings, now_ms)?,
+        story: told.story,
+        context: c14::Context {
+            case: Some(outward::report_case(&shape)?),
+            unit: None,
+            journal: last_lines(journal),
+            errors,
+        },
+        messages: told.messages,
+    };
+    let (report, bytes) = fit(outward::sanitize_report(report)?)?;
+    let doc = store_pending(store, turn_id, bytes, now_ms)?;
+    Ok((doc, report))
+}
+
+/// The turn `turn_id`, which began at `at_ms`, after the two before it: session, number and time of
+/// each, oldest first.
+fn last_turns(conn: &Connection, turn_id: i64, at_ms: i64) -> Result<Vec<(i64, i64, i64)>, String> {
+    let (session, number) = conn
         .query_row(
             "SELECT session, number FROM turn WHERE id = ?1",
             [turn_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(sql)?;
-    let mut turns: Vec<(i64, i64, i64)> = {
-        let mut stmt = store
-            .conn
-            .prepare(
-                "SELECT session, number, at_ms FROM turn WHERE at_ms < ?1 OR (at_ms = ?1 AND id < ?2)
-                 ORDER BY at_ms DESC, id DESC LIMIT 2",
-            )
-            .map_err(sql)?;
-        stmt.query_map(params![turn.at_ms, turn_id], |r| {
+    let mut stmt = conn
+        .prepare(
+            "SELECT session, number, at_ms FROM turn WHERE at_ms < ?1 OR (at_ms = ?1 AND id < ?2)
+             ORDER BY at_ms DESC, id DESC LIMIT 2",
+        )
+        .map_err(sql)?;
+    let mut turns: Vec<(i64, i64, i64)> = stmt
+        .query_map(params![at_ms, turn_id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .map_err(sql)?
         .collect::<Result<_, _>>()
-        .map_err(sql)?
-    };
+        .map_err(sql)?;
     turns.reverse();
-    turns.push((session, number, turn.at_ms));
-    let mut journal = settings
-        .events
-        .as_deref()
-        .map(|e| journal_lines(e, &turns, turn.at_ms))
-        .unwrap_or_default();
-    let mut errors = Vec::new();
-    for line in journal
-        .iter()
-        .filter(|l| l.get("rel").and_then(Value::as_i64) == Some(0))
-    {
-        match line.get("kind").and_then(Value::as_str) {
-            Some("request") => {
-                if let Some(c) = line
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .and_then(outward::error_class)
-                {
-                    errors.push(c14::ErrorDetail {
-                        source: c14::ErrorDetailSource::Request,
-                        class: serde_json::from_value(Value::from(c.as_str())).ok(),
-                        tool: None,
-                        message: None,
-                    });
-                }
-            }
-            Some("tool") if line.get("is_error").and_then(Value::as_bool) == Some(true) => {
-                errors.push(c14::ErrorDetail {
-                    source: c14::ErrorDetailSource::Tool,
-                    class: None,
-                    tool: line
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .map(outward::tool_name),
-                    message: None,
-                });
-            }
-            _ => {}
-        }
-    }
-    // The errors above come from every line of the turn; the report keeps the last lines, the
-    // case's own.
-    journal.drain(..journal.len().saturating_sub(JOURNAL_LINES));
-    if input.no_error_texts {
-        errors.clear();
-    }
-    errors.truncate(32);
-    // The report of a failed unit is of no turn, and no model drafts it.
-    let drafts_today: i64 = store
-        .conn
-        .query_row(
-            "SELECT count(*) FROM doc WHERE kind = 'report' AND turns <> '[]' AND created_ms >= ?1",
-            [time::day_of(now_ms) * time::DAY_MS],
-            |r| r.get(0),
-        )
-        .map_err(sql)?;
-    // The engine drafts from the session's last messages: once the owner went on there, or another
-    // turn followed the one of an event, they are not about this turn.
-    let went_on: bool = store
-        .conn
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM turn t WHERE t.session = ?1 AND t.at_ms > ?2
-             AND (t.queue_ms IS NOT NULL
-                  OR (SELECT queue_ms FROM turn WHERE id = ?3) IS NULL))",
-            params![session, turn.at_ms, turn_id],
-            |r| r.get(0),
-        )
-        .map_err(sql)?;
-    let mut input = input.clone();
-    if input.story.is_none()
-        && !went_on
-        && drafts_today.unsigned_abs() < settings.bug_drafts_per_day
-        && let Some(socket) = &settings.c6_socket
-    {
-        let comment: Option<String> = store
-            .conn
-            .query_row(
-                "SELECT comment FROM \"case\" WHERE turn = ?1",
-                [turn_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(sql)?
-            .flatten();
-        let words = input.words.clone().or(comment).unwrap_or_default();
-        let uid = rustix::process::geteuid().as_raw();
-        match crate::engine::draft(socket, uid, session.unsigned_abs(), &words, settings) {
-            Ok(drafted) => {
-                if let Some(story) = drafted.story {
-                    let mut value = serde_json::to_value(&story).map_err(|e| e.to_string())?;
-                    value["drafted_by"] = Value::from(drafted.drafted_by.unwrap_or_default());
-                    input.story = Some(value);
-                } else if let Some(e) = drafted.error {
-                    eprintln!("paseka-feedback: the model could not draft the report: {e}");
-                }
-                input.window.extend(drafted.window.iter().map(|m| {
-                    serde_json::json!({"from": m.from.as_str(), "text": m.text, "picked": false})
-                }));
-                input.exact.extend(drafted.exact);
-            }
-            Err(e) => eprintln!("paseka-feedback: the engine drafted nothing: {e}"),
-        }
-    }
-    input.exact.extend(settings.owner_names.iter().cloned());
-    let story_input = input
-        .story
-        .as_ref()
-        .filter(|_| drafts_today.unsigned_abs() < settings.bug_drafts_per_day);
-    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_owned();
-    let raw = story_input.map(|v| Draft {
-        title: text(v, "title"),
-        expected: text(v, "expected"),
-        actual: text(v, "actual"),
-        steps: v["steps"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
+    turns.push((session, number, at_ms));
+    Ok(turns)
+}
+
+/// The errors of the case's own turn in the projected `journal`: the class of each failed request
+/// and the name of each failed tool, at most [`ERRORS`]. It takes every line of the turn, not only
+/// the [`last_lines`] the report keeps, so that an early error of a long turn is not lost.
+fn errors_of(journal: &[Map<String, Value>]) -> Vec<c14::ErrorDetail> {
+    let own = |l: &&Map<String, Value>| l.get("rel").and_then(Value::as_i64) == Some(0);
+    let mut errors: Vec<c14::ErrorDetail> =
+        journal.iter().filter(own).filter_map(error_of).collect();
+    errors.truncate(ERRORS);
+    errors
+}
+
+/// The error one projected journal line tells of; none for a request whose error has no class.
+fn error_of(line: &Map<String, Value>) -> Option<c14::ErrorDetail> {
+    let text = |key: &str| line.get(key).and_then(Value::as_str);
+    match text("kind")? {
+        "request" => {
+            let class = outward::error_class(text("error")?)?;
+            Some(c14::ErrorDetail {
+                source: c14::ErrorDetailSource::Request,
+                class: serde_json::from_value(Value::from(class.as_str())).ok(),
+                tool: None,
+                message: None,
             })
-            .unwrap_or_default(),
-    });
-    let comment: Option<String> = store
-        .conn
+        }
+        "tool" if line.get("is_error").and_then(Value::as_bool) == Some(true) => {
+            Some(c14::ErrorDetail {
+                source: c14::ErrorDetailSource::Tool,
+                class: None,
+                tool: text("name").map(outward::tool_name),
+                message: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The last [`JOURNAL_LINES`] of `journal`, the case's own among them.
+fn last_lines(mut journal: Vec<Map<String, Value>>) -> Vec<Map<String, Value>> {
+    journal.drain(..journal.len().saturating_sub(JOURNAL_LINES));
+    journal
+}
+
+/// The owner's description of the case of `turn_id`: `words`, else the comment of its mark.
+fn owner_words(conn: &Connection, turn_id: i64, words: Option<String>) -> Result<String, String> {
+    if let Some(words) = words {
+        return Ok(words);
+    }
+    let comment: Option<Option<String>> = conn
         .query_row(
             "SELECT comment FROM \"case\" WHERE turn = ?1",
             [turn_id],
             |r| r.get(0),
         )
         .optional()
-        .map_err(sql)?
-        .flatten();
-    let words = input.words.clone().or(comment).unwrap_or_default();
-    let exact = Exact::new(input.exact.iter().map(String::as_str));
-    let mut unpicked = Vec::new();
-    let mut picked = Vec::new();
-    for m in &input.window {
-        let t = m["text"].as_str().unwrap_or("").to_owned();
-        if m["picked"].as_bool() == Some(true) && picked.len() < 6 {
-            picked.push((m["from"].as_str() == Some("bot"), t));
-        } else {
-            unpicked.push(t);
+        .map_err(sql)?;
+    Ok(comment.flatten().unwrap_or_default())
+}
+
+/// How many reports of turns were drafted on the UTC day of `now_ms`. The report of a failed unit
+/// is of no turn, and no model drafts it.
+fn drafts_today(conn: &Connection, now_ms: i64) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT count(*) FROM doc WHERE kind = 'report' AND turns <> '[]' AND created_ms >= ?1",
+        [time::day_of(now_ms) * time::DAY_MS],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}
+
+/// Whether the session's last messages are not about the turn `turn_id`, so that the engine, which
+/// drafts from them, is not asked: the owner went on there, or another turn followed the one of an
+/// event.
+fn went_on(conn: &Connection, turn_id: i64) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM turn t, turn own WHERE own.id = ?1
+         AND t.session = own.session AND t.at_ms > own.at_ms
+         AND (t.queue_ms IS NOT NULL OR own.queue_ms IS NULL))",
+        [turn_id],
+        |r| r.get(0),
+    )
+    .map_err(sql)
+}
+
+/// Has the engine at `socket` draft the story of `session` into `input`, with the window's messages
+/// and the names to leave out it answers; without a story it says why on stderr.
+fn ask_engine(
+    input: &mut Input,
+    settings: &Settings,
+    socket: &Path,
+    session: i64,
+) -> Result<(), String> {
+    let uid = rustix::process::geteuid().as_raw();
+    let words = input.words.as_deref().unwrap_or_default();
+    let drafted = match crate::engine::draft(socket, uid, session.unsigned_abs(), words, settings) {
+        Ok(drafted) => drafted,
+        Err(e) => {
+            eprintln!("paseka-feedback: the engine drafted nothing: {e}");
+            return Ok(());
         }
+    };
+    if let Some(story) = drafted.story {
+        let mut value = serde_json::to_value(&story).map_err(|e| e.to_string())?;
+        value["drafted_by"] = Value::from(drafted.drafted_by.unwrap_or_default());
+        input.story = Some(value);
+    } else if let Some(e) = drafted.error {
+        eprintln!("paseka-feedback: the model could not draft the report: {e}");
     }
-    let guarded = guard::story(&raw.clone().unwrap_or_default(), &words, &exact, &unpicked);
-    let mut tally = guarded.tally.clone();
-    let messages: Vec<c14::Message> = picked
-        .iter()
-        .map(|(bot, t)| c14::Message {
-            from: if *bot {
-                c14::MessageFrom::Bot
-            } else {
-                c14::MessageFrom::Owner
-            },
-            text: guard::message(t, &exact, &mut tally),
-        })
-        .collect();
+    input.window.extend(
+        drafted
+            .window
+            .iter()
+            .map(|m| serde_json::json!({"from": m.from.as_str(), "text": m.text, "picked": false})),
+    );
+    input.exact.extend(drafted.exact);
+    Ok(())
+}
+
+/// The words of a report, every one through the guards of [`crate::guard`].
+struct Told {
+    story: c14::Story,
+    messages: Vec<c14::Message>,
+}
+
+/// The story and the picked messages of `input`; without `may_draft` its story is left out.
+fn tell(input: &Input, may_draft: bool) -> Told {
+    let raw = input.story.as_ref().filter(|_| may_draft);
+    let words = input.words.as_deref().unwrap_or_default();
+    let exact = Exact::new(input.exact.iter().map(String::as_str));
+    let (picked, unpicked) = sort_window(&input.window);
+    let told = raw.map(draft_of).unwrap_or_default();
+    let guarded = guard::story(&told, words, &exact, &unpicked);
+    let mut tally = guarded.tally;
     let mut warnings = Vec::new();
-    if guarded.tally.addresses_reader {
+    if tally.addresses_reader {
         warnings.push(c14::Warning::AddressesReader);
     }
     if raw.is_none() {
         warnings.push(c14::Warning::NotDrafted);
     }
-    // A report makes no first id, but it renews an old one as a batch does.
+    let messages = picked
+        .into_iter()
+        .map(|(from, text)| c14::Message {
+            from,
+            text: guard::message(&text, &exact, &mut tally),
+        })
+        .collect();
+    let story = c14::Story {
+        title: guarded.draft.title,
+        expected: guarded.draft.expected,
+        actual: guarded.draft.actual,
+        steps: guarded.draft.steps,
+        owner_words: guarded.owner_words,
+        drafted_by: raw.map_or_else(
+            || "none".to_owned(),
+            |v| drafted_by(v["drafted_by"].as_str()),
+        ),
+        redactions: tally
+            .removed
+            .iter()
+            .filter_map(|(c, n)| {
+                Some(c14::RedactionCount {
+                    class: class(c)?,
+                    count: *n,
+                })
+            })
+            .collect(),
+        warnings,
+    };
+    Told { story, messages }
+}
+
+/// The story `value` as the guards take it; a field that is no text is empty, a step that is none
+/// is left out.
+fn draft_of(value: &Value) -> Draft {
+    let text = |key: &str| value[key].as_str().unwrap_or("").to_owned();
+    Draft {
+        title: text("title"),
+        expected: text("expected"),
+        actual: text("actual"),
+        steps: value["steps"]
+            .as_array()
+            .map(|steps| {
+                steps
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+/// The messages of `window` the owner picked for the report, at most [`PICKED`], and the texts of
+/// the others, which the guards keep the story from quoting.
+fn sort_window(window: &[Value]) -> (Vec<(c14::MessageFrom, String)>, Vec<String>) {
+    let mut picked = Vec::new();
+    let mut unpicked = Vec::new();
+    for message in window {
+        let text = message["text"].as_str().unwrap_or("").to_owned();
+        if message["picked"].as_bool() == Some(true) && picked.len() < PICKED {
+            let from = if message["from"].as_str() == Some("bot") {
+                c14::MessageFrom::Bot
+            } else {
+                c14::MessageFrom::Owner
+            };
+            picked.push((from, text));
+        } else {
+            unpicked.push(text);
+        }
+    }
+    (picked, unpicked)
+}
+
+/// The header of a new report. It makes no first install id, but it renews an old one as a batch
+/// does.
+fn header(store: &mut Store, settings: &Settings, now_ms: i64) -> Result<c14::Header, String> {
     let install_id = if settings.share == Share::Off || store.meta("install_id")?.is_none() {
         None
     } else {
         Some(batch::install_id(store, now_ms)?)
     };
-    let report = c14::Report {
-        contract: c14::ReportContract::C14,
-        version: C14_VERSION.to_owned(),
-        header: c14::Header {
-            report_id: crate::random_id()?,
-            install_id,
-            paseka: outward::build(paseka_contracts::BUILD_VERSION),
-            language: match settings.language {
-                Language::Ru => c14::Language::Ru,
-                Language::En => c14::Language::En,
-            },
-            date: time::date_of(now_ms),
+    Ok(c14::Header {
+        report_id: crate::random_id()?,
+        install_id,
+        paseka: outward::build(paseka_contracts::BUILD_VERSION),
+        language: match settings.language {
+            Language::Ru => c14::Language::Ru,
+            Language::En => c14::Language::En,
         },
-        story: c14::Story {
-            title: guarded.draft.title,
-            expected: guarded.draft.expected,
-            actual: guarded.draft.actual,
-            steps: guarded.draft.steps,
-            owner_words: guarded.owner_words,
-            drafted_by: if raw.is_some() {
-                drafted_by(story_input.and_then(|v| v["drafted_by"].as_str()))
-            } else {
-                "none".to_owned()
-            },
-            redactions: tally
-                .removed
-                .iter()
-                .filter_map(|(c, n)| {
-                    Some(c14::RedactionCount {
-                        class: class(c)?,
-                        count: *n,
-                    })
-                })
-                .collect(),
-            warnings,
-        },
-        context: c14::Context {
-            case: Some(outward::report_case(&shape)?),
-            unit: None,
-            journal,
-            errors,
-        },
-        messages,
-    };
-    let mut report = outward::sanitize_report(report)?;
+        date: time::date_of(now_ms),
+    })
+}
+
+/// `report` without the oldest journal lines that would take its bytes over [`MAX_BYTES`], and
+/// those bytes.
+fn fit(mut report: c14::Report) -> Result<(c14::Report, Vec<u8>), String> {
     let mut bytes = report_bytes(&report)?;
     while bytes.len() > MAX_BYTES && !report.context.journal.is_empty() {
         report.context.journal.remove(0);
         bytes = report_bytes(&report)?;
     }
+    Ok((report, bytes))
+}
+
+/// Stores `bytes` as the pending report of the turn `turn_id`, in place of its older pending one.
+fn store_pending(
+    store: &mut Store,
+    turn_id: i64,
+    bytes: Vec<u8>,
+    now_ms: i64,
+) -> Result<Doc, String> {
     let sha256 = crate::sha256_hex(&bytes);
     let tx = store.conn.transaction().map_err(sql)?;
     tx.execute(
@@ -449,17 +529,14 @@ pub fn draft(
     )
     .map_err(sql)?;
     tx.commit().map_err(sql)?;
-    Ok((
-        Doc {
-            id,
-            kind: "report".to_owned(),
-            created_ms: now_ms,
-            bytes,
-            sha256,
-            state: "pending".to_owned(),
-        },
-        report,
-    ))
+    Ok(Doc {
+        id,
+        kind: "report".to_owned(),
+        created_ms: now_ms,
+        bytes,
+        sha256,
+        state: "pending".to_owned(),
+    })
 }
 
 /// Reads the lines of an exact-match file: the values are used for one run, never stored.
@@ -722,5 +799,84 @@ pub fn issue_url(bytes: &[u8]) -> Result<Option<String>, String> {
         let keep = chars.len() * 9 / 10;
         chars.truncate(keep.saturating_sub(1));
         chars.push('…');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn line(value: Value) -> Map<String, Value> {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn the_errors_are_the_cases_own_and_at_most_32() {
+        let failed = |rel: i64| line(json!({"rel": rel, "kind": "request", "error": "timeout"}));
+        assert_eq!(errors_of(&[failed(-1), failed(0)]).len(), 1);
+        assert_eq!(errors_of(&vec![failed(0); 40]).len(), 32);
+        let none = [
+            json!({"rel": 0, "kind": "request", "error": "CANARY"}),
+            json!({"rel": 0, "kind": "request"}),
+            json!({"rel": 0, "kind": "tool", "name": "terminal", "is_error": false}),
+            json!({"rel": 0, "kind": "turn_end", "error": "timeout"}),
+        ];
+        assert_eq!(errors_of(&none.map(line)), []);
+        let tool = line(json!({"rel": 0, "kind": "tool", "name": "canary_tool", "is_error": true}));
+        assert_eq!(errors_of(&[tool])[0].tool.as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn the_seventh_picked_message_stays_out_and_guards_the_story() {
+        let window: Vec<Value> = (0..8)
+            .map(|n| json!({"from": "bot", "text": n.to_string(), "picked": n != 0}))
+            .collect();
+        let (picked, unpicked) = sort_window(&window);
+        assert_eq!(picked.len(), 6);
+        assert_eq!(picked[0], (c14::MessageFrom::Bot, "1".to_owned()));
+        assert_eq!(unpicked, ["0", "7"]);
+    }
+
+    #[test]
+    fn past_the_drafts_of_the_day_the_story_is_left_out_and_the_owners_words_stay() {
+        let input = Input {
+            words: Some("It failed.".to_owned()),
+            story: Some(json!({"title": "A title", "drafted_by": "a/b"})),
+            ..Default::default()
+        };
+        let story = tell(&input, true).story;
+        assert_eq!(
+            (story.title.as_str(), story.drafted_by.as_str()),
+            ("A title", "a/b")
+        );
+        let story = tell(&input, false).story;
+        assert_eq!(
+            (story.title.as_str(), story.drafted_by.as_str()),
+            ("", "none")
+        );
+        assert_eq!(story.owner_words, "It failed.");
+        assert_eq!(story.warnings, [c14::Warning::NotDrafted]);
+    }
+
+    #[test]
+    fn a_report_over_the_limit_loses_its_oldest_journal_lines_only() {
+        let pinned = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/report.json");
+        let mut report: c14::Report = serde_json::from_slice(&fs::read(pinned).unwrap()).unwrap();
+        let lines = |count: usize| -> Vec<Map<String, Value>> {
+            (0..count)
+                .map(|n| line(json!({"n": n, "pad": "x".repeat(1000)})))
+                .collect()
+        };
+        report.context.journal = lines(100);
+        let (fitted, bytes) = fit(report.clone()).unwrap();
+        assert!(bytes.len() <= MAX_BYTES && bytes.len() > MAX_BYTES - 2_000);
+        assert_eq!(bytes, report_bytes(&fitted).unwrap());
+        assert_eq!(fitted.context.journal.last(), report.context.journal.last());
+        assert_eq!(fitted.messages, report.messages);
+        assert_eq!(last_lines(lines(201))[0]["n"], 1);
     }
 }

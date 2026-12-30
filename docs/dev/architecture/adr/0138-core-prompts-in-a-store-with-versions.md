@@ -127,6 +127,23 @@ direct command) or the stash tool's description, and names no optional tool (ADR
 the reaction is set with the reaction tool the turn has. As every guidance text it has no
 `engine.core` settings and is edited on the Advanced page.
 
+### 8. Amendment of 2026-12-30: sending files
+
+Nothing shipped told the model of the `MEDIA:` lines of ADR-0052, so an assistant with an empty brain
+told its owner that it can only answer with text (issue 1498). They are a thirteenth id,
+`sending_files`, a guidance text right after `owner_channel`, its seed in `engine.language` (the
+Russian one in the locale file `crates/engine/src/prompt/sending_files.ru.md`): one line
+`MEDIA:/absolute/path` per file in the final reply, outside code blocks and quotations; the file
+exists first; 50 MB; the denied trees of ADR-0052 section 3; and not `/tmp` or `/var/tmp`, which
+`PrivateTmp=` of `paseka-tg.service` hides from the channel (ADR-0042).
+
+- **An id of its own**, not a line of `owner_channel`: a new seed of an edited id is not in force
+  (section 2), while a new id is in force on every install, and no text of the owner changes.
+- **A running session gets it too.** The owner's session lives for weeks (ADR-0077), and section 3
+  keeps its prompt as built. The text stands between `<sending-files>` and `</sending-files>`; a turn
+  whose stored prompt has no such block gets the text in force before its `Conversation started:`
+  line and stores the prompt, once. A later edit reaches only new sessions, as in section 3.
+
 ## Consequences
 
 - The owner edits the core in the web without touching `paseka.toml` or the code; an update of

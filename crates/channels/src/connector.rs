@@ -1,10 +1,12 @@
 //! `paseka-tg connector NAME`: the live check of one connector of the registry (ADR-0159
 //! section 6), its secret read from the stash and sent only in the check's header, or an OAuth
-//! connector's refresh (`crate::oauth`); no outcome text carries a secret.
+//! connector's refresh (`crate::oauth`); no outcome text carries a secret. `paseka-tg
+//! connector-check`: the same header check for a connector a plugin's package declares (ADR-0177
+//! section 5).
 
 use std::time::Duration;
 
-use paseka_stash::connectors::{Check, Connector, Header};
+use paseka_stash::connectors::{Check, Connector, Header, HeaderCall};
 use paseka_stash::{Store, StoreError};
 
 use crate::tg::r2::Reason;
@@ -75,11 +77,41 @@ fn header_check(connector: &Connector, header: &Header, store: &Store) -> Outcom
             Err(_) => Outcome::Failed(format!("{call}: no account verified the token")),
         };
     }
+    send(
+        &HeaderCall {
+            secret: secret.to_owned(),
+            host: connector.host().to_owned(),
+            what: header.what.to_owned(),
+            method: header.method.to_owned(),
+            path: header.path.to_owned(),
+            header: header.header.to_owned(),
+            prefix: header.prefix.to_owned(),
+            body: header.body.to_owned(),
+            accept: header.accept.to_owned(),
+        },
+        &value,
+    )
+}
+
+/// Runs `call`, the check of a connector a package declares, with its secret from `store`.
+pub fn check_call(call: &HeaderCall, store: &Store) -> Outcome {
+    match store.get(&call.secret) {
+        Ok(Some(value)) => send(call, &value),
+        Ok(None) => {
+            Outcome::NotConnected(format!("not connected: no {} in the stash", call.secret))
+        }
+        Err(e) => unreadable(&e),
+    }
+}
+
+/// Sends `value` in the header of `header`, one call over HTTPS that a 2xx answer passes.
+fn send(header: &HeaderCall, value: &str) -> Outcome {
+    let call = format!("{} at {}", header.what, header.host);
     let mut request = ureq::http::Request::builder()
-        .method(header.method)
-        .uri(format!("{}{}", base_url(connector.host()), header.path))
-        .header("Accept", header.accept)
-        .header(header.header, format!("{}{value}", header.prefix));
+        .method(header.method.as_str())
+        .uri(format!("{}{}", base_url(&header.host), header.path))
+        .header("Accept", &header.accept)
+        .header(&header.header, format!("{}{value}", header.prefix));
     if !header.body.is_empty() {
         request = request.header("Content-Type", "application/json");
     }

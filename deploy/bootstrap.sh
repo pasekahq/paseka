@@ -76,7 +76,10 @@
 # (sha256sum's format; a release before this one reads no such file, so the record keeps its
 # v0.1.0-alpha.9 lines). Before it
 # restarts the engine it waits up to 2 minutes while `paseka status` reads a turn of the owner
-# session running or queued, saying so, then restarts it all the same. Profile full leaves out each
+# session running or queued, saying so, then restarts it all the same. From before its first change
+# until its last restart is done a run keeps the empty file bootstrap.pending beside the record: a
+# run that finds it takes over from one that was interrupted or failed there, so it reloads the user
+# manager and restarts the enabled units even when every file is as it should be. Profile full leaves out each
 # unit whose needs are not met, all in one line naming each such unit (those of one reason
 # together) and what it lacks, and enables it on the first run that finds them: paseka-backup.timer
 # needs restic and sqlite3 on PATH (the line names the apt-get command), paseka-connectors.service
@@ -197,7 +200,10 @@
 # else full, and the provider likewise, else the answer of a fresh install; it passes both to the
 # account install. The root record /var/lib/paseka/bootstrap.NAME.record keeps the profile, the
 # provider as bootstrap.record does, whether it turned linger on and the system and qb files, group
-# and membership it made new; the copy bootstrap.NAME.sh beside it runs the account uninstall.
+# and membership it made new; the copy bootstrap.NAME.sh beside it runs the account uninstall. While
+# a root run is on, bootstrap.NAME.pending there does for qbd, the gateway and the system engine what
+# bootstrap.pending does for the account's units; its line regroup says that NAME's manager has to
+# restart for the group, and goes once it has.
 # With profile full, after the checks of NAME's files and the questions of the language and the
 # provider and before the others, it installs with apt-get, non-interactive, the Ubuntu packages
 # among restic and sqlite3 whose command is not on PATH; when apt finds no candidate for one, its
@@ -213,8 +219,8 @@
 # and keeps hive.toml, paseka.toml, the token file, the state directory and paseka-backup's
 # ~/.local/share/paseka-backup and ${XDG_CACHE_HOME:-$HOME/.cache}/paseka-backup, whose repository
 # holds copies of paseka.toml and the token, naming them; it removes
-# bootstrap.sha256 and bootstrap.channel with the record. As root it first disables and removes the system units of the
-# root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
+# bootstrap.sha256, bootstrap.channel and bootstrap.pending with the record. As root it first
+# disables and removes the system units of the root record and NAME's qb gateway files it recorded, runs that as NAME, then removes the recorded
 # qbd files, each FILE.new its sha256 file names, the group or membership and the qb binary, turns
 # linger off only when it turned it on, removes the usage ledger's directory, and
 # keeps the account, its home and the qb credentials, naming them. A failure exits 1 (2 for usage)
@@ -1166,7 +1172,7 @@ uninstall() {
   if [ -d "$hivedir" ] && [ -z "$(ls -A "$hivedir")" ]; then
     rmdir "$hivedir" || fail hive "cannot remove $hivedir"
   fi
-  for path in "$own" "$sums" "$channel_file"; do
+  for path in "$own" "$sums" "$channel_file" "$pending"; do
     if [ -e "$path" ]; then
       rm -f "$path" || fail record "cannot remove $path"
       echo "removed $path"
@@ -1865,6 +1871,7 @@ account_main() {
   tokenfile=$confdir/telegram.token
   own=$confdir/bootstrap.record
   sums=$confdir/bootstrap.sha256
+  pending=$confdir/bootstrap.pending
   channel_file=$confdir/bootstrap.channel
   channel_default "$confdir"
   bindir=$HOME/.local/bin
@@ -1916,7 +1923,13 @@ account_main() {
   answers_merge || fail config "$toml: $(cat "$work/refused"); nothing was written"
   reason=$(mkdir -p "$confdir" "$statedir/engine/brain/memories" "$statedir/engine/brain/skills" \
     "$statedir/inbox" "$statedir/telegram/attachments" "$statedir/feedback" 2>&1) || fail write "$reason"
-  changed=0
+  resumed=0
+  if [ -e "$pending" ]; then
+    resumed=1
+    echo "the last run ended before its restarts were done; this run restarts the enabled units"
+  fi
+  reason=$(touch "$pending" 2>&1) || fail record "$reason"
+  changed=$resumed
   model_put
   answers_stage
   config_changed=""
@@ -1960,13 +1973,13 @@ account_main() {
   # A file install.sh removed, which its release no longer ships (ADR-0042 section 12), is a change
   # like one it installed; a removed unit file needs the reload of the account's user manager below,
   # never one of the system manager (system_reload).
-  installed=0
+  installed=$resumed
   if grep -q -e '^installed ' -e '^replaced ' -e '^recorded ' -e '^switched the hive ' -e '^removed ' \
     "$work/install.out"; then
     installed=1
     changed=1
   fi
-  units_changed=0
+  units_changed=$resumed
   if grep -q -e "^installed $unitdir/" -e "^replaced $unitdir/" -e "^removed $unitdir/" "$work/install.out"; then
     units_changed=1
   fi
@@ -2032,6 +2045,7 @@ account_main() {
     fi
   done
   if [ "$changed" -eq 0 ] && [ -z "$extra" ] && [ -z "$fresh" ]; then
+    rm -f "$pending" || fail record "cannot remove $pending"
     echo "nothing changed: the release, paseka.toml, the token file and the units of profile $shown are as they were"
     exit 0
   fi
@@ -2064,6 +2078,7 @@ account_main() {
     reason=$(systemctl --user restart $again 2>&1 < /dev/null) || fail units "systemctl --user restart $again: $reason"
     calls="$calls${calls:+; }restarted $again"
   fi
+  rm -f "$pending" || fail record "cannot remove $pending"
 
   # The goals' run (ADR-0189, amendment of 2026-12-19) is on from the install: with the hive set
   # up, paseka-aims register makes its series, or moves a kept one to the current schedule. A
@@ -2202,7 +2217,8 @@ save_root_record() {
 }
 
 # Reloads the system manager, failing the step $1; called only after this script wrote, replaced or
-# removed a system unit file of its own, so a run that changes none never reloads. It runs while
+# removed a system unit file of its own, in this run or in one that ended before its restarts, so a
+# run that changes none never reloads. It runs while
 # the installing agent's sshd runs, and this script never touches ssh's units. systemd 255 (Ubuntu
 # 24.04) loses a running service's state only when a reload turns a name it had loaded as a unit
 # of its own into an alias of that service (systemd issues 14141 and 38817, fixed in v261); when
@@ -2332,9 +2348,11 @@ qb_check_step() {
 }
 
 # Installs the checked qb binary, the group qb-clients and $user's membership, recording what it
-# made new; sets $qb_changed, and $qb_regroup when $user's running manager lacks the group.
+# made new; sets $qb_changed, and $qb_regroup when $user's running manager lacks the group, which
+# $rpending says to a later run.
 qb_system_step() {
-  qb_changed=0 qb_regroup=0
+  qb_changed=$resumed qb_regroup=0
+  if grep -Fqx regroup "$rpending"; then qb_regroup=1; fi
   if [ -n "$qb_new" ]; then
     [ -d "${qb_bin%/*}" ] || fail qb "${qb_bin%/*} is not a directory"
     reason=$( { cp "$qb_new" "$qb_bin.new.$$" && chmod 0755 "$qb_bin.new.$$" && mv -f "$qb_bin.new.$$" "$qb_bin"; } 2>&1 ) || {
@@ -2359,11 +2377,14 @@ qb_system_step() {
     echo "created the group $qb_group"
   fi
   if ! id -Gn "$user" | tr ' ' '\n' | grep -Fqx -e "$qb_group"; then
+    if systemctl is-active --quiet "user@$uid.service" < /dev/null; then
+      qb_regroup=1
+      echo regroup > "$rpending" || fail record "cannot write $rpending"
+    fi
     reason=$(usermod -aG "$qb_group" "$user" 2>&1 < /dev/null) || fail qb "usermod -aG $qb_group $user: $reason"
     rmember=1
     save_root_record
     echo "added $user to the group $qb_group"
-    if systemctl is-active --quiet "user@$uid.service" < /dev/null; then qb_regroup=1; fi
   fi
 }
 
@@ -2399,7 +2420,7 @@ qb_account_step() {
   reason=$( { cp "$qb_units/qb-gateway.service" "$acct/qb/" && cp "$deploy/qb/qb-gateway.conf" "$acct/qb/${gwdrop##*/}" &&
     chown -R "$user:" "$acct/qb"; } 2>&1 ) || fail work "$reason"
 
-  qb_unit_ours=1 qb_units_changed=0
+  qb_unit_ours=1 qb_units_changed=$resumed
   if as_account test -e "$gwunit" && ! listed "$gwunit" "$afiles"; then
     qb_unit_ours=0
     echo "kept $gwunit, which this script did not install"
@@ -2845,7 +2866,7 @@ engine_start() {
 qbd_step() {
   qbd_changed=$qb_changed
   if [ "$conf_changed" -eq 1 ]; then qbd_changed=1; fi
-  reload=0
+  reload=$resumed
   for qbd_unit in qbd.socket qbd.service; do
     dest=/etc/systemd/system/$qbd_unit
     if [ -e "$dest" ] && ! listed "$dest" "$qfiles"; then
@@ -3274,10 +3295,12 @@ root_uninstall() {
     reason=$(loginctl disable-linger "$user" 2>&1 < /dev/null) || fail linger "loginctl disable-linger $user: $reason"
     echo "turned linger off for $user"
   fi
-  if [ -e "$rsums" ]; then
-    rm -f "$rsums" || fail record "cannot remove $rsums"
-    echo "removed $rsums"
-  fi
+  for path in "$rsums" "$rpending"; do
+    if [ -e "$path" ]; then
+      rm -f "$path" || fail record "cannot remove $path"
+      echo "removed $path"
+    fi
+  done
   rm -f "$kept_script" "$rrecord" || fail record "cannot remove $rrecord"
   echo "removed $rrecord and $kept_script"
   if [ -e "$kept_locale" ]; then
@@ -3333,6 +3356,7 @@ root_main() {
   [ "${#user}" -le 32 ] || fail account "$user is longer than 32 characters"
   rrecord=$rootdir/bootstrap.$user.record
   rsums=$rootdir/bootstrap.$user.sha256
+  rpending=$rootdir/bootstrap.$user.pending
   kept_script=$rootdir/bootstrap.$user.sh
   kept_locale=$rootdir/bootstrap.$user.ru.txt
   waitunit=paseka-qb-login-$user
@@ -3419,7 +3443,13 @@ root_main() {
   [ -d "$home" ] || fail account "the home $home of $user is not a directory"
   reason=$(mkdir -p "$rootdir" 2>&1 && chmod 0755 "$rootdir" 2>&1) || fail record "$reason"
   save_root_record
-  calls="" system_changed=0
+  resumed=0
+  if [ -e "$rpending" ]; then
+    resumed=1
+    echo "the last run ended before its restarts were done; this run restarts qb and the engine"
+  fi
+  reason=$(touch "$rpending" 2>&1) || fail record "$reason"
+  calls="" system_changed=$resumed
   qb_system_step
   if [ -e "/var/lib/systemd/linger/$user" ]; then
     echo "linger of $user was on"
@@ -3445,6 +3475,8 @@ root_main() {
     engine_stop
     reason=$(systemctl restart "user@$uid.service" 2>&1 < /dev/null) ||
       fail manager "systemctl restart user@$uid.service: $reason"
+    # printf, since dash exits at a failed redirection of `:` before fail can name the step.
+    printf '' > "$rpending" || fail record "cannot write $rpending"
     calls="$calls${calls:+; }restarted user@$uid.service for the group $qb_group"
   fi
   manager
@@ -3504,6 +3536,19 @@ root_main() {
   cat "$work/account.out"
 
   if [ "$profile" = system ]; then
+    # The plugins' host writes its bearer file at its first start, and drop-in 20 shows the
+    # engine only a file that is there when the engine starts.
+    mcp_env=$home/.local/state/paseka/plugins/mcp.env
+    if [ -e "$dropdir/20-home-allowlist.conf" ]; then
+      tries=0
+      while [ ! -s "$mcp_env" ] && [ "$tries" -lt 10 ]; do
+        sleep 1
+        tries=$((tries + 1))
+      done
+      if [ ! -s "$mcp_env" ]; then
+        echo "paseka-plugins.service has not written $mcp_env: the engine has no plugin tools until systemctl restart paseka-engine.service after it has"
+      fi
+    fi
     if ! systemctl is-enabled --quiet paseka-engine.service < /dev/null; then
       reason=$(systemctl enable --now paseka-engine.service 2>&1 < /dev/null) ||
         fail system "systemctl enable --now paseka-engine.service: $reason"
@@ -3517,6 +3562,7 @@ root_main() {
     fi
   fi
   engine_start
+  rm -f "$rpending" || fail record "cannot remove $rpending"
   qb_login_step
   where=""
   if [ "$profile" = system ]; then

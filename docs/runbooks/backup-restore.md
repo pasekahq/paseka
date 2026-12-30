@@ -416,8 +416,8 @@ reports it as in step 1. `journalctl --user -u paseka-backup-replicate -n 50
 
 An alert from the watch, a `unit_failed` event of `paseka-backup-replica-watch.service` (or, with
 the inbox down, the notice `paseka: paseka-backup-replica-watch.service failed on <host>`), means two
-checks in a row, 30 minutes apart, found a replica behind its database by more than `lag_alert`, a
-replica without a generation, the replicate unit not active, or the unit restarting; it comes once
+checks in a row, 30 minutes apart, found a change that a replica had lacked for longer than
+`lag_alert`, a replica without a generation, the replicate unit not active, or the unit restarting; it comes once
 per episode. An alert from the check, of `paseka-backup-replica-check.service`, means a
 replica did not restore, its copy failed its check, or the cache directory lacked the space. First
 commands:

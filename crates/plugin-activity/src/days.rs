@@ -4,9 +4,9 @@
 //! - `steps`: the built-in "Steps" kind judged against its day goal exactly as `activity_period`
 //!   marks its days ([`state_of`] of the day's value), with the day's other kinds as its lines;
 //! - `sleep`: the day's night as `activity_sleep` picks last night, judged against the optional
-//!   setting `sleep_goal_hours` (a minimum);
-//! - `weight`: the day's last weigh-in as `activity_weight`'s day series picks it, judged against
-//!   the optional setting `weight_goal_kg` (a ceiling).
+//!   range `sleep_goal_hours`;
+//! - `weight`: the day's last weigh-in as `activity_weight`'s day series picks it; the mean of the
+//!   [`MEAN_DAYS`] days up to it is judged against the optional range `weight_goal_kg`.
 //!
 //! A layer without its goal set is `open` on a day with data, never judged by a default the
 //! owner did not choose, and carries no goal; with one, every day up to today carries the goal in
@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use crate::report::bounds_text;
 use crate::source::STEPS;
 use crate::tools::{
-    Calls, Ctx, Entry, Fail, Kind, all_kinds, entries_between, goal_on, invalid, state_of,
+    Calls, Ctx, Entry, Fail, Goal, Kind, all_kinds, entries_between, goal_on, invalid, state_of,
     unit_label, value_of,
 };
 use crate::{amount, sleep, time, weight};
@@ -31,9 +31,11 @@ pub const MOST_DAYS: i64 = 42;
 const LINE_MAX: usize = 120;
 /// The most lines of a cell.
 const LINES_MAX: usize = 3;
-/// The setting of the sleep goal, hours a night at least; empty is no goal.
+/// The days whose weigh-ins a day's weight is judged by: the day and the six before it.
+pub const MEAN_DAYS: i64 = 7;
+/// The setting of the sleep goal, hours a night as `min-max`; empty is no goal.
 pub const SLEEP_GOAL: &str = "sleep_goal_hours";
-/// The setting of the weight goal, kg at most; empty is no goal.
+/// The setting of the weight goal, kg as `min-max`; empty is no goal.
 pub const WEIGHT_GOAL: &str = "weight_goal_kg";
 
 /// The arguments of `activity_days`.
@@ -208,11 +210,51 @@ fn judged(n: i64, today: i64, met: Option<bool>, irreversible: bool) -> &'static
     }
 }
 
-/// The thousandths of a goal setting in force on `day`: decimal text above 0; none when empty
-/// or not a number.
-fn goal_setting(ctx: &Ctx, key: &str, day: &str) -> Option<i64> {
-    ctx.setting_on(key, day)
-        .and_then(|text| amount::parse(&text).ok())
+/// Which bound a goal setting's one number is: the settings were single numbers before they were
+/// ranges, and a value stored then keeps its meaning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Single {
+    Min,
+    Max,
+}
+
+/// The bounds of the goal setting `key` in force on `day`, in thousandths turned into the layer's
+/// unit by `unit`: `min-max` with either side empty, or one number as `single` says. A side of 0 is
+/// no bound; none without a bound, or when a side cannot be read (more than three decimals), since
+/// the other side alone would judge by half a goal.
+fn goal_setting(
+    ctx: &Ctx,
+    key: &str,
+    day: &str,
+    single: Single,
+    unit: &dyn Fn(i64) -> i64,
+) -> Option<Goal> {
+    let text = ctx.setting_on(key, day)?;
+    let (min, max) = match (text.split_once('-'), single) {
+        (Some(sides), _) => sides,
+        (None, Single::Min) => (text.as_str(), ""),
+        (None, Single::Max) => ("", text.as_str()),
+    };
+    let bound = |side: &str| {
+        if side.trim().chars().all(|c| matches!(c, '0' | '.')) {
+            return Some(None);
+        }
+        amount::parse(side).ok().map(|milli| Some(unit(milli)))
+    };
+    let goal = Goal {
+        min: bound(min)?,
+        max: bound(max)?,
+    };
+    (goal.min.is_some() || goal.max.is_some()).then_some(goal)
+}
+
+/// On which side of `goal` the value is, in the owner's language; none when it is met.
+fn miss(value: i64, goal: Goal, ctx: &Ctx) -> Option<String> {
+    match state_of(value, goal) {
+        "under" => Some(ctx.word("days.below", "below the goal").to_owned()),
+        "over" => Some(ctx.word("days.above", "above the goal").to_owned()),
+        _ => None,
+    }
 }
 
 /// Thousandths of a step rounded to whole steps.
@@ -318,9 +360,9 @@ fn steps_layer(conn: &Connection, ctx: &Ctx, r: Range) -> Result<Value, Fail> {
     Ok(layer(ctx, "steps", "Sport / steps", "steps", cells, total))
 }
 
-/// The layer `sleep`: the day's night in hours, met when it is at least the goal of
-/// `sleep_goal_hours` in force that day; last night is over, so today's is judged too. Its line
-/// is bed and waking: `23:50 – 06:55`.
+/// The layer `sleep`: the day's night in hours, met when it is within the range of
+/// `sleep_goal_hours` in force that day; last night is over, so today's is judged too. Its lines
+/// are bed and waking, `23:50 – 06:55`, and on which side of the goal a missed night is.
 fn sleep_layer(ctx: &Ctx, host: &mut Calls<'_>, r: Range) -> Result<Value, Fail> {
     let nights = sleep::nights(host, &time::date(r.from), &time::date(r.to))?;
     let mut cells = Vec::new();
@@ -332,33 +374,53 @@ fn sleep_layer(ctx: &Ctx, host: &mut Calls<'_>, r: Range) -> Result<Value, Fail>
             continue;
         }
         // The goal in thousandths of an hour, as minutes: 7.5 h is 450 min.
-        let goal = goal_setting(ctx, SLEEP_GOAL, &day).map(|milli| (milli * 60 + 500) / 1000);
-        let goal_cell = goal_json(goal, None, &hours_shown);
+        let goal = goal_setting(ctx, SLEEP_GOAL, &day, Single::Min, &|milli| {
+            (milli * 60 + 500) / 1000
+        });
+        let goal_cell = goal.and_then(|g| goal_json(g.min, g.max, &hours_shown));
         let Some(night) = nights.iter().find(|s| s.day == day) else {
             cells.push(empty(&day, goal_cell));
             continue;
         };
         let minutes = (night.seconds + 30).div_euclid(60);
-        let state = judged(n, r.today, goal.map(|g| minutes >= g), true);
+        let met = goal.map(|g| state_of(minutes, g) == "met");
+        let state = judged(n, r.today, met, true);
         if n < r.today {
             tally.add(Some(minutes), state);
         }
-        let line = format!(
+        let mut lines = vec![format!(
             "{} – {}",
             night.start_local.get(11..16).unwrap_or_default(),
             night.end_local.get(11..16).unwrap_or_default()
-        );
+        )];
+        if state == "missed" {
+            lines.extend(goal.and_then(|g| miss(minutes, g, ctx)));
+        }
         let value = Some(hours_shown(minutes));
-        cells.push(cell(&day, state, value, goal_cell, vec![line]));
+        cells.push(cell(&day, state, value, goal_cell, lines));
     }
     let total = tally.json(false, &hours_shown);
     Ok(layer(ctx, "sleep", "Sleep", "h", cells, total))
 }
 
-/// The layer `weight`: the day's last weigh-in in kg, met when it is at most the ceiling of
-/// `weight_goal_kg` in force that day; today, while it runs, is `open`.
+/// The mean of the day weights `weights` (day, grams) over the [`MEAN_DAYS`] days ending on the day
+/// count `n`, in tenths of a kg, and how many of those days have one; none without any.
+fn mean_tenths(weights: &[(String, i64)], n: i64) -> Option<(i64, i64)> {
+    let (first, last) = (time::date(n - MEAN_DAYS + 1), time::date(n));
+    let (sum, days) = weights
+        .iter()
+        .filter(|(day, _)| (&first..=&last).contains(&day))
+        .fold((0, 0), |(sum, days), (_, grams)| (sum + grams, days + 1));
+    (days > 0).then(|| ((sum + 50 * days).div_euclid(100 * days), days))
+}
+
+/// The layer `weight`: the day's last weigh-in in kg, met when the mean of the last weigh-ins of
+/// the [`MEAN_DAYS`] days up to it is within the range of `weight_goal_kg` in force that day, so
+/// one odd weigh-in does not decide; today, while it runs, is `open`. With a goal its lines are
+/// that mean, when it is of more than one day, and on which side of the goal a missed one is.
 fn weight_layer(ctx: &Ctx, host: &mut Calls<'_>, r: Range) -> Result<Value, Fail> {
-    let weights = weight::by_day(host, &time::date(r.from), &time::date(r.to))?;
+    let from = time::date(r.from - MEAN_DAYS + 1);
+    let weights = weight::by_day(host, &from, &time::date(r.to))?;
     let mut cells = Vec::new();
     let mut tally = Tally::default();
     for n in r.from..=r.to {
@@ -367,21 +429,33 @@ fn weight_layer(ctx: &Ctx, host: &mut Calls<'_>, r: Range) -> Result<Value, Fail
             cells.push(empty(&day, None));
             continue;
         }
-        // The ceiling and the weight in tenths of a kg, judged as shown.
+        // The bounds, the weight and the mean in tenths of a kg, judged as shown.
         let tenths_of = |grams: i64| (grams + 50).div_euclid(100);
-        let goal = goal_setting(ctx, WEIGHT_GOAL, &day).map(tenths_of);
-        let goal_cell = goal_json(None, goal, &|v| kg_shown(v, ctx));
+        let goal = goal_setting(ctx, WEIGHT_GOAL, &day, Single::Max, &tenths_of);
+        let goal_cell = goal.and_then(|g| goal_json(g.min, g.max, &|v| kg_shown(v, ctx)));
         let Some((_, grams)) = weights.iter().find(|(d, _)| *d == day) else {
             cells.push(empty(&day, goal_cell));
             continue;
         };
         let tenths = tenths_of(*grams);
-        let state = judged(n, r.today, goal.map(|g| tenths <= g), false);
+        let (mean, of) = mean_tenths(&weights, n).unwrap_or((tenths, 1));
+        let met = goal.map(|g| state_of(mean, g) == "met");
+        let state = judged(n, r.today, met, false);
         if n < r.today {
             tally.add(Some(tenths), state);
         }
+        let mut lines = Vec::new();
+        if let Some(g) = goal {
+            if of > 1 {
+                let word = ctx.word("days.weight.mean", "mean of 7 days");
+                lines.push(format!("{word} {}", kg_shown(mean, ctx).1));
+            }
+            if state == "missed" {
+                lines.extend(miss(mean, g, ctx));
+            }
+        }
         let value = Some(kg_shown(tenths, ctx));
-        cells.push(cell(&day, state, value, goal_cell, Vec::new()));
+        cells.push(cell(&day, state, value, goal_cell, lines));
     }
     let total = tally.json(false, &|v| kg_shown(v, ctx));
     Ok(layer(ctx, "weight", "Weight", "kg", cells, total))

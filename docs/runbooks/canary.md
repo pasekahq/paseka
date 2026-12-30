@@ -22,10 +22,16 @@ the canary reports `failed` with `is no release` until you install a release tha
 
 1. **Choose.** Release candidates on the days of `candidate_days` (Friday and Saturday: after the
    Thursday cut until the Saturday release): the newest open `v0.M.P-rc.N`. Every other day: the
-   newest release GitHub lists that is no candidate (the nightly of `main`). Nothing newer than the
+   newest release GitHub lists that is no candidate (the nightly of `main`). GitHub often starts
+   the nightly hours late: when tonight's is not listed and `main` has something newer than the
+   newest release, the run waits for up to `nightly_wait` seconds (3.5 hours by default), then goes on
+   with what there is, and the report says which nightly was missing. The nightly is made of the
+   newest commit of `main` with green CI, but the wait looks at the head of `main`: when only
+   commits with red or unfinished CI are newer, the run waits the whole time for a nightly that is
+   not made. Nothing newer than the
    installed release (the identity of `~/.local/bin/paseka-install.record`), or it lacks the newest
-   commit of `main` the installed one has (GitHub's comparison): the night ends here and reports
-   nothing.
+   commit of `main` the installed one has (GitHub's comparison): the night ends here and, unless a
+   nightly was missing, reports nothing.
 2. **Snapshot.** `systemctl --user start paseka-backup.service`, then its new snapshot in
    `repository` tagged `canary` and `canary-<YYYYMMDDTHHMMSS>`, the run's own tag (restic gives a
    snapshot a new id when its tags change, so the run finds it again by that tag); `canary` must be among `keep_tags` of
@@ -41,16 +47,27 @@ the canary reports `failed` with `is no release` until you install a release tha
 4. **Doctor.** `paseka doctor`, retried for `doctor_wait` seconds while the units start; one that
    does not end within 5 minutes is red.
    **Green:** the update stays, and the older snapshots tagged `canary` go back to the retention.
-   **Red** (or a failed update): the account's running units of paseka and qb stopped, the config
-   directory put back, each database whose schema the update changed put back as it was before the
-   update, the previous release installed again with `--tag <previous>`, the units started, and the
-   doctor again. Nothing of this needs the new release to work. A replaced file stays as
+   **Red** (or a failed update): the account's running units of paseka and qb and the Hive's runs
+   (`hive-run-*`) stopped, timers first, the config directory put back, each database whose schema
+   the update changed put back as it was before the update, the previous release installed again
+   with `--tag <previous>`, the units started, and the doctor again. Nothing of this needs the new release to work. A replaced file stays as
    `<path>.before-restore-<STAMP>`. What was written since the update stays, but for the config and
    those databases. A database that cannot be put back does not stop the rest; the outcome is then
-   `restore-failed`, as it is when the doctor is still red.
+   `restore-failed`, as it is when the doctor is still red. While a unit still runs after its stop,
+   nothing is put back: the new release stays, its units are started again, and the outcome is
+   `restore-failed` with the units that ran on.
 5. **Report.** The run's report goes to `~/.local/state/paseka-canary/last.json` and a line to `history.log` beside it. `paseka-canary-report.timer` at about
    08:00 publishes it once to the owner inbox as a `task_result` event, so the secretary tells
-   the owner in the morning which release runs, or what failed and what was restored.
+   the owner in the morning which release runs, or what failed and what was restored. When a run is
+   still going at 08:00, the report waits for its end. A report that has not gone out when the next
+   run ends (an inbox that was down) waits beside it as `unsent-<started>.json` and goes out first.
+   A report file that is not valid JSON is logged once and moved aside as `<file>.invalid`.
+
+The unit stops a run after 13 hours, more than the limits of its steps together; a larger
+`nightly_wait` or `doctor_wait` needs a larger `TimeoutStartSec`. A run that is stopped
+(`systemctl stop`, a shutdown) saves its report first, `failed` before the update and
+`restore-failed` after its start, and asks for the units of before the update to start again. With
+`bootstrap = "root"` it cannot end root's install, which may go on after it.
 
 Once the state after a rollback is confirmed, the owner removes the
 `<path>.before-restore-<STAMP>` files (beside a replicated database also

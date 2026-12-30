@@ -76,8 +76,10 @@ program computes every number; you only pass the owner's words and show its answ
     `activity_sleep_correct` with its `id` and a `reason`.
 
 `activity_days` is not yours: the host reads it for the dashboard's calendar. The owner's goals
-of sleep (`sleep_goal_hours`, hours a night at least) and weight (`weight_goal_kg`, kg at most)
-are settings of the plugin, read and set with the host's `plugin_settings`.
+of sleep (`sleep_goal_hours`, hours a night) and weight (`weight_goal_kg`, kg) are ranges, settings
+of the plugin, read and set with the host's `plugin_settings`: «sleep 7.5 to 9 hours» is `7.5-9`,
+«at least 7.5 hours» is `7.5-`, «80 kg at most» is `-80`. A single number, stored before they were
+ranges, is the least sleep and the most weight.
 
 Steps and running are built in; the calorie balance (spent against eaten) is out of scope.
 See `references/examples.md`.

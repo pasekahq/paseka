@@ -1531,6 +1531,178 @@ fn the_days_judge_steps_sleep_and_weight_and_total_the_finished_days() {
     );
 }
 
+/// The lines of a layer's cells, in day order; `null` on a day without one.
+fn day_lines(layer: &Value) -> Vec<Value> {
+    layer["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["lines"].clone())
+        .collect()
+}
+
+#[test]
+fn a_goal_range_judges_both_sides_and_its_bounds_are_met() {
+    let s = Store::with_lang("days-range", ContextLang::En);
+    let mut request = s.request(
+        Op::Call,
+        Some("activity_days"),
+        json!({"from": "2026-01-10", "to": "2026-01-14", "today": "2026-01-15"}),
+    );
+    request.dated = Some(vec![
+        dated("sleep_goal_hours", "2026-01-01", "7.5-9"),
+        dated("sleep_goal_hours", "2026-01-14", "-8"),
+        dated("weight_goal_kg", "2026-01-01", "77-83"),
+        dated("weight_goal_kg", "2026-01-14", "83.5-"),
+    ]);
+    let days = days_answer(
+        &request,
+        &[
+            night(1, "2026-01-10 00:00", "2026-01-10 07:29"),
+            night(2, "2026-01-11 00:00", "2026-01-11 07:30"),
+            night(3, "2026-01-12 00:00", "2026-01-12 09:00"),
+            night(4, "2026-01-13 00:00", "2026-01-13 09:01"),
+            night(5, "2026-01-14 00:00", "2026-01-14 08:01"),
+        ],
+        &[weigh_in(6, "2026-01-10 07:00", 76_900)],
+    );
+    let sleep = day_layer(&days, "sleep");
+    assert_eq!(
+        layer_states(sleep),
+        ["missed", "met", "met", "missed", "missed"]
+    );
+    let range = json!({"min": 7.5, "max": 9, "text": "7:30–9:00"});
+    assert_eq!(
+        day_goals(sleep),
+        [
+            range.clone(),
+            range.clone(),
+            range.clone(),
+            range,
+            json!({"max": 8, "text": "≤8:00"})
+        ]
+    );
+    assert_eq!(
+        day_lines(sleep),
+        [
+            json!(["00:00 – 07:29", "below the goal"]),
+            json!(["00:00 – 07:30"]),
+            json!(["00:00 – 09:00"]),
+            json!(["00:00 – 09:01", "above the goal"]),
+            json!(["00:00 – 08:01", "above the goal"]),
+        ]
+    );
+    let weight = day_layer(&days, "weight");
+    assert_eq!(weight["days"][0]["state"], json!("missed"));
+    assert_eq!(weight["days"][0]["lines"], json!(["below the goal"]));
+    let corridor = json!({"min": 77, "max": 83, "text": "77.0–83.0"});
+    assert_eq!(weight["days"][0]["goal"], corridor);
+    assert_eq!(
+        weight["days"][4]["goal"],
+        json!({"min": 83.5, "text": "≥83.5"})
+    );
+
+    for (grams, state, lines) in [
+        (76_940, "missed", json!(["below the goal"])),
+        (77_000, "met", Value::Null),
+        (80_000, "met", Value::Null),
+        (83_000, "met", Value::Null),
+        (83_060, "missed", json!(["above the goal"])),
+    ] {
+        let days = days_of(
+            &s,
+            json!({"from": "2026-01-10", "to": "2026-01-10", "today": "2026-01-15"}),
+            &[("weight_goal_kg", "77-83")],
+            &[],
+            &[weigh_in(1, "2026-01-10 07:00", grams)],
+        );
+        let cell = &day_layer(&days, "weight")["days"][0];
+        assert_eq!(
+            (&cell["state"], &cell["lines"]),
+            (&json!(state), &lines),
+            "{grams}"
+        );
+    }
+}
+
+#[test]
+fn a_side_of_zero_is_no_bound_and_an_unreadable_one_judges_nothing() {
+    let s = Store::with_lang("days-sides", ContextLang::En);
+    for (value, state, goal) in [
+        ("0-9", "met", json!({"max": 9, "text": "≤9:00"})),
+        ("7.3333-9", "open", Value::Null),
+        ("0-0", "open", Value::Null),
+    ] {
+        let days = days_of(
+            &s,
+            json!({"from": "2026-01-10", "to": "2026-01-10", "today": "2026-01-15"}),
+            &[("sleep_goal_hours", value)],
+            &[night(1, "2026-01-10 00:00", "2026-01-10 04:00")],
+            &[],
+        );
+        let cell = &day_layer(&days, "sleep")["days"][0];
+        assert_eq!(
+            (&cell["state"], &cell["goal"]),
+            (&json!(state), &goal),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn the_mean_weight_is_rounded_once() {
+    let s = Store::with_lang("days-round", ContextLang::En);
+    let days = days_of(
+        &s,
+        json!({"from": "2026-01-11", "to": "2026-01-11", "today": "2026-01-15"}),
+        &[("weight_goal_kg", "77-83")],
+        &[],
+        &[
+            weigh_in(1, "2026-01-10 07:00", 83_049),
+            weigh_in(2, "2026-01-11 07:00", 83_050),
+        ],
+    );
+    let cell = &day_layer(&days, "weight")["days"][0];
+    assert_eq!(cell["state"], json!("met"));
+    assert_eq!(cell["lines"], json!(["mean of 7 days 83.0"]));
+}
+
+#[test]
+fn the_weight_is_judged_by_the_mean_of_the_seven_days_up_to_the_day() {
+    let s = Store::with_lang("days-mean", ContextLang::En);
+    let days = days_of(
+        &s,
+        json!({"from": "2026-01-12", "to": "2026-01-15", "today": "2026-01-15"}),
+        &[("weight_goal_kg", "77-83")],
+        &[],
+        &[
+            // The 5th is seven days before the 12th: out of its mean. The 6th is in it.
+            weigh_in(1, "2026-01-05 07:00", 120_000),
+            weigh_in(2, "2026-01-06 07:00", 82_000),
+            weigh_in(3, "2026-01-10 07:00", 82_000),
+            weigh_in(4, "2026-01-11 07:00", 60_000),
+            weigh_in(5, "2026-01-11 20:00", 82_000),
+            // One odd weigh-in inside a steady week.
+            weigh_in(6, "2026-01-12 07:00", 84_800),
+            weigh_in(7, "2026-01-13 07:00", 90_000),
+            weigh_in(8, "2026-01-15 07:00", 90_000),
+        ],
+    );
+    let weight = day_layer(&days, "weight");
+    assert_eq!(layer_states(weight), ["met", "missed", "no_data", "open"]);
+    assert_eq!(weight["days"][0]["text"], json!("84.8"));
+    assert_eq!(
+        day_lines(weight),
+        [
+            json!(["mean of 7 days 82.7"]),
+            json!(["mean of 7 days 84.7", "above the goal"]),
+            Value::Null,
+            // Today runs and is not judged, so no side is named.
+            json!(["mean of 7 days 85.8"]),
+        ]
+    );
+}
+
 #[test]
 fn a_layer_without_its_goal_is_open_and_todays_steps_are_met_once_reached() {
     let s = Store::with_lang("days-open", ContextLang::En);

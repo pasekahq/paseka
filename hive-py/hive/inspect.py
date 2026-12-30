@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from . import api, heads as heads_mod, liveness, store
+from .redaction import redact
 
 VERSION = 4
 REPORT_CHARS = 6000       # a run's report and a judge's reason in the snapshot; the whole file through read_file
@@ -53,50 +54,6 @@ REPO_FLAG = re.compile(r'(?:--repo[= ]|-R\s+)([\w.-]+/[\w.-]+)')
 COMMAND_END = re.compile(r';|&&|\|\||\||\n')  # where one command of a shell line ends
 # A unit name as a word of its own: not part of a path (`/srv/name/x`) or of an `owner/name` repository.
 UNIT_TOKEN = re.compile(r'(?<![\w@.:/-])[A-Za-z0-9@_.:-]+(?![\w@.:/-])')
-
-
-# ── secrets ───────────────────────────────────────────────────────────────────
-# A command line or a head's action can carry a credential (`curl -H "Authorization: Bearer …"`, `GH_TOKEN=… gh`,
-# `psql postgres://user:pass@…`); `redact` replaces each with MASK before a snapshot shows the text.
-MASK = '[REDACTED]'
-SECRET_TEXT = [
-    # a private key block, whole
-    (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)'), MASK),
-    # an Authorization (or Proxy-Authorization) header: its scheme kept, its credential masked
-    (re.compile(r'(?i)(\b(?:proxy-)?authorization\s*[:=]\s*)(?:(bearer|basic|token|digest)\s+)?[^\s\'",;]+'),
-     lambda m: m.group(1) + (m.group(2) + ' ' if m.group(2) else '') + MASK),
-    (re.compile(r'(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}'), lambda m: m.group(1) + ' ' + MASK),
-    # credentials in a URL: scheme://user:pass@host, scheme://token@host
-    (re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@\'"]+:[^/\s@\'"]*@'), r'\1' + MASK + '@'),
-    (re.compile(r'(?i)\b((?:https?|git|ssh)://)[A-Za-z0-9_-]{20,}@'), r'\1' + MASK + '@'),
-    # NAME=value where the name speaks of a secret: GH_TOKEN=, API_KEY=, AWS_SECRET_ACCESS_KEY=, PGPASSWORD=
-    (re.compile(r'(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|_KEY|APIKEY|CREDENTIALS?|_PAT|_AUTH)'
-                r'[A-Z0-9_]*)=("[^"]*"|\'[^\']*\'|[^\s\'";&|]+)'), r'\1=' + MASK),
-    (re.compile(r'(?i)(?<![\w-])(key|secret|password|token)=("[^"]*"|\'[^\']*\'|[^\s\'";&|]+)'), r'\1=' + MASK),
-    # "password": "…" in JSON, password: … in YAML
-    (re.compile(r'(?i)(["\']?\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|'
-                r'private[_-]?key)["\']?\s*:\s*)("[^"]*"|\'[^\']*\'|[^\s,\'"}]+)'), r'\1' + MASK),
-    # --token X, --password=X, --api-key X, -p'X' of mysql
-    (re.compile(r'(?i)(--(?:[a-z-]*-)?(?:token|password|passwd|secret|api-key|access-key|auth)(?:=|\s+))'
-                r'("[^"]*"|\'[^\']*\'|[^\s\'"]+)'), r'\1' + MASK),
-    # token formats that are secrets on their own, wherever they stand
-    (re.compile(r'\b(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|'
-                r'sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|'
-                r'(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|'
-                r'npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|hf_[A-Za-z0-9]{30,}|'
-                r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})'), MASK),
-    # a Telegram bot token: 123456789:AA…
-    (re.compile(r'(?<![0-9])\d{8,10}:AA[A-Za-z0-9_-]{30,}'), MASK),
-]
-
-
-def redact(text):
-    """`text` with the credentials SECRET_TEXT knows replaced by MASK; None stays None."""
-    if not text:
-        return text
-    for pattern, repl in SECRET_TEXT:
-        text = pattern.sub(repl, text)
-    return text
 
 
 def unwrap(cmdline):
@@ -302,19 +259,25 @@ def repo_of(line, start):
     return named.pop() if len(named) == 1 else None
 
 
+def named_waits(line):
+    """[(kind pr|run, number, repo or None)] of the pull requests and workflow runs a command line waits on or names."""
+    out = []
+    for pattern in PULL:
+        for m in pattern.finditer(line):
+            out.append(('pr', int(m.group(1)), repo_of(line, m.start())) if m.lastindex == 1
+                       else ('pr', int(m.group(2)), m.group(1)))
+    return out + [('run', int(m.group(1)), repo_of(line, m.start())) for m in RUN_WATCH.finditer(line)]
+
+
 def pulls(procs):
     """[(number, repo or None, cwd, cmdline, age_s, unit or None)] of the pull requests the command lines wait on or
     name."""
     seen, out = set(), []
     for p in procs:
-        line = p['scan']
-        for pattern in PULL:
-            for m in pattern.finditer(line):
-                number, r = (int(m.group(1)), repo_of(line, m.start())) if m.lastindex == 1 \
-                    else (int(m.group(2)), m.group(1))
-                if (number, r) not in seen:
-                    seen.add((number, r))
-                    out.append((number, r, p['cwd'], p['cmdline'], p['age_s'], p.get('unit')))
+        for kind, number, r in named_waits(p['scan']):
+            if kind == 'pr' and (number, r) not in seen:
+                seen.add((number, r))
+                out.append((number, r, p['cwd'], p['cmdline'], p['age_s'], p.get('unit')))
     return out
 
 
@@ -375,8 +338,14 @@ def head_waits(probe, r, executor, looked=0, workdir=None):
     the other units their command lines name, and the pull requests and workflow runs the processes of both wait on,
     each with its state through `gh` and the unit whose process names it, at most MAX_PULLS lookups counting `looked`.
     A command without --repo is looked up in `default_repo` of its cwd and the card's `workdir`.
-    Returns (entry fields, looked); `pulse` and the watchdog both read heads through it."""
-    entry, procs = {}, []
+    Returns (entry fields, looked, named), `named` {(unit, command): {(kind, number, repo)}} of all that each command
+    line names, looked up or not (processes with one command line count as one, in the first one's cwd); `pulse` and the watchdog both read heads through it."""
+    entry, procs, repos_of = {}, [], {}
+
+    def repo_in(cwd):
+        if cwd not in repos_of:
+            repos_of[cwd] = default_repo(cwd, workdir)
+        return repos_of[cwd]
     if r['vendor'] == executor:
         entry['external'] = executor
     elif r['unit']:
@@ -394,23 +363,29 @@ def head_waits(probe, r, executor, looked=0, workdir=None):
         if looked >= MAX_PULLS:
             break
         looked += 1
-        repo = repo or default_repo(cwd, workdir)
+        repo = repo or repo_in(cwd)
         waits.append(dict(checks_summary(probe.pull(number, repo, cwd)), pr=number, repo=repo,
                           waiting_s=age, command=line, unit=unit))
     entry['pull_requests'] = waits
     runs_seen, wf = set(), []
     for p in procs:
-        for m in RUN_WATCH.finditer(p['scan']):
-            key = (int(m.group(1)), repo_of(p['scan'], m.start()))
-            if key in runs_seen or looked >= MAX_PULLS:
+        for kind, *key in named_waits(p['scan']):
+            key = tuple(key)
+            if kind != 'run' or key in runs_seen or looked >= MAX_PULLS:
                 continue
             runs_seen.add(key)
             looked += 1
-            repo = key[1] or default_repo(p['cwd'], workdir)
+            repo = key[1] or repo_in(p['cwd'])
             wf.append(dict(probe.workflow_run(key[0], repo, p['cwd']), run=key[0], repo=repo,
                            waiting_s=p['age_s'], command=p['cmdline'], unit=p['unit']))
     entry['workflow_runs'] = wf
-    return entry, looked
+    named, first_cwd = {}, {}
+    for p in procs:
+        command = p['unit'], p['cmdline']
+        cwd = first_cwd.setdefault(command, p['cwd'])
+        for kind, number, repo in named_waits(p['scan']):
+            named.setdefault(command, set()).add((kind, number, repo or repo_in(cwd)))
+    return entry, looked, named
 
 
 def pulse(conn, card, probe, now, workspace_state=True):
@@ -426,7 +401,7 @@ def pulse(conn, card, probe, now, workspace_state=True):
                  'effort': r['effort'], 'status': r['status'], 'unit': r['unit'], 'pid': r['pid'],
                  'started_at': r['started_at'], 'running_s': round(now - r['started_at'], 1),
                  'heartbeat_age_s': round(now - r['heartbeat_at'], 1) if r['heartbeat_at'] else None}
-        found, looked = head_waits(probe, r, card['executor'], looked, card['workdir'])
+        found, looked, _ = head_waits(probe, r, card['executor'], looked, card['workdir'])
         entry.update(found)
         entry['waiting_on'] = waiting_on(entry)
         entry.update(recent_actions(r['run_dir'], r['vendor']))

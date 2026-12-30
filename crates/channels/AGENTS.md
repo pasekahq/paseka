@@ -38,6 +38,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `UNGRANTED_EXIT` on a 400 or 401 `invalid_grant`; `paseka-tg connector-grant NAME` reads the
   redirect URI, a line feed and the code on stdin, exchanges the code by a form POST and stores
   the grant, with the same exits. The client secret, refresh token and code go only into a request body.
+  `paseka-tg connector-check` runs the header check that a plugin's package declares, a
+  `HeaderCall` of `paseka-stash` as JSON on stdin, with the exits of `connector`; its callers
+  decide whether the plugin may send that secret there.
   `paseka doctor` and the plugin host's `connectors` run the check for each connector, the
   plugin host's `connector_grant` the exchange. The feature `connector-loopback-http` is a test
   switch only: an `http://` loopback base URL from `PASEKA_CONNECTOR_TEST_URL`.

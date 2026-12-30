@@ -40,7 +40,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 | Path | What |
 |---|---|
-| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the head start latency (`start_latency.py`), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
+| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), the masking of credentials (`redaction.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the head start latency (`start_latency.py`), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
@@ -105,8 +105,9 @@ owner turn, not the turn of an inbox event, `api.event_turn`) is the one externa
 While `[head_isolation] enabled` is true (the default), every head of a card that is not `privileged` starts through
 the exec shim `hive/isolate.py`: `Dispatcher.head_isolation` puts the workspaces root and the card's directory into
 the job's `isolation`, and the runner runs `python3 -I isolate.py --root ROOT --own DIR --workdir CWD -- ARGV`. The
-shim sets no_new_privs, restricts itself with a Landlock ruleset that handles only `LANDLOCK_ACCESS_FS_READ_DIR`
-and execs the head. Listing is granted beneath each directory present at start at every level from `/` down to the
+shim sets no_new_privs, restricts itself with a Landlock ruleset that handles `LANDLOCK_ACCESS_FS_READ_DIR` (from
+ABI 2 on also `LANDLOCK_ACCESS_FS_REFER`, granted beneath `/`, without which Landlock refuses to rename or link a file
+into another directory) and execs the head. Listing is granted beneath each directory present at start at every level from `/` down to the
 root, except the root and its ancestors, and beneath the card's directory and the head's cwd; reading and writing
 files stay unrestricted. A failed setup exits 126 before the head runs. Both launchers and both vendors go through
 it, a script never does, and the head's prompt ends with `heads.NO_ROOT_NOTE`. With isolation on, `hive.py tick`
@@ -116,6 +117,24 @@ secretary or `owner_actor`, not on an epic, script, reminder or external executo
 runs its heads with neither, and the runner journals one `privileged_head` event with the run at each head start.
 No hive code lists the workspaces root inside a head; the read views of other cards (`hive_inspect`, `hive_file`)
 run in `paseka-hive-mcp`, outside every head. The owner's side is `docs/install.md` (Head isolation).
+
+## Secrets in a head's output
+
+What a head prints reaches the disk only through `redaction.Pump`, live session or not: the runner reads its pipe and
+writes `head.log` (mode 0600) line by line, with `[REDACTED]` for
+
+- the values the head got as secrets, of 8 characters or more: a via card's `env_files` and the variables of the job's
+  `env` named like one (`redaction.head_secrets`);
+- what the patterns of `redaction.SECRET_TEXT` know: the same list by which `redact` masks a snapshot, a break's reason
+  and an alert.
+
+An event of the head's JSON stream is masked string by string and stays JSON; one without a secret keeps its bytes. A
+piece of a text that codex streams (`…/delta`) is logged as its length, since a secret may be split over two; the item's
+own event has the whole text. The run's end waits until all that the head wrote is in the log (`Pump.settle`). The
+last message of a codex head (`last-message.txt`) is masked as well, `codex exec`'s once it has ended. So are the
+fallback report, the feedback to the next worker and everything else that is read from the log. Not masked: a value of
+the stash, which the hive cannot read, a report file the head wrote (a clarification it quotes must stay verbatim), and
+the output of a script card. A new kind of credential is a new pattern in `SECRET_TEXT` with a case in `test_inspect.py`.
 
 ## Snapshots (ADR-0086)
 
@@ -273,9 +292,10 @@ adapter: the `drop` adapter's older inbox library refuses them, and then only th
 ## Provider failures
 
 The runner gives a worker head run that did not end well its class in `runs.provider_failure`
-(`heads.provider_failure`). The vendor's terminal event in the head's root stream decides (`heads.terminal_event`): a
+(`heads.provider_failure`), a reviewer's run only the class `refusal`. The vendor's terminal event in the head's root stream decides (`heads.terminal_event`): a
 Claude head's last `result`; a codex head's last `turn/completed` or final `error` notification (app-server), else
-its last `turn.completed`, `turn.failed` or `error` (exec). The text of an error event is matched against
+its last `turn.completed`, `turn.failed` or `error` (exec). A run whose last error `result` has the `stop_reason`
+`refusal` is `refusal`, whatever its text (`heads.refusal`; codex names no such reason). Else the text of an error event is matched against
 `heads.PROVIDER_FAILURES` in order: `http_429`, `usage_limit` (a billing `credit balance` refusal too), `http_401`
 (`heads.HTTP_401`), `http_5xx`, `network`, `session_poisoned` (a 400 invalid-request error: the vendor refuses the
 transcript, which cannot go on). Text of the
@@ -284,6 +304,15 @@ matched, and then only its lines that are no stream event. A run no pattern matc
 wrote no output token; the reaper gives that class to a head that was gone before it wrote a log line. A head
 run without a class that exits non-zero after an error event fails its round with that event's text in the reason
 (`Dispatcher.vendor_error`: one line, redacted, at most 200 characters), so the card shows why the answer broke off.
+
+`refusal` (the vendor's policy refused the answer) blocks the card at once, a reviewer's or a panel member's too
+(`Dispatcher.refuse`): the board shows it waiting with cause `failure` and the reason `<head>: the vendor <vendor>
+refused to answer: ` and the vendor's text, and its author decides: cancel it, or give the task anew in other words. The
+same task would be refused again and a refusal is not worked around, so it opens no cooldown and gets no retry and no
+other vendor. Only a clarification the head had not seen, which may change the task, queues another round (a panel takes
+none), and a live head that got one after the refusal goes on; a turn after a nudge or a background task does not lift
+the refusal (`live.Session.refused`). A reviewer's verdict written
+before the refusal counts. A series goes on with its next period.
 
 `session_poisoned` fails the round (`Dispatcher.fail`, one retry) with the run's break context as the next worker's
 feedback, and the next head is a new session: the hive passes no resume flag. The retry starts at once, unless the
@@ -296,15 +325,16 @@ such a head left running: `hive/RESULTS_AND_GATES.md`.
 
 ## Cooldowns
 
-A vendor's provider failures but `session_poisoned` open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
+A vendor's provider failures but `session_poisoned` and `refusal` open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
 `[provider_cooldown] base_s` doubling up to `max_s`; a run of the vendor that exits 0 deletes it), and an external
 executor's refused login `executor_cooldown:<name>` (`Dispatcher.start_cooldown`, its `cooldown_s`). While one is
 active (`until` after now), `heads.allowed_vendors` leaves the vendor out and `admit_external` holds the executor's
 sends; both are read on every tick, so a card waits no longer than the key. `hive.py cooldown list [--json]` prints the
 active ones (kind, name, until, failures or reason; `dispatcher.cooldowns`). `hive.py cooldown clear NAME --reason TEXT
 [--by ACTOR]` (`Dispatcher.clear_cooldown`), under the dispatcher's lock file, deletes both keys of NAME that are
-active and journals one `cooldown_cleared` event (`name`, `keys`, `until`, `failures`, `reason`) with the actor and no
-card; the next tick may start the cards that waited for it. A blank reason or no active cooldown of NAME is one stderr
+active, or settles a refused login of NAME (`heads.refused_logins`, Watchdog, below) whose cooldown is over, and
+journals one `cooldown_cleared` event (`name`, `keys`, `until`, `failures`, `reason`) with the actor and no
+card; the next tick may start the cards that waited for it. A blank reason or neither of NAME is one stderr
 line and exit 2, and nothing is written. Clear it once the cause (an expired login, an outage) is fixed.
 
 A failed round's `[retry_backoff]` is no cooldown: `hive.py retry-now CARD [--by ACTOR]` (`api.retry_now`) clears
@@ -332,10 +362,11 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
 2. checks each condition and makes one alert per de-duplication key that holds and is past its condition's
    `cooldown_s`: `queue_stalled` (cards that may launch waited `stall_s`, 900, while the dispatcher has not ticked or
    no head started for as long), `vendor_cooldown:<vendor>` (its text names `hive.py cooldown clear`, Cooldowns,
-   above), `vendor_auth:<vendor>` (among the newest `watchdog.AUTH_RUNS`, 200, runs read by primary key, the
-   vendor's newest decisive run is a handled one with provider failure `http_401`, a refused or expired login, and
-   not one that exited 0; the text quotes the failure, redacted and cut to 300
-   characters: a Claude head's last `result` text in its `head.log`, else the last log line matching
+   above), `vendor_auth:<name>` (`heads.refused_logins`: among the newest `AUTH_RUNS`, 200, runs read by primary key, the
+   newest decisive run of that login, the vendor's own or a via card's `<vendor>-via-<via>` (`heads.cooldown_name`), is
+   a handled one with provider failure `http_401`, a refused or expired login, and
+   not one that exited 0, a 401 older than the last `cooldown_cleared` of that name counting for nothing; the text quotes the failure,
+   redacted and cut to 300 characters: a Claude head's last `result` text in its `head.log`, else the last log line matching
    `heads.HTTP_401`; it fires at the first run after the first such failure), `model_changed:<vendor>:<family>` (among the
    same newest runs, the family's newest answered run has another `answered_model` than the last one told; the first one
    seen is only marked), `qb_limit:<provider>` (`qb_usage_pct`, 90, of the weekly
@@ -345,13 +376,14 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
    `journal_command --unit=<bridge_unit> --since=@T --output=json --no-pager --quiet` within `bridge_window_s`
    matching `bridge_pattern`), `wait_on_finished:<card>:pr:<n>` or `:run:<id>` (a running or review card's active head,
    or a unit its command lines name, has run a command `finished_wait_s`, 600, or longer that waits on a pull request
-   merged, closed or with every check completed, or a workflow run completed, `finished_wait_s` or longer ago; read
-   through `inspect.head_waits`, the same code as `hive.py inspect`, with `gh_command`, `["gh"]`, at most
+   merged, closed or with every check completed, or a workflow run completed, `finished_wait_s` or longer ago, and
+   names none that is pending or could not be looked up; read through `inspect.head_waits`, the same code as `hive.py inspect`, with `gh_command`, `["gh"]`, at most
    `inspect.MAX_PULLS` lookups per card; a command without `--repo` is looked up with the explicit `--repo` of its
    cwd's GitHub origin, else of the card workspace's only GitHub repository (`inspect.default_repo`); a failed lookup
    skips that card only: a `skipped` entry, not an error) and
    `wait_nudge_repeat:<card>:<pid>` (`nudge_repeats`, 3, `wait_nudge` events in a row on one pid of a running or review card
-   whose head waits on no pull request or workflow run that is still pending; once per card and pid);
+   whose command still runs in the head's unit, so never the nudges of a turn, and whose head waits on
+   no pull request or workflow run that is still pending; once per card and pid);
 3. publishes its own unpublished outbox rows through the delivery adapter.
 
 An alert is a reminder card of the actor `watchdog` (class `system`, title `watchdog: <condition>`, idempotency key

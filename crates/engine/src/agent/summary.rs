@@ -2,7 +2,7 @@
 //! The end of a turn at the step limit: one request without tools for a final summary, sent
 //! again once when its reply is empty.
 
-use paseka_contracts::generated::c4g::Role;
+use paseka_contracts::generated::c4g::{Role, StopReason};
 
 use super::steer::Steers;
 use super::{Agent, Ended, Kind, Live, Sleeper, Step, text, text_message, think};
@@ -18,7 +18,8 @@ const SUMMARY_TRIES: usize = 2;
 impl Agent<'_> {
     /// Appends the steers that wait, the last the turn takes, the summary request and the answer:
     /// the summary, or the reference text for a summary without text or a failed request. An
-    /// interrupt or an exhausted quota ends the turn as on any other step.
+    /// interrupt or an exhausted quota ends the turn as on any other step. A reply cut by the output
+    /// limit is the answer as far as it came, without a request, unless a steer after it has no answer.
     pub(super) fn summarize(
         &self,
         live: &mut Live,
@@ -28,7 +29,14 @@ impl Agent<'_> {
         sleeper: &mut dyn Sleeper,
         max_steps: usize,
     ) -> Ended {
-        live.steer(self.steers.map(Steers::close_and_take));
+        let steers = self.steers.map(Steers::close_and_take);
+        if live.is_cut() {
+            if !live.cut.steered && steers.as_ref().is_none_or(Vec::is_empty) {
+                return Ended::Stopped(StopReason::MaxTokens);
+            }
+            live.keep_cut();
+        }
+        live.steer(steers);
         live.push(
             text_message(Role::User, MAX_ITERATIONS_SUMMARY_REQUEST),
             Kind::Kept,

@@ -21,10 +21,12 @@ User=<PASEKA_USER>
 Group=<PASEKA_USER>
 # The account's config, and the runtime directory its inbox.socket lies in.
 Environment=PASEKA_CONFIG=<PASEKA_HOME>/.config/paseka/paseka.toml XDG_RUNTIME_DIR=/run/user/<PASEKA_UID>
-StateDirectory=paseka-system-alert
-StateDirectoryMode=0700
+# The days of the notices sent, on a tmpfs: a full disk takes no new file or directory.
+RuntimeDirectory=paseka-system-alert
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 # The manager sets MONITOR_SERVICE_RESULT for a unit OnFailure= starts; a start by hand has none.
-ExecStart=/bin/sh -c 'result=$${MONITOR_SERVICE_RESULT:?not started by the OnFailure= of a unit}; why="The owner inbox could not take its event."; if "$$4" inbox unit-failed "$$1" --system; then [ "$$1" = paseka-engine.service ] || exit 0; sleep 30; if "$$4" status | grep -q "^engine: up "; then exit 0; fi; why="The engine is still down, so the owner inbox cannot deliver its event."; fi; day=$$(date -u +%%F); sent="$$STATE_DIRECTORY/$$1.$$result"; if [ "$$(cat "$$sent" 2>/dev/null)" = "$$day" ]; then echo "paseka: the notice of $$1, Result $$result, went out on $$day already"; exit 0; fi; { echo "paseka: $$1 failed on $$2, Result $$result."; echo "$$why"; echo "Its journal: journalctl -u $$1 -n 50 --no-pager"; } | "$$3" notify && echo "$$day" > "$$sent"' paseka-system-alert %i.service %H <PASEKA_HOME>/.local/bin/paseka-tg <PASEKA_HOME>/.local/bin/paseka
+ExecStart=/bin/sh -c 'result=$${MONITOR_SERVICE_RESULT:?not started by the OnFailure= of a unit}; why="The owner inbox could not take its event."; if "$$4" inbox unit-failed "$$1" --system; then [ "$$1" = paseka-engine.service ] || exit 0; sleep 30; if "$$4" status | grep -q "^engine: up "; then exit 0; fi; why="The engine is still down, so the owner inbox cannot deliver its event."; fi; day=$$(date -u +%%F); sent="$$RUNTIME_DIRECTORY/$$1.$$result"; if [ "$$(cat "$$sent" 2>/dev/null)" = "$$day" ]; then echo "paseka: the notice of $$1, Result $$result, went out on $$day already"; exit 0; fi; { echo "paseka: $$1 failed on $$2, Result $$result."; echo "$$why"; echo "Its journal: journalctl -u $$1 -n 50 --no-pager"; } | "$$3" notify && echo "$$day" > "$$sent"' paseka-system-alert %i.service %H <PASEKA_HOME>/.local/bin/paseka-tg <PASEKA_HOME>/.local/bin/paseka
 # The journal's tail, one C1 call and the engine's 30 s, or a notice of three lines per owner chat with its retries.
 TimeoutStartSec=5min
 
