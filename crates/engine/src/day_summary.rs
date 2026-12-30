@@ -965,7 +965,7 @@ pub fn ask_engine(socket: &Path, day: &str) -> Result<DaySummaryAnswer, String> 
     let client = Client::new(socket, CONNECT, Duration::from_secs(30));
     let (status, answer) = client
         .exchange("POST /v1/day_summary", Some(&body), None, ENGINE_ANSWER)
-        .map_err(|e| format!("engine: {e}"))?;
+        .map_err(|e| e.of("engine").to_string())?;
     if status != 200 {
         let message = serde_json::from_slice::<Value>(&answer)
             .ok()

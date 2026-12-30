@@ -99,7 +99,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unreachable(daemon, e) => write!(f, "{daemon}: {e}"),
+            Self::Unreachable(daemon, e) => e.of(daemon).fmt(f),
             Self::OverLimit { daemon, method } => {
                 write!(f, "{daemon}: {method}: {}", Malformed::BodyOverLimit)
             }

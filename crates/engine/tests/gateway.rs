@@ -436,6 +436,52 @@ fn a_missing_socket_is_an_io_error() {
     assert!(matches!(out, Err(Error::Io(_))));
 }
 
+/// The clients of other daemons share this one: a failure names the daemon that was called, not the
+/// gateway (#1071).
+#[test]
+fn a_failed_call_names_the_daemon_it_was_for() {
+    let dir = Scratch::new();
+    let socket = dir.path("absent.sock");
+    let failure = format!("socket {}: No such file or directory", socket.display());
+
+    let out = paseka_engine::day_summary::ask_engine(&socket, "2026-01-10").unwrap_err();
+    assert!(out.starts_with(&format!("engine {failure}")), "{out}");
+
+    let garden = paseka_engine::night::client::Garden::new(socket.clone());
+    let out = garden.health().unwrap_err().to_string();
+    assert!(out.starts_with(&format!("garden {failure}")), "{out}");
+
+    let out = Client::new(&socket, SLOW, SLOW).routes().unwrap_err();
+    let named = out.to_string();
+    assert!(named.starts_with(&format!("gateway {failure}")), "{named}");
+
+    let closing = dir.path("closing.sock");
+    let listener = UnixListener::bind(&closing).unwrap();
+    let closer = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        // The whole request is read, so the close is an end of stream and not a reset.
+        let mut seen = Vec::new();
+        let mut byte = [0; 1];
+        while !seen.ends_with(b"}") && stream.read(&mut byte).unwrap() == 1 {
+            seen.push(byte[0]);
+        }
+    });
+    let out = paseka_engine::day_summary::ask_engine(&closing, "2026-01-10").unwrap_err();
+    closer.join().unwrap();
+    assert_eq!(out, "engine closed the connection before its answer ended");
+    assert_eq!(
+        Error::Cut.to_string(),
+        "turn stream ended without a terminal event"
+    );
+
+    assert_eq!(Error::Timeout.of("engine").to_string(), "engine timed out");
+    let malformed = Error::Malformed(Malformed::ChunkSize);
+    assert_eq!(
+        malformed.of("engine").to_string(),
+        "malformed engine answer: bad chunk size"
+    );
+}
+
 /// `request("minimal")` with a text of 8 MiB, far over a socket's send buffer.
 fn large_request() -> TurnRequest {
     let mut request = request("minimal");

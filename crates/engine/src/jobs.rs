@@ -278,7 +278,7 @@ fn pull(socket: &Path) -> Result<bool, String> {
     let client = gateway::Client::new(socket, PULL_TIMEOUT, PULL_TIMEOUT);
     let (status, body) = client
         .exchange("POST /v1/pull", Some(b"{}"), None, MAX_PULL_ANSWER)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.of("inbox").to_string())?;
     if status != 200 {
         return Err(format!("status {status}"));
     }

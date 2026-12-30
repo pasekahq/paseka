@@ -209,7 +209,7 @@ impl Client {
         let (status, answer) = self
             .0
             .exchange(&format!("POST /v1/{method}"), Some(&body), None, MAX_BODY)
-            .map_err(|e| format!("{method}: {e}"))?;
+            .map_err(|e| format!("{method}: {}", e.of("engine")))?;
         if status == 200 {
             return serde_json::from_slice(&answer)
                 .map_err(|_| format!("{method}: answer off the contract"));
