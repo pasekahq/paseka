@@ -156,6 +156,18 @@ jobs:
       # each test in a process of its own and the tests of every binary side by side; profile
       # `ci` in .config/nextest.toml (no retries, no fail-fast, slow tests named).
       - run: cargo nextest run --workspace --all-features --locked --profile ci
+      # The runner's zone is UTC, so a test that reads the machine's zone by mistake passes above
+      # (issue #1519). The host reads the file, not TZ. `--workspace` keeps the build above.
+      - name: The plugin host's day on a machine east and west of UTC
+        run: |
+          before=$(readlink /etc/localtime)
+          for zone in Asia/Tokyo America/Los_Angeles; do
+            test -f "/usr/share/zoneinfo/$zone"
+            sudo ln -sfn "/usr/share/zoneinfo/$zone" /etc/localtime
+            cargo nextest run --workspace --all-features --locked --profile ci \
+              -E 'package(paseka-core) & (binary(aim_reminders) | binary(plugins))'
+          done
+          sudo ln -sfn "$before" /etc/localtime
       # nextest runs no doctests; this reuses the build above.
       - run: cargo test --doc --workspace --all-features --locked
       # ADR-0054 section 5: the token figures of the system prompt's core tier as a notice.
