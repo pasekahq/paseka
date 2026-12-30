@@ -98,6 +98,7 @@ impl PassTotals {
 
     /// The one-line summary on stdout.
     #[must_use]
+    #[cold]
     pub fn line(&self, stop: &Stop, out: &Path) -> String {
         let mut line = format!(
             "paseka-engine merge-pass: {} pairs {} same {} different {} unsure {} left {} merged {} refused {} recorded {} stale {} usd {:.4}; report {}",
@@ -257,6 +258,7 @@ impl Night<'_> {
 
     /// Sends one merge call of pairs of `page` and, unless a pass's dry run, hands its verdicts
     /// to `merge_done`; `Some` stops the stage.
+    #[cold]
     fn merge_batch(
         &mut self,
         garden: &Garden,
@@ -344,6 +346,7 @@ impl Night<'_> {
     /// verdict of its neighbour, and a wrong `same` makes two people one. A pair whose own call
     /// decides nothing, or has no money left, stays undecided for the next night. An answer to
     /// a single pair needs no second call.
+    #[cold]
     fn confirm_merges(
         &mut self,
         batch: &[&Pair],

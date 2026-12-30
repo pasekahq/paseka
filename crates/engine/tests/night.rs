@@ -1845,6 +1845,16 @@ fn turn_texts(request: &Request) -> (String, String) {
     (system, prompt)
 }
 
+/// The bytes of a streamed turn the model refuses, with `input` tokens.
+fn refusing(input: u64) -> Vec<u8> {
+    let mut bytes = STREAM_HEAD.to_vec();
+    for event in [route(), usage_of(input, 5), stop(StopReason::Refusal)] {
+        bytes.extend(chunk(&line(&event)));
+    }
+    bytes.extend_from_slice(b"0\r\n\r\n");
+    bytes
+}
+
 /// The bytes of a streamed turn answering `answer` with `input` and 50 output tokens.
 fn streamed(answer: &str, input: u64) -> Vec<u8> {
     streamed_of(answer, input, 50)
@@ -4281,12 +4291,13 @@ fn limit_sessions_ends_the_history_after_n_sessions() {
 }
 
 /// A `sources` item of the `total` line: `source`, `state`, `taken`, and the reasons `role`,
-/// `earlier` and `not_reached`.
+/// `earlier` and `not_reached`, with none refused by the model.
 fn source_counts(source: &str, state: &str, taken: u64, skipped: [u64; 3]) -> Value {
     let [role, earlier, not_reached] = skipped;
     json!({"source": source, "state": state, "taken": taken,
         "skipped": role + earlier + not_reached,
-        "reasons": {"role": role, "earlier": earlier, "not_reached": not_reached}})
+        "reasons": {"role": role, "earlier": earlier, "not_reached": not_reached,
+            "model_refused": 0}})
 }
 
 #[test]
@@ -4467,6 +4478,203 @@ fn a_failed_session_does_not_stop_the_night_and_is_tried_again_on_every_later_on
     assert_eq!(stop, Stop::Done);
     assert_eq!((totals.sessions, totals.waiting), (1, 0));
     assert_eq!(forest_puts(&rig.archive).len(), 5);
+}
+
+/// The units a run's report says the model refused, with the nights of each.
+fn refused_units(path: Option<&PathBuf>) -> Vec<(String, u64)> {
+    report(path.unwrap())
+        .iter()
+        .filter(|l| l["type"] == "session" && l["outcome"] == "refused")
+        .map(|l| {
+            assert_eq!(l["why"], "the model refused");
+            assert_eq!(l["attempts"], 1);
+            let unit = l["session"].as_str().unwrap().to_owned();
+            (unit, l["nights"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+/// A unit the model refuses is sent once, named apart from the malformed ones, and not sent again
+/// on the same route, neither with the messages its session gains nor without; on another route it
+/// is (#1509).
+#[test]
+fn a_unit_the_model_refuses_is_sent_once_and_left_out_until_the_route_changes() {
+    let town = |seq: u64, id: &str, n: u32| {
+        let text = format!("{id}: Ada Example lives in Town {n}.");
+        ("chats", said(seq, id, 1_700_000_000.0, &text))
+    };
+    let entries = fake_archive::of_sources(vec![
+        town(1, "family/1", 1),
+        town(2, "family/2", 1),
+        town(3, "work/1", 2),
+    ]);
+    let rig = Rig::with_archive(Vec::new(), archive_over(&entries, Vec::new()));
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(|request| {
+            let (_, prompt) = turn_texts(request);
+            let small = serde_json::from_slice::<Value>(&request.body).unwrap()["route"] == "small";
+            if small && prompt.contains("family/1:") {
+                return refusing(500);
+            }
+            streamed(&one_fact(&town_of(&prompt)), 500)
+        }),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    let file = |name: &str| std::fs::read_to_string(rig.dir.path("night").join(name)).unwrap();
+
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done, "a refused unit waits for no later night");
+    assert_eq!(rig.turns(), 2, "one call a unit");
+    assert_eq!(
+        (totals.sessions, totals.model_refused, totals.malformed),
+        (1, 1, 0)
+    );
+    assert_eq!((totals.refused, totals.waiting), (0, 0));
+    assert_eq!(refused_units(path.as_ref()), [("family".to_owned(), 1)]);
+    let line = totals.line(&stop, 1.0);
+    assert!(line.contains("; the model refused 1 calls"), "{line}");
+    assert!(
+        line.ends_with("; chats taken 1 skipped 2 (model_refused 2)"),
+        "{line}"
+    );
+    let total = report(path.as_ref().unwrap()).pop().unwrap();
+    assert_eq!(total["model_refused"], 1);
+    assert_eq!(file("queue-refused.tsv"), "chats\tfamily\t2\t1\tsmall\n");
+    assert_eq!(
+        file("queue-units.tsv").lines().count(),
+        1,
+        "nothing is left"
+    );
+    assert!(file("entries.tsv").contains("chats\t1\trefused\t"));
+
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, rig.turns()), (Stop::Done, 2), "the next night");
+    assert_eq!(totals.model_refused, 0);
+    let (_, dry) = dry_queue(&settings, None);
+    assert_eq!(dry["sessions"], 0);
+
+    grow(&entries, "chats", vec![town(4, "family/3", 3).1]);
+    rig.run(&settings, &[Stage::History], None);
+    let sent = prompts(&rig);
+    assert_eq!(sent.len(), 3);
+    assert!(sent[2].contains("family/3:"), "{}", sent[2]);
+    assert!(!sent[2].contains("family/1:"), "{}", sent[2]);
+
+    settings.route = "main".to_owned();
+    let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, totals.sessions), (Stop::Done, 1));
+    let sent = prompts(&rig);
+    assert_eq!(sent.len(), 4);
+    assert!(sent[3].contains("family/1:"), "{}", sent[3]);
+    assert!(sent[3].contains("family/2:"), "{}", sent[3]);
+    assert!(!sent[3].contains("family/3:"), "done: {}", sent[3]);
+    assert_eq!(file("queue-refused.tsv"), "", "the unit is done");
+    settings.route = "small".to_owned();
+    rig.run(&settings, &[Stage::History], None);
+    assert_eq!(rig.turns(), 4);
+}
+
+/// A refused unit is sent again once its line names another route, with the entries it held and
+/// not those of its session's later parts, and its nights go on counting.
+#[test]
+fn a_refused_unit_is_sent_again_when_its_line_names_another_route() {
+    let town = |seq: u64, id: &str| {
+        let text = format!("{id}: Ada Example lives in Town {seq}.");
+        ("chats", said(seq, id, 1_700_000_000.0, &text))
+    };
+    let entries = fake_archive::of_sources(vec![town(1, "family/1"), town(2, "family/2")]);
+    let rig = Rig::with_archive(Vec::new(), archive_over(&entries, Vec::new()));
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(|request| {
+            let (_, prompt) = turn_texts(request);
+            if prompt.contains("family/1:") {
+                return refusing(500);
+            }
+            streamed(&one_fact(&town_of(&prompt)), 500)
+        }),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    rig.run(&settings, &[Stage::History], None);
+    for seq in 3..=4 {
+        let id = format!("family/{seq}");
+        grow(&entries, "chats", vec![town(seq, &id).1]);
+        rig.run(&settings, &[Stage::History], None);
+    }
+    assert_eq!(rig.turns(), 3, "the refused unit, then two new parts");
+
+    let refusals = rig.dir.path("night").join("queue-refused.tsv");
+    std::fs::write(&refusals, "chats\tfamily\t2\t1\t-\n").unwrap();
+    let (stop, _, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!((stop, rig.turns()), (Stop::Done, 4));
+    let sent = prompts(&rig).pop().unwrap();
+    assert!(sent.contains("family/2:"), "{sent}");
+    assert!(!sent.contains("family/3:"), "done: {sent}");
+    assert_eq!(refused_units(path.as_ref()), [("family".to_owned(), 2)]);
+    assert_eq!(
+        std::fs::read_to_string(&refusals).unwrap(),
+        "chats\tfamily\t2\t2\tsmall\n"
+    );
+
+    std::fs::write(&refusals, "chats\tfamily\n").unwrap();
+    let (stop, _, _) = rig.run(&settings, &[Stage::History], None);
+    assert!(
+        matches!(&stop, Stop::Failed(why) if why.contains("queue-refused.tsv")),
+        "{stop:?}"
+    );
+}
+
+/// A refused pack says nothing about which unit was refused: each goes alone in the same run, and
+/// only the one refused again is recorded.
+#[test]
+fn a_refused_pack_is_split_and_only_the_refused_unit_is_left_out() {
+    let rig = Rig::new(Vec::new(), conversations(1, 4));
+    rig.gateway.respond(
+        "POST /v1/model/turn",
+        Box::new(|request| {
+            let (_, prompt) = turn_texts(request);
+            if prompt.contains("Unit: c-1/s-2") {
+                return refusing(500);
+            }
+            streamed(&one_fact(&town_of(&prompt)), 500)
+        }),
+    );
+    let mut settings = rig.settings();
+    settings.sources = vec!["*".to_owned()];
+    settings.pack_tokens = night::DEFAULT_PACK_TOKENS;
+    settings.max_tokens = 4 * night::PACK_ANSWER_TOKENS;
+    let (stop, totals, path) = rig.run(&settings, &[Stage::History], None);
+    assert_eq!(stop, Stop::Done);
+    assert_eq!(rig.turns(), 5, "the pack once, then each unit alone");
+    assert_eq!(
+        (totals.sessions, totals.split, totals.model_refused),
+        (3, 1, 2)
+    );
+    assert_eq!(refused_units(path.as_ref()), [("c-1/s-2".to_owned(), 1)]);
+    let split = report(path.as_ref().unwrap())
+        .into_iter()
+        .find(|l| l["outcome"] == "split")
+        .unwrap();
+    assert_eq!(split["why"], "the model refused");
+    rig.run(&settings, &[Stage::History], None);
+    assert_eq!(rig.turns(), 5);
+}
+
+/// A refused batch of the seedbed is not asked again as it was and is no malformed answer.
+#[test]
+fn a_refused_seedbed_batch_is_asked_once_and_counted_apart() {
+    let refusal = || Answer::Events(vec![route(), usage_of(100, 5), stop(StopReason::Refusal)]);
+    let rig = Rig::new(vec![refusal(), refusal()], Vec::new());
+    seed(&rig.state, "Ada Example lives in Town 1.", "s-1/m-1");
+    let (stop, totals, _) = rig.run(&rig.settings(), &[Stage::Seedbed], None);
+    assert_eq!((stop, rig.turns()), (Stop::Done, 1));
+    assert_eq!(
+        (totals.model_refused, totals.malformed, totals.left),
+        (1, 0, 1)
+    );
 }
 
 /// A garden fact as `reconcile_take` gives it.
@@ -6584,6 +6792,43 @@ fn a_part_left_pending_is_sent_from_what_the_walk_left_whatever_parts_are_done()
     let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
     assert_eq!(stop, Stop::Done);
     assert_eq!((rig.turns(), totals.sessions), (3, 0));
+}
+
+/// What the walk sent stays `earlier` on the nights after the rest of its session was refused.
+#[test]
+fn what_the_walk_sent_of_a_refused_unit_still_counts_as_earlier() {
+    let at = 1_700_000_000.0;
+    let entries = fake_archive::of_sources(
+        (1..=3)
+            .map(|seq| {
+                let id = format!("s-1/m-{seq}");
+                (
+                    "chats",
+                    said(
+                        seq,
+                        &id,
+                        at,
+                        &format!("message {seq}: Ada Example in Town 1."),
+                    ),
+                )
+            })
+            .collect(),
+    );
+    let rig = Rig::with_archive(Vec::new(), archive_over(&entries, Vec::new()));
+    rig.gateway
+        .respond("POST /v1/model/turn", Box::new(|_| refusing(500)));
+    let mut settings = rig.settings();
+    settings.sources = vec!["chats".to_owned()];
+    walked(&rig, &[("chats", 2, json!([]))]);
+    for night in 1..=2 {
+        let (stop, totals, _) = rig.run(&settings, &[Stage::History], None);
+        assert_eq!((stop, rig.turns()), (Stop::Done, 1), "night {night}");
+        let line = totals.line(&Stop::Done, 1.0);
+        assert!(
+            line.ends_with("; chats taken 0 skipped 3 (earlier 2, model_refused 1)"),
+            "night {night}: {line}"
+        );
+    }
 }
 
 #[test]

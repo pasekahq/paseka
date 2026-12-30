@@ -114,7 +114,7 @@ bounds what a night reads and changes nothing else. The template of a new instal
    confirmed the prompt asks for the owner's confirming line, whose fact stays `raw`.
 6. **The rest is a queue.** The run writes `queue.json` (every group by rank with its counts,
    label, score, quota and spend), `queue-units.tsv` (every unit left, in the order a later night
-   takes it), `entries.tsv` (what became of every entry: sent, partial, pending, failed or its
+   takes it), `entries.tsv` (what became of every entry: sent, partial, pending, failed, refused or its
    screen) and appends each unit done to `queue-done.txt` as `source<TAB>unit<TAB>seq`, the
    highest entry `seq` the unit covered, which the next night reads. A group is found again by its
    key and its units are cut again in the same order, so the entries a done unit covered stay
@@ -127,7 +127,25 @@ bounds what a night reads and changes nothing else. The template of a new instal
    `source<TAB>unit<TAB>@<time>`, that time in seconds since the epoch, and covers the same entries
    until a night takes stock of the source and gives it a `seq`. A night over `"*"` gives 0 to a
    line of a source the archive no longer names. The lines of the sources a list leaves out stay in
-   `queue-done.txt`; the other three files hold the sources of the run alone.
+   `queue-done.txt` and in `queue-refused.tsv` (below); the other three files hold the sources of
+   the run alone.
+
+   A unit the model refuses (`stop_reason` `refusal`) is not asked again: the same prompt gets the
+   same answer, and until 2026-12-30 it was sent twice on every night (issue #1509). A refused pack
+   does not tell which of its units was refused, so it is split like one that hits `max_tokens` and
+   its units go back in the queue, one call each, in the same run. A unit refused alone gets a line
+   `source<TAB>unit<TAB>seq<TAB>nights<TAB>route` in `queue-refused.tsv`: the highest entry `seq` it
+   covered, the nights it was refused on and the route of the last one. A later night on the same
+   route leaves it out, whole, the messages a cut call had not reached among them; what its session gains
+   opens a new part, as after a done unit. A night on another route sends it again, with the entries
+   it held then, and so does a night that finds another word, say `-`, for the route in its line, the
+   way to queue it again after the model behind the route changed. Without the line the unit has no
+   end of its own and takes the later messages of its session too. The line goes when the unit is
+   done. A refused unit is not
+   waiting: a night that leaves nothing else ends `done`. Each refused call counts in
+   `model_refused` of the `total` line, whatever its stage, apart from `malformed` and from
+   `refused`, the garden's word. There is no second route for refused calls: the night's
+   budget and prices are those of one route.
 
    What the walk sent, the session-by-session pass over a list that a release before this section
    ran, is a floor under the queue. Where the state directory holds the walk's `cursor.json`, the
@@ -146,7 +164,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
    never writes `cursor.json`, and one that is not the walk's format fails the stage.
 
    Each source's counts name as `taken` the entries this run sent and as `earlier` those an
-   earlier night or the walk covered; an entry with a unit still left is `not_reached`. A listed
+   earlier night or the walk covered; an entry with a unit still left is `not_reached`, one with a
+   unit the model refused and none left or sent in this run `model_refused`. A listed
    name the archive does not hold reads `empty`.
 
    `--dry-run` takes the same stock without the archive's pull and prints the pending units

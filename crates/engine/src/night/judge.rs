@@ -49,6 +49,7 @@ pub const MAX_QUOTE_CHARS: usize = 300;
 /// The fields of a fact line, keys sorted, `hints` given for a new fact: its entity, so a hint
 /// from a namesake shows as one, its source with the stored quote, cut to [`MAX_QUOTE_CHARS`],
 /// and `takes_back` when the fact takes something back.
+#[cold]
 fn fact_line(fact: &Fact, hints: Option<&[&str]>, takes_back: bool) -> String {
     let mut pairs = Vec::with_capacity(9);
     pairs.push(("entity", text(&fact.entity)));
@@ -80,6 +81,7 @@ fn id(fact: &Fact) -> &str {
 /// line, its items' hints once each as `earlier` lines, then its items as `new` lines with the
 /// refs of their own hints.
 #[must_use]
+#[cold]
 pub fn render(batch: &[&ReconcileItem]) -> String {
     let mut entities: Vec<&str> = Vec::new();
     for item in batch {
@@ -121,6 +123,7 @@ pub fn render(batch: &[&ReconcileItem]) -> String {
 /// something back, whose words need not be close to those it refutes; a `min_cosine` of 0 or less
 /// keeps every item whole. The items to ask the model about, and the verdicts of the others.
 #[must_use]
+#[cold]
 pub fn screen(
     items: &[ReconcileItem],
     min_cosine: f64,
@@ -151,6 +154,7 @@ pub fn screen(
 /// estimated prompt tokens per call; an entity with more new facts than `per_call` is cut into
 /// parts of `per_call`. An item alone over the budget still gets its own call.
 #[must_use]
+#[cold]
 pub fn batches(items: &[ReconcileItem], per_call: usize, budget: u64) -> Vec<Vec<&ReconcileItem>> {
     let per_call = per_call.max(1);
     let mut groups: Vec<Vec<&ReconcileItem>> = Vec::new();
@@ -255,6 +259,7 @@ fn verdicts_of(item: &Map<String, Value>, fact: &ReconcileItem) -> Option<Vec<Re
 /// # Errors
 ///
 /// [`Malformed`] when the answer holds no such object, or decides no new fact of the batch.
+#[cold]
 pub fn parse(text: &str, batch: &[&ReconcileItem]) -> Result<Answer, Malformed> {
     let root = answer_object(text)?;
     only(&root, &["items"], "answer has keys other than items")?;

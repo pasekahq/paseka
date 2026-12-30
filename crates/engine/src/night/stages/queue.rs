@@ -3,8 +3,9 @@
 //! model, has the model label samples of each group within a share of the budget, ranks the
 //! groups, spends the rest of the budget across them by rank and writes the queue of what is left
 //! to the state directory: `queue.json` (the groups by rank), `queue-units.tsv` (the units left,
-//! in the order a later night takes them), `entries.tsv` (what became of each entry) and
-//! `queue-done.txt` (the units done, read by the next night).
+//! in the order a later night takes them), `entries.tsv` (what became of each entry),
+//! `queue-done.txt` (the units done, read by the next night) and `queue-refused.tsv` (the units the
+//! model refused, which later nights leave out).
 
 #![allow(
     clippy::cast_precision_loss,
@@ -24,8 +25,8 @@ use serde_json::{Value, json};
 
 use super::counterpart::{self, Chats, Counterpart};
 use super::{
-    Estimate, Extracted, Fail, MAX_TOKENS, Night, Repeat, STATE, Screened, Stage, Stop, TRIES,
-    Usage, history_proposal, need, tally, tried,
+    Estimate, Extracted, Fail, MAX_TOKENS, Night, REFUSED, Repeat, STATE, Screened, Stage, Stop,
+    TRIES, Usage, history_proposal, need, tally, tried,
 };
 use crate::night::PACK_ANSWER_TOKENS;
 use crate::night::client::{self, Archive, Garden, LIST_PAGE, runs};
@@ -52,6 +53,11 @@ use crate::zone;
 /// entry `seq` it covered. A line `source<TAB>unit<TAB>@time` covers the unit's entries stored by
 /// `time`, in seconds since the epoch, until a night takes stock of the source.
 const DONE: &str = "queue-done.txt";
+/// The file of the units the model refused, one `source<TAB>unit<TAB>seq<TAB>nights<TAB>route` per
+/// line: a unit, the highest entry `seq` it covered, the nights it was refused on and the route of
+/// the last one. A night on that route leaves the unit out; on another route, or with another word
+/// in the line's route, the unit is sent again.
+const REFUSALS: &str = "queue-refused.tsv";
 /// Most share of the extraction budget the units that ask to remember take before the rest.
 const REMEMBER_SHARE: f64 = 0.15;
 /// Characters of one line of a document's text.
@@ -81,12 +87,19 @@ enum State {
     /// Read by this run and without a text to send.
     Blank,
     Failed,
+    /// Refused by the model, in this run or an earlier one on the same route.
+    Refused,
 }
 
 impl State {
     /// Whether nothing of the unit is left to send.
     fn done(self) -> bool {
         matches!(self, Self::Earlier | Self::Sent | Self::Blank)
+    }
+
+    /// Whether no later night sends the unit as things stand: it is done, or the model refused it.
+    fn closed(self) -> bool {
+        self.done() || self == Self::Refused
     }
 }
 
@@ -106,7 +119,7 @@ struct Unit {
     tokens: u64,
     at: f64,
     remember: bool,
-    /// Sent alone: its pack's answer hit `max_tokens` in this run, or a call cut it.
+    /// Sent alone: its pack's answer hit `max_tokens` or was refused in this run, or a call cut it.
     alone: bool,
     /// The messages of it the calls of this run sent, when one call did not hold them all.
     sent: usize,
@@ -187,6 +200,8 @@ struct Stock {
     chats: Chats,
     /// The long document just taken, until [`Stock::cut_parts`].
     long: Option<LongText>,
+    /// The units the model refused, those of sources this run does not read among them.
+    refusals: Refusals,
 }
 
 /// A text document too long for one unit, not cut into its parts yet.
@@ -233,13 +248,14 @@ impl Stock {
     }
 
     /// Adds `seq` of `tokens` to the open unit of `session`, or to a new part when it would pass
-    /// [`UNIT_TOKENS`] or when the open unit is done and `cover` does not cover `seq`; the unit's
-    /// index. A new part is done when `cover` covers `seq` for its key.
+    /// [`UNIT_TOKENS`] or when an earlier night closed the open unit before `seq`
+    /// ([`Cover::takes`]); the unit's index. A new part is done when `cover` covers `seq` for its
+    /// key.
     fn message(&mut self, open: &str, base: Unit, seq: u64, tokens: u64, cover: &Cover) -> u32 {
         if let Some(&at) = self.open.get(open) {
             let unit = &mut self.units[at as usize];
             let fits = unit.tokens + tokens <= UNIT_TOKENS || unit.seqs.is_empty();
-            if fits && (!unit.state.done() || cover.covers(&unit.key, seq)) {
+            if fits && cover.takes(unit, seq) {
                 unit.seqs.push(seq);
                 unit.tokens += tokens;
                 unit.remember |= base.remember;
@@ -283,6 +299,7 @@ impl Night<'_> {
             .map_err(|e| format!("{}: {e}", dir.join(people::FILE).display()))?;
         let unsettled = !done.legacy.is_empty();
         let mut stock = self.stock(&archive, &mut done, &floor)?;
+        stock.refusals = std::mem::take(&mut done.refusals);
         if unsettled {
             if self.settings.every_source() {
                 done.settle_rest();
@@ -326,6 +343,7 @@ impl Night<'_> {
     /// The dry run of [`Night::queue`]: the same stock, then the calls of every pending unit by
     /// rank, each read and priced by its prompt, up to `--limit-sessions` calls. The groups are
     /// ranked without labels, and neither the budget nor the quotas stop it.
+    #[cold]
     pub(super) fn dry_queue(&mut self) -> Result<Stop, Fail> {
         let archive = self.archive()?;
         let floor = self.cursor()?;
@@ -378,11 +396,18 @@ impl Night<'_> {
         )
     }
 
-    /// The units earlier nights marked done; none without a state directory.
+    /// The units earlier nights marked done or refused; none without a state directory.
     fn done_before(&self) -> Result<Done, Fail> {
         self.state.as_ref().map_or_else(
             || Ok(Done::default()),
-            |dir| read_done(dir).map_err(|e| format!("{}: {e}", dir.join(DONE).display())),
+            |dir| {
+                let mut done =
+                    read_done(dir).map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+                done.refusals = read_refusals(dir)
+                    .map_err(|e| format!("{}: {e}", dir.join(REFUSALS).display()))?;
+                done.route.clone_from(&self.settings.route);
+                Ok(done)
+            },
         )
     }
 
@@ -460,6 +485,7 @@ impl Night<'_> {
             "groups": stock.groups.list.len(),
             "units": stock.units.len(),
             "done_before": stock.units.iter().filter(|u| u.state.done()).count(),
+            "refused_before": stock.units.iter().filter(|u| u.state == State::Refused).count(),
         });
         self.line(&line)?;
         Ok(stock)
@@ -575,6 +601,7 @@ impl Night<'_> {
 
     /// Scores and ranks the groups and gives each its quota of the budget left; the groups by
     /// rank.
+    #[cold]
     fn rank(&mut self, stock: &mut Stock) -> Vec<usize> {
         let now = crate::journal::unix_now() as f64;
         let groups = &mut stock.groups.list;
@@ -807,6 +834,7 @@ impl Night<'_> {
     /// the next small units of its group and source as a pack within
     /// [`Settings::pack_tokens`] and as many units as [`PACK_ANSWER_TOKENS`] each fit
     /// `max_tokens`.
+    #[cold]
     fn pack(&self, stock: &Stock, queue: &[usize], next: &mut usize) -> Vec<usize> {
         let u = queue[*next];
         *next += 1;
@@ -944,9 +972,10 @@ impl Night<'_> {
     }
 
     /// Takes the answer of call `id`: charges it, asks once more after a malformed answer (as
-    /// [`Night::extract`] does), puts the units of a pack whose answer hit `max_tokens` back in
-    /// their group's queue (rewinding its `next`), and stores the facts and records of an answer
-    /// that parses, a unit the call cut going back in the queue the same way.
+    /// [`Night::extract`] does), puts the units of a pack whose answer hit `max_tokens` or was
+    /// refused back in their group's queue (rewinding its `next`), records a unit refused alone,
+    /// and stores the facts and records of an answer that parses, a unit the call cut going back in
+    /// the queue the same way.
     #[allow(
         clippy::too_many_arguments,
         reason = "the stage's clients, stock and state with the pool and one answer"
@@ -985,11 +1014,15 @@ impl Night<'_> {
         stock.groups.list[job.group as usize].spent += tokens_in;
         let why = if reply.stop == StopReason::MaxTokens {
             if job.units.len() > 1 {
-                return self.split(stock, &job, next);
+                return self.split(stock, &job, next, MAX_TOKENS);
             }
             MAX_TOKENS
         } else if reply.stop == StopReason::Refusal {
-            "the model refused"
+            self.totals.model_refused += 1;
+            if job.units.len() > 1 {
+                return self.split(stock, &job, next, REFUSED);
+            }
+            return self.refuse(stock, &job, dir);
         } else {
             match extract::parse_history(&reply.text, job.kept) {
                 Ok(history) => {
@@ -1019,9 +1052,17 @@ impl Night<'_> {
         self.submit(pool, flight, job)
     }
 
-    /// Puts the units of the pack `job`, whose answer hit `max_tokens`, back in the queue, each to
-    /// be sent alone in this run instead of the same pack again, with its line.
-    fn split(&mut self, stock: &mut Stock, job: &Job, next: &mut [usize]) -> Result<(), Fail> {
+    /// Puts the units of the pack `job`, whose answer hit `max_tokens` or was refused (`why`), back
+    /// in the queue, each to be sent alone in this run instead of the same pack again, with its
+    /// line.
+    #[cold]
+    fn split(
+        &mut self,
+        stock: &mut Stock,
+        job: &Job,
+        next: &mut [usize],
+        why: &'static str,
+    ) -> Result<(), Fail> {
         self.totals.split += 1;
         for &u in &job.units {
             stock.units[u].state = State::Pending;
@@ -1031,7 +1072,30 @@ impl Night<'_> {
         next[job.group as usize] = 0;
         let mut line = call_line(stock, job);
         line["outcome"] = "split".into();
-        line["why"] = MAX_TOKENS.into();
+        line["why"] = why.into();
+        self.line(&line)
+    }
+
+    /// Records the unit of `job`, which the model refused alone, so that no later night on this
+    /// route sends it, with its line.
+    #[cold]
+    fn refuse(&mut self, stock: &mut Stock, job: &Job, dir: &Path) -> Result<(), Fail> {
+        let unit = &mut stock.units[job.units[0]];
+        unit.state = State::Refused;
+        let refusal = stock
+            .refusals
+            .entry(done_key(&job.source, &unit.key))
+            .or_default();
+        refusal.seq = unit.seqs.iter().copied().max().unwrap_or_default();
+        refusal.nights += 1;
+        refusal.route.clone_from(&self.settings.route);
+        let nights = refusal.nights;
+        write_refusals(dir, &stock.refusals)
+            .map_err(|e| format!("{}: {e}", dir.join(REFUSALS).display()))?;
+        let mut line = call_line(stock, job);
+        line["outcome"] = "refused".into();
+        line["why"] = REFUSED.into();
+        line["nights"] = nights.into();
         self.line(&line)
     }
 
@@ -1188,6 +1252,14 @@ impl Night<'_> {
             whole += 1;
             append_done(dir, &job.source, &unit)
                 .map_err(|e| format!("{}: {e}", dir.join(DONE).display()))?;
+            if stock
+                .refusals
+                .remove(&done_key(&job.source, &unit.key))
+                .is_some()
+            {
+                write_refusals(dir, &stock.refusals)
+                    .map_err(|e| format!("{}: {e}", dir.join(REFUSALS).display()))?;
+            }
             start = end;
         }
         self.totals.sessions += whole;
@@ -1264,6 +1336,7 @@ impl Night<'_> {
     /// Proposes the held facts of the person `key`, each leaving the ledger, counted as released,
     /// only when the garden took it, so a failure loses none; how many it took. One the garden
     /// refuses as no proposal stays held, with a line, and stops neither the others nor the run.
+    #[cold]
     fn propose_held(
         &mut self,
         garden: &Garden,
@@ -1353,6 +1426,7 @@ impl Night<'_> {
     }
 
     /// The messages of `unit`: its entries' texts, a document's lines, or a part's lines.
+    #[cold]
     fn read_unit(
         &mut self,
         archive: &Archive,
@@ -1515,6 +1589,7 @@ fn weigh(
 }
 
 /// Writes the queue: the groups by rank, the units left in order, and each entry's fate.
+#[cold]
 fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()> {
     let queues = unit_order(stock);
     let mut units_of = vec![(0usize, 0usize); stock.groups.list.len()];
@@ -1533,6 +1608,7 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
         "entries": stock.rows.len(),
         "units": stock.units.len(),
         "units_done": stock.units.iter().filter(|u| u.state.done()).count(),
+        "units_refused": stock.units.iter().filter(|u| u.state == State::Refused).count(),
         "groups": groups,
     });
     write_file(dir, "queue.json", &serde_json::to_vec_pretty(&queue)?)?;
@@ -1541,7 +1617,7 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
     for &g in order {
         for &u in &queues[g] {
             let unit = &stock.units[u];
-            if unit.state.done() {
+            if unit.state.closed() {
                 continue;
             }
             place += 1;
@@ -1567,6 +1643,8 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
                 "partial"
             } else if parts.iter().any(|u| u.state == State::Failed) {
                 "failed"
+            } else if parts.iter().all(|u| u.state == State::Refused) {
+                "refused"
             } else {
                 "pending"
             }
@@ -1587,7 +1665,7 @@ fn write_queue(stock: &Stock, order: &[usize], dir: &Path) -> std::io::Result<()
 impl Night<'_> {
     /// The counts of each source for the summary line. An entry the walk sent is earlier; any
     /// other counts by its units: not reached while one is left, taken when this run sent one,
-    /// else earlier.
+    /// refused when the model refused one, else earlier.
     fn count_sources(&mut self, stock: &Stock) {
         let mut counts: Vec<tally::SourceCounts> = stock
             .sources
@@ -1603,10 +1681,12 @@ impl Night<'_> {
                 c.skip(tally::Skip::Role, 1);
             } else if row.walked {
                 c.skip(tally::Skip::Earlier, 1);
-            } else if units.is_empty() || units.iter().any(|u| !u.state.done()) {
+            } else if units.is_empty() || units.iter().any(|u| !u.state.closed()) {
                 c.skip(tally::Skip::NotReached, 1);
             } else if any(State::Sent) {
                 c.taken += 1;
+            } else if any(State::Refused) {
+                c.skip(tally::Skip::Refused, 1);
             } else if any(State::Earlier) {
                 c.skip(tally::Skip::Earlier, 1);
             } else {
@@ -1629,6 +1709,7 @@ impl Night<'_> {
     clippy::too_many_lines,
     reason = "one entry's stock by its shape, in order"
 )]
+#[cold]
 fn take(
     stock: &mut Stock,
     seen: &mut Seen,
@@ -1774,7 +1855,7 @@ fn take(
     }
 }
 
-/// Leaves out of each pending unit of the source just cut the messages the walk of ADR-0078 sent
+/// Leaves out of each pending or refused unit of the source just cut the messages the walk of ADR-0078 sent
 /// before the unit's first one it did not send; a unit it sent whole is done. The cut is over, so
 /// a line of [`DONE`] names the same part whatever `floor`, the walk's place in the source, says.
 fn leave_walked(stock: &mut Stock, floor: Option<&Source>) {
@@ -1783,7 +1864,7 @@ fn leave_walked(stock: &mut Stock, floor: Option<&Source>) {
     for message in messages {
         let row = &mut stock.rows[message.row];
         let unit = &mut stock.units[row.unit as usize];
-        if unit.state != State::Pending {
+        if !matches!(unit.state, State::Pending | State::Refused) {
             continue;
         }
         // The first one left in the unit only while every message before it was left out.
@@ -1825,6 +1906,7 @@ fn names(key: &str, session: &str) -> bool {
 
 /// Screens the slices of a file whose whole text the stock holds with the same head as the
 /// file's first slice; puts the others into units of slices, each unit `done` covers done.
+#[cold]
 fn resolve_slices(stock: &mut Stock, done: &Done) {
     let mut first: HashMap<String, (u64, u64)> = HashMap::new();
     for slice in &stock.slices {
@@ -2051,6 +2133,7 @@ fn work(
 }
 
 /// The report line of `job`'s call, before its outcome.
+#[cold]
 fn call_line(stock: &Stock, job: &Job) -> Value {
     let group = &stock.groups.list[job.group as usize];
     let unit = &stock.units[job.units[0]];
@@ -2287,7 +2370,21 @@ fn undated_from(name: &str, lines: &[inventory::ChatLine]) -> Option<f64> {
         .then_some(from)
 }
 
-/// The units earlier nights marked done, from [`DONE`].
+/// A unit the model refused, a line of [`REFUSALS`].
+#[derive(Default)]
+struct Refusal {
+    /// The highest entry `seq` the unit covered.
+    seq: u64,
+    /// The nights it was refused on.
+    nights: u32,
+    /// The route of the last of them.
+    route: String,
+}
+
+/// The units the model refused, by [`done_key`].
+type Refusals = HashMap<String, Refusal>;
+
+/// The units earlier nights marked done, from [`DONE`], and those the model refused.
 #[derive(Default)]
 struct Done {
     /// The highest entry `seq` each unit covered, by [`done_key`].
@@ -2295,6 +2392,10 @@ struct Done {
     /// The time each line not yet settled covers its unit up to, by [`done_key`]; a two-field
     /// line covers it up to the last write of [`DONE`].
     legacy: HashMap<String, f64>,
+    /// From [`REFUSALS`], until the stock is taken.
+    refusals: Refusals,
+    /// The route of this night: a refusal on another one does not hold.
+    route: String,
 }
 
 impl Done {
@@ -2354,9 +2455,33 @@ impl Cover<'_> {
             || (seq <= self.legacy && self.done.legacy.contains_key(&key))
     }
 
+    /// The refusal of the unit `unit` with the entry `seq`, on whatever route.
+    fn refusal(&self, unit: &str, seq: u64) -> Option<&Refusal> {
+        let refusal = self.done.refusals.get(&done_key(self.source, unit))?;
+        (seq <= refusal.seq).then_some(refusal)
+    }
+
+    /// Whether the open `unit` can take the entry `seq`: one an earlier night did or the model
+    /// refused holds the entries it held then, also when it is sent again on another route.
+    fn takes(&self, unit: &Unit, seq: u64) -> bool {
+        if unit.state.done() {
+            return self.covers(&unit.key, seq);
+        }
+        let refused = unit
+            .seqs
+            .first()
+            .is_some_and(|&first| self.refusal(&unit.key, first).is_some());
+        !refused || self.refusal(&unit.key, seq).is_some()
+    }
+
     fn state(&self, unit: &str, seq: u64) -> State {
         if self.covers(unit, seq) {
             State::Earlier
+        } else if self
+            .refusal(unit, seq)
+            .is_some_and(|r| r.route == self.done.route)
+        {
+            State::Refused
         } else {
             State::Pending
         }
@@ -2371,6 +2496,7 @@ fn done_key(source: &str, unit: &str) -> String {
 /// Reads [`DONE`]: `source<TAB>unit<TAB>seq` lines, `source<TAB>unit<TAB>@time` lines and
 /// two-field `source<TAB>unit` lines, the latter covering what the archive stored until the file
 /// was last written.
+#[cold]
 fn read_done(dir: &Path) -> std::io::Result<Done> {
     let path = dir.join(DONE);
     let text = match std::fs::read_to_string(&path) {
@@ -2448,6 +2574,48 @@ fn write_done(dir: &Path, done: &Done) -> std::io::Result<()> {
     let mut text = lines.join("\n");
     text.push('\n');
     write_file(dir, DONE, text.as_bytes())
+}
+
+/// Reads [`REFUSALS`]; none without the file.
+#[cold]
+fn read_refusals(dir: &Path) -> std::io::Result<Refusals> {
+    let text = match std::fs::read_to_string(dir.join(REFUSALS)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Refusals::default()),
+        Err(e) => return Err(e),
+    };
+    let parse = |line: &str| {
+        let mut fields = line.split('\t');
+        let key = done_key(fields.next()?, fields.next()?);
+        let refusal = Refusal {
+            seq: fields.next()?.parse().ok()?,
+            nights: fields.next()?.parse().ok()?,
+            route: fields.next()?.to_owned(),
+        };
+        fields.next().is_none().then_some((key, refusal))
+    };
+    text.lines()
+        .filter(|l| !l.is_empty())
+        .map(|line| {
+            parse(line).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("not a refused unit: {line:?}"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Writes [`REFUSALS`] anew from `refusals`.
+#[cold]
+fn write_refusals(dir: &Path, refusals: &Refusals) -> std::io::Result<()> {
+    let mut lines: Vec<String> = refusals
+        .iter()
+        .map(|(key, r)| format!("{key}\t{}\t{}\t{}\n", r.seq, r.nights, r.route))
+        .collect();
+    crate::sort::sort(&mut lines);
+    write_file(dir, REFUSALS, lines.concat().as_bytes())
 }
 
 fn write_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {

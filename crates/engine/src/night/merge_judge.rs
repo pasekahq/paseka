@@ -164,6 +164,7 @@ fn decision_of(item: &serde_json::Map<String, Value>) -> Option<(Decision, Strin
 /// # Errors
 ///
 /// [`Malformed`] when the answer holds no such object, or decides no pair of the batch.
+#[cold]
 pub fn parse(text: &str, batch: &[&Pair]) -> Result<MergeAnswer, Malformed> {
     let root = answer_object(text)?;
     only(&root, &["items"], "answer has keys other than items")?;

@@ -159,6 +159,7 @@ impl Night<'_> {
         stop
     }
 
+    #[cold]
     fn card_walk(&mut self, garden: &Garden, archive: &Archive) -> Result<Stop, Fail> {
         let mut left: Vec<String> = Vec::new();
         let mut turn: Vec<String> = Vec::new();
@@ -233,6 +234,7 @@ impl Night<'_> {
     /// Compares the places where the person of `card` lives now by the lines of their sources and
     /// hands over what the garden is to do with each: they are one place, one replaced the other,
     /// or the owner is asked.
+    #[cold]
     fn compare_homes(
         &mut self,
         garden: &Garden,
@@ -306,6 +308,7 @@ impl Night<'_> {
     }
 
     /// Asks what on the card `shown` does not fit together and checks it against the sources.
+    #[cold]
     fn check_card(
         &mut self,
         archive: &Archive,
@@ -448,6 +451,7 @@ impl Night<'_> {
 
     /// The first window of everyone due, read only, and the calls the check would make for them;
     /// what the findings cost is not known before.
+    #[cold]
     pub(super) fn dry_cards(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let mut estimate = Estimate::default();

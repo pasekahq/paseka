@@ -77,6 +77,7 @@ pub fn estimate_output(input: u64, max_tokens: u64) -> u64 {
 /// tokens per call, each item of `size` units of [`weight`]. An item alone over the budget still
 /// gets its own call.
 #[must_use]
+#[cold]
 pub fn pack<T>(
     items: &[T],
     per_call: usize,

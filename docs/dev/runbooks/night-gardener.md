@@ -158,6 +158,10 @@ deferred to the next night` follows: they are out of the garden until a later ni
 failed after the last stage: the run's work is done and its `<stop>` stands; read the count by hand
 (section 6).
 
+When the model refused calls (`stop_reason` `refusal`), `; the model refused <n> calls` follows, of
+whatever stage; `refused <n>` earlier on the line counts the facts the garden refused. A unit of the
+history refused alone is not sent again on the same route: section 7 tells how to queue it again.
+
 When stage h ran, `; cards checked <n> facts <n> homes <n> refuted <n> merged <n> superseded <n> disputed <n>
 questions <n> left <n> calls <n> usd <x>` follows (section 6e).
 
@@ -191,10 +195,10 @@ Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`
 the queue; `; <source> empty` when the archive holds no entry of it; `; <source> not_reached`
 when the run failed before it counted its stock. The reasons (ADR-0078 section 5): `role` counts
 the entries the screen dropped (tool output, duplicates, blank text and the like), `earlier` those
-an earlier night sent, the ones of an earlier release's `cursor.json` among them, and `not_reached`
-those left in the queue. A part of a session starts at its first message not sent before and holds
-every one after it, so `taken` may count some an earlier release sent. A source with nothing new
-reads `taken 0` with its past in `earlier`. A source that reads `empty` while it should have history
+an earlier night sent, the ones of an earlier release's `cursor.json` among them, `not_reached`
+those left in the queue, and `model_refused` those in a unit the model refused. A part of a session
+starts at its first message not sent before and holds every one after it, so `taken` may count some
+an earlier release sent. A source with nothing new reads `taken 0` with its past in `earlier`. A source that reads `empty` while it should have history
 is a misspelt name in `night.sources` or a source the archive does not import.
 
 To try a few calls first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
@@ -211,9 +215,9 @@ last `total` line:
 - `forget`: forget queue rows taken and facts closed.
 - `seedbed`: a batch of records with its outcome: `done` with the edge's outcomes (`accepted`,
   `digest`, `refused`, `duplicate`), `as_written` for secret pointers and pins the edge decided as
-  written, or `left` with `why` when the answer was malformed twice; its records wait for the next
-  night. `none` lists the owner's records done with an empty list, each with its ref and the model's
-  reason. `unanswered` counts the owner's records of the batch the answer gave neither a candidate
+  written, or `left` with `why` when the answer was malformed twice or the model refused it; its
+  records wait for the next night. `none` lists the owner's records done with an empty list, each with
+  its ref and the model's reason. `unanswered` counts the owner's records of the batch the answer gave neither a candidate
   nor a reason; each is asked about again and has a line of its own with `asked_again`, its outcome
   `done`, or `own_words` when its own words went to the digest. An answer that hits `max_tokens` is
   not asked again: the batch's line reads `split` and
@@ -223,7 +227,9 @@ last `total` line:
   source, group, first unit (`session`), messages, the id of its first forest record (`forest`),
   candidates and their outcomes; `left` with `why` when its answer was malformed twice. A `left`
   unit does not stop the run: the night goes on with the next one, and the unit stays in the queue
-  and is tried again on each later run. `rest` `queued` on a line of a unit too long for one call:
+  and is tried again on each later run. `refused` is a unit the model refused, with the `nights` it
+  did: it leaves the queue. `split` with `why` is a pack whose answer hit `max_tokens` or was
+  refused; its units follow, one call each. `rest` `queued` on a line of a unit too long for one call:
   the next calls of the run send what is left of it.
 - `card`: a window of a person's card stage h checked, with counts only (section 6e).
 - `summary`: a call of stage g (section 6d).
@@ -238,7 +244,8 @@ last `total` line:
   second time and `own_words` those of them sent to the digest in their own words;
   `cards` holds stage h's counts and `summaries` stage g's `written`, `refused`, `left`, `calls` and `usd` (`null` without the
   stage); `split` counts
-  the batches split, `dropped` the candidates dropped for breaking their schema, `waiting` the
+  the batches and packs split, `model_refused` the calls the model refused, `dropped` the
+  candidates dropped for breaking their schema, `waiting` the
   units of the history that failed in this run and are tried again;
   `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
   holds why that pull failed (`null` when it did not); `sources` holds the source segments'
@@ -639,7 +646,13 @@ PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \
 
 The queue is in `<STATE_HOME>/paseka/night/`: `queue-done.txt` names the units done,
 `queue-units.tsv` those left, in the order the next runs take them, and `queue.json` the groups by
-rank. A run stopped by the limit, a timeout or a kill resumes at the next unsent unit; no unit done
+rank. `queue-refused.tsv` names the units the model refused, with their last entry `seq`, the nights they
+were refused on and the route: a night on that route leaves them out, and one on another `night.route`
+sends them again. To send one again on the same route, say after the gateway put another model
+behind it, put `-` for the route in its line between two runs. Keep the line: its `seq` tells where the
+unit ends, and without it the unit also takes the later messages of its session, already sent or not.
+
+A run stopped by the limit, a timeout or a kill resumes at the next unsent unit; no unit done
 is sent twice. A failed unit does not stop the pass; it stays in the queue until it is done. A pass
 larger than one night's budget continues on the next nights. Check the dry run of step 3 again
 between runs: its stage `c` shrinks to the history still unsorted.

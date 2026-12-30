@@ -174,6 +174,7 @@ pub fn has_extension(segment: &str) -> bool {
 /// first `/`, or by its source when the session has none; an id without either is a calendar
 /// event of the day its text names, or a message of its source's one dialogue.
 #[must_use]
+#[cold]
 pub fn key(source: &str, external_id: &str, kind: &str, text: &str) -> Key {
     if is_kind(kind, "message/rfc822") {
         let subject = base_subject(text.lines().next().unwrap_or_default());
@@ -363,6 +364,7 @@ impl Verdict {
 
 /// The screen of an entry without the model, by its key, author, media type and text length.
 #[must_use]
+#[cold]
 pub fn screen(key: &Key, who: Option<&str>, kind: &str, text_len: u64) -> Verdict {
     if text_len == 0 {
         return Verdict::Empty;
@@ -947,6 +949,7 @@ Answer with one JSON object and nothing else: {\"groups\":[{\"g\":1,\"what\":\".
 ///
 /// # Errors
 /// A text when the answer holds no object with a `groups` list.
+#[cold]
 pub fn parse_labels(text: &str, count: usize) -> Result<Vec<(usize, Label)>, &'static str> {
     let start = text.find('{').ok_or("no JSON object")?;
     let end = text.rfind('}').ok_or("no JSON object")?;

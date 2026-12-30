@@ -253,6 +253,7 @@ impl Night<'_> {
 
     /// The chats of the stock that may be with a person who has a name. Of the archive only the
     /// indexes of the chats kept as monthly files are read: nothing else holds those names.
+    #[cold]
     pub(super) fn private_chats(
         &mut self,
         archive: &Archive,

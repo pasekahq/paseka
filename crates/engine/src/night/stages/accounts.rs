@@ -52,6 +52,7 @@ impl Night<'_> {
     /// Gives the garden the Telegram id of each person it knows without one whom a private chat of
     /// `seen`, the chats of `sources`, is with. An id that leads to two people and a person two ids
     /// lead to get none.
+    #[cold]
     pub(super) fn identify_known(
         &mut self,
         garden: &Garden,
@@ -103,6 +104,7 @@ impl Night<'_> {
     }
 
     /// The people the garden knows without doubt among the names of `private`, by name.
+    #[cold]
     fn known_people(
         &mut self,
         garden: &Garden,
@@ -165,6 +167,7 @@ impl Night<'_> {
 
     /// The source of the newest current fact of the person `entity` that is an item of one of the
     /// chats `private`, among their [`FACTS`] newest.
+    #[cold]
     fn proof(
         &mut self,
         garden: &Garden,

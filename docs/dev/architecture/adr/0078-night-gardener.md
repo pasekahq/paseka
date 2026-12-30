@@ -162,7 +162,8 @@ candidate. A malformed answer is asked once more with the same system prompt and
 extended by one line that names the parse error and asks for an answer in the schema (stage g asks
 once, section 2); a second malformed answer leaves the batch or the call's units as they are: its records stay unprocessed, its
 units stay in the queue for the next night, and the run goes on with the next. No record is marked
-done without an outcome.
+done without an outcome. An answer the model refuses (`stop_reason` `refusal`) is not asked again: the
+batch is left the same way, and a unit of stage c is recorded as refused (ADR-0186 section 6).
 
 `takes_back: true` says that the record or line takes a statement back: something held true or said
 before is not so, was not said or was a guess. Such a record is never an empty list; its entity is
@@ -258,6 +259,8 @@ digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waitin
 tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
 `; <n> facts deferred to the next night` when stage d left any, or that their count could not be
 read (ADR-0186 section 8),
+`; the model refused <n> calls` when it did (`model_refused` in the `total` line; `refused` counts
+the proposals the garden refused),
 `; <n> pairs judged same not merged` when the garden refused merges of stage e (ADR-0178 section 6),
 `; summaries written <n> refused <n> left <n> calls <n> usd <x>` when stage g ran,
 `; archive pull failed: <error>` when the pull before stage c failed (section 2),
@@ -279,7 +282,8 @@ The reasons:
   text and the like);
 - `earlier`: an earlier run sent it;
 - `not_reached`: a unit of it is left in the queue, because the run stopped before it (session
-  limit, spend limit, failure) or its answer was malformed.
+  limit, spend limit, failure) or its answer was malformed;
+- `model_refused`: the model refused a unit of it, now or on an earlier night (ADR-0186 section 6).
 
 A dry run prints the same segments, counting as taken the units it would send. The `total` line's
 `sources` holds the same per source: `source`, `state` (`walked`, `empty`, `stopped` or

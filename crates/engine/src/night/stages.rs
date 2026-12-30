@@ -56,6 +56,8 @@ use crate::wire::c7::{
 
 /// The `why` of an answer that hit `max_tokens`.
 const MAX_TOKENS: &str = "the answer hit max_tokens";
+/// The `why` of an answer the model refused to give.
+const REFUSED: &str = "the model refused";
 /// Rows per forget page.
 const FORGET_PAGE: u64 = 100;
 /// Most tries of one call to the garden, the archive or the gateway: the waits between them
@@ -178,6 +180,8 @@ pub struct Totals {
     pub duplicate: u64,
     /// Calls whose answer was malformed twice, or did not fit the model.
     pub malformed: u64,
+    /// Calls the model refused to answer, of every stage.
+    pub model_refused: u64,
     /// Candidates dropped from an answer for breaking their schema.
     pub dropped: u64,
     /// Candidates about the assistant's own operation, dropped before the garden.
@@ -245,7 +249,7 @@ pub struct Totals {
     /// Seedbed records left unprocessed for the next night.
     pub left: u64,
     /// Seedbed batches split in two, and stage c packs split into their units, after their
-    /// answer hit `max_tokens`.
+    /// answer hit `max_tokens` or, for a pack, was refused.
     pub split: u64,
     /// Forget queue rows taken.
     pub forget_rows: u64,
@@ -341,6 +345,7 @@ impl Totals {
     }
 
     /// The request of `proposal`, or `None` with the reason counted when the screen dropped it.
+    #[cold]
     fn screen(&mut self, proposal: Result<ProposeRequest, Screened>) -> Option<ProposeRequest> {
         match proposal {
             Ok(request) => Some(request),
@@ -411,6 +416,7 @@ impl Totals {
 
     /// The one-line summary on stderr.
     #[must_use]
+    #[cold]
     pub fn line(&self, stop: &Stop, seconds: f64) -> String {
         let repeated = if self.repeated > 0 {
             format!(" repeated {}", self.repeated)
@@ -453,6 +459,9 @@ impl Totals {
                 line,
                 "; the count of deferred facts could not be read: {why}"
             );
+        }
+        if self.model_refused > 0 {
+            let _ = write!(line, "; the model refused {} calls", self.model_refused);
         }
         if self.merge_refused > 0 {
             let _ = write!(
@@ -533,6 +542,7 @@ impl Totals {
         });
         // One more key in the macro passes its default recursion limit.
         total["dropped"] = self.dropped.into();
+        total["model_refused"] = self.model_refused.into();
         total["repeated"] = self.repeated.into();
         total["budget"] = self.budget.as_ref().map(RunBudget::json).into();
         total["cards"] = self.cards.as_ref().map(Cards::json).into();
@@ -1095,6 +1105,7 @@ impl Night<'_> {
 
     // Stage b.
 
+    #[cold]
     fn forget(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let mut after = None;
@@ -1147,6 +1158,7 @@ impl Night<'_> {
 
     /// The batches of the records of `page` that go to the model, by `seed_batch` and the prompt
     /// budget, and the records that go to the edge as they are: a secret pointer or a pin.
+    #[cold]
     fn batches(&self, page: Vec<SeedRecord>) -> (Vec<Vec<SeedRecord>>, Vec<SeedRecord>) {
         let budget = self
             .settings
@@ -1188,6 +1200,7 @@ impl Night<'_> {
         .map(|r| r.records)
     }
 
+    #[cold]
     fn seedbed(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let mut after = None;
@@ -1252,7 +1265,7 @@ impl Night<'_> {
             }
             Extracted::OverBudget => return Ok(Some(Stop::SpendLimit)),
             Extracted::Failed(why) => {
-                self.totals.malformed += 1;
+                self.totals.malformed += u64::from(why != REFUSED);
                 self.totals.left += batch.len() as u64;
                 self.line(
                     &json!({"type": "seedbed", "records": batch.len(), "first": first,
@@ -1369,9 +1382,11 @@ impl Night<'_> {
 
     /// One extraction of `prompt` under `system`, asked at most [`Spender::attempts`] times while
     /// the answer is malformed; with the attempts and the tokens in, out and USD of all of them.
-    /// With `split`, an answer that hits `max_tokens` fails at once instead of being asked again.
+    /// With `split`, an answer that hits `max_tokens` fails at once instead of being asked again; one
+    /// the model refuses always does.
     /// In stages a and c, an answer that breaks the schema is asked again with a line naming the
     /// parse error.
+    #[cold]
     fn extract<T>(
         &mut self,
         system: &str,
@@ -1424,8 +1439,8 @@ impl Night<'_> {
                 continue;
             }
             if reply.stop == StopReason::Refusal {
-                why = "the model refused";
-                continue;
+                self.totals.model_refused += 1;
+                return Ok((Extracted::Failed(REFUSED), attempt, usage));
             }
             match parse(&reply.text) {
                 Ok(answer) => return Ok((Extracted::Answer(answer), attempt, usage)),
@@ -1673,6 +1688,7 @@ impl Night<'_> {
     /// [`Settings::judge_min_cosine`] is compatible with them without a call, the rest go to the
     /// model in calls of whole entities with their close hints only. Once the budget is spent
     /// the walk goes on screening, without calls.
+    #[cold]
     fn judge_walk(&mut self, garden: &Garden) -> Result<Stop, Fail> {
         let mut after = None;
         let mut spent = false;

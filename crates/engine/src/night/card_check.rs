@@ -118,6 +118,7 @@ fn by_owner(fact: &CardFact) -> bool {
 }
 
 /// The line of `fact` under the name `n<at>`, its keys sorted.
+#[cold]
 fn fact_line(at: usize, fact: &CardFact) -> String {
     let mut pairs = Vec::with_capacity(8);
     if let Some(attribute) = &fact.attribute {
@@ -437,6 +438,7 @@ pub struct Evidence {
 
 /// The prompt that checks `batch` of the findings on `card` against their sources.
 #[must_use]
+#[cold]
 pub fn render_verify(card: &PersonCard, batch: &[(Found<'_>, Evidence)]) -> String {
     let side = |fact: &CardFact, source: &[String]| {
         let mut pairs = Vec::with_capacity(5);

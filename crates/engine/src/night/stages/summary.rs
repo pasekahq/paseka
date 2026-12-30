@@ -76,6 +76,7 @@ impl Night<'_> {
         stop
     }
 
+    #[cold]
     fn summary_walk(&mut self, garden: &Garden) -> Result<Stop, Fail> {
         let budget = self.summary_prompt_budget();
         let mut asked = Vec::new();
@@ -160,6 +161,7 @@ impl Night<'_> {
 
     /// Asks once for the summaries of `batch` and hands them to `summary_done`; `Some` stops the
     /// stage.
+    #[cold]
     fn summary_call(&mut self, garden: &Garden, batch: &[&Card<'_>]) -> Result<Option<Stop>, Fail> {
         if !self.covers(batch) {
             return Ok(Some(Stop::SpendLimit));
