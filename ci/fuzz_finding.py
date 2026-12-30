@@ -31,6 +31,10 @@ from pathlib import Path
 KINDS = {"crash": "crash", "timeout": "timeout", "oom": "oom", "leak": "leak", "slow-unit": "slow unit"}
 MAX_INLINE = 4096
 MAX_STACK_LINES = 160
+# GitHub refuses an issue body of more than 65,536 characters; the rest of the body, the inlined
+# input included, takes about 15,000 at most.
+MAX_LINE_CHARS = 1_000
+MAX_STACK_CHARS = 40_000
 LABELS = {
     "bug": ("d73a4a", "Something isn't working"),
     "area/ci": ("f9d0c4", "CI pipeline, speed and checks"),
@@ -67,15 +71,22 @@ def kind_of(name: str) -> str | None:
 
 
 def findings(artifacts: Path) -> list[Finding]:
-    """Every libFuzzer artifact in ARTIFACTS, with its minimised input when there is one."""
+    """Every libFuzzer artifact in ARTIFACTS, with its minimised input when there is one. tmin names
+    each reduction ``minimized-from-<SHA-1 of the input it reduced>``, so from the finding's own hash
+    the names lead over every step to the last one. An empty file is a step the time limit cut."""
     out = []
     for f in sorted(artifacts.iterdir()) if artifacts.is_dir() else []:
         kind = kind_of(f.name)
         if kind is None or not f.is_file() or f.name.endswith(".log"):
             continue
-        digest = f.name.rsplit("-", 1)[-1]
-        minimised = artifacts / f"minimized-from-{digest}"
-        out.append(Finding(kind, f, minimised if minimised.is_file() else f))
+        reduced, digest, steps = f, f.name.rsplit("-", 1)[-1], set()
+        while digest not in steps:
+            step = artifacts / f"minimized-from-{digest}"
+            if not step.is_file() or not step.stat().st_size:
+                break
+            steps.add(digest)
+            reduced, digest = step, hashlib.sha1(step.read_bytes()).hexdigest()
+        out.append(Finding(kind, f, reduced))
     return out
 
 
@@ -91,9 +102,22 @@ def collect(artifacts: Path, tmin_dir: Path) -> list[Path]:
     return copied
 
 
+def short(text: str, limit: int) -> str:
+    """TEXT, or its two ends with a note between them when it is longer than LIMIT."""
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return f"{text[:half]} ... {len(text) - 2 * half} characters cut, see the run's log ... {text[-half:]}"
+
+
 def stack(log: str) -> str:
-    """The panic or sanitizer report of a `cargo fuzz run` log, from its first line to SUMMARY."""
-    lines = [ANSI.sub("", l).rstrip() for l in log.splitlines()]
+    """The panic or sanitizer report of a `cargo fuzz run` log, from its first line to SUMMARY, cut to
+    what an issue holds."""
+    return short(whole_stack(log), MAX_STACK_CHARS)
+
+
+def whole_stack(log: str) -> str:
+    lines = [short(ANSI.sub("", l).rstrip(), MAX_LINE_CHARS) for l in log.splitlines()]
     start = next((i for i, l in enumerate(lines) if START.search(l)), None)
     if start is None:
         return "\n".join(lines[-60:])

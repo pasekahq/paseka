@@ -1,6 +1,6 @@
 //! The daemon's side of the pipe (embed/pipe.rs `Helper`): a helper process that writes the
-//! fuzz input to its stdout and exits (the replay helper of fuzz/replay), then a query and
-//! a passage call. The daemon must refuse a bad ready line as a `StartError`, and fail a call on
+//! fuzz input to its stdout, one answer for each request it reads (the replay helper of
+//! fuzz/replay), then a query and a passage call. The daemon must refuse a bad ready line as a `StartError`, and fail a call on
 //! a malformed, mismatched or cut answer, without a panic, an unbounded allocation or waiting
 //! past its deadline. The input's first line should be a ready line (the seeds are), so the
 //! answers behind it get exercised too.
@@ -37,7 +37,7 @@ fuzz_target!(init: {
         }
         let _ = helper.fault();
     }
-    // Start (5 s) and two calls (2 s each) bound the run; the replay helper exits at once.
+    // Start (5 s) and two calls (2 s each) bound the run; the replay helper answers at once.
     assert!(t.elapsed() < Duration::from_secs(12), "pipe exceeded its deadlines: {:?}", t.elapsed());
     let _ = std::fs::remove_file(&path);
 });
