@@ -17,6 +17,8 @@ Description=paseka failure alert for the system unit %i.service (as <PASEKA_USER
 
 [Service]
 Type=oneshot
+# Else its lines carry the name of the shell that runs them (journalctl -t paseka-system-alert).
+SyslogIdentifier=paseka-system-alert
 User=<PASEKA_USER>
 Group=<PASEKA_USER>
 # The account's config, and the runtime directory its inbox.socket lies in.

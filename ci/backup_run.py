@@ -3,7 +3,8 @@
 ``python3 ci/backup_run.py round-trip WORKDIR`` needs a user manager with
 ``paseka-backup.service`` and the binary ``~/.local/bin/paseka-backup`` that ``deploy/install.sh``
 installs, restic on PATH, and no default repository directory, spool, ``backup.toml``,
-``backup.d``, ``backup.env`` or drop-in of the unit yet. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
+``backup.d``, ``backup.env`` or drop-in of the unit yet. It masks the unit's failure alert while it
+runs, so that the starts that must fail send nothing. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
 config and data directory, names them as ``dir`` states with ``scan_sqlite`` and one optional
 ``sqlite`` state in a module manifest under ``backup.d``, beside a ``backup.toml`` that leaves the
 core's manifest out and names a local repository and a second one by ``copy_from`` with the keep
@@ -99,6 +100,8 @@ from litestream_pin import unpack as litestream_unpack
 from units_run import journal_cause, show, systemctl
 
 UNIT = "paseka-backup.service"
+# Its failure alert, which the starts that must fail here would run too.
+ALERT = f"paseka-alert@{UNIT}"
 HOME = Path.home()
 BINARY = HOME / ".local/bin/paseka-backup"
 BACKUP_DIR = HOME / ".local/share/paseka-backup"
@@ -494,6 +497,18 @@ def preconditions() -> str:
     if not versions[0].startswith("paseka-backup "):
         raise Failure(f"{BINARY} --version answers {versions[0]!r}")
     return "; ".join(versions)
+
+
+def alert_masked() -> str:
+    """Masks the unit's failure alert until `cleanup`, so that a start that must fail sends no
+    notice through whatever config the account has. A drop-in cannot do it: systemd resets no
+    ``OnFailure=``. ``ci/units_run.py`` checks the alert itself."""
+    done = systemctl("mask", "--runtime", ALERT)
+    state = show(ALERT, "LoadState", "ActiveState")
+    if done.returncode != 0 or state != {"LoadState": "masked", "ActiveState": "inactive"}:
+        raise Failure(f"systemctl --user mask --runtime {ALERT}: exit {done.returncode} "
+                      f"{done.stderr.strip()}; {state}")
+    return f"{ALERT} {state['LoadState']}"
 
 
 def paths_dropin(dbs: dict[str, Path]) -> str:
@@ -1404,6 +1419,7 @@ def rows_increment(work: Path) -> str:
 
 
 def cleanup() -> None:
+    systemctl("unmask", "--runtime", ALERT)
     for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
                  MANIFEST_DIR / "host-states.toml", DROPIN, CLIENT_DROPIN):
         path.unlink(missing_ok=True)
@@ -1418,7 +1434,8 @@ def cleanup() -> None:
 def round_trip(notices: Notices, work: Path) -> bool:
     dirs, files, dbs = synthetic(work)
     configure(dirs, dbs["sessions"])
-    ok = notices.check(FOLD, "drop-in from plan", lambda: paths_dropin(dbs))
+    ok = notices.check(FOLD, "failure alert", alert_masked)
+    ok = ok and notices.check(FOLD, "drop-in from plan", lambda: paths_dropin(dbs))
     ok = ok and notices.check(FOLD, "unit properties", lambda: unit_properties(dbs))
     seen: dict = {}
     writer = Writer(dbs["garden"])
@@ -1635,6 +1652,8 @@ def host_states(notices: Notices, work: Path, release: Path, seen: dict) -> bool
                          lambda: install_priv(work, release, seen)):
         return False
     configure_host_states()
+    if not notices.check(HOST_FOLD, "failure alert", alert_masked):
+        return False
     ok = True
     restricted = restrict_userns("1")
     said = (restricted.stdout + restricted.stderr).strip()

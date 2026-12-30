@@ -16,6 +16,8 @@ Description=paseka failure alert for %i.service
 # Outside the IO-capped background class of the units it watches (ADR-0042 section 11).
 Slice=paseka.slice
 Type=oneshot
+# Else its lines carry the name of the shell that runs them (journalctl --user -t paseka-alert).
+SyslogIdentifier=paseka-alert
 Environment=PASEKA_CONFIG=%E/paseka/paseka.toml
 # The days of the notices sent, on a tmpfs: a full disk takes no new file or directory.
 RuntimeDirectory=paseka-alert

@@ -40,7 +40,8 @@ its ``OnFailure=`` starts, must succeed each time and leave one ``unit_failed`` 
 in the owner inbox with that ``Result``, the host and a journal, and send nothing; with
 ``paseka-inbox.service`` stopped, after a ``reset-failed``, while the fake Bot API refuses
 ``sendMessage``, the next failed run must leave the alert ``failed`` with ``Result=exit-code`` and
-``ExecMainStatus=1``, the exit of ``paseka-tg notify`` for a failed send, once, and nothing sent;
+``ExecMainStatus=1``, the exit of ``paseka-tg notify`` for a failed send, whose stderr line is in the
+journal, once, and nothing sent;
 then, with ``sendMessage`` answered, two failed runs must make the alert send one ``sendMessage``
 to the owner naming the unit and the inbox that did not take the event, the fallback's bound of
 one notice per unit, ``Result`` and UTC day; the same once more with ``/tmp`` full, where the
@@ -170,6 +171,9 @@ WATCHDOG = "paseka-hive-watchdog.service"
 BACKUP = "paseka-backup.service"
 # The instance of the failure alert that the backup's OnFailure= starts (ADR-0097 section 6).
 ALERT = "paseka-alert@paseka-backup.service"
+# The SyslogIdentifier= of the alert's template, and the start of notify's line on a refused send.
+ALERT_IDENTIFIER = "paseka-alert"
+NOTIFY_UNSENT = "paseka-tg notify: sent 0 of 1 messages, then "
 # Continuous replication (ADR-0118 section 16) and its failure alert.
 REPLICATE = "paseka-backup-replicate.service"
 REPLICATE_ALERT = "paseka-alert@paseka-backup-replicate.service"
@@ -1910,19 +1914,6 @@ def backup_fails(result: str = "exit-code") -> None:
         )
 
 
-def manager_lines(since: int, *units: str) -> list[str]:
-    """The journal lines from the Unix time ``since`` of ``units`` and of the manager on them."""
-    fields = [f for u in units for f in ("+", f"_SYSTEMD_USER_UNIT={u}", "+", f"USER_UNIT={u}")]
-    done = subprocess.run(
-        ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--since=@{since}", *fields[1:]],
-        capture_output=True, text=True, check=False, timeout=30,
-    )
-    # Each `systemctl show` of an unloaded unit parses its file again and logs these.
-    noise = ("System call riscv_hwprobe", "Collecting.")
-    return [line for line in done.stdout.splitlines() if not line.endswith(noise[1])
-            and noise[0] not in line]
-
-
 def alert_ended(
     unit: str, alert: str, ok: bool, api: FakeBotApi, cursor: str, timeout: float,
 ) -> None:
@@ -1997,7 +1988,8 @@ def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
 def backup_alert_unsent(api: FakeBotApi) -> str:
     """With `paseka-inbox.service` stopped and the fake Bot API refusing `sendMessage`, a failed
     backup makes the alert end `failed` with `Result=exit-code` and `paseka-tg notify`'s exit 1
-    for a failed send, with the refused request recorded, none accepted, and no second run."""
+    for a failed send, its stderr line in the journal, with the refused request recorded, none
+    accepted, and no second run."""
     systemctl("reset-failed", BACKUP, ALERT)
     api.refuse.set()
     try:
@@ -2013,7 +2005,11 @@ def backup_alert_unsent(api: FakeBotApi) -> str:
             raise Failure(f"{ALERT} refused by the Bot API ended {state}, then {again}")
         if len(api.sent) != before or not api.refused:
             raise Failure(f"{ALERT} refused: sent {api.sent[before:]}, refused {api.refused}")
-        return f"{ALERT} {state}, {len(api.refused)} refused sends, none accepted, one run"
+        said = printed_line(cursor, NOTIFY_UNSENT, ALERT, ALERT_IDENTIFIER)
+        if len(said) != 1:
+            raise Failure(f"{ALERT} refused by the Bot API printed {said}, not one line")
+        return (f"{ALERT} {state}, {len(api.refused)} refused sends, none accepted, one run; "
+                f"its journal: {said[0]!r}")
     finally:
         api.refuse.clear()
 
@@ -2188,31 +2184,34 @@ def unit_lines_after(cursor: str, unit: str) -> list[str]:
     return done.stdout.splitlines()
 
 
-def printed(cursor: str, needle: str) -> list[str]:
-    """The lines `paseka-backup` wrote to the journal after ``cursor`` that hold ``needle``. They
-    are matched by the identifier of the stream the manager opens for a unit's output, which a
-    short oneshot's lines carry even when journald cannot tie them to the unit's cgroup."""
+def printed(cursor: str, needle: str, identifier: str = "paseka-backup") -> list[str]:
+    """The lines a unit of ``identifier`` wrote to the journal after ``cursor`` that hold
+    ``needle``. They are matched by the identifier of the stream the manager opens for a unit's
+    output, which a short oneshot's lines carry even when journald cannot tie them to the unit's
+    cgroup."""
     done = subprocess.run(
         ["sudo", "-n", "journalctl", "--no-pager", "-o", "cat", f"--after-cursor={cursor}",
-         "SYSLOG_IDENTIFIER=paseka-backup"],
+         f"SYSLOG_IDENTIFIER={identifier}"],
         capture_output=True, text=True, check=False, timeout=30,
     )
     return [x for x in done.stdout.splitlines() if needle in x]
 
 
-def printed_line(cursor: str, needle: str, unit: str) -> list[str]:
+def printed_line(
+    cursor: str, needle: str, unit: str, identifier: str = "paseka-backup",
+) -> list[str]:
     """The lines of [`printed`] within ``ALERT_TIMEOUT``; a Failure quoting the journal after
     ``cursor`` without them."""
     try:
         return poll(f"a line of {unit} holding {needle!r}", ALERT_TIMEOUT,
-                    lambda: printed(cursor, needle))
+                    lambda: printed(cursor, needle, identifier))
     except Failure as e:
         done = subprocess.run(
             ["sudo", "-n", "journalctl", "--no-pager", "-o", "verbose",
-             f"--after-cursor={cursor}", "SYSLOG_IDENTIFIER=paseka-backup"],
+             f"--after-cursor={cursor}", f"SYSLOG_IDENTIFIER={identifier}"],
             capture_output=True, text=True, check=False, timeout=30,
         )
-        raise Failure(f"{e}; paseka-backup's entries after the start: "
+        raise Failure(f"{e}; {identifier}'s entries after the start: "
                       f"{done.stdout.splitlines()[-40:]}; the unit's: "
                       f"{unit_lines_after(cursor, unit)[-10:]}") from None
 
@@ -2348,7 +2347,6 @@ def replicate_alert(replication: Replication, api: FakeBotApi,
     conn.execute("PRAGMA journal_mode = DELETE")
     conn.close()
     before = len(api.sent)
-    since = int(time.time())
     cursor = journal_cursor()
     systemctl("start", REPLICATE)
     alert_ended(REPLICATE, REPLICATE_ALERT, True, api, cursor, REPLICA_FAIL_TIMEOUT + ALERT_TIMEOUT)
@@ -2359,7 +2357,7 @@ def replicate_alert(replication: Replication, api: FakeBotApi,
         raise Failure(f"{REPLICATE} ended {state}; events {unit_events(values, REPLICATE)}")
     if api.sent[before:]:
         raise Failure(f"{REPLICATE_ALERT} made the Bot API get {api.sent[before:]}")
-    refused = [x for x in manager_lines(since, REPLICATE) if "is not in WAL mode" in x]
+    refused = [x for x in unit_lines_after(cursor, REPLICATE) if "is not in WAL mode" in x]
     if not refused:
         raise Failure(f"no refusal of the non-WAL database in the journal of {REPLICATE}")
     return (f"{REPLICATE} ended {state} after {refused[-1]!r}; {REPLICATE_ALERT} published one "
