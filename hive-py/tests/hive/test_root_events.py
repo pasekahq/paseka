@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from hive.live import Session
+from hive.redaction import Redactor
 from hive import heads
 
 
@@ -14,7 +15,7 @@ def session(tmp_path, vendor='codex'):
     s.row = {'run_dir': str(tmp_path)}
     s.thread, s.turn = 'root', 'root-turn'
     s.done, s.error, s.pending = False, False, {}
-    s.send = lambda msg: None
+    s.send, s.redactor = lambda msg: None, Redactor()
     return s
 
 

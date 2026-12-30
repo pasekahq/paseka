@@ -26,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, store, heads, reminder, resources, start_latency, wait_nudge
+from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, redaction, store, heads, reminder, resources, start_latency, wait_nudge
 
 REPO = Path(__file__).resolve().parents[1]
 EXCERPT = 2500
@@ -1452,7 +1452,7 @@ class Dispatcher:
     @staticmethod
     def shown_error(text):
         """`: ` and the vendor's `text` on one line, redacted and cut, for the reason a card shows; empty without one."""
-        text = inspect.redact(' '.join(text.split()))[:VENDOR_ERROR_CHARS]
+        text = redaction.redact(' '.join(text.split()))[:VENDOR_ERROR_CHARS]
         return f': {text}' if text else ''
 
     @staticmethod

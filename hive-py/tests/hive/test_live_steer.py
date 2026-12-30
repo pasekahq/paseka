@@ -8,6 +8,7 @@ import pytest
 
 from test_hive import before_next_lock, env, live, mk, run_of, events_of, workers, tick_until_terminal, deliveries, run_until
 from hive import api, heads, live as live_session, store
+from hive.redaction import Redactor
 
 FAKE = Path(__file__).with_name('fake_live_head.py')
 
@@ -289,6 +290,7 @@ def test_a_large_prompt_waits_for_a_cli_that_starts_slowly(env, live, tmp_path):
 def test_a_codex_message_with_half_of_a_surrogate_pair_is_kept(tmp_path):
     s = object.__new__(live_session.Session)
     s.job, s.row, s.thread, s.turn = {'vendor': 'codex'}, {'run_dir': str(tmp_path)}, 'thread', 'turn'
+    s.redactor = Redactor()
     s.observe({'method': 'item/completed', 'params': {'threadId': 'thread', 'turnId': 'turn', 'item': {
         'type': 'agentMessage', 'text': json.loads('"cut \\ud83d, whole \\ud83d\\udc1d"')}}})
     assert (tmp_path / 'last-message.txt').read_text() == 'cut \ufffd, whole \U0001f41d'

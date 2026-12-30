@@ -11,7 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import api, dispatcher, heads, inspect, liveness, reminder, store, wait_nudge
+from . import api, dispatcher, heads, inspect, liveness, redaction, reminder, store, wait_nudge
 from .watch import HOLD_S
 
 ACTOR = 'watchdog'
@@ -513,4 +513,4 @@ def auth_excerpt(run):
     if text is None:
         text = next((line for line in reversed(lines) if re.search(heads.HTTP_401, line, re.IGNORECASE)),
                     run['error'] or '')
-    return inspect.redact(' '.join(text.split()))[:EXCERPT_CHARS]
+    return redaction.redact(' '.join(text.split()))[:EXCERPT_CHARS]

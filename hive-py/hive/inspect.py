@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from . import api, heads as heads_mod, liveness, store
+from .redaction import redact
 
 VERSION = 4
 REPORT_CHARS = 6000       # a run's report and a judge's reason in the snapshot; the whole file through read_file
@@ -53,50 +54,6 @@ REPO_FLAG = re.compile(r'(?:--repo[= ]|-R\s+)([\w.-]+/[\w.-]+)')
 COMMAND_END = re.compile(r';|&&|\|\||\||\n')  # where one command of a shell line ends
 # A unit name as a word of its own: not part of a path (`/srv/name/x`) or of an `owner/name` repository.
 UNIT_TOKEN = re.compile(r'(?<![\w@.:/-])[A-Za-z0-9@_.:-]+(?![\w@.:/-])')
-
-
-# ── secrets ───────────────────────────────────────────────────────────────────
-# A command line or a head's action can carry a credential (`curl -H "Authorization: Bearer …"`, `GH_TOKEN=… gh`,
-# `psql postgres://user:pass@…`); `redact` replaces each with MASK before a snapshot shows the text.
-MASK = '[REDACTED]'
-SECRET_TEXT = [
-    # a private key block, whole
-    (re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)'), MASK),
-    # an Authorization (or Proxy-Authorization) header: its scheme kept, its credential masked
-    (re.compile(r'(?i)(\b(?:proxy-)?authorization\s*[:=]\s*)(?:(bearer|basic|token|digest)\s+)?[^\s\'",;]+'),
-     lambda m: m.group(1) + (m.group(2) + ' ' if m.group(2) else '') + MASK),
-    (re.compile(r'(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}'), lambda m: m.group(1) + ' ' + MASK),
-    # credentials in a URL: scheme://user:pass@host, scheme://token@host
-    (re.compile(r'(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@\'"]+:[^/\s@\'"]*@'), r'\1' + MASK + '@'),
-    (re.compile(r'(?i)\b((?:https?|git|ssh)://)[A-Za-z0-9_-]{20,}@'), r'\1' + MASK + '@'),
-    # NAME=value where the name speaks of a secret: GH_TOKEN=, API_KEY=, AWS_SECRET_ACCESS_KEY=, PGPASSWORD=
-    (re.compile(r'(?i)\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|_KEY|APIKEY|CREDENTIALS?|_PAT|_AUTH)'
-                r'[A-Z0-9_]*)=("[^"]*"|\'[^\']*\'|[^\s\'";&|]+)'), r'\1=' + MASK),
-    (re.compile(r'(?i)(?<![\w-])(key|secret|password|token)=("[^"]*"|\'[^\']*\'|[^\s\'";&|]+)'), r'\1=' + MASK),
-    # "password": "…" in JSON, password: … in YAML
-    (re.compile(r'(?i)(["\']?\b(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret|'
-                r'private[_-]?key)["\']?\s*:\s*)("[^"]*"|\'[^\']*\'|[^\s,\'"}]+)'), r'\1' + MASK),
-    # --token X, --password=X, --api-key X, -p'X' of mysql
-    (re.compile(r'(?i)(--(?:[a-z-]*-)?(?:token|password|passwd|secret|api-key|access-key|auth)(?:=|\s+))'
-                r'("[^"]*"|\'[^\']*\'|[^\s\'"]+)'), r'\1' + MASK),
-    # token formats that are secrets on their own, wherever they stand
-    (re.compile(r'\b(?:gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|'
-                r'sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|xapp-[A-Za-z0-9-]{10,}|'
-                r'(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,}|'
-                r'npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}|hf_[A-Za-z0-9]{30,}|'
-                r'eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})'), MASK),
-    # a Telegram bot token: 123456789:AA…
-    (re.compile(r'(?<![0-9])\d{8,10}:AA[A-Za-z0-9_-]{30,}'), MASK),
-]
-
-
-def redact(text):
-    """`text` with the credentials SECRET_TEXT knows replaced by MASK; None stays None."""
-    if not text:
-        return text
-    for pattern, repl in SECRET_TEXT:
-        text = pattern.sub(repl, text)
-    return text
 
 
 def unwrap(cmdline):

@@ -40,7 +40,7 @@ Read the root `AGENTS.md` first. Rules specific to this tree:
 
 | Path | What |
 |---|---|
-| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the head start latency (`start_latency.py`), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
+| `hive/` | The package, imported as `hive`: store, API, dispatcher, delivery interface, run liveness probe, heads, runner, the wait nudge (`wait_nudge.py`), the dead-head stop (`head_liveness.py`), the head isolation shim (`isolate.py`), the masking of credentials (`redaction.py`), reminders (`reminder.py`, ADR-0100), the stall watchdog (`watchdog.py`, ADR-0101), the head start latency (`start_latency.py`), the daemon's wake-up (`wake.py`), gate, judge and its C4G client, schedules, steward, watch, the bounded run of an outside command (`pipes.py`), the read-only snapshots `inspect.py` (ADR-0086) and `reader.py`, the long-lived read-only reader of the dashboard's `paseka-api` (`hive.py reader`, ADR-0145). |
 | `bin/paseka-hive` | The hive's command in a release (ADR-0158): `sh`, resolves its own link to its release directory and runs `scripts/hive.py` (or, as `steward` and `rotation`, `hive_steward.py` and `hive_worktree_rotation.py`) with that release's `venv/bin/python`; `--version` prints `paseka-hive` and `VERSION`. `ci/release.sh` ships it with `hive/`, `scripts/`, `texts/`, `config.example.toml`, `requirements.lock`, `VERSION` and the lock's wheels; `deploy/install.sh` installs them. |
 | `scripts/hive.py` | The CLI (`migrate`: connect, which makes the store or checks that it holds the schema, and exit; the installer runs it before it switches releases); `hive_steward.py` and `hive_worktree_rotation.py` (Rotation, below). Each puts this directory on `sys.path` itself. |
 | `tests/hive/` | The tests. `fake_inbox.py` stands in for the owner-inbox library and `fake_inbox_library/` is the library directory the tests' config names; `fake_c1_inbox.py` is the owner inbox's C1 daemon on a unix socket the `paseka` adapter's tests use, checking every request against C1 and accepting every C1 kind; `fake_delivery.py` is a delivery adapter that keeps the events it is handed; `fake_paseka_tg.py` is the `paseka-tg notify` the tests' config names, recording each call's argv and stdin and answering a receipt or a scripted failure; `fake_source.py` is an outside source of the watchdog (its journal or escalation command), recording each argv and printing a scripted answer; `journal_watch.py` checks the journal contract (below) on every store connection of a test; `fake_gateway.py` is the scripted qb gateway on a unix socket the judge's and the steward's tests and the tests' config use; `golden_c1_packets.json` pins the packets the real library makes, `alpha9_store.json` the schema and a few cards of a store v0.1.0-alpha.9 wrote and `alpha9_config.toml` the keys of that release's config template, which every later release opens and loads. |
@@ -117,6 +117,24 @@ secretary or `owner_actor`, not on an epic, script, reminder or external executo
 runs its heads with neither, and the runner journals one `privileged_head` event with the run at each head start.
 No hive code lists the workspaces root inside a head; the read views of other cards (`hive_inspect`, `hive_file`)
 run in `paseka-hive-mcp`, outside every head. The owner's side is `docs/install.md` (Head isolation).
+
+## Secrets in a head's output
+
+What a head prints reaches the disk only through `redaction.Pump`, live session or not: the runner reads its pipe and
+writes `head.log` (mode 0600) line by line, with `[REDACTED]` for
+
+- the values the head got as secrets, of 8 characters or more: a via card's `env_files` and the variables of the job's
+  `env` named like one (`redaction.head_secrets`);
+- what the patterns of `redaction.SECRET_TEXT` know: the same list by which `redact` masks a snapshot, a break's reason
+  and an alert.
+
+An event of the head's JSON stream is masked string by string and stays JSON; one without a secret keeps its bytes. A
+piece of a text that codex streams (`…/delta`) is logged as its length, since a secret may be split over two; the item's
+own event has the whole text. The run's end waits until all that the head wrote is in the log (`Pump.settle`). The
+last message of a codex head (`last-message.txt`) is masked as well, `codex exec`'s once it has ended. So are the
+fallback report, the feedback to the next worker and everything else that is read from the log. Not masked: a value of
+the stash, which the hive cannot read, a report file the head wrote (a clarification it quotes must stay verbatim), and
+the output of a script card. A new kind of credential is a new pattern in `SECRET_TEXT` with a case in `test_inspect.py`.
 
 ## Snapshots (ADR-0086)
 
