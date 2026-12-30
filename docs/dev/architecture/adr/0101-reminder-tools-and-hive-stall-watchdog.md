@@ -86,7 +86,9 @@ last alert.
 | `escalation_unread` | an escalation that `escalations_command` lists unread is `escalation_age_s` old | `escalations_command` (none), `escalation_age_s` (1800) | `escalation_unread:<id>` | 86400 s |
 | `bridge_token_refused` | a line of the unit `bridge_unit`'s journal within `bridge_window_s` matches `bridge_pattern` | `bridge_unit` (none), `bridge_pattern` (`token refresh refused`), `bridge_window_s` (600), `journal_command` (`journalctl --user`) | `bridge_token_refused` | 3600 s |
 | `model_changed` (2026-12-27) | the newest run of a model family of the ladder that has an answer was answered by another version than the last one told; the first version seen is only noted. No stall: the notice says from which version to which | | `model_changed:<vendor>:<family>` | 21600 s |
-| `wait_nudge_repeat` | a running card has `nudge_repeats` or more `wait_nudge` events in a row on one pid; one or two, or nudges alternating between pids, are no streak | `nudge_repeats` (3) | `wait_nudge_repeat:<card>:<pid>` | none: once per card and pid |
+| `vendor_auth` (row added 2026-12-30) | the newest decisive run of a login, a vendor's own or a via card's, was refused with HTTP 401; a later run that exited 0 or a `cooldown clear` of that name ends it | | `vendor_auth:<vendor>` or `vendor_auth:<vendor>-via-<via>` | 3600 s |
+| `wait_on_finished` (row added 2026-12-30) | a head's command has waited `finished_wait_s` on a pull request or workflow run finished for as long, and names none that is pending or could not be looked up | `finished_wait_s` (600), `gh_command` (`gh`) | `wait_on_finished:<card>:pr:<n>` or `:run:<id>` | 3600 s |
+| `wait_nudge_repeat` | a running card has `nudge_repeats` or more `wait_nudge` events in a row on one pid; one or two, or nudges alternating between pids, are no streak; the command still runs, so nudges of a turn, which name no pid, and of a command that ended are none either (2026-12-30) | `nudge_repeats` (3) | `wait_nudge_repeat:<card>:<pid>` | none: once per card and pid |
 
 The outside sources are commands the config names, so no host, unit or path is in code:
 
@@ -112,7 +114,8 @@ only writes the mark. No table is added.
 
 The text is a fixed English template per condition filled from the facts: counts, minutes, ids,
 pids and provider names. No model output, card title, command line, journal line or escalation
-text enters it.
+text enters it. Two conditions quote one, redacted and cut: `vendor_auth` the failure and `wait_on_finished` the waiting
+command.
 
 ### 6. The fallback without the dispatcher
 

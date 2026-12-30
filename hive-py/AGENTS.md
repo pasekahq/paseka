@@ -303,8 +303,9 @@ active (`until` after now), `heads.allowed_vendors` leaves the vendor out and `a
 sends; both are read on every tick, so a card waits no longer than the key. `hive.py cooldown list [--json]` prints the
 active ones (kind, name, until, failures or reason; `dispatcher.cooldowns`). `hive.py cooldown clear NAME --reason TEXT
 [--by ACTOR]` (`Dispatcher.clear_cooldown`), under the dispatcher's lock file, deletes both keys of NAME that are
-active and journals one `cooldown_cleared` event (`name`, `keys`, `until`, `failures`, `reason`) with the actor and no
-card; the next tick may start the cards that waited for it. A blank reason or no active cooldown of NAME is one stderr
+active, or settles a refused login of NAME (`heads.refused_logins`, Watchdog, below) whose cooldown is over, and
+journals one `cooldown_cleared` event (`name`, `keys`, `until`, `failures`, `reason`) with the actor and no
+card; the next tick may start the cards that waited for it. A blank reason or neither of NAME is one stderr
 line and exit 2, and nothing is written. Clear it once the cause (an expired login, an outage) is fixed.
 
 A failed round's `[retry_backoff]` is no cooldown: `hive.py retry-now CARD [--by ACTOR]` (`api.retry_now`) clears
@@ -332,10 +333,11 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
 2. checks each condition and makes one alert per de-duplication key that holds and is past its condition's
    `cooldown_s`: `queue_stalled` (cards that may launch waited `stall_s`, 900, while the dispatcher has not ticked or
    no head started for as long), `vendor_cooldown:<vendor>` (its text names `hive.py cooldown clear`, Cooldowns,
-   above), `vendor_auth:<vendor>` (among the newest `watchdog.AUTH_RUNS`, 200, runs read by primary key, the
-   vendor's newest decisive run is a handled one with provider failure `http_401`, a refused or expired login, and
-   not one that exited 0; the text quotes the failure, redacted and cut to 300
-   characters: a Claude head's last `result` text in its `head.log`, else the last log line matching
+   above), `vendor_auth:<name>` (`heads.refused_logins`: among the newest `AUTH_RUNS`, 200, runs read by primary key, the
+   newest decisive run of that login, the vendor's own or a via card's `<vendor>-via-<via>` (`heads.cooldown_name`), is
+   a handled one with provider failure `http_401`, a refused or expired login, and
+   not one that exited 0, a 401 older than the last `cooldown_cleared` of that name counting for nothing; the text quotes the failure,
+   redacted and cut to 300 characters: a Claude head's last `result` text in its `head.log`, else the last log line matching
    `heads.HTTP_401`; it fires at the first run after the first such failure), `model_changed:<vendor>:<family>` (among the
    same newest runs, the family's newest answered run has another `answered_model` than the last one told; the first one
    seen is only marked), `qb_limit:<provider>` (`qb_usage_pct`, 90, of the weekly
@@ -345,13 +347,14 @@ dispatcher that the user timer `paseka-hive-watchdog.timer` starts every 5 minut
    `journal_command --unit=<bridge_unit> --since=@T --output=json --no-pager --quiet` within `bridge_window_s`
    matching `bridge_pattern`), `wait_on_finished:<card>:pr:<n>` or `:run:<id>` (a running or review card's active head,
    or a unit its command lines name, has run a command `finished_wait_s`, 600, or longer that waits on a pull request
-   merged, closed or with every check completed, or a workflow run completed, `finished_wait_s` or longer ago; read
-   through `inspect.head_waits`, the same code as `hive.py inspect`, with `gh_command`, `["gh"]`, at most
+   merged, closed or with every check completed, or a workflow run completed, `finished_wait_s` or longer ago, and
+   names none that is pending or could not be looked up; read through `inspect.head_waits`, the same code as `hive.py inspect`, with `gh_command`, `["gh"]`, at most
    `inspect.MAX_PULLS` lookups per card; a command without `--repo` is looked up with the explicit `--repo` of its
    cwd's GitHub origin, else of the card workspace's only GitHub repository (`inspect.default_repo`); a failed lookup
    skips that card only: a `skipped` entry, not an error) and
    `wait_nudge_repeat:<card>:<pid>` (`nudge_repeats`, 3, `wait_nudge` events in a row on one pid of a running or review card
-   whose head waits on no pull request or workflow run that is still pending; once per card and pid);
+   whose command still runs in the head's unit, so never the nudges of a turn, and whose head waits on
+   no pull request or workflow run that is still pending; once per card and pid);
 3. publishes its own unpublished outbox rows through the delivery adapter.
 
 An alert is a reminder card of the actor `watchdog` (class `system`, title `watchdog: <condition>`, idempotency key

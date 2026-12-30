@@ -155,10 +155,40 @@ def tag_capable(cfg, vendor):
     return bool(vc) and not vc.get('disabled') and vc['tag_launcher']
 
 
+def cooldown_name(vendor, via=None):
+    """The name of a provider cooldown: the vendor's own heads, or a via card's heads on that vendor (a name of C2's
+    cooldown pattern, `<vendor>-via-<via>`), so that a failure of one path never holds the other back."""
+    return vendor if via is None else f'{vendor}-via-{via}'
+
+
 def cooldown_key(vendor, via=None):
-    """The meta key of a provider cooldown: the vendor's own heads, or a via card's heads on that vendor (a name of
-    C2's cooldown pattern, `<vendor>-via-<via>`), so that a failure of one path never holds the other back."""
-    return f'provider_cooldown:{vendor}' if via is None else f'provider_cooldown:{vendor}-via-{via}'
+    """The meta key of the provider cooldown `cooldown_name`."""
+    return f'provider_cooldown:{cooldown_name(vendor, via)}'
+
+
+AUTH_RUNS = 200       # refused_logins and the watchdog's model_changed read only this many newest runs, by primary key
+
+
+def refused_logins(conn):
+    """{cooldown_name: run} of the logins whose newest decisive run among the newest AUTH_RUNS runs is a handled run
+    refused at login (provider failure http_401), not one that exited 0: their heads fail until the login is renewed. A
+    401 that ended before the last `cooldown_cleared` of its name decides nothing: whoever cleared it says the cause is
+    fixed. Those events have no card, so events_card finds them."""
+    cleared = dict(conn.execute("""SELECT json_extract(data, '$.name'), max(at) FROM events
+                                   WHERE card_id IS NULL AND kind='cooldown_cleared' GROUP BY 1""").fetchall())
+    decided = {}
+    for r in conn.execute("""SELECT r.id, r.vendor, r.card_id, r.status, r.exit_code, r.provider_failure, r.handled,
+                                   r.ended_at, r.run_dir, r.error, c.via FROM runs r JOIN cards c ON c.id=r.card_id
+                            WHERE r.id > (SELECT max(id) FROM runs) - ? ORDER BY r.id DESC""", (AUTH_RUNS,)):
+        name = cooldown_name(r['vendor'], r['via'])
+        if name in decided:
+            continue
+        if r['provider_failure'] == 'http_401' and r['handled']:
+            if name not in cleared or (r['ended_at'] or 0) > cleared[name]:
+                decided[name] = r
+        elif r['status'] == 'exited' and r['exit_code'] == 0:
+            decided[name] = None
+    return {name: r for name, r in decided.items() if r is not None}
 
 
 def no_via_vendor(via, vendor):

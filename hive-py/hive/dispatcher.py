@@ -1801,20 +1801,25 @@ class Dispatcher:
 
     def clear_cooldown(self, name, reason, actor='secretary'):
         """Under the dispatch lock: lift the active provider and executor cooldowns of `name` (a vendor or an external
-        executor) and journal one `cooldown_cleared` event, card-less like the meta rows it changes. Returns the
-        event's data; CardError for a blank reason or no active cooldown, writing nothing."""
+        executor) and journal one `cooldown_cleared` event, card-less like the meta rows it changes. A refused login of
+        `name` (heads.refused_logins) is cleared too when its cooldown is over or there is none, `until` None then: a
+        first failure pauses a vendor for one minute only, and the clear is what ends the watchdog's vendor_auth alert.
+        Returns the event's data; CardError for a blank reason or nothing to clear, writing nothing."""
         if not isinstance(reason, str) or not reason.strip():
             raise api.CardError('a reason is required to clear a cooldown')
         with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with store.tx(self.conn):
-                found = [c for c in cooldowns(self.conn, self.clock()) if c['name'] == name]
-                if not found:
+                now, refused = self.clock(), name in heads.refused_logins(self.conn)
+                found = [c for c in cooldowns(self.conn) if c['name'] == name
+                         and (c['until'] > now or refused and c['kind'] == 'provider')]
+                if not found and not refused:
                     raise api.CardError(f'no active cooldown of {name}')
                 for c in found:
                     store.meta_delete(self.conn, c['key'])
                 failures = [c['failures'] for c in found if c['failures'] is not None]
-                data = {'name': name, 'keys': [c['key'] for c in found], 'until': max(c['until'] for c in found),
+                data = {'name': name, 'keys': [c['key'] for c in found],
+                        'until': max((c['until'] for c in found), default=None),
                         'failures': failures[0] if failures else None, 'reason': reason}
                 store.event(self.conn, None, 'cooldown_cleared', data, actor=actor)
         return data
@@ -3091,15 +3096,15 @@ class Dispatcher:
 COOLDOWN_KINDS = (('provider', 'provider_cooldown:'), ('executor', 'executor_cooldown:'))
 
 
-def cooldowns(conn, now):
-    """The active (`until` after `now`) provider cooldowns (record_provider_failure) and executor cooldowns
-    (start_cooldown), by kind then name: {kind, name, key, until, failures, reason}."""
+def cooldowns(conn, now=None):
+    """The active (`until` after `now`; None: all recorded) provider cooldowns (record_provider_failure) and executor
+    cooldowns (start_cooldown), by kind then name: {kind, name, key, until, failures, reason}."""
     out = []
     for kind, prefix in COOLDOWN_KINDS:
         for row in conn.execute('SELECT key, value FROM meta WHERE key>=? AND key<? ORDER BY key',
                                 (prefix, prefix[:-1] + ';')):
             value = json.loads(row['value'])
-            if value['until'] > now:
+            if now is None or value['until'] > now:
                 out.append({'kind': kind, 'name': row['key'][len(prefix):], 'key': row['key'], 'until': value['until'],
                             'failures': value.get('failures'), 'reason': value.get('reason')})
     return out

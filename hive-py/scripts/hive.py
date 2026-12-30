@@ -57,7 +57,8 @@
   hive.py cooldown list [--json]   the active provider (vendor) and executor cooldowns: kind, name, until, failures
                  or reason
   hive.py cooldown clear NAME --reason TEXT [--by ACTOR]   lift the active cooldowns of vendor or executor NAME once
-                 its cause is fixed; journals cooldown_cleared; exit 2 when none is active
+                 its cause is fixed, or settle its refused login (HTTP 401) when the cooldown is over; journals
+                 cooldown_cleared; exit 2 when there is neither
   hive.py assign CARD (EXECUTOR | --none) [--on-unavailable wait|fallback] [--by ACTOR]
                  set or remove the worker executor (a [vendors.*] name) of a created, queued or waiting card
   hive.py tag CARD (TAG | --none) [--by ACTOR]   set or clear the user tag qb binds to a login; not on a final card
@@ -925,8 +926,9 @@ def main(argv=None):
         except api.CardError as e:
             print(f'hive: {e}', file=sys.stderr)
             return 2
-        kinds = ', '.join(k.split(':', 1)[0] for k in data['keys'])
-        print(f"cooldown of {a.name} cleared ({kinds}, was until {ts(data['until'], tz)}, by {a.by})")
+        was = (f"{', '.join(k.split(':', 1)[0] for k in data['keys'])}, was until {ts(data['until'], tz)}" if data['keys']
+               else 'a refused login')
+        print(f'cooldown of {a.name} cleared ({was}, by {a.by})')
         return 0
 
     if a.cmd == 'watchdog':

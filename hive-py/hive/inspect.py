@@ -302,19 +302,25 @@ def repo_of(line, start):
     return named.pop() if len(named) == 1 else None
 
 
+def named_waits(line):
+    """[(kind pr|run, number, repo or None)] of the pull requests and workflow runs a command line waits on or names."""
+    out = []
+    for pattern in PULL:
+        for m in pattern.finditer(line):
+            out.append(('pr', int(m.group(1)), repo_of(line, m.start())) if m.lastindex == 1
+                       else ('pr', int(m.group(2)), m.group(1)))
+    return out + [('run', int(m.group(1)), repo_of(line, m.start())) for m in RUN_WATCH.finditer(line)]
+
+
 def pulls(procs):
     """[(number, repo or None, cwd, cmdline, age_s, unit or None)] of the pull requests the command lines wait on or
     name."""
     seen, out = set(), []
     for p in procs:
-        line = p['scan']
-        for pattern in PULL:
-            for m in pattern.finditer(line):
-                number, r = (int(m.group(1)), repo_of(line, m.start())) if m.lastindex == 1 \
-                    else (int(m.group(2)), m.group(1))
-                if (number, r) not in seen:
-                    seen.add((number, r))
-                    out.append((number, r, p['cwd'], p['cmdline'], p['age_s'], p.get('unit')))
+        for kind, number, r in named_waits(p['scan']):
+            if kind == 'pr' and (number, r) not in seen:
+                seen.add((number, r))
+                out.append((number, r, p['cwd'], p['cmdline'], p['age_s'], p.get('unit')))
     return out
 
 
@@ -375,8 +381,14 @@ def head_waits(probe, r, executor, looked=0, workdir=None):
     the other units their command lines name, and the pull requests and workflow runs the processes of both wait on,
     each with its state through `gh` and the unit whose process names it, at most MAX_PULLS lookups counting `looked`.
     A command without --repo is looked up in `default_repo` of its cwd and the card's `workdir`.
-    Returns (entry fields, looked); `pulse` and the watchdog both read heads through it."""
-    entry, procs = {}, []
+    Returns (entry fields, looked, named), `named` {(unit, command): {(kind, number, repo)}} of all that each command
+    line names, looked up or not (processes with one command line count as one, in the first one's cwd); `pulse` and the watchdog both read heads through it."""
+    entry, procs, repos_of = {}, [], {}
+
+    def repo_in(cwd):
+        if cwd not in repos_of:
+            repos_of[cwd] = default_repo(cwd, workdir)
+        return repos_of[cwd]
     if r['vendor'] == executor:
         entry['external'] = executor
     elif r['unit']:
@@ -394,23 +406,29 @@ def head_waits(probe, r, executor, looked=0, workdir=None):
         if looked >= MAX_PULLS:
             break
         looked += 1
-        repo = repo or default_repo(cwd, workdir)
+        repo = repo or repo_in(cwd)
         waits.append(dict(checks_summary(probe.pull(number, repo, cwd)), pr=number, repo=repo,
                           waiting_s=age, command=line, unit=unit))
     entry['pull_requests'] = waits
     runs_seen, wf = set(), []
     for p in procs:
-        for m in RUN_WATCH.finditer(p['scan']):
-            key = (int(m.group(1)), repo_of(p['scan'], m.start()))
-            if key in runs_seen or looked >= MAX_PULLS:
+        for kind, *key in named_waits(p['scan']):
+            key = tuple(key)
+            if kind != 'run' or key in runs_seen or looked >= MAX_PULLS:
                 continue
             runs_seen.add(key)
             looked += 1
-            repo = key[1] or default_repo(p['cwd'], workdir)
+            repo = key[1] or repo_in(p['cwd'])
             wf.append(dict(probe.workflow_run(key[0], repo, p['cwd']), run=key[0], repo=repo,
                            waiting_s=p['age_s'], command=p['cmdline'], unit=p['unit']))
     entry['workflow_runs'] = wf
-    return entry, looked
+    named, first_cwd = {}, {}
+    for p in procs:
+        command = p['unit'], p['cmdline']
+        cwd = first_cwd.setdefault(command, p['cwd'])
+        for kind, number, repo in named_waits(p['scan']):
+            named.setdefault(command, set()).add((kind, number, repo or repo_in(cwd)))
+    return entry, looked, named
 
 
 def pulse(conn, card, probe, now, workspace_state=True):
@@ -426,7 +444,7 @@ def pulse(conn, card, probe, now, workspace_state=True):
                  'effort': r['effort'], 'status': r['status'], 'unit': r['unit'], 'pid': r['pid'],
                  'started_at': r['started_at'], 'running_s': round(now - r['started_at'], 1),
                  'heartbeat_age_s': round(now - r['heartbeat_at'], 1) if r['heartbeat_at'] else None}
-        found, looked = head_waits(probe, r, card['executor'], looked, card['workdir'])
+        found, looked, _ = head_waits(probe, r, card['executor'], looked, card['workdir'])
         entry.update(found)
         entry['waiting_on'] = waiting_on(entry)
         entry.update(recent_actions(r['run_dir'], r['vendor']))
