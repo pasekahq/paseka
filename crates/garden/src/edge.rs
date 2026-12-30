@@ -325,6 +325,20 @@ pub fn normalise(text: &str) -> String {
         .to_lowercase()
 }
 
+/// Whether [`normalise`] makes `norm` of `text`. The statements about one person mostly part in
+/// their first words, so the letters are compared first, up to one that differs. (A capital sigma
+/// folds by its place in the word, which a single letter does not tell.)
+fn normalises_to(text: &str, norm: &str) -> bool {
+    let solid = |c: &char| !c.is_whitespace();
+    let mut letters = text.chars().filter(solid).flat_map(char::to_lowercase);
+    let alike = |n| {
+        letters
+            .next()
+            .is_some_and(|t| t == n || (t, n) == ('σ', 'ς'))
+    };
+    norm.chars().filter(solid).all(alike) && normalise(text) == norm
+}
+
 /// The edge over a store. Creates its table on construction.
 pub struct Edge<'a> {
     store: &'a mut Store,
@@ -1422,14 +1436,13 @@ impl<'a> Edge<'a> {
         let Some(entity) = entity else {
             return Ok((Verdict::Accept(Vec::new()), given));
         };
-        let known: Vec<Fact> = self
-            .store
-            .history(&entity.id)?
-            .into_iter()
-            .filter(|f| f.superseded_at.is_none() && f.recorded_at <= now)
-            .collect();
         let norm = normalise(&c.fact);
-        let same_text = |f: &Fact| normalise(&f.text) == norm;
+        let known = self
+            .store
+            .current_like(&entity.id, c.attribute.as_deref(), now, |text| {
+                normalises_to(text, &norm)
+            })?;
+        let same_text = |f: &Fact| normalises_to(&f.text, &norm);
         let same_attribute = |f: &Fact| c.attribute.is_some() && f.attribute == c.attribute;
         // A restatement without its own start continues the statement it repeats: the one
         // valid when it was said, else the latest one that starts before the restated end. What the
@@ -2145,6 +2158,28 @@ mod tests {
     fn normalisation() {
         assert_eq!(normalise("  Likes   Tea. "), "likes tea");
         assert_eq!(normalise("likes tea"), normalise("LIKES TEA!"));
+        let texts = [
+            "",
+            ".",
+            "Likes tea",
+            " likes\u{a0}TEA . ",
+            "like steal",
+            "likestea",
+            "Likes tea, too.",
+            "Likes",
+            "ΟΔΟΣ",
+            "οδος",
+            "οδοσ",
+            "ΟΔΟΣ ΑΣ",
+            "İstanbul",
+            "i̇stanbul",
+            "istanbul",
+            "ΑΒΓ!",
+            "αβγ",
+        ];
+        for (a, b) in texts.iter().flat_map(|a| texts.map(|b| (a, normalise(b)))) {
+            assert_eq!(normalises_to(a, &b), normalise(a) == b, "{a:?} {b:?}");
+        }
     }
 
     #[test]

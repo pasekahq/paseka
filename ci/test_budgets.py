@@ -151,14 +151,14 @@ class Drive(unittest.TestCase):
             self.assertEqual((status, lines[-1]), (1, "::error::probe run failed"), lines)
 
     def test_no_deterministic_budget_is_repeated(self):
-        """The script names only peak RSS, private memory and times to `drive`."""
+        """The script names only peak RSS, private memory, times and a ratio of times to `drive`."""
         named = re.findall(r'^  drive "?[^"=]*?"? "([^"]+)"', SCRIPT, re.M)
         self.assertEqual(len(named), SCRIPT.count("\n  drive "), named)
         for noisy in named:
             for key, limit in (pair.split("=") for pair in noisy.split()):
                 self.assertEqual(key.rsplit("_", 1)[1], limit.rsplit("_", 1)[1], f"{key} against {limit}")
         keys = {pair.split("=")[0] for noisy in named for pair in noisy.split()}
-        self.assertEqual([key for key in keys if not re.search(r"(rss_kb|vmhwm_kb|private_kb|_us)$", key)], [])
+        self.assertEqual([key for key in keys if not re.search(r"(rss_kb|vmhwm_kb|private_kb|_us|_done_percent)$", key)], [])
 
 
 if __name__ == "__main__":

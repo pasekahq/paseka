@@ -385,6 +385,7 @@ def night_phases(garden: str, root: Path, inbox_path: str) -> dict[str, int]:
         "control_done_p50_us": control_done,
         "crowded_write_bytes_per_processed": crowded_bytes,
         "crowded_done_p50_us": crowded_done,
+        "crowded_done_percent": round(100 * crowded_done / control_done),
     }
 
 
@@ -612,18 +613,21 @@ def typo(latin: str) -> str:
 
 def load(path: str) -> dict[str, int]:
     """``REQUESTS`` requests in turn `pointers`, `search` and `propose`: p50 of each from
-    connect to last byte, the pointers answered and the searches a record answered. A tenth of
+    connect to last byte, the pointers answered, and the pointers and searches a record answered.
+    Raises when no unprocessed record answered one of the two. A tenth of
     the searches ask a query of ``MISSES``; the proposes, left unprocessed in the seedbed, name
     a person by Latin spelling or with one typo, and their records match the other queries as
     the facts do."""
     times: dict[str, list[float]] = {"pointers": [], "search": [], "propose": []}
     pointed = 0
+    to_records = 0
     with_records = 0
     for i in range(REQUESTS):
         n = i // 3
         if i % 3 == 0:
             answer, elapsed = call(path, "pointers", {"q": query(n)})
             pointed += bool(answer["pointers"])
+            to_records += any(p.get("unprocessed") for p in answer["pointers"])
             times["pointers"].append(elapsed)
         elif i % 3 == 1:
             miss = n % MISS_EVERY == 0
@@ -637,12 +641,15 @@ def load(path: str) -> dict[str, int]:
             latin = PEOPLE[n % len(PEOPLE)][1]
             entity = latin if n % 2 == 0 else typo(latin)
             times["propose"].append(propose(path, entity, FILL_FACTS + n))
+    if to_records == 0:
+        raise Failure("no pointer led to an unprocessed record")
     if with_records == 0:
         raise Failure("no search was answered with an unprocessed record")
     return {
         "pointers_p50_us": p50(times["pointers"]),
         "pointers_answered": pointed,
         "pointers_requests": len(times["pointers"]),
+        "pointers_records_answered": to_records,
         "search_p50_us": p50(times["search"]),
         "search_requests": len(times["search"]),
         "search_records_answered": with_records,
