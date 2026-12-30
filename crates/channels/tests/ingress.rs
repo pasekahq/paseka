@@ -151,6 +151,10 @@ impl MessageTexts for FakeTexts {
             _ => None,
         }
     }
+
+    fn sent_ms(&self, _chat_id: i64, message_id: i64) -> Option<i64> {
+        (message_id == 9011).then_some(1_789_999_999_500)
+    }
 }
 
 struct Inbox(PathBuf);
@@ -1541,6 +1545,7 @@ fn an_owner_reaction_on_the_bots_message_is_a_feedback_mark_and_still_wakes() {
             request: FeedbackRequest::Reaction {
                 emoji: "👎".to_owned(),
                 at_ms: 1_790_000_000_000,
+                answer_ms: Some(1_789_999_999_500),
             },
         }]
     );
@@ -1549,6 +1554,36 @@ fn an_owner_reaction_on_the_bots_message_is_a_feedback_mark_and_still_wakes() {
         matches!(&woke[..], [Output::Turn(t)] if t.internal),
         "{woke:?}"
     );
+}
+
+#[test]
+fn a_bug_in_reply_to_the_bots_message_names_when_that_was_sent() {
+    let bug = |change: &dyn Fn(&mut Value)| {
+        let mut update = fixture_json("reply_text");
+        update["message"]["text"] = json!("/bug it forgot my list");
+        update["message"]["entities"] = json!([{"type": "bot_command", "offset": 0, "length": 4}]);
+        update["message"]["reply_to_message"]["date"] = json!(1_789_999_000);
+        change(&mut update["message"]);
+        let mut h = H::new();
+        let out = h.send(&Update::from_value(update).expect("update"), ms(0));
+        let [
+            Output::Feedback {
+                request: FeedbackRequest::Bug { words, answer_ms },
+                ..
+            },
+        ] = &out[..]
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(words.as_deref(), Some("it forgot my list"));
+        *answer_ms
+    };
+    assert_eq!(bug(&|_| ()), Some(1_789_999_000_000));
+    // The owner's own message, one Telegram no longer shows, and no reply at all.
+    let own = bug(&|m| m["reply_to_message"]["from"]["is_bot"] = json!(false));
+    assert_eq!(own, None);
+    assert_eq!(bug(&|m| m["reply_to_message"]["date"] = json!(0)), None);
+    assert_eq!(bug(&|m| m["reply_to_message"] = Value::Null), None);
 }
 
 #[test]

@@ -25,9 +25,11 @@ const HELP: &str = "\
 paseka-feedback: feedback and anonymous statistics; nothing leaves without your yes.
 
   collect                 read the engine's event journal and the marks into cases
-  mark --kind K [--turn ID] [--comment TEXT] [--at MS] | mark --reaction EMOJI [--turn ID]
+  mark --kind K [--turn ID] [--comment TEXT] [--at MS] [--answer-at MS]
+  mark --reaction EMOJI [--turn ID] [--at MS] [--answer-at MS]
                           one mark for the channel: bug, reaction_negative,
-                          reaction_positive, edited_after_reply, stopped
+                          reaction_positive, edited_after_reply, stopped; of the
+                          owner's last turn, or of the answer sent at --answer-at
   digest                  build the pending batch and print its summary, and the
                           anonymous reports of new failures of paseka's units
   preview [--json] [SHA]  the pending batch (or the document SHA): summary or exact bytes
@@ -141,11 +143,12 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
     let mut rest: Vec<&str> = rest.to_vec();
     let out = match *command {
         "mark" => {
-            let (Ok(kind), Ok(turn), Ok(comment), Ok(at), Ok(reaction)) = (
+            let (Ok(kind), Ok(turn), Ok(comment), Ok(at), Ok(answer_at), Ok(reaction)) = (
                 take(&mut rest, "--kind"),
                 take(&mut rest, "--turn"),
                 take(&mut rest, "--comment"),
                 take(&mut rest, "--at"),
+                take(&mut rest, "--answer-at"),
                 take(&mut rest, "--reaction"),
             ) else {
                 return Ok(None);
@@ -177,21 +180,27 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             if !spool::KINDS.contains(&kind.as_str()) {
                 return Err(format!("--kind must be one of {}", spool::KINDS.join(", ")));
             }
+            if turn.is_some() && answer_at.is_some() {
+                return Err("--turn and --answer-at both name the turn: give one".to_owned());
+            }
             if turn.as_deref().is_some_and(|t| !spool::is_turn_id(t)) {
                 return Err("--turn must be a C6 turn identity".to_owned());
             }
-            let at_ms = match at {
-                Some(a) => a
-                    .parse()
-                    .map_err(|_| "--at must be milliseconds since 1970")?,
-                None => now,
+            let ms = |flag: &str, value: Option<String>| {
+                value
+                    .map(|v| v.parse::<i64>())
+                    .transpose()
+                    .map_err(|_| format!("{flag} must be milliseconds since 1970"))
             };
+            let at_ms = ms("--at", at)?.unwrap_or(now);
+            let answer_ms = ms("--answer-at", answer_at)?;
             let id = format!("{at_ms}-{}", &paseka_feedback::random_id()?[..8]);
             let mark = Mark {
                 id: id.clone(),
                 at_ms,
                 kind,
                 turn,
+                answer_ms,
                 comment: comment.map(|c| paseka_feedback::cut(&c, spool::COMMENT_CHARS)),
             };
             spool::write(&settings.spool(), &mark)?;
@@ -229,8 +238,9 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             } else if doc.kind == "report" {
                 let r = serde_json::from_slice(&doc.bytes).map_err(|e| e.to_string())?;
                 format!(
-                    "state {}\n{}",
+                    "state {}\n{}{}",
                     doc.state,
+                    report::about(&store, &doc, settings.language, now)?,
                     report::render(&r, &doc.sha256, settings.language, settings.intake_host())
                 )
             } else {
@@ -389,7 +399,8 @@ fn run(settings: &Settings, words: &[&str]) -> Result<Option<String>, String> {
             };
             let mut store = Store::open(&settings.dir)?;
             let (doc, r) = report::draft(&mut store, settings, case, &input, now)?;
-            report::render(&r, &doc.sha256, settings.language, settings.intake_host())
+            report::about(&store, &doc, settings.language, now)?
+                + &report::render(&r, &doc.sha256, settings.language, settings.intake_host())
         }
         _ => return Ok(None),
     };

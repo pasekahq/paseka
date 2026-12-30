@@ -84,7 +84,9 @@ pub fn resolve(conn: &rusqlite::Connection, case: &str) -> Result<i64, String> {
             .optional()
             .map_err(sql)?
     };
-    found.ok_or_else(|| format!("{case}: no such case (or its turn is not in the journal yet)"))
+    found.ok_or_else(|| {
+        format!("{case}: no such case (or its turn is not in the journal yet, or no longer kept)")
+    })
 }
 
 fn class(name: &str) -> Option<c14::RedactionClass> {
@@ -261,8 +263,21 @@ pub fn draft(
             |r| r.get(0),
         )
         .map_err(sql)?;
+    // The engine drafts from the session's last messages: once the owner went on there, or another
+    // turn followed the one of an event, they are not about this turn.
+    let went_on: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM turn t WHERE t.session = ?1 AND t.at_ms > ?2
+             AND (t.queue_ms IS NOT NULL
+                  OR (SELECT queue_ms FROM turn WHERE id = ?3) IS NULL))",
+            params![session, turn.at_ms, turn_id],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
     let mut input = input.clone();
     if input.story.is_none()
+        && !went_on
         && drafts_today.unsigned_abs() < settings.bug_drafts_per_day
         && let Some(socket) = &settings.c6_socket
     {
@@ -522,6 +537,43 @@ fn context_lines(report: &c14::Report) -> Vec<String> {
     out
 }
 
+/// The line above the preview of the bug report `doc`: when the turn it is about began, so the
+/// owner sees a report of another turn than they mean. The exact time is no part of the report.
+/// Empty for a unit's report and once the turn is no longer kept.
+pub fn about(store: &Store, doc: &Doc, language: Language, now_ms: i64) -> Result<String, String> {
+    let began: Option<i64> = store
+        .conn
+        .query_row(
+            "SELECT t.at_ms FROM doc d JOIN turn t ON d.turns = '[' || t.id || ']'
+             WHERE d.id = ?1 AND d.kind = 'report'",
+            [doc.id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    let Some(began) = began else {
+        return Ok(String::new());
+    };
+    let say = |key: &str, english: &'static str| match language {
+        Language::Ru => russian(RU, key, english),
+        Language::En => english,
+    };
+    let minutes = (now_ms - began).max(0) / 60_000;
+    let ago = if minutes < 120 {
+        format!("{minutes} {}", say("minutes", "min"))
+    } else {
+        format!("{} {}", minutes / 60, say("hours", "h"))
+    };
+    let line = say(
+        "about",
+        "About the turn that began {at} ({ago} ago); this line is not sent.",
+    );
+    Ok(line
+        .replace("{at}", &time::stamp(began))
+        .replace("{ago}", &ago)
+        + "\n")
+}
+
 /// The report as the owner reads it before sending, with the two commands; `to` is the intake's
 /// host when `feedback.endpoint` is on (ADR-0137), else the report becomes a public issue.
 pub fn render(report: &c14::Report, sha256: &str, language: Language, to: Option<&str>) -> String {
@@ -545,7 +597,7 @@ pub fn render(report: &c14::Report, sha256: &str, language: Language, to: Option
         line(
             say(
                 "not_drafted",
-                "(the model could not draft this; it holds your words and the technical context)",
+                "(without a description by the model; it holds your words and the technical context)",
             )
             .into(),
         );

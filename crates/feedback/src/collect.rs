@@ -127,6 +127,15 @@ pub fn collect(store: &mut Store, settings: &Settings, now_ms: i64) -> Result<Ou
         }
     }
     for mark in files.iter().filter_map(|(_, m)| m.as_ref()) {
+        // The answer's turn began before it, so the lines read above hold that turn. One of no kept
+        // turn is dropped: the newest turn is not the one the owner means.
+        let turn = match mark.answer_ms {
+            Some(sent) => match answered_turn(&tx, sent)? {
+                None => continue,
+                found => found,
+            },
+            None => None,
+        };
         outcome.marks += tx
             .execute(
                 "INSERT OR IGNORE INTO mark(id, at_ms, kind, turn_ref, comment)
@@ -134,6 +143,10 @@ pub fn collect(store: &mut Store, settings: &Settings, now_ms: i64) -> Result<Ou
                 params![mark.id, mark.at_ms, mark.kind, mark.turn, mark.comment],
             )
             .map_err(sql)? as u64;
+        if let Some(turn) = turn {
+            attach(&tx, &mark.id, &mark.kind, mark.at_ms, turn)?;
+            touched.insert(turn);
+        }
     }
     match_marks(&tx, now_ms, &mut touched)?;
     let mut dates = BTreeSet::new();
@@ -197,15 +210,60 @@ fn add_signal(tx: &Transaction<'_>, turn: i64, name: &str, at_ms: i64) -> Result
     .map_err(sql)
 }
 
-/// The newest turn that started before `at_ms`, other than `except`.
+/// The newest turn of the owner that started before `at_ms`, other than `except`. Only the turn of
+/// an owner's message has a queue time (ADR-0134); a turn between them is mostly one of the
+/// background, whose answer the owner never saw.
 fn turn_before(tx: &Transaction<'_>, at_ms: i64, except: i64) -> Result<Option<i64>, String> {
     tx.query_row(
-        "SELECT id FROM turn WHERE at_ms <= ?1 AND id != ?2 ORDER BY at_ms DESC, id DESC LIMIT 1",
+        "SELECT id FROM turn WHERE at_ms <= ?1 AND id != ?2 AND queue_ms IS NOT NULL
+         ORDER BY at_ms DESC, id DESC LIMIT 1",
         params![at_ms, except],
         |r| r.get(0),
     )
     .optional()
     .map_err(sql)
+}
+
+/// How long before its answer went out a turn has mostly ended.
+const ANSWER_SOON_MS: i64 = 5_000;
+/// How long before it a turn may have ended: the sending with its retries.
+const ANSWER_DELAY_MS: i64 = 60_000;
+/// How long after the time of its answer a turn's end may lie: Telegram gives the time in whole
+/// seconds and by its own clock.
+const ANSWER_SLACK_MS: i64 = 3_000;
+
+/// The turn whose answer was sent at `sent_ms`: the one that ended nearest to it, of any kind,
+/// since the bot answers events too. With none within seconds, the message came from the turn of
+/// the owner that was running then (one handed to the background, or one that never ended, as in a
+/// crash), else from one that ended within the minute before, else from the owner's newest.
+fn answered_turn(tx: &Transaction<'_>, sent_ms: i64) -> Result<Option<i64>, String> {
+    let ended = |delay: i64| {
+        tx.query_row(
+            "SELECT id FROM turn WHERE ended_ms BETWEEN ?1 - ?2 AND ?1 + ?3
+             ORDER BY abs(ended_ms - ?1), id DESC LIMIT 1",
+            params![sent_ms, delay, ANSWER_SLACK_MS],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()
+        .map_err(sql)
+    };
+    if let Some(turn) = ended(ANSWER_SOON_MS)? {
+        return Ok(Some(turn));
+    }
+    let Some(newest) = turn_before(tx, sent_ms, -1)? else {
+        return ended(ANSWER_DELAY_MS);
+    };
+    let running: bool = tx
+        .query_row(
+            "SELECT ended_ms IS NULL OR ended_ms > ?2 FROM turn WHERE id = ?1",
+            params![newest, sent_ms],
+            |r| r.get(0),
+        )
+        .map_err(sql)?;
+    if running {
+        return Ok(Some(newest));
+    }
+    Ok(ended(ANSWER_DELAY_MS)?.or(Some(newest)))
 }
 
 fn apply_line(
@@ -387,7 +445,7 @@ fn apply_line(
             if number(line, "gap_s").is_some_and(|gap| gap <= window_s)
                 && let Some(id) = tx
                     .query_row(
-                        "SELECT id FROM turn WHERE ended_ms IS NOT NULL AND ended_ms <= ?1
+                        "SELECT id FROM turn WHERE ended_ms <= ?1 AND queue_ms IS NOT NULL
                          ORDER BY ended_ms DESC, id DESC LIMIT 1",
                         [at_ms],
                         |r| r.get(0),
@@ -487,6 +545,19 @@ pub fn signals_of(conn: &rusqlite::Connection, id: i64) -> Result<Vec<String>, S
     Ok(rows)
 }
 
+/// Makes the mark `id` one of turn `turn`.
+fn attach(tx: &Transaction<'_>, id: &str, kind: &str, at_ms: i64, turn: i64) -> Result<(), String> {
+    tx.execute("UPDATE mark SET turn = ?2 WHERE id = ?1", params![id, turn])
+        .map_err(sql)?;
+    if kind == "reaction_positive" {
+        tx.execute("UPDATE turn SET positive = 1 WHERE id = ?1", [turn])
+            .map(drop)
+            .map_err(sql)
+    } else {
+        add_signal(tx, turn, kind, at_ms)
+    }
+}
+
 fn match_marks(
     tx: &Transaction<'_>,
     now_ms: i64,
@@ -528,14 +599,7 @@ fn match_marks(
             }
             continue;
         };
-        tx.execute("UPDATE mark SET turn = ?2 WHERE id = ?1", params![id, turn])
-            .map_err(sql)?;
-        if kind == "reaction_positive" {
-            tx.execute("UPDATE turn SET positive = 1 WHERE id = ?1", [turn])
-                .map_err(sql)?;
-        } else {
-            add_signal(tx, turn, &kind, at_ms)?;
-        }
+        attach(tx, &id, &kind, at_ms, turn)?;
         touched.insert(turn);
     }
     Ok(())

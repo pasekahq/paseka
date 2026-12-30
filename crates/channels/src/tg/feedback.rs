@@ -91,12 +91,17 @@ fn answer(
     };
     let failed = |e: String| format!("paseka-feedback: {e}");
     match request {
-        FeedbackRequest::Bug(words) => {
+        FeedbackRequest::Bug { words, answer_ms } => {
+            let answer = answer_ms.map(|ms| ms.to_string());
             let mut args = vec!["mark", "--kind", "bug"];
             if let Some(w) = words {
                 args.extend(["--comment", w.as_str()]);
             }
-            let drafted = run(&args).and_then(|_| run(&["draft", "latest"]));
+            if let Some(at) = &answer {
+                args.extend(["--answer-at", at.as_str()]);
+            }
+            // The report of this very mark: `latest` is an older one when this one finds no turn.
+            let drafted = run(&args).and_then(|id| run(&["draft", &format!("mark:{id}")]));
             reply(drafted.unwrap_or_else(failed));
         }
         FeedbackRequest::Digest => reply(run(&["digest"]).unwrap_or_else(failed)),
@@ -133,9 +138,18 @@ fn answer(
                 Err(e) => reply(failed(e)),
             }
         }
-        FeedbackRequest::Reaction { emoji, at_ms } => {
+        FeedbackRequest::Reaction {
+            emoji,
+            at_ms,
+            answer_ms,
+        } => {
             let at = at_ms.to_string();
-            if let Err(e) = run(&["mark", "--reaction", emoji, "--at", &at]) {
+            let answer = answer_ms.map(|ms| ms.to_string());
+            let mut args = vec!["mark", "--reaction", emoji, "--at", &at];
+            if let Some(sent) = &answer {
+                args.extend(["--answer-at", sent.as_str()]);
+            }
+            if let Err(e) = run(&args) {
                 eprintln!("paseka-tg: reaction mark dropped: {e}");
             }
         }
