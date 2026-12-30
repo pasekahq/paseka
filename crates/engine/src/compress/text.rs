@@ -175,6 +175,7 @@ pub(super) fn is_synthetic_user(row: &Row) -> bool {
         crate::agent::summary::MAX_ITERATIONS_SUMMARY_REQUEST,
         crate::agent::DROPPED_TOOL_CALL_NUDGE,
         crate::agent::empty::EMPTY_TOOL_RESPONSE_NUDGE,
+        crate::agent::cut::CONTINUE_NUDGE,
     ]
     .contains(&text)
         || text.starts_with(BACKGROUND_PROCESS_NOTIFICATION_PREFIX)

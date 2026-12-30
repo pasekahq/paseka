@@ -47,8 +47,9 @@ The wire stays ADR-0008: one `POST /v1/<name>` per connection, `Content-Length` 
   Otherwise it holds the answer, the connection open, until the turn's thread appends an event,
   and answers then. The page carries the events after `after` in order, as many as fit the
   512 KiB body limit and at least one. One event's text is one model reply, bounded by the
-  route's `max_tokens` (16384 by default), far below the limit; an event that does not fit
-  alone is a server failure (`500 internal`) and leaves the turn running.
+  route's `max_tokens` (16384 by default), or one that the output limit cut and up to three more
+  steps continued, none of them from 128 KiB on (ADR-0016 section 7), below the limit; an event
+  that does not fit alone is a server failure (`500 internal`) and leaves the turn running.
 - A caller follows its turn by calling again with the `seq` of the last event it got, until it
   gets `end` or `dropped`, or reads `unknown`. A caller that bounds its own wait closes and calls
   again with the same `after`; a new request for a turn whose earlier request is still held
