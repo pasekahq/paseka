@@ -11,6 +11,9 @@
 # [Install], no Restart= and no OnFailure=, so it never retries and never triggers itself.
 [Unit]
 Description=paseka failure alert for %i.service
+# No start rate limit: each failure that finds this unit not running starts it. The default (5
+# starts in 10 s) could drop the later ones of a burst, a failure with another Result among them.
+StartLimitIntervalSec=0
 
 [Service]
 # Outside the IO-capped background class of the units it watches (ADR-0042 section 11).

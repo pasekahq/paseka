@@ -1275,8 +1275,9 @@ jobs:
           # The system units' failure alert, filled for the runner's account as deploy/install.sh
           # --system fills it: User= of a placeholder would measure it as root. Tenths: a non-root
           # unit with an empty bounding set and the kernel, clock and device protections.
+          # Measured 1.6 on ubuntu-24.04, systemd 255.4.
           name=paseka-system-alert@.service
-          threshold=35
+          threshold=16
           limit="$((threshold / 10)).$((threshold % 10))"
           filled="$(mktemp -d)/$name"
           sed -e "s|<PASEKA_USER>|$(id -un)|g" -e "s|<PASEKA_UID>|$(id -u)|g" -e "s|<PASEKA_HOME>|$HOME|g" \

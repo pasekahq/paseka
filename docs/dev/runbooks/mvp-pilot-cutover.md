@@ -1123,6 +1123,11 @@ sed -e 's/<PASEKA_USER>/<the account>/g; s/<PASEKA_UID>/<its uid>/g' deploy/priv
 chown root:root /etc/paseka/priv.toml && chmod 0644 /etc/paseka/priv.toml
 grep -n '<[A-Z_]*>' /etc/paseka/priv.toml   # prints nothing: no placeholder left
 install -o root -g root -m 0644 deploy/systemd/system/paseka-priv.service /etc/systemd/system/
+alert=/etc/systemd/system/paseka-system-alert@.service
+sed -e 's/<PASEKA_USER>/<the account>/g; s/<PASEKA_UID>/<its uid>/g; s|<PASEKA_HOME>|<its home>|g' \
+  deploy/systemd/system/paseka-system-alert@.service > "$alert"
+chown root:root "$alert" && chmod 0644 "$alert"
+grep -n '<[A-Z_]*>' "$alert"   # prints nothing
 systemctl daemon-reload && systemctl enable --now paseka-priv.service
 systemctl is-active paseka-priv.service && journalctl -u paseka-priv.service -n 3 --no-pager
 ```
@@ -1135,9 +1140,14 @@ the unit does not restart. The helper checks only the program: in a `[[command]]
 argument may name a path `<PASEKA_USER>` can write or swap, and a script needs an interpreter and
 files that are root's too. The binary stays root's in `/usr/local/lib/paseka`: never point the unit or
 the engine at a copy in `<PASEKA_USER>`'s home, which that account could swap. `deploy/install.sh`
-does not install or upgrade it; after a release with a new `paseka-priv`, repeat the second line and
+does not install or upgrade it; after a new release repeat the second line, the lines from the
+install of `paseka-priv.service` to the `grep` of `$alert`, `systemctl daemon-reload` and
 `systemctl restart paseka-priv.service`, then look for `ready` in its journal: a newer helper may
 refuse a policy the older one took, and then runs none of its commands.
+
+`paseka-system-alert@.service` puts a failure of the helper into the owner inbox (ADR-0097
+section 6). It is the file `deploy/install.sh --system` of the same release installs with the
+engine's system unit (6.3), with the same bytes.
 
 Then as `<PASEKA_USER>`:
 
@@ -1194,9 +1204,11 @@ record it and file it into U5 before the cutover (the units' hardening changes o
 ADR).
 
 Roll back: as root `systemctl disable --now paseka-priv.service`, then `rm
-/etc/systemd/system/paseka-priv.service /etc/paseka/priv.toml /usr/local/lib/paseka/paseka-priv` and
-`systemctl daemon-reload`; keep `/var/log/paseka-priv/audit.jsonl` as the record. The skills then
-have no root command again, as before 5.2.
+/etc/systemd/system/paseka-priv.service /etc/paseka/priv.toml /usr/local/lib/paseka/paseka-priv`.
+If the engine's system unit of 6.3 is not installed, also
+`rm /etc/systemd/system/paseka-system-alert@.service`. Then `systemctl daemon-reload`; keep
+`/var/log/paseka-priv/audit.jsonl` as the record. The skills then have no root command again, as
+before 5.2.
 
 ## Part 6. User namespaces and the engine's secret paths
 

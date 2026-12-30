@@ -33,7 +33,8 @@ runs without the embedder, its model or ONNX Runtime and must answer C7 `health`
 end with ``Result=success`` and a run report without a model call (ADR-0078).
 ``paseka-uncertain.service``, the uncertain alerter's oneshot, started once by hand on the running
 inbox with no uncertain event must end with ``Result=success`` and send nothing (ADR-0097).
-Then the inbox's ``ENABLED`` is removed, so the alerts' events below stay pending.
+Then the inbox's ``ENABLED`` is removed, so the alerts' events below stay pending, and the alert's
+template must run on each of seven starts in a row.
 ``paseka-backup.service``, started by hand twice while a ``backup.env`` refuses every command,
 must end ``Result=exit-code`` each time, and ``paseka-alert@paseka-backup.service``, which
 its ``OnFailure=`` starts, must succeed each time and leave one ``unit_failed`` event of the unit
@@ -118,9 +119,9 @@ others, and without 40 those of 05, 10, 20 and 30 in force (ADR-0111). Last, wit
 units from ``deploy/install.sh --system`` and ``paseka-priv.service`` beside them, each of the
 engine, the root helper and the gateway proxy must name ``paseka-system-alert@<name>.service`` in
 ``OnFailure=``, which must load from ``paseka-system-alert@.service`` as a oneshot of the runner's
-account; with the account's ``paseka-inbox.service`` running, a SIGABRT of the system engine must
-make it succeed and leave one ``unit_failed`` event of the engine with a signal's ``Result``
-(ADR-0097 section 6).
+account and run on each of seven starts in a row; with the account's ``paseka-inbox.service``
+running, a SIGABRT of the system engine must make it succeed and leave one ``unit_failed`` event
+of the engine with a signal's ``Result`` (ADR-0097 section 6).
 
 The passed checks are folded into four notices (three in MODE ``system``), one line per check with
 its measured value; a failed check is an error annotation of its own. Every check whose units
@@ -289,6 +290,8 @@ ALERT_TIMEOUT = 30.0
 ENGINE_ALERT_TIMEOUT = 75.0
 # How long a failed alert must stay as it ended: no second run within it.
 ALERT_HOLD_SECONDS = 2.0
+# The starts of a failure alert in a row, above systemd's default limit of 5 in 10 s.
+ALERT_BURST = 7
 # The direct notice's line saying the owner inbox did not take the event (ADR-0097 section 6).
 INBOX_DOWN_LINE = "The owner inbox could not take its event."
 # Its line when the inbox took the event of an engine that did not come back.
@@ -1484,6 +1487,7 @@ def system_alert(values: dict[str, str | int | bool]) -> str:
             "User": account, "Type": "oneshot"}
     if loaded != want:
         raise Failure(f"{alert}: {loaded}, want {want}")
+    burst = alert_burst("paseka-system-alert@burst.service", system=True)
     # The event stays pending: a delivered one would start a turn the fake qb holds.
     (Path(str(values["inbox.root"])) / "ENABLED").unlink(missing_ok=True)
     done = systemctl("start", INBOX)
@@ -1507,7 +1511,8 @@ def system_alert(values: dict[str, str | int | bool]) -> str:
     finally:
         systemctl("stop", INBOX)
     return (f"{', '.join(ALERTED_SYSTEM_UNITS)} name it; {alert} loads from {SYSTEM_ALERT} as "
-            f"{account}; system engine {engine}, SIGABRT: {alert} succeeded, one event {event}")
+            f"{account}; {burst}; system engine {engine}, SIGABRT: {alert} succeeded, one event "
+            f"{event}")
 
 
 def tg_abort(paseka: Path, config: Path) -> str:
@@ -1967,13 +1972,32 @@ def stored_event(values: dict[str, str | int | bool], unit: str, result: str) ->
     return eid, status
 
 
+def alert_burst(alert: str, system: bool = False) -> str:
+    """``ALERT_BURST`` starts of ``alert`` in a row, more than systemd's default start limit of 5
+    in 10 s, each run: by hand the command fails at once, without `MONITOR_SERVICE_RESULT`, and
+    publishes and sends nothing. A start the limit refuses keeps the invocation of the last run."""
+    manager = system_ctl if system else systemctl
+    runs = set()
+    for _ in range(ALERT_BURST):
+        manager("start", alert)
+        runs.add(show(alert, "InvocationID", system=system)["InvocationID"])
+    limit = show(alert, "StartLimitIntervalUSec", system=system)["StartLimitIntervalUSec"]
+    manager("reset-failed", alert)
+    if len(runs) != ALERT_BURST or "" in runs:
+        raise Failure(f"{ALERT_BURST} starts of {alert} in a row made {len(runs)} runs; its "
+                      f"StartLimitIntervalUSec is {limit}")
+    return f"{ALERT_BURST} starts of {alert} in a row all ran"
+
+
 def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     """`paseka-backup.service` started twice while a `backup.env` refuses every command, with no
     `reset-failed` between, fails twice; the alert its `OnFailure=` starts ends with success after
     each run, and the owner inbox holds one `unit_failed` event of the unit with `Result`
     `exit-code`, the host and its journal, the same after both runs; nothing goes to the owner.
-    The owner session has no journaled turn here, so the inbox keeps the event for the agent."""
+    The owner session has no journaled turn here, so the inbox keeps the event for the agent.
+    Before them a burst of starts of the alert all run (`alert_burst`)."""
     before = len(api.sent)
+    burst = alert_burst("paseka-alert@burst.service")
     found = []
     for _ in (1, 2):
         cursor = journal_cursor()
@@ -1983,7 +2007,7 @@ def backup_alert(api: FakeBotApi, values: dict[str, str | int | bool]) -> str:
     if found[0][0] != found[1][0] or api.sent[before:]:
         raise Failure(f"{ALERT} published {found}; the Bot API got {api.sent[before:]}")
     return (f"{BACKUP} failed twice in a row; {ALERT} succeeded each time; one event "
-            f"{found[1][0]}, {found[1][1]}; nothing sent")
+            f"{found[1][0]}, {found[1][1]}; {burst}; nothing sent")
 
 
 def backup_alert_unsent(api: FakeBotApi) -> str:

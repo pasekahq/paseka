@@ -223,4 +223,8 @@ Running as the paseka account, it runs that account's `paseka inbox unit-failed 
 which reads the tail of the system journal, and on its failure sends the same notice with `journalctl -u <unit> -n 50
 --no-pager`, with the same daily bound in `/run/paseka-system-alert`
 (`journalctl -u 'paseka-system-alert@*'`). `deploy/install.sh --system <account>` installs it with
-the engine's system unit; `paseka-priv.service` reaches the agent only on a host where that ran.
+the engine's system unit; on a host without that unit the manual install of `paseka-priv` does
+(`docs/dev/runbooks/mvp-pilot-cutover.md` part 5.2). The account needs no journal group for it: with
+a persistent journal the event then holds the lines the failed unit wrote as the account, not the
+manager's and none of `paseka-priv.service`, which is root; `journalctl -u <unit>` as root shows
+them all.

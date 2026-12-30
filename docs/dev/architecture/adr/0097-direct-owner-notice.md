@@ -209,8 +209,24 @@ sees the home and `/run/user` read-only and allows `AF_UNIX`, `AF_INET` and `AF_
 inbox's socket and the Bot API. `deploy/install.sh --system` fills its placeholders and installs
 it as `/etc/systemd/system/paseka-system-alert@.service` with the engine's system unit, and the
 bootstrap's root record keeps it with them. `paseka-priv.service`, which the owner installs as
-root by hand, relies on it: on a host where `deploy/install.sh --system` never ran, the manager
-logs the alert unit as not found and that failure stays in the journal only.
+root by hand, relies on it: on a host where `deploy/install.sh --system` never ran, the same
+manual install puts the template in place (`docs/dev/runbooks/mvp-pilot-cutover.md` part 5.2);
+without it the manager logs the alert unit as not found and that failure stays in the journal only.
+
+Both templates set `StartLimitIntervalSec=0` (amendment 2026-12-30): with systemd's default, 5
+starts in 10 s, a unit that is started again and again and fails each time could start no alert from
+its sixth failure on, even when that `Result` was a new one.
+
+The system template has no `SupplementaryGroups=systemd-journal` (2026-12-30). An account in
+neither `systemd-journal` nor `adm` reads of the system journal only what was logged under its own
+uid (measured on Ubuntu 24.04, systemd 255.4, with a persistent journal and a regular uid; without
+either not even that, journald.conf(5) `SplitMode=`). So the event of
+`paseka-engine.service` or `paseka-qb-proxy.service` carries the lines that service printed, without
+the manager's lines on its exit, and the event of `paseka-priv.service`, which runs as root,
+carries `-- No entries --`; unit, host and `Result` are there in each case. The group would fill
+these gaps, but the template runs `paseka` and `paseka-tg` from the account's home, which the
+account can replace, so it would give the account, and with it the agent's tools, the journal of
+every service of the host. An owner who wants that can put the account into the group.
 
 `paseka-inbox unit-failed <name>.service [--system]` (also `paseka inbox unit-failed`, `--config`
 as the other subcommands) is a C1 producer as the backup is (ADR-0176 section 4). It refuses a

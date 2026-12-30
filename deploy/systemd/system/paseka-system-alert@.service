@@ -11,9 +11,13 @@
 # OnFailure=, so it never retries and never triggers itself.
 #
 # deploy/install.sh --system fills its placeholders and installs it as
-# /etc/systemd/system/paseka-system-alert@.service (root, 0644) beside the engine's system unit.
+# /etc/systemd/system/paseka-system-alert@.service (root, 0644) beside the engine's system unit; on a
+# host without that unit the manual install of paseka-priv does (docs/dev/runbooks/mvp-pilot-cutover.md
+# part 5.2).
 [Unit]
 Description=paseka failure alert for the system unit %i.service (as <PASEKA_USER>)
+# No start rate limit, as in paseka-alert@.service.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -21,6 +25,10 @@ Type=oneshot
 SyslogIdentifier=paseka-system-alert
 User=<PASEKA_USER>
 Group=<PASEKA_USER>
+# No SupplementaryGroups=systemd-journal: the binaries it runs lie in the account's home, so the group
+# would open the whole system journal to the account. Without it the event holds the lines the failed
+# unit wrote as the account, not the manager's and none of paseka-priv, which is root (ADR-0097
+# section 6).
 # The account's config, and the runtime directory its inbox.socket lies in.
 Environment=PASEKA_CONFIG=<PASEKA_HOME>/.config/paseka/paseka.toml XDG_RUNTIME_DIR=/run/user/<PASEKA_UID>
 # The days of the notices sent, on a tmpfs: a full disk takes no new file or directory.
