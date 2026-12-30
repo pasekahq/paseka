@@ -13,7 +13,7 @@ deliver = true
 [engine]
 journal = "@STATE@/engine/journal.sqlite3"
 c6_socket = "@RUNTIME@/c6.sock"
-owner_session = "agent:main:telegram:dm:@OWNER_ID@"
+owner_session = "agent:main:telegram:dm:@OWNER_DM@"
 default_route = "main"
 service_unit = "paseka-engine.service"
 main_channel = "telegram"

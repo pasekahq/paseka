@@ -77,7 +77,8 @@ removing it,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a rerun adding the web tools' keys ``engine.web_helper``, ``web_base_url`` and
 ``web_store`` and, once the qbd bearer of root mode is there, ``api.qbd_bearer_file`` a
-``paseka.toml`` lacks and keeping custom values of them and a ``night.max_usd`` byte for byte, a
+``paseka.toml`` lacks and keeping custom values of them and a ``night.max_usd`` byte for byte, one over a commented bot name and language and two owner ids
+changing nothing, one whose ``install.sh`` fails leaving ``paseka.toml`` and the token as they were, a
 plugin file and then a unit file that ``install.manifest`` lists and the release no longer
 ships removed and named by a rerun, which restarts the units, after a reload of the user
 manager for the unit file, a rerun from a release whose hive has another build identity restarting
@@ -1456,6 +1457,76 @@ def run(release: Path, work: Path) -> bool:
         return (f"a rerun adds {web} and [api] {api} to a paseka.toml without them and keeps "
                 f"{custom} and night.max_usd 0.5 byte for byte")
 
+    def answers_kept() -> str:
+        """A rerun without answers takes the bot name and the language from lines with a comment and
+        a list of two owner ids, and changes nothing: the lines keep their comments and
+        engine.owner_session the chat it names."""
+        original = toml.read_text(encoding="utf-8")
+        config = tomllib.loads(original)
+        session, owner = config["engine"]["owner_session"], config["telegram"]["owner_ids"]
+        text = original
+        for line, edited in (
+                (f'bot_name = "{config["engine"]["bot_name"]}"', "{} # the short one"),
+                (f'language = "{config["engine"]["language"]}"', "{}  # of the household"),
+                (f'owner_ids = "{owner}"', f'owner_ids = "77, {owner}"')):
+            if text.count(f"\n{line}\n") != 1:
+                raise Failure(f"paseka.toml does not hold the line {line!r} once")
+            text = text.replace(f"\n{line}\n", f"\n{edited.format(line)}\n")
+        toml.write_text(text, encoding="utf-8")
+        before, calls = snapshot(home), len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release)), env={"LANG": "en_US.UTF-8"})
+        ok(done)
+        diff = changed(before, snapshot(home))
+        kept = toml.read_text(encoding="utf-8")
+        toml.write_text(original, encoding="utf-8")
+        if "nothing changed" not in done.stdout or new_calls(calls) or diff or kept != text:
+            raise Failure(f"a rerun over comments and two owner ids changed {diff}, called "
+                          f"{new_calls(calls)}: {done.stdout[-800:]}")
+        return (f"a rerun without answers keeps the commented bot_name and language, owner_ids "
+                f"\"77, {owner}\" and owner_session {session} byte for byte")
+
+    def install_refused() -> str:
+        """A rerun whose install.sh fails leaves paseka.toml and the token as they were, without a
+        backup or a systemctl call, though this release's file differs; the next one writes it."""
+        key = 'main_channel = "telegram"\n'
+        original = toml.read_text(encoding="utf-8")
+        if original.count(key) != 1:
+            raise Failure(f"paseka.toml does not hold {key.strip()!r} once")
+        toml.write_text(original.replace(key, ""), encoding="utf-8")
+        other = work / "other-token"
+        other.write_text(TOKEN + "x\n", encoding="utf-8")
+        flags = ("--release-dir", str(release), "--token-file", str(other))
+        files = (toml, token, confdir / "bootstrap.sha256")
+        before = [f.read_bytes() for f in files]
+        present, calls = set(confdir.iterdir()), len(bootstrap.calls())
+        binary = bindir / "paseka-web"
+        shipped = binary.read_bytes()
+        binary.write_bytes(b"an earlier release\n")
+        bindir.chmod(0o555)
+        try:
+            done = bootstrap(home, flags)
+        finally:
+            bindir.chmod(0o755)
+        said = done.stderr.strip().splitlines()
+        if done.returncode != 1 or not said or \
+                not said[-1].startswith("bootstrap.sh: install: deploy/install.sh failed on "):
+            raise Failure(f"want install.sh to fail, got exit {done.returncode}: {done.stderr!r}")
+        if [f.read_bytes() for f in files] != before or new_calls(calls) or \
+                set(confdir.iterdir()) != present:
+            raise Failure(f"a refused install changed paseka.toml, the token, their record or the "
+                          f"files beside them, or called {new_calls(calls)}")
+        done = bootstrap(home, flags)
+        ok(done)
+        if key not in toml.read_text(encoding="utf-8") or token.read_text(encoding="utf-8") != f"{TOKEN}x\n" \
+                or binary.read_bytes() != shipped:
+            raise Failure("the next run does not put the binary, paseka.toml and the token in place")
+        want = ["--user restart " + " ".join(FULL_SERVICES)]
+        if new_calls(calls) != want:
+            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
+        toml.write_text(original, encoding="utf-8")
+        token.write_text(TOKEN + "\n", encoding="utf-8")
+        return f"{said[-1]!r} with paseka.toml and the token untouched, no call; the next run writes both and {want}"
+
     def removed() -> str:
         """A file of install.sh's manifest that the release no longer ships is removed by a rerun,
         which then restarts the units like any change; a unit file first reloads the user manager
@@ -2215,6 +2286,8 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
             check("bootstrap adds the keys a paseka.toml lacks and keeps set ones", keys_kept),
+            check("bootstrap keeps commented answers and two owner ids", answers_kept),
+            check("bootstrap writes paseka.toml only after install.sh succeeded", install_refused),
             check("bootstrap takes install.sh's removed files as a change", removed),
             check("bootstrap restarts the hive's services onto a switched release", hive_switched),
             check("bootstrap corrupted asset", corrupted),

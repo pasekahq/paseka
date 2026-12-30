@@ -70,9 +70,11 @@ directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh 
 same answers changes nothing and says so. A rerun keeps every section, key and value of the
 current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
 named and `LANG` gives the default), rewrites only the
-keys of the answers, adds the template's keys it lacks (`api.qbd_bearer_file` only once root mode
-below made the qbd bearer),
-and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
+keys of the answers, and of these only a line whose value changes, adds the template's keys it lacks
+(`api.qbd_bearer_file` only once root mode below made the qbd bearer),
+and keeps a replaced file as `paseka.toml.bak.<UTC time>`. It replaces the file and the token only once
+the release is in place, so an upgrade that fails there leaves both as they were. Several owner ids in
+`telegram.owner_ids` stay; `--owner-id` takes such a list too, separated by commas. `--uninstall` stops and disables the
 units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin and
 connector files its list `install.manifest` names with the bytes it names, that list and the garden's model,
 and keeps

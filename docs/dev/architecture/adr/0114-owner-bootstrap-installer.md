@@ -55,11 +55,15 @@ function called on the last line, so a truncated download runs nothing.
   1.4's key set, and `telegram.token` beside it, both mode 0600. A rerun starts from the current
   `paseka.toml`: it keeps every line, so every section, key, value and comment the owner wrote,
   replaces only the lines of the keys of the answers (`engine.bot_name`, `engine.language`,
-  `engine.owner_session`, `telegram.owner_ids`, `telegram.token_file`) and adds the template's keys the file lacks to
+  `engine.owner_session`, `telegram.owner_ids`, `telegram.token_file`) whose value changes (2026-12-30:
+  another line keeps its comment) and adds the template's keys the file lacks to
   their tables. A table of the template written as a dotted key, an inline table or an array of
   tables, which an added key would duplicate, is refused before any write with one line naming
   them. A `paseka.toml` of other bytes is kept as `paseka.toml.bak.<UTC time>` before it is
-  replaced.
+  replaced. Since 2026-12-30 a rerun replaces it, and the token file, only once `install.sh` has put the
+  release in place: before that the old release still runs and may refuse a new release's key at its next
+  start. A list of ids in `telegram.owner_ids` stays without `--owner-id`, and `engine.owner_session`
+  names the id of the list it named, else the first.
 - Profiles: `minimal` (`paseka-engine`, `paseka-inbox`, `paseka-tg`; the default, or the profile of
   the previous run) and `full` (every user unit `install.sh` installs, the timer-run services
   through their timers; the template's `#full` lines add `[memory]` and `[garden]`). The script

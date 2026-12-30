@@ -44,8 +44,9 @@
 # the current paseka.toml, else from LANG), on a fresh install the provider in that language
 # (Enter takes claude), the bot token without echo, the owner's Telegram id and
 # the bot name (its default follows the language: Buzz for en); on a rerun Enter keeps the current
-# language, token, id and name. Without a terminal it takes the current values and the language's defaults, and fails
-# naming the flag of an answer it lacks.
+# language, token, ids and name. Without a terminal it takes the current values and the language's
+# defaults, and fails naming the flag of an answer it lacks. --owner-id takes several ids separated by
+# commas too, as telegram.owner_ids does; a list there stays when no flag gives another.
 # The profile is full on a fresh install, else the one bootstrap.record names, so a rerun never
 # changes it unasked; --profile minimal installs only the units of the engine, the inbox, the
 # channel, the plugins' host and the dashboard. Either way every plugin stays off until the owner
@@ -63,7 +64,8 @@
 # under ${XDG_STATE_HOME:-$HOME/.local/state}/paseka, a SOUL.md from SOUL.md.in with the bot's name
 # and language. A rerun keeps every section and key of the current paseka.toml, rewrites only the
 # keys of the answers and adds the template's keys it lacks; a paseka.toml of other bytes is kept
-# as paseka.toml.bak.<UTC time> before it is replaced. api.qbd_bearer_file, the bearer root mode
+# as paseka.toml.bak.<UTC time> before it is replaced, which a rerun does, as with the token, only
+# once install.sh has put its release in place. api.qbd_bearer_file, the bearer root mode
 # makes at ~/.config/qb/credentials/qbd-bearer, is among the template's keys only while that file
 # is there. The account install then enables and starts the units of the
 # profile with systemctl --user, restarts the enabled ones when a binary, a unit, paseka.toml or the
@@ -655,17 +657,15 @@ turn_end() {
   if [ "$waited" -gt 0 ]; then echo "the owner's turn ended after $waited s; the engine restarts"; fi
 }
 
-# The string value of the first line `$1 = "..."` of paseka.toml, empty without one.
-current() {
-  [ -f "$toml" ] || return 0
-  sed -n "s/^$1 = \"\\(.*\\)\"\$/\\1/p" "$toml" | head -n 1
-}
-
 # Sets $lang to engine.language of $toml when that is ru or en, else from LANG.
 lang_default() {
-  lang=$(current language)
+  lang=$(toml_string "$toml" engine language)
   case "$lang" in
-    "" | ru | en) ;;
+    ru | en) ;;
+    "")
+      if toml_keys | grep -qx 'engine\.language'; then
+        echo "engine.language of $toml is not a string in double quotes: the default comes from LANG"
+      fi ;;
     *)
       echo "engine.language $lang of $toml is neither ru nor en: the default comes from LANG"
       lang="" ;;
@@ -828,15 +828,17 @@ render() {
   qbd=""
   if [ -f "$qbd_bearer" ]; then qbd=qbd; fi
   fill "$deploy/paseka.toml.in" "$profile $provider${embedder:+ $embedder}${hive:+ $hive}${qbd:+ $qbd}" \
-    STATE="$statedir" RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" OWNER_ID="$owner" BOT_NAME="$name" \
+    STATE="$statedir" RUNTIME="$runtime/paseka" RUNTIME_DIR="$runtime" \
+    OWNER_ID="$owner" OWNER_DM="$owner_dm" BOT_NAME="$name" \
     INSTALL_LANG="$lang" TOKEN_FILE="$tokenfile" BIN="$bindir" MODEL_DIR="$modeldir" \
     DATA="$data_home/paseka" CONF="$confdir" MCP_SERVERS="$servers" QBD_BEARER="$qbd_bearer"
 }
 
 # The current paseka.toml $2 with the lines of the keys in $asked taken from the filled template
-# $1 and the template's keys it lacks added to their tables, every other line kept. Returns 1 with
-# the reason in the file $3 when $2 writes a table of the template as a dotted key, an inline table
-# or an array of tables, which a key added to that table would duplicate.
+# $1, unless the line already holds that string, and the template's keys it lacks added to their
+# tables, every other line kept. Returns 1 with the reason in the file $3 when $2 writes a table of
+# the template as a dotted key, an inline table or an array of tables, which a key added to that
+# table would duplicate.
 merge() {
   ASKED=$asked REFUSED=$3 awk '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
@@ -894,6 +896,13 @@ merge() {
       inline = substr(v, 1, 1) == "{"
       return "key"
     }
+    # The basic string the key line s sets, in its quotes; empty for any other value.
+    function string_of(s) {
+      s = trim(substr(s, index(s, "=") + 1))
+      if (s !~ /^"[^"\\]*"[ \t]*(#.*)?$/) return ""
+      match(s, /^"[^"]*"/)
+      return substr(s, 1, RLENGTH)
+    }
     function add(s,   i, key) {
       for (i = 1; i <= count[s]; i++) {
         key = keys[s, i]
@@ -945,8 +954,10 @@ merge() {
     {
       kind = scan($0)
       out = $0
-      if (kind == "key" && index(" " ENVIRON["ASKED"] " ", " " cur "." k " ") && ((cur SUBSEP k) in line))
+      if (kind == "key" && index(" " ENVIRON["ASKED"] " ", " " cur "." k " ") && ((cur SUBSEP k) in line)) {
         out = line[cur SUBSEP k]
+        if (string_of($0) != "" && string_of($0) == string_of(out)) out = $0
+      }
       print out
       if (FNR == last[cur] && (cur in template) && seen[cur] == "table") add(cur)
     }
@@ -1013,8 +1024,8 @@ read_record() {
 }
 
 # Turns the terminal's echo back on after an interrupted secret prompt, starts the engine again
-# when the run stopped it for a restart of qb and fails before engine_start, and removes $work and
-# the account's copy $acct.
+# when the run stopped it for a restart of qb and fails before engine_start, and removes $work,
+# the files of answers_stage and the account's copy $acct.
 cleanup() {
   if [ -n "$echo_off" ]; then stty echo < /dev/tty; fi
   case "${engine_stopped:-}" in
@@ -1027,6 +1038,7 @@ cleanup() {
       engine_stopped=none
       echo "started paseka-engine.service again, which this run had stopped for qb's restart" >&2 ;;
   esac
+  if [ -n "${staged_answers:-}" ]; then unstage; fi
   rm -rf "$work" ${acct:+"$acct"}
 }
 
@@ -1046,6 +1058,7 @@ kept() {
 
 uninstall() {
   read_record
+  unstage
   if [ ! -e "$own" ] && [ ! -e "$record" ]; then
     echo "nothing to uninstall: neither $own nor $record exists"
     kept
@@ -1414,6 +1427,25 @@ provider_step() {
   fi
 }
 
+# Checks $owner, one Telegram id or several separated by commas as telegram.owner_ids takes them, and
+# sets $owner_dm to the one whose chat engine.owner_session of $toml names, else the first.
+owner_check() {
+  owner_dm=""
+  stored=$(toml_string "$toml" engine owner_session)
+  rest=$owner,
+  while [ -n "$rest" ]; do
+    id=${rest%%,*}
+    rest=${rest#*,}
+    id=${id#"${id%%[! ]*}"}
+    id=${id%"${id##*[! ]}"}
+    case "$id" in
+      "" | 0* | *[!0-9]*) fail answers "the owner's Telegram id must be a positive integer, got $owner" ;;
+    esac
+    [ "${#id}" -le 19 ] || fail answers "the owner's Telegram id must be a positive integer, got $owner"
+    if [ -z "$owner_dm" ] || [ "$stored" = "agent:main:telegram:dm:$id" ]; then owner_dm=$id; fi
+  done
+}
+
 # Sets $token, $owner and $name from the flags, the terminal ($tty), or the current $toml and
 # $tokenfile, and checks them.
 answers_step() {
@@ -1450,20 +1482,20 @@ answers_step() {
   [ "$valid" -eq 1 ] || fail answers "the bot token is not of the form <digits>:<letters, digits, _ or ->"
 
   if [ -z "$owner" ]; then
-    owner=$(current owner_ids)
+    owner=$(toml_string "$toml" telegram owner_ids)
     if [ "$tty" -eq 1 ]; then
       ask "$ask_owner" "$owner"
       owner=$answer
     fi
     [ -n "$owner" ] || fail answers "no terminal to ask for the owner's Telegram id: pass --owner-id ID"
   fi
-  case "$owner" in
-    "" | 0* | *[!0-9]*) fail answers "the owner's Telegram id must be a positive integer, got $owner" ;;
-  esac
-  [ "${#owner}" -le 19 ] || fail answers "the owner's Telegram id must be a positive integer, got $owner"
+  owner_check
 
   if [ -z "$name" ]; then
-    name=$(current bot_name)
+    name=$(toml_string "$toml" engine bot_name)
+    if [ -z "$name" ] && [ "$tty" -eq 0 ] && toml_keys | grep -qx 'engine\.bot_name'; then
+      fail answers "engine.bot_name of $toml is not a name in double quotes without \\: pass --bot-name NAME"
+    fi
     name=${name:-$default_name}
     if [ "$tty" -eq 1 ]; then
       ask "$ask_name" "$name"
@@ -1703,6 +1735,103 @@ hive_step() {
   echo "wrote $confdir/hive.toml for the hive's units, its texts in $confdir/hive-texts and the tokens of paseka-hive-mcp in $secrets; $said"
 }
 
+# Makes $work/paseka.toml of $work/rendered and the current $toml, whose bytes it keeps as
+# $work/toml.was; returns 1 with the reason in $work/refused when merge refuses that file.
+answers_merge() {
+  rm -f "$work/toml.was"
+  if [ -s "$toml" ]; then
+    cp "$toml" "$work/toml.was" || fail config "cannot copy $toml"
+    merge "$work/rendered" "$work/toml.was" "$work/refused" > "$work/paseka.toml" || return 1
+  else
+    cp "$work/rendered" "$work/paseka.toml" || fail config "cannot copy $work/rendered"
+  fi
+}
+
+# Copies the file $1 to $2 with mode 0600.
+stage() {
+  reason=$( { cp "$1" "$2" && chmod 0600 "$2"; } 2>&1 ) || fail write "$reason"
+}
+
+# Removes what answers_stage wrote and answers_put did not take, in this run or one that was killed.
+unstage() {
+  rm -f "$toml.staged" "$toml.staged-previous" "$tokenfile.staged" "$sums.staged"
+}
+
+# Writes beside their targets the files answers_put renames into place, those that differ:
+# $work/paseka.toml, the previous one, the sums file with the new sum, and the token.
+answers_stage() {
+  staged_answers=1
+  unstage
+  if ! cmp -s "$work/paseka.toml" "$toml"; then
+    if [ -f "$toml" ]; then stage "$toml" "$toml.staged-previous"; fi
+    stage "$work/paseka.toml" "$toml.staged"
+    rm -f "$work/sums.next"
+    if [ -f "$sums" ]; then stage "$sums" "$work/sums.next"; fi
+    toml_sum=$(sum_file "$work/paseka.toml")
+    sums_set "$work/sums.next" "$toml" "$toml_sum"
+    stage "$work/sums.next" "$sums.staged"
+  else
+    chmod 0600 "$toml" || fail write "cannot chmod $toml"
+  fi
+  printf '%s\n' "$token" > "$work/token"
+  if ! cmp -s "$work/token" "$tokenfile"; then
+    stage "$work/token" "$tokenfile.staged"
+  else
+    chmod 0600 "$tokenfile" || fail write "cannot chmod $tokenfile"
+  fi
+}
+
+# Renames the file $1 to $2.
+take() {
+  reason=$(mv -f "$1" "$2" 2>&1) || fail write "$reason"
+}
+
+# Puts the files of answers_stage in place, the previous paseka.toml kept beside it; sets
+# $config_changed and $token_changed, and $changed to 1 on a change. On a rerun only once install.sh
+# has put its release in place: when it fails, the old release still runs, and its next start would
+# read the new release's file. By then only renames are left, which a full disk does not stop: a
+# failure here would leave the new release installed and its restart undone. A paseka.toml edited
+# while install.sh ran stays when this run had nothing to change in it, else it is merged again, or
+# left as it is when merge refuses it; the hive, whose tables it then lacks, waits for the next run.
+answers_put() {
+  if [ -f "$work/toml.was" ] && [ -f "$toml.staged" ] && ! cmp -s "$work/toml.was" "$toml"; then
+    if answers_merge; then
+      answers_stage
+    else
+      rm -f "$toml.staged" "$toml.staged-previous" "$sums.staged"
+      echo "$toml was edited while the release was installed and is left as it is: $(cat "$work/refused"); then run bootstrap.sh again"
+      hive=""
+    fi
+  fi
+  config_changed=0 token_changed=0
+  if [ -f "$toml.staged" ]; then
+    backup=""
+    if [ -f "$toml.staged-previous" ]; then
+      stamp=$(date -u +%Y%m%dT%H%M%SZ) || fail write "date failed"
+      backup=$toml.bak.$stamp
+      n=1
+      while [ -e "$backup" ]; do
+        backup=$toml.bak.$stamp.$n
+        n=$((n + 1))
+      done
+      take "$toml.staged-previous" "$backup"
+    fi
+    take "$toml.staged" "$toml"
+    take "$sums.staged" "$sums"
+    config_changed=1 changed=1
+    if [ -n "$backup" ]; then echo "wrote $toml, the previous one kept as $backup"; else echo "wrote $toml"; fi
+  else
+    echo "unchanged $toml"
+  fi
+  if [ -f "$tokenfile.staged" ]; then
+    take "$tokenfile.staged" "$tokenfile"
+    token_changed=1 changed=1
+    echo "wrote $tokenfile"
+  else
+    echo "unchanged $tokenfile"
+  fi
+}
+
 # The install for the account running this script.
 account_main() {
   case "${HOME:-}" in
@@ -1784,41 +1913,15 @@ account_main() {
   hive_plan
 
   render > "$work/rendered" || fail config "cannot fill $deploy/paseka.toml.in"
-  if [ -s "$toml" ]; then
-    merge "$work/rendered" "$toml" "$work/refused" > "$work/paseka.toml" ||
-      fail config "$toml: $(cat "$work/refused"); nothing was written"
-  else
-    cp "$work/rendered" "$work/paseka.toml" || fail config "cannot copy $work/rendered"
-  fi
+  answers_merge || fail config "$toml: $(cat "$work/refused"); nothing was written"
   reason=$(mkdir -p "$confdir" "$statedir/engine/brain/memories" "$statedir/engine/brain/skills" \
     "$statedir/inbox" "$statedir/telegram/attachments" "$statedir/feedback" 2>&1) || fail write "$reason"
   changed=0
   model_put
-  backup=""
-  if [ -f "$toml" ] && ! cmp -s "$work/paseka.toml" "$toml"; then
-    stamp=$(date -u +%Y%m%dT%H%M%SZ) || fail write "date failed"
-    backup=$toml.bak.$stamp
-    n=1
-    while [ -e "$backup" ]; do
-      backup=$toml.bak.$stamp.$n
-      n=$((n + 1))
-    done
-    reason=$(cp "$toml" "$backup" 2>&1 && chmod 0600 "$backup" 2>&1) || fail write "$reason"
-  fi
-  put "$work/paseka.toml" "$toml" 0600
-  config_changed=$wrote
-  if [ "$config_changed" -eq 1 ]; then
-    changed=1
-    if [ -n "$backup" ]; then echo "wrote $toml, the previous one kept as $backup"; else echo "wrote $toml"; fi
-    toml_sum=$(sum_file "$toml")
-    sums_set "$sums" "$toml" "$toml_sum"
-  else
-    echo "unchanged $toml"
-  fi
-  printf '%s\n' "$token" > "$work/token"
-  put "$work/token" "$tokenfile" 0600
-  token_changed=$wrote
-  if [ "$wrote" -eq 1 ]; then changed=1; echo "wrote $tokenfile"; else echo "unchanged $tokenfile"; fi
+  answers_stage
+  config_changed=""
+  # A first install has no release that runs on the files, and install.sh looks for them.
+  if [ ! -s "$toml" ]; then answers_put; fi
   # The channel a rerun without --channel takes (ADR-0153, amendment of 2026-12-08); no unit reads it.
   printf '%s\n' "$channel" > "$work/channel"
   put "$work/channel" "$channel_file" 0600
@@ -1844,6 +1947,7 @@ account_main() {
     cat "$work/install.err" >&2
     fail install "deploy/install.sh failed on $release"
   fi
+  if [ -z "$config_changed" ]; then answers_put; fi
   # install.sh ends with the systemctl steps for an operator, which this script runs itself, and
   # the part of its info line on the engine's user unit, which the system unit replaces, would
   # mislead.
