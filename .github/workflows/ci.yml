@@ -1419,9 +1419,11 @@ jobs:
       # then on a throwaway account the test creates profile minimal with qb, qbd, the gateway and
       # qb login on a pseudo-terminal, paseka doctor, a rerun, qb's config of v0.1.0-alpha.9
       # upgraded around a stopped engine, an edited one kept beside its FILE.new until merged by
-      # hand, and an uninstall keeping the credentials; then --profile system, an idempotent rerun,
-      # an uninstall keeping the account.
-      - name: Bootstrap installer as root, qb and profiles minimal and system
+      # hand, profile full over it with its packages from apt-get and the hive, the move back to
+      # minimal, and an uninstall keeping the credentials; then --profile system, an idempotent
+      # rerun, an uninstall keeping the account; last profile minimal of provider chatgpt on an
+      # account of its own.
+      - name: Bootstrap installer as root, qb and profiles minimal, system and full
         if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'root' }}
         timeout-minutes: 10
         run: python3 ci/bootstrap_run.py root "$RUNNER_TEMP/release" "$(mktemp -d)" "$RUNNER_TEMP/qb-pin"

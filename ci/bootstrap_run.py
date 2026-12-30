@@ -58,7 +58,8 @@ baseline's grammar, a rerun changing nothing and ``--provider claude`` over it f
 both, in another HOME ``--provider chatgpt`` of profile full setting no hive up and saying why in
 one line, with no hive file, ``claude-hive`` or Claude Code, ``paseka.toml`` without the hive's
 tables and the other units of profile full enabled or left out as for claude, a rerun printing
-the line again and changing nothing,
+the line again and changing nothing, an empty ``connectors.dir`` there leaving the connector runner
+out and disabling it for what it lacks, an empty ``connectors.enabled`` keeping it,
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
 minimal and ``--profile full`` enabling them again (the hive's units staying with ``hive.toml``),
 ``hive-watchdog.env`` removed making a rerun leave the watchdog timer out and disable it without
@@ -311,6 +312,7 @@ REPLICATION_UNITS = (REPLICATE, "paseka-backup-replica-watch.timer",
                      "paseka-backup-replica-check.timer")
 SYNTHETIC_SPOOL = "/srv/paseka-check/spool"
 WATCHDOG_TIMER = "paseka-hive-watchdog.timer"
+CONNECTOR_UNIT = "paseka-connectors.service"
 # The units of profile full left out until the configuration their daemons read exists; the
 # night timer is not among them, the template's [night] being its configuration, nor the
 # connector runner, the template's [connectors] being its (issue #1016), nor the hive's tools and
@@ -325,6 +327,8 @@ NIGHT_TIMER = "paseka-night.timer"
 FULL_READY = tuple(u for u in FULL_EXTRA if u not in (*NEEDS_CONFIG, "paseka-backup.timer"))
 # The start of the one line naming the units a run left out, each with what it lacks.
 LEFT_OUT = "left out until what each lacks is there, then rerun bootstrap.sh: "
+# Why a run disabled a unit it had enabled, when the profile still holds it.
+LACKING = "(configuration or a program it needs is missing)"
 SOUL_TEMPLATE = ROOT / "deploy/SOUL.md.in"
 # The route aliases of the gateway, the model the role of deploy/qb/qbd.toml.in runs on the step
 # of each (never one below Sonnet), and the context window paseka.toml gives each: the one of
@@ -1937,6 +1941,37 @@ def run(release: Path, work: Path) -> bool:
                 f"{BACKUP_TIMER} ({backup}) and {sorted(lacking)} as for claude; a rerun printed "
                 "the line again and changed nothing")
 
+    def emptied() -> str:
+        """An empty connectors.enabled, which enables no connector, keeps the connector runner's
+        unit; an empty connectors.dir, which the runner refuses, leaves the unit out and disables
+        it, the reason being what it lacks and not the profile; the directory back enables it
+        again."""
+        toml_at = chatgpt_full / ".config/paseka/paseka.toml"
+        previous = toml_at.read_text(encoding="utf-8")
+        said = []
+        for key, off in (("enabled", False), ("dir", True)):
+            [line] = re.findall(rf'(?m)^{key} = "[^"]+"$', previous.split("\n[connectors]\n")[1]
+                                .split("\n[")[0])
+            toml_at.write_text(previous.replace(f"\n{line}\n", f'\n{key} = ""\n', 1),
+                               encoding="utf-8")
+            calls = len(bootstrap.calls())
+            done = bootstrap(chatgpt_full, ("--release-dir", str(release)))
+            ok(done)
+            want = [f"--user disable --now {CONNECTOR_UNIT}"] if off else []
+            reason = left_out(done).get(CONNECTOR_UNIT, "")
+            if new_calls(calls) != want or off != (f"lacks connectors.{key} (empty)" in reason) or \
+                    off != (f"disabled and stopped {CONNECTOR_UNIT} {LACKING}" in done.stdout):
+                raise Failure(f"connectors.{key} empty: calls {new_calls(calls)}, want {want}; "
+                              f"left out for {reason!r}: {done.stdout[-1200:]}")
+            said.append(f"connectors.{key} empty: {want}, {reason!r}")
+            toml_at.write_text(previous, encoding="utf-8")
+        calls = len(bootstrap.calls())
+        ok(bootstrap(chatgpt_full, ("--release-dir", str(release))))
+        want = [f"--user enable --now {CONNECTOR_UNIT}"]
+        if new_calls(calls) != want:
+            raise Failure(f"connectors.dir back: calls {new_calls(calls)}, want {want}")
+        return f"{'; '.join(said)}; connectors.dir back: {want}"
+
     def recorded(at: Path) -> list[str]:
         lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
         return [line.removeprefix("enabled ") for line in lines if line.startswith("enabled ")]
@@ -1954,6 +1989,8 @@ def run(release: Path, work: Path) -> bool:
                 "profile minimal" not in record or left_out(done):
             raise Failure(f"--profile minimal: calls {new_calls(calls)}, want {down}; recorded "
                           f"{recorded(home)}; record {record}; {done.stdout[-800:]}")
+        if "(not in profile minimal)" not in done.stdout or LACKING in done.stdout:
+            raise Failure(f"--profile minimal gives another reason: {done.stdout[-800:]}")
         before, calls = snapshot(home), len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release)))
         ok(done)
@@ -1990,6 +2027,8 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != off or recorded(home) != [*MINIMAL, *others] or watchdog_env.exists():
             raise Failure(f"without hive-watchdog.env: systemctl calls {new_calls(calls)}, want "
                           f"{off}; recorded {recorded(home)}; written again {watchdog_env.exists()}")
+        if f"disabled and stopped {WATCHDOG_TIMER} {LACKING}" not in done.stdout:
+            raise Failure(f"want {WATCHDOG_TIMER} disabled {LACKING}: {done.stdout[-800:]}")
         watchdog_env.write_text(kept_env, encoding="utf-8")
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release)))
@@ -2361,6 +2400,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap refuses another provider value", provider_refused),
             check("bootstrap provider chatgpt chosen on a terminal, profile minimal", chatgpt_chosen),
             check("bootstrap provider chatgpt, profile full without the hive", chatgpt_without_hive),
+            check("bootstrap full profile leaves out a unit with an empty key", emptied),
             check("bootstrap --profile minimal kept by a rerun", minimal_kept),
             check("bootstrap full profile leaves out a unit until it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),

@@ -331,23 +331,78 @@ packages_step() {
   echo "installed the Ubuntu packages $missing for paseka-backup.timer"
 }
 
-# The tables and keys of paseka.toml, one [table] or table.key per line.
+# The line scanner of paseka.toml, awk functions toml_keys and merge begin their programs with.
+# shellcheck disable=SC2016 # an awk program
+toml_scan='function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+# The count of [ less ] in s outside strings and comments.
+function depth_of(s,   i, c, q, n) {
+  n = 0
+  q = ""
+  for (i = 1; i <= length(s); i++) {
+    c = substr(s, i, 1)
+    if (q != "") {
+      if (c == "\\" && q == "\"") i++
+      else if (c == q) q = ""
+      continue
+    }
+    if (c == "\"" || c == "\047") q = c
+    else if (c == "#") break
+    else if (c == "[") n++
+    else if (c == "]") n--
+  }
+  return n
+}
+# The kind of the line s: cont (of a multi-line value), blank, comment, table, array, key or
+# other; a table or array sets cur, a key sets k, inline and empty (its value is an empty string).
+function scan(s,   t, v, at) {
+  if (ml != "") {
+    if (index(s, ml)) ml = ""
+    return "cont"
+  }
+  if (depth > 0) {
+    depth += depth_of(s)
+    return "cont"
+  }
+  t = trim(s)
+  if (t == "") return "blank"
+  if (substr(t, 1, 1) == "#") return "comment"
+  if (substr(t, 1, 2) == "[[") {
+    t = substr(t, 3)
+    sub(/\]\].*$/, "", t)
+    cur = trim(t)
+    return "array"
+  }
+  if (substr(t, 1, 1) == "[") {
+    t = substr(t, 2)
+    sub(/\].*$/, "", t)
+    cur = trim(t)
+    return "table"
+  }
+  at = index(t, "=")
+  if (at == 0) return "other"
+  k = trim(substr(t, 1, at - 1))
+  v = trim(substr(t, at + 1))
+  if (substr(v, 1, 3) == "\"\"\"" || substr(v, 1, 3) == "\047\047\047") {
+    if (!index(substr(v, 4), substr(v, 1, 3))) ml = substr(v, 1, 3)
+  } else if (substr(v, 1, 1) == "[") depth = depth_of(v)
+  inline = substr(v, 1, 1) == "{"
+  empty = v ~ /^(""|""""""|\047\047|\047\047\047\047\047\047)[ \t]*(#.*)?$/
+  return "key"
+}
+'
+
+# The tables and keys of paseka.toml, one [table] or table.key per line, and after a key whose value
+# is an empty string the line table.key = "".
 toml_keys() {
   [ -f "$toml" ] || return 0
-  awk '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
-    /^[ \t]*(#|$)/ { next }
-    /^[ \t]*\[/ {
-      t = $0
-      sub(/^[ \t]*\[+/, "", t)
-      sub(/\].*$/, "", t)
-      cur = trim(t)
-      print "[" cur "]"
-      next
-    }
-    index($0, "=") {
-      k = trim(substr($0, 1, index($0, "=") - 1))
-      print (cur == "" ? k : cur "." k)
+  awk "$toml_scan"'
+    {
+      kind = scan($0)
+      if (kind == "table" || kind == "array") print "[" cur "]"
+      if (kind != "key") next
+      full = cur == "" ? k : cur "." k
+      print full
+      if (empty) print full " = \"\""
     }
   ' "$toml"
 }
@@ -469,7 +524,8 @@ replicate_lacks() {
 }
 
 # Sets $lacks to what the unit $1 needs at start and this install lacks, empty when nothing: the
-# commands of paseka-backup.timer, the keys its daemon's config loader requires, the [night]
+# commands of paseka-backup.timer, the keys its daemon's config loader requires, which refuses an
+# empty string in each but connectors.enabled (no connector enabled), the [night]
 # table the night gardener's budget and prices go in, the watchdog's environment file, or what
 # replicate_lacks names.
 unit_lacks() {
@@ -499,7 +555,11 @@ unit_lacks() {
   toml_keys > "$work/keys"
   absent=""
   for key in "$@"; do
-    grep -qxF "$key" "$work/keys" || absent="$absent${absent:+, }$key"
+    if ! grep -qxF "$key" "$work/keys"; then
+      absent="$absent${absent:+, }$key"
+    elif [ "$key" != connectors.enabled ] && grep -qxF "$key = \"\"" "$work/keys"; then
+      absent="$absent${absent:+, }$key (empty)"
+    fi
   done
   if [ -n "$absent" ]; then lacks="$toml lacks $absent; add them (docs/paseka.example.toml)"; fi
 }
@@ -846,62 +906,7 @@ render() {
 # the template as a dotted key, an inline table or an array of tables, which a key added to that
 # table would duplicate.
 merge() {
-  ASKED=$asked REFUSED=$3 awk '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
-    # The count of [ less ] in s outside strings and comments.
-    function depth_of(s,   i, c, q, n) {
-      n = 0
-      q = ""
-      for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1)
-        if (q != "") {
-          if (c == "\\" && q == "\"") i++
-          else if (c == q) q = ""
-          continue
-        }
-        if (c == "\"" || c == "\047") q = c
-        else if (c == "#") break
-        else if (c == "[") n++
-        else if (c == "]") n--
-      }
-      return n
-    }
-    # The kind of the line s: cont (of a multi-line value), blank, comment, table, array, key or
-    # other; a table or array sets cur, a key sets k and inline.
-    function scan(s,   t, v, at) {
-      if (ml != "") {
-        if (index(s, ml)) ml = ""
-        return "cont"
-      }
-      if (depth > 0) {
-        depth += depth_of(s)
-        return "cont"
-      }
-      t = trim(s)
-      if (t == "") return "blank"
-      if (substr(t, 1, 1) == "#") return "comment"
-      if (substr(t, 1, 2) == "[[") {
-        t = substr(t, 3)
-        sub(/\]\].*$/, "", t)
-        cur = trim(t)
-        return "array"
-      }
-      if (substr(t, 1, 1) == "[") {
-        t = substr(t, 2)
-        sub(/\].*$/, "", t)
-        cur = trim(t)
-        return "table"
-      }
-      at = index(t, "=")
-      if (at == 0) return "other"
-      k = trim(substr(t, 1, at - 1))
-      v = trim(substr(t, at + 1))
-      if (substr(v, 1, 3) == "\"\"\"" || substr(v, 1, 3) == "\047\047\047") {
-        if (!index(substr(v, 4), substr(v, 1, 3))) ml = substr(v, 1, 3)
-      } else if (substr(v, 1, 1) == "[") depth = depth_of(v)
-      inline = substr(v, 1, 1) == "{"
-      return "key"
-    }
+  ASKED=$asked REFUSED=$3 awk "$toml_scan"'
     # The basic string the key line s sets, in its quotes; empty for any other value.
     function string_of(s) {
       s = trim(substr(s, index(s, "=") + 1))
@@ -2015,6 +2020,10 @@ account_main() {
     units=$(printf '%s' " $units " | sed 's/ paseka-engine\.service / /')
   fi
   if has paseka-backup-replicate.service "$units"; then litestream_step; fi
+  # The profile's units before those left out, and the hive's, which provider claude has in any
+  # profile: the reason one of them is disabled for is what it lacks.
+  known=$units
+  if [ "$provider" = claude ]; then known="$known $hive_units"; fi
   # The units left out go in one line, each with what it lacks; units of one reason share it.
   ready="" left="" group="" reason_of=""
   for unit in $units; do
@@ -2057,7 +2066,14 @@ account_main() {
   if [ -n "$extra" ]; then
     # shellcheck disable=SC2086 # unit names hold no space
     reason=$(systemctl --user disable --now $extra 2>&1 < /dev/null) || fail units "systemctl --user disable --now $extra: $reason"
-    calls="$calls${calls:+; }disabled and stopped $extra (not in profile $shown)"
+    gone="" lacking=""
+    for unit in $extra; do
+      if has "$unit" "$known"; then lacking="$lacking${lacking:+ }$unit"; else gone="$gone${gone:+ }$unit"; fi
+    done
+    if [ -n "$gone" ]; then calls="$calls${calls:+; }disabled and stopped $gone (not in profile $shown)"; fi
+    if [ -n "$lacking" ]; then
+      calls="$calls${calls:+; }disabled and stopped $lacking (configuration or a program it needs is missing)"
+    fi
   fi
   enabled=""
   for unit in $recorded; do
