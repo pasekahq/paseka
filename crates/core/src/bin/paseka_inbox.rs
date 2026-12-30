@@ -45,7 +45,10 @@ const RETRY_LATER: u8 = 75;
 /// The delivery tick `--deliver-tick-ms` accepts, in milliseconds.
 const TICK_MS: RangeInclusive<u64> = 10..=2000;
 /// The lease `--lease-ttl-ms` accepts, in milliseconds: at least two of the longest ticks, so a
-/// lease renewed every tick never runs out between renews.
+/// lease renewed every tick never runs out between renews while the engine answers. Under
+/// one that hangs, each call up to [`CALL_TIMEOUT`], so short a lease of an event in the background
+/// can run out within a tick. Only the kill test sets it, whose engine is killed and never hangs
+/// (ADR-0037 section 5).
 const LEASE_TTL_MS: RangeInclusive<u64> = 4000..=120_000;
 /// The retry delay `--retry-delay-ms` accepts, in milliseconds.
 const RETRY_DELAY_MS: RangeInclusive<u64> = 100..=15_000;

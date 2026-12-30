@@ -168,7 +168,13 @@ in its range:
 | `--retry-delay-ms N` | the delay the loop passes to `retry` | 100 to 15000 | `RETRY_DELAY`, 15 s |
 
 The shortest lease is two of the longest ticks, so a lease renewed every tick does not run out
-between renews. The C1 store rules and defaults do not change, only the values the loop passes.
+between renews while the engine answers. One that hangs holds each C6 call for up to 10 s, and a
+tick asks about the events in the background, and those an earlier consumer left, one after another
+before it calls `recover`. A lease of a few seconds can run out in between, and `recover` then makes
+the event `uncertain` while its turn may still run. The turn in flight, until it is seen ended, and
+an `inject` sent again are renewed before `recover` is reached. The range does not exclude this,
+since the kill test needs 5 s and its engine is killed and never hangs. The C1 store rules and
+defaults do not change, only the values the loop passes.
 Only the kill test passes the flags, at 50, 5000 and 1000; a deployment never does. The engine
 has no timer the kill test waits on: the `retry_after_s` of a refused `inject` is advisory, and
 the loop retries after its own delay. The deviation rows are in ADR-0036 section 11.
@@ -267,8 +273,10 @@ Runs:
 - Full: job `kill-full` (timeout 45 min) builds both release binaries and runs 10^4 events,
   the 9 forced kills and 300 random ones, measured at 22 min (wall 1293 s at 7.7 events per
   second; the job with its builds 24 min). It runs on `workflow_dispatch` and on a pull request
-  whose diff against its base touches `ci/deliver_kill.py`, so a pull request that changes the
-  harness carries one full run with its measurements in its checks and step summary.
+  whose diff against its base touches `ci/deliver_kill.py` or the core's delivery loop
+  (`crates/core/src/deliver.rs`, `inbox.rs`, `inbox/` and `c6.rs`), so a pull request that changes
+  the harness or the loop carries one full run with its measurements in its checks and step
+  summary.
 
 ### 7. Budget line
 

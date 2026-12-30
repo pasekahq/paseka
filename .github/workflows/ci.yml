@@ -1483,7 +1483,9 @@ jobs:
           "$(mktemp -d -p /var/tmp paseka-kill.XXXXXX)"
           --events 300 --kills 30 --seed "$GITHUB_RUN_ID"
 
-  # Whether the pull request's diff against its base touches the kill test harness.
+  # Whether the pull request's diff against its base touches the kill test harness or the delivery
+  # loop of the core. The engine's side of C6 (crates/engine/src/serve.rs) is left to
+  # `kill-reduced`: it changes too often for a test of 24 minutes.
   kill-scope:
     needs: changes
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
@@ -1498,14 +1500,15 @@ jobs:
           fetch-depth: 0
       - id: diff
         run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- ci/deliver_kill.py; then
+          if git diff --quiet "$BASE_SHA" HEAD -- ci/deliver_kill.py crates/core/src/deliver.rs \
+            crates/core/src/inbox.rs crates/core/src/inbox/ crates/core/src/c6.rs; then
             echo "touched=false" >> "$GITHUB_OUTPUT"
           else
             echo "touched=true" >> "$GITHUB_OUTPUT"
           fi
 
   # ADR-0037 section 6: the full delivery kill test, on demand and on a pull request that
-  # changes its harness.
+  # changes its harness or the core's delivery loop.
   kill-full:
     needs: kill-scope
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.kill-scope.outputs.touched == 'true') }}
