@@ -652,9 +652,9 @@ class Dispatcher:
         return n
 
     def handle_run(self, r):
-        # A poisoned session is retried without a vendor choice, so it reads no limits.
+        # A poisoned session is retried without a vendor choice and a refusal not at all, so they read no limits.
         limits = (heads.weekly_left(self.conn, self.cfg, self.limits_fetcher, self.clock())
-                  if r['provider_failure'] and r['provider_failure'] != heads.SESSION_POISONED else None)
+                  if r['provider_failure'] and r['provider_failure'] not in heads.NOT_THE_VENDOR else None)
         with store.tx(self.conn):
             c = self.conn.execute('SELECT * FROM cards WHERE id=?', (r['card_id'],)).fetchone()
             cur = self.conn.execute('UPDATE runs SET handled=1 WHERE id=? AND handled=0', (r['id'],))
@@ -702,6 +702,10 @@ class Dispatcher:
                         'run': r['id'], 'steers': unseen, 'reason': live_error})
                     if self.reopen_for_steer(c, stopped=r):
                         return 1
+                if r['provider_failure'] == heads.REFUSAL:
+                    if not self.reopen_for_steer(c, stopped=r):  # a clarification that arrived meanwhile changes the task
+                        self.refuse(c, r)
+                    return 1
                 if r['provider_failure'] == heads.SESSION_POISONED:
                     self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r),
                               backoff=self.poisoned_before(r))
@@ -755,6 +759,10 @@ class Dispatcher:
                 else:
                     self.fail(c, f"worker {r['status']}: {r['error'] or r['outcome']}")
                 return 1
+            if r['provider_failure'] == heads.REFUSAL and r['verdict'] is None:
+                if not self.reopen_for_steer(c):
+                    self.refuse(c, r)
+                return 1
             if r['status'] == 'exited' and r['verdict'] is not None and self.head_round(c):
                 if not (r['verdict'] == 'PASS' and self.reopen_for_steer(c)):
                     store.cas_card(self.conn, c, 'check')  # the judge weighs the review
@@ -779,6 +787,9 @@ class Dispatcher:
 
     def handle_panel_run(self, c, r):
         """Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
+        if r['provider_failure'] == heads.REFUSAL:
+            self.refuse(c, r)
+            return 1
         if r['provider_failure']:
             self.record_provider_failure(r, c['via'])
         report = api.fresh_report(self.conn, r['id'])
@@ -825,9 +836,9 @@ class Dispatcher:
 
     def record_provider_failure(self, r, via=None):
         """Persist the vendor's next eligible time after a handled worker failure; a via card's failure cools down
-        only that vendor's via path (heads.cooldown_key), never the vendor's own heads. A poisoned session cools
-        down nothing: its transcript failed, not the vendor."""
-        if r['provider_failure'] == heads.SESSION_POISONED:
+        only that vendor's via path (heads.cooldown_key), never the vendor's own heads. A poisoned session and
+        a refusal cool down nothing: the transcript or the task failed, not the vendor."""
+        if r['provider_failure'] in heads.NOT_THE_VENDOR:
             return
         key = heads.cooldown_key(r['vendor'], via)
         prior, _ = store.meta_get(self.conn, key)
@@ -1369,6 +1380,13 @@ class Dispatcher:
         else:
             self.finish(c, 'blocked', reason)
 
+    def refuse(self, c, r):
+        """Inside a tx. The vendor's policy refused the head's answer: the same task would be refused again and a refusal
+        is not worked around with another vendor, so the card blocks at once and its author decides."""
+        head = f"panel {r['member']}" if r['member'] else r['role']
+        said = self.shown_error(heads.refusal(r['vendor'], self.head_log(r)) or '')
+        self.finish(c, 'blocked', f"{head}: the vendor {r['vendor']} refused to answer{said}")
+
     @staticmethod
     def no_result(c, r):
         """The local run ended without a result: the reaper ended it (its process gone, a quiet head stopped, a script
@@ -1427,9 +1445,13 @@ class Dispatcher:
         return terminal is not None and terminal[0]
 
     def vendor_error(self, r):
-        """`: ` and the error text of the head run's terminal event, on one line, redacted and cut, for the reason a
-        card shows; empty without one."""
+        """The error text of the head run's terminal event as shown_error gives it."""
         _, text = heads.terminal_event(r['vendor'], self.head_log(r)) or (False, '')
+        return self.shown_error(text)
+
+    @staticmethod
+    def shown_error(text):
+        """`: ` and the vendor's `text` on one line, redacted and cut, for the reason a card shows; empty without one."""
         text = inspect.redact(' '.join(text.split()))[:VENDOR_ERROR_CHARS]
         return f': {text}' if text else ''
 

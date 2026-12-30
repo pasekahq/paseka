@@ -42,6 +42,7 @@ class Session:
         self.messages = queue.Queue()
         self.seq, self.thread, self.turn = 0, None, None
         self.done, self.error, self.disabled = False, False, False
+        self.refused = False  # the vendor's policy refused an answer, and no clarification reached the head since
         self.model = None  # the model that answered last (heads.answered_model)
         self.pending, self.sent = {}, set()
         # A Claude head's unacknowledged wait nudges, and the journal mark after which this run's nudges are read
@@ -154,13 +155,16 @@ class Session:
                 self.answered(msg)
             if msg.get('type') == 'user' and msg.get('uuid') in self.pending:
                 self.acknowledge(self.pending.pop(msg['uuid']), msg['uuid'])
-                self.done = False
+                self.done = self.refused = False
             if msg.get('type') == 'user' and msg.get('uuid') in self.nudges:
                 self.acknowledge_nudge(self.nudges.pop(msg['uuid']), msg['uuid'])
                 self.done = False
             if msg.get('type') == 'result':
                 self.done = True
-                self.error = self.error or bool(msg.get('is_error'))
+                if heads.is_refusal(msg):
+                    self.refused = True
+                else:
+                    self.error = self.error or bool(msg.get('is_error'))
             return
         method, p = msg.get('method'), msg.get('params') or {}
         # Reject interactive requests even when they belong to a child thread.
@@ -267,7 +271,7 @@ class Session:
                 if self.woken is not None and time.monotonic() - self.woken >= WAKE_GRACE_S:
                     self.done, self.woken = True, None  # no turn followed the task's end
                 if self.done and not self.pending and not self.tasks:
-                    return 1 if self.error else 0
+                    return self.exit_code()
         except ProtocolError as e:
             self.fail(e)
             return 1
@@ -276,6 +280,11 @@ class Session:
                 self.log.write((json.dumps({'type': 'turn.completed', 'usage': self.usage}) + '\n').encode())
                 self.log.flush()
         return 1
+
+    def exit_code(self):
+        """The code of a session whose turns are done: a turn that ended on an error fails it, a refused one unless a
+        clarification followed; the turn after a nudge or a background task does not answer what was refused."""
+        return 1 if self.error or self.refused else 0
 
     def fail(self, error):
         if not self.disabled:

@@ -273,9 +273,10 @@ adapter: the `drop` adapter's older inbox library refuses them, and then only th
 ## Provider failures
 
 The runner gives a worker head run that did not end well its class in `runs.provider_failure`
-(`heads.provider_failure`). The vendor's terminal event in the head's root stream decides (`heads.terminal_event`): a
+(`heads.provider_failure`), a reviewer's run only the class `refusal`. The vendor's terminal event in the head's root stream decides (`heads.terminal_event`): a
 Claude head's last `result`; a codex head's last `turn/completed` or final `error` notification (app-server), else
-its last `turn.completed`, `turn.failed` or `error` (exec). The text of an error event is matched against
+its last `turn.completed`, `turn.failed` or `error` (exec). A run whose last error `result` has the `stop_reason`
+`refusal` is `refusal`, whatever its text (`heads.refusal`; codex names no such reason). Else the text of an error event is matched against
 `heads.PROVIDER_FAILURES` in order: `http_429`, `usage_limit` (a billing `credit balance` refusal too), `http_401`
 (`heads.HTTP_401`), `http_5xx`, `network`, `session_poisoned` (a 400 invalid-request error: the vendor refuses the
 transcript, which cannot go on). Text of the
@@ -284,6 +285,15 @@ matched, and then only its lines that are no stream event. A run no pattern matc
 wrote no output token; the reaper gives that class to a head that was gone before it wrote a log line. A head
 run without a class that exits non-zero after an error event fails its round with that event's text in the reason
 (`Dispatcher.vendor_error`: one line, redacted, at most 200 characters), so the card shows why the answer broke off.
+
+`refusal` (the vendor's policy refused the answer) blocks the card at once, a reviewer's or a panel member's too
+(`Dispatcher.refuse`): the board shows it waiting with cause `failure` and the reason `<head>: the vendor <vendor>
+refused to answer: ` and the vendor's text, and its author decides: cancel it, or give the task anew in other words. The
+same task would be refused again and a refusal is not worked around, so it opens no cooldown and gets no retry and no
+other vendor. Only a clarification the head had not seen, which may change the task, queues another round (a panel takes
+none), and a live head that got one after the refusal goes on; a turn after a nudge or a background task does not lift
+the refusal (`live.Session.refused`). A reviewer's verdict written
+before the refusal counts. A series goes on with its next period.
 
 `session_poisoned` fails the round (`Dispatcher.fail`, one retry) with the run's break context as the next worker's
 feedback, and the next head is a new session: the hive passes no resume flag. The retry starts at once, unless the
@@ -296,7 +306,7 @@ such a head left running: `hive/RESULTS_AND_GATES.md`.
 
 ## Cooldowns
 
-A vendor's provider failures but `session_poisoned` open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
+A vendor's provider failures but `session_poisoned` and `refusal` open `provider_cooldown:<vendor>` in `meta` (`Dispatcher.record_provider_failure`,
 `[provider_cooldown] base_s` doubling up to `max_s`; a run of the vendor that exits 0 deletes it), and an external
 executor's refused login `executor_cooldown:<name>` (`Dispatcher.start_cooldown`, its `cooldown_s`). While one is
 active (`until` after now), `heads.allowed_vendors` leaves the vendor out and `admit_external` holds the executor's

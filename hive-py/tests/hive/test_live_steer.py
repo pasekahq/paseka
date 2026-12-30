@@ -318,6 +318,20 @@ def test_claude_session_task_ending_inside_a_turn_needs_no_new_turn():
     assert s.tasks == {'bg-2', 'bg-3'}
 
 
+def test_only_a_clarification_after_a_refusal_lets_the_session_end_well_and_no_other_error_is_lifted():
+    s = claude_session()
+    s.refused, s.nudges, s.pending = False, {}, {'steer-1': 1, 'steer-2': 2}
+    s.acknowledge = lambda steer, receipt: None
+    end = {'type': 'result', 'session_id': 'session'}
+    refusal = {**end, 'is_error': True, 'stop_reason': 'refusal'}
+    codes = []
+    steers = [{'type': 'user', 'session_id': 'session', 'uuid': f'steer-{n}'} for n in (1, 2)]
+    for event in (refusal, end, steers[0], end, {**end, 'is_error': True}, steers[1], end):
+        s.observe(event)
+        codes.append(s.exit_code())
+    assert codes == [1, 1, 0, 0, 1, 1, 1]
+
+
 SENT = 1000  # when `steered` posts its steers
 
 

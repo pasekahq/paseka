@@ -445,10 +445,27 @@ def terminal_event(vendor, log_text):
     return last or last_exec
 
 
+def is_refusal(event):
+    """The Claude `result` says that the vendor's policy refused the answer: an error with the `stop_reason` `refusal`,
+    whatever its text."""
+    return bool(event.get('is_error')) and event.get('stop_reason') == REFUSAL
+
+
+def refusal(vendor, log_text):
+    """The vendor's words when the last error that ended a turn of the head is a refusal (is_refusal), else None; a live
+    head may have answered a nudge after it. Codex names no such reason."""
+    errors = ([d for d in root_events(vendor, log_text) if d.get('type') == 'result' and d.get('is_error')]
+              if vendor == 'claude' else [])
+    return str(errors[-1].get('result') or '') if errors and is_refusal(errors[-1]) else None
+
+
 # A refused or expired login (the watchdog's vendor_auth reads the run's log with it too).
 HTTP_401 = (r'\b(?:HTTP[/ ]?401|status(?:[ _]code)?["\s:]+401|unauthorized|authentication failed'
             r'|failed to authenticate|authentication_failed|authentication_error|API Error:? 401)\b')
 SESSION_POISONED = 'session_poisoned'
+REFUSAL = 'refusal'  # the `stop_reason` of the vendor and the class
+# The classes that say nothing about the vendor's health: no cooldown, no failover, no wait for an outage.
+NOT_THE_VENDOR = (SESSION_POISONED, REFUSAL)
 # Checked in order; the first class whose pattern matches wins.
 PROVIDER_FAILURES = (
     ('http_429', r'\b(?:HTTP[/ ]?429|status(?:[ _]code)?["\s:]+429|too many requests)\b'),
@@ -470,6 +487,8 @@ def provider_failure(vendor, status, code, log_text, tokens_out, stopped=False):
     terminal = terminal_event(vendor, log_text)
     if status == 'exited' and code == 0 and not (terminal and terminal[0]):
         return None
+    if refusal(vendor, log_text) is not None:
+        return REFUSAL
     if terminal is None:
         text = '\n'.join(line for line in log_text.splitlines() if not stream_event(line))
     else:

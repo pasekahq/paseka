@@ -268,7 +268,9 @@ def main(argv=None):
                    if status == 'exited' and not is_script and heads.TAG_ENV in job['env'] and not stopping.is_set()
                    else None)
         provider_failure = (heads.provider_failure(job['vendor'], status, code, text, tout, stopping.is_set())
-                            if job['role'] == 'worker' and not is_script and refusal is None else None)
+                            if not is_script and refusal is None else None)
+        if job['role'] != 'worker' and provider_failure != heads.REFUSAL:
+            provider_failure = None  # a reviewer's other failures only fail its round
         if is_script:
             source, report = 'stdout', text
             report_file.write_text(text)
