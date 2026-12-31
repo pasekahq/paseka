@@ -109,7 +109,8 @@ impl SeedRecord {
 }
 
 /// A ref `forget` takes (ADR-0051 section 5). Each reaches the current facts whose
-/// `source_ref` is its text; a record also reaches those its accepted proposals wrote.
+/// `source_ref` is its text; a record also reaches those its accepted proposals wrote, and the
+/// current copies of all those facts (an entity merge gives a moved fact a new id).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgetRef {
     /// The seedbed record with this `seq`, which the garden marks.
@@ -487,14 +488,17 @@ impl Store {
             };
             let queue = tx.execute(
                 "INSERT OR IGNORE INTO forget_queue (fact_id, ref, marked_at, reason, queued_at)
+                 WITH reached(id) AS MATERIALIZED (
+                   SELECT id FROM facts WHERE source_ref = ?1
+                   UNION
+                   SELECT p.fact_id FROM edge_proposal p WHERE p.seed = ?5 AND p.status = 'accepted')
                  SELECT f.id, ?1, ?2, ?3, ?4 FROM facts f
                  WHERE f.superseded_at IS NULL
-                   AND EXISTS (
-                     SELECT 1 FROM facts s
-                     WHERE (s.source_ref = ?1
-                            OR s.id IN (SELECT p.fact_id FROM edge_proposal p
-                                        WHERE p.seed = ?5 AND p.status = 'accepted'))
-                       AND (f.id = s.id OR (f.id > s.id || '~' AND f.id < s.id || char(127))))
+                   AND f.id IN (
+                     SELECT id FROM reached
+                     UNION
+                     SELECT c.id FROM reached r CROSS JOIN facts c
+                     ON c.id > r.id || '~' AND c.id < r.id || char(127))
                  ORDER BY f.seq",
                 params![r.text(), marked_at, why, at, r.seed()],
             )?;
