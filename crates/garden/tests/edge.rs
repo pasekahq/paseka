@@ -14,7 +14,7 @@ use paseka_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcom
 use paseka_garden::judge;
 use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind};
 use paseka_garden::search::Basis;
-use paseka_garden::store::{MergeOrigin, OWNER, Store};
+use paseka_garden::store::{ForgetRef, MergeOrigin, OWNER, Store};
 use paseka_garden::wire::c7;
 use support::{
     OWNER_ALIASES, OWNER_NAME, Scratch, address, bulk_import, cand, cand_of, entity, fact,
@@ -2082,4 +2082,48 @@ fn without_an_owner_a_name_resolves_per_kind_and_every_fact_waits() {
     assert_eq!(entities, ["ada-example", "ada-example-2", "ada"]);
     assert_eq!(g.store().owner().unwrap(), None);
     assert_eq!(judge::stats(g.store()).unwrap().waiting, 3);
+}
+
+#[test]
+fn a_forget_of_a_record_queues_the_fact_its_entity_merge_moved() {
+    let mut store = Store::open_in_memory().unwrap();
+    let said = observed(cand("Ada Example", "Ada sings in a choir."), 100);
+    let seq = seed_record(&mut store, &said, 300);
+    let answers = Edge::new(&mut store, EdgeConfig::default())
+        .process_seed(seq, None, 400)
+        .unwrap();
+    let id = FactId(answers[0].fact_id.clone().unwrap());
+    let ada = store.fact(&id).unwrap().unwrap().entity;
+    let other = Edge::new(&mut store, EdgeConfig::default())
+        .propose(&cand("Bo Sample", "Bo rows boats."), 450)
+        .unwrap();
+    let bo = store.fact(&accepted(&other)).unwrap().unwrap().entity;
+    store
+        .merge_entities(&ada, &bo, &MergeOrigin::new("owner"), 500)
+        .unwrap();
+    let changed = store
+        .forget(&[ForgetRef::Seed(seq)], "The owner asked.", "s-forget", 600)
+        .unwrap();
+    assert_eq!(
+        changed[0].queue, 1,
+        "the fact the merge moved is queued by its record"
+    );
+    let moved = store.forget_queue().unwrap()[0].fact.clone();
+    let found = |store: &Store| {
+        store
+            .lexical_of(&bo, "choir", 10, 800, 800, false)
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == moved)
+    };
+    assert!(
+        found(&store),
+        "the moved fact is searchable before the night"
+    );
+    let row = store.forget_queue().unwrap()[0].id;
+    store.clear_forgotten(row, 700).unwrap();
+    assert!(
+        !found(&store),
+        "the night clears the moved fact from search"
+    );
 }
