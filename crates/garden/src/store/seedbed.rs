@@ -489,18 +489,12 @@ impl Store {
                 "INSERT OR IGNORE INTO forget_queue (fact_id, ref, marked_at, reason, queued_at)
                  SELECT f.id, ?1, ?2, ?3, ?4 FROM facts f
                  WHERE f.superseded_at IS NULL
-                   AND f.id IN (
-                     WITH RECURSIVE chain(id) AS (
-                       SELECT f0.id FROM facts f0
-                       WHERE f0.source_ref = ?1
-                         OR f0.id IN (SELECT p.fact_id FROM edge_proposal p
-                                      WHERE p.seed = ?5 AND p.status = 'accepted')
-                       UNION
-                       SELECT n.id FROM chain c
-                       JOIN facts o ON o.id = c.id
-                       JOIN facts n ON n.id = o.superseded_by AND n.entity <> o.entity
-                     )
-                     SELECT id FROM chain)
+                   AND EXISTS (
+                     SELECT 1 FROM facts s
+                     WHERE (s.source_ref = ?1
+                            OR s.id IN (SELECT p.fact_id FROM edge_proposal p
+                                        WHERE p.seed = ?5 AND p.status = 'accepted'))
+                       AND (f.id = s.id OR (f.id > s.id || '~' AND f.id < s.id || char(127))))
                  ORDER BY f.seq",
                 params![r.text(), marked_at, why, at, r.seed()],
             )?;

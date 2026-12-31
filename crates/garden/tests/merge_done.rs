@@ -19,14 +19,14 @@ use paseka_garden::model::{
     Entity, EntityId, EntityKind, Fact, FactId, Sensitivity, Source, SourceKind,
 };
 use paseka_garden::serve::{Server, TIMEOUT, open};
-use paseka_garden::store::{MergeOrigin, MergeRecord, MergeVerdict, Sameness};
+use paseka_garden::store::{ForgetRef, MergeOrigin, MergeRecord, MergeVerdict, Sameness};
 use paseka_garden::wire::c7;
 use paseka_garden::worker::Wake;
 use serde_json::json;
 use support::{
-    Fake, MERGE_JUDGE, OWNER_ALIASES, OWNER_NAME, Scratch, all_rows, apply, attributed, call,
-    entity, entity_id, fact, hits, lexical_garden, merge_take, merge_verdict, owner_garden,
-    pair_ids, place, preference, unresolved_garden, visit_with,
+    Fake, MERGE_JUDGE, OWNER_ALIASES, OWNER_NAME, Scratch, all_rows, apply, attributed, call, cand,
+    entity, entity_id, fact, hits, lexical_garden, merge_take, merge_verdict, observed,
+    owner_garden, pair_ids, place, preference, seed_record, unresolved_garden, visit_with,
 };
 
 const T: i64 = 1_800_000_000;
@@ -322,6 +322,58 @@ fn a_clashing_fact_is_superseded_by_rank_before_the_merge_and_can_be_undone() {
     let restored = undone(&mut g, change.change_id);
     assert_eq!(restored.text, "Lives at 9 Birch Road.");
     assert_eq!(restored.entity, entity_id("p-alex"));
+}
+
+/// A clash the merge settles closes the losing address without a copy, and a forget of the record
+/// that wrote it queues nothing: the winning address, on the other entity, stays current and
+/// unqueued, by a `seed:` ref and by a `c8:` ref.
+#[test]
+fn a_forget_of_the_record_that_lost_a_clash_queues_nothing_of_the_winner() {
+    for by_seed in [true, false] {
+        let mut g = lexical_garden(&[("p-alex", "Alexander Kern"), ("p-sasha", "Sasha")], &[]);
+        let (source_ref, forget) = if by_seed {
+            let said = observed(cand("Sasha", "Lives at 9 Birch Road."), T + 50);
+            let seq = seed_record(&mut g.store_mut(), &said, T + 50);
+            (format!("seed:{seq}"), ForgetRef::Seed(seq))
+        } else {
+            ("c8:41".to_owned(), ForgetRef::Journal("c8:41".to_owned()))
+        };
+        let mut lost = attributed(
+            "address",
+            fact(
+                "f-home-s",
+                "p-sasha",
+                "Lives at 9 Birch Road.",
+                T + 50,
+                T + 50,
+            ),
+        );
+        lost.provenance.kind = SourceKind::Agent;
+        lost.provenance.source_ref = source_ref;
+        g.store_mut()
+            .insert_facts(&[
+                fact("f-mill", "p-alex", "Works at the mill.", T, T),
+                attributed(
+                    "address",
+                    fact("f-home-a", "p-alex", "Lives at 3 Linden Lane.", T, T),
+                ),
+                lost,
+            ])
+            .unwrap();
+        let answer = done(
+            &mut g,
+            vec![judged("p-alex", "p-sasha", c7::MergeDecision::Same)],
+        );
+        assert_eq!(answer[0].superseded, ["f-home-s"], "by_seed={by_seed}");
+        let changed = g
+            .store_mut()
+            .forget(&[forget], "The owner asked.", "s-forget", UNDO)
+            .unwrap();
+        assert_eq!(changed[0].queue, 0, "by_seed={by_seed}");
+        let queued = g.store().forget_queue().unwrap().len();
+        assert_eq!(queued, 0, "by_seed={by_seed}");
+        assert!(current(&g, "f-home-a").is_some(), "by_seed={by_seed}");
+    }
 }
 
 #[test]
