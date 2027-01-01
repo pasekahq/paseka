@@ -231,13 +231,14 @@ pub fn copy_databases(
             }
         };
         freed = freed.saturating_add(removals.iter().map(|(_, size)| size).sum());
-        // A rows copy writes text: blobs in hex, so up to twice the database.
+        // A rows copy writes text, blobs in hex, so up to twice the database, and builds a database
+        // from it to check it.
         let size = source
             .db
             .size
             .saturating_add(source.wal.map_or(0, |w| w.size));
         need = need.saturating_add(if db.rows {
-            size.saturating_mul(2)
+            size.saturating_mul(3)
         } else {
             size
         });

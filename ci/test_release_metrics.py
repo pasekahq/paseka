@@ -13,13 +13,17 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from ci.release_metrics import ASSET, MARKER, RECORDS_ASSET, ApiError, main
+from ci.github_api import ApiError
+from ci.release_metrics import (ASSET, EVALS_PIN, EVALS_RECORDS, EVALS_REPO, MARKER, RECORD_ARTIFACTS,
+                                RECORDS_ASSET, GitHub, _blob_id, main)
 
 ROOT = Path(__file__).resolve().parent.parent
 SHA = "c" * 40
 PARENT = "b" * 40
 OTHER = "e" * 40
+OLD_PIN = "d" * 40
 
 # ------------------------------------------------------------------ fakes and builders
 
@@ -42,9 +46,9 @@ def artifact(aid, name, run_id, files, expired=False, head=SHA, created="2026-01
             "workflow_run": {"id": run_id, "head_sha": head}, "files": files}
 
 
-def record(metric, value, commit=None):
-    """One ``paseka-metric`` version 1 record as a snapshot eval job writes it."""
-    return json.dumps({"kind": "paseka-metric", "version": 1, "metric": metric, "value": value,
+def record(metric, value, commit=None, version=1):
+    """One ``paseka-metric`` record as a snapshot eval job writes it."""
+    return json.dumps({"kind": "paseka-metric", "version": version, "metric": metric, "value": value,
                        "unit": "share", "n": 10, "subject": {"release": "unreleased",
                                                              "commit": commit}})
 
@@ -52,13 +56,17 @@ def record(metric, value, commit=None):
 class FakeGitHub:
     """In-memory releases, runs and artifacts; records the writes."""
 
-    def __init__(self, releases, runs=None, artifacts=(), ancestors=(), assets=None, fail=None):
+    repo = "o/r"
+
+    def __init__(self, releases, runs=None, artifacts=(), ancestors=(), assets=None, fail=None,
+                 texts=None):
         self._releases = releases
         self._runs = runs or {}
         self._artifacts = list(artifacts)
         self._ancestors = set(ancestors)
         self._assets = assets or {}
         self._fail = fail
+        self._texts = texts or {}  # (repo, ref, path) -> text
         self.uploads = []
         self.notes = []
 
@@ -88,6 +96,16 @@ class FakeGitHub:
     def is_ancestor(self, ancestor, commit):
         self._check("is_ancestor")
         return (ancestor, commit) in self._ancestors
+
+    def file(self, repo, path, ref):
+        self._check("file")
+        return self._texts.get((repo, ref, path))
+
+    def files(self, repo, path, ref):
+        self._check("files")
+        return {p.removeprefix(f"{path}/"): _blob_id(text.encode())
+                for (r, at, p), text in self._texts.items()
+                if (r, at) == (repo, ref) and p.startswith(f"{path}/")}
 
     def download_asset(self, asset, dest):
         self._check("download_asset")
@@ -305,6 +323,51 @@ class ProfileReports(Case):
         self.assertEqual([u[:2] for u in gh.uploads], [("v0.1.0", ASSET)])
         self.assertEqual(len(gh.notes), 1)
 
+    def second_release(self, runs, artifacts, ancestors=()):
+        """The driver's run for v0.1.1, whose previous release measured ``long`` on 2 January."""
+        previous = json.dumps({"profiles": {"long": {"run_at": "2026-01-02T00:00:00Z"}}})
+        gh = FakeGitHub([release("v0.1.1", 6), release("v0.1.0", 5, [(50, ASSET)])], runs=runs,
+                        artifacts=artifacts, ancestors=ancestors, assets={50: previous.encode()})
+        code, out = drive(gh, "v0.1.1", fake_evals(self.root), self.work)
+        self.assertEqual(code, 0, out)
+        return runner_inputs(self.root)["reports"], gh.notes[0][1], out
+
+    def long_run(self, head, day):
+        at = f"2026-01-{day:02}T00:00:00Z"
+        report = json.dumps({"run_at": at})
+        return ({"assurance.yml": [run_of(1, head, at, "workflow_dispatch")]},
+                [artifact(11, "evals-long", 1, {"report.json": report}, head=head, created=at)],
+                report)
+
+    def test_a_run_the_previous_release_had_already_is_carried(self):
+        runs, artifacts, _ = self.long_run(PARENT, 2)
+        reports, notes, out = self.second_release(runs, artifacts, {(PARENT, SHA)})
+        self.assertEqual(reports, [])
+        self.assertNotIn("earlier commit", notes)
+        self.assertIn("long report: no run since the previous release's of 2026-01-02T00:00:00Z",
+                      out)
+
+    def test_a_newer_run_of_an_ancestor_is_taken_and_named(self):
+        runs, artifacts, report = self.long_run(PARENT, 3)
+        reports, notes, _ = self.second_release(runs, artifacts, {(PARENT, SHA)})
+        self.assertEqual(reports, [report])
+        self.assertTrue(notes.endswith("Eval metrics of fake.\n\nProfile `long` was measured on "
+                                       "2026-01-03 at the earlier commit bbbbbbbbbbbb.\n"), notes)
+
+    def test_a_run_of_the_releases_own_commit_is_its_own_whatever_its_date(self):
+        runs, artifacts, report = self.long_run(SHA, 2)
+        reports, notes, _ = self.second_release(runs, artifacts)
+        self.assertEqual(reports, [report])
+        self.assertNotIn("earlier commit", notes)
+
+    def test_without_a_previous_file_an_ancestors_run_is_named_with_its_date_and_commit(self):
+        runs, artifacts, _ = self.long_run(PARENT, 1)
+        gh = FakeGitHub(self.RELEASES, runs=runs, artifacts=artifacts, ancestors={(PARENT, SHA)})
+        code, out = drive(gh, "v0.1.0", fake_evals(self.root), self.work)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Profile `long` was measured on 2026-01-01 at the earlier commit "
+                      "bbbbbbbbbbbb.", gh.notes[0][1])
+
     def test_an_artifact_without_its_report_fails(self):
         runs = {"ci.yml": [run_of(1, SHA, "2026-01-01T00:00:00Z")]}
         artifacts = [artifact(11, "evals-fast", 1, {"other.json": "{}"})]
@@ -366,13 +429,30 @@ class Records(Case):
         ]
         gh, code, out = self.drive_records(artifacts)
         self.assertEqual(code, 0, out)
-        self.assertEqual([u[1] for u in gh.uploads], [ASSET, RECORDS_ASSET])
+        self.assertEqual([u[1] for u in gh.uploads], [RECORDS_ASSET, ASSET])
         got = self.uploaded_records(gh)
         self.assertEqual([r["metric"] for r in got],
                          ["retrieval.mrr", "retrieval.hit@1", "gardener.accepted_facts"])
         # A record without a commit gets its run's head; a record with one keeps it.
         self.assertEqual([r["subject"]["commit"] for r in got], [SHA, SHA, OTHER])
         self.assertIn("3 records in paseka-metrics.jsonl", out)
+
+    def test_the_records_of_the_profiles_reach_the_asset(self):
+        gh, code, out = self.drive_records(
+            [artifact(11, "metrics-evals-fast", 1, {"records.jsonl": record("retrieval.recall@3", 0.5)}),
+             artifact(12, "metrics-evals-long", 2, {"records.jsonl": record("retrieval.recall@10", 0.7)})])
+        self.assertEqual(code, 0, out)
+        got = self.uploaded_records(gh)
+        self.assertEqual([(r["metric"], r["value"], r["subject"]["commit"]) for r in got],
+                         [("retrieval.recall@3", 0.5, SHA), ("retrieval.recall@10", 0.7, SHA)])
+
+    def test_the_workflows_upload_the_records_of_both_profiles(self):
+        for workflow, name in (("ci.yml", "metrics-evals-fast"), ("assurance.yml", "metrics-evals-long")):
+            with self.subTest(name=name):
+                self.assertIn(name, RECORD_ARTIFACTS)
+                text = (ROOT / ".github/workflows" / workflow).read_text("utf-8")
+                self.assertIn(f"          name: {name}\n", text)
+                self.assertIn(f"--records {name}/records.jsonl", text)
 
     def test_the_newest_live_artifact_of_the_commit_or_an_ancestor_is_taken(self):
         name = "metrics-evals-snapshot"
@@ -427,6 +507,180 @@ class Records(Case):
         self.assertEqual(code, 0, out)
         self.assertIn("paseka-metrics.jsonl and set the notes", out)
         self.assertEqual((gh.uploads, gh.notes), ([], []))
+
+
+class EvalsRecords(Case):
+    """The records of runs outside CI, committed to paseka-evals."""
+
+    RELEASES = [release("v0.1.1", 6), release("v0.1.0", 5, [(50, ASSET)])]
+
+    def drive_evals(self, now, before=None, artifacts=(), ancestors=((PARENT, SHA),), fail=None,
+                    tag="v0.1.1", releases=None, more_texts=None):
+        """Drives a release whose pinned paseka-evals has the files ``now``; the pin of the
+        previous release v0.1.0 has ``before``, None: v0.1.0 has no pin."""
+        texts = {}
+        if before is not None:
+            texts[("o/r", "v0.1.0", EVALS_PIN)] = f"{OLD_PIN}\n"
+            for name, text in before.items():
+                texts[(EVALS_REPO, OLD_PIN, f"{EVALS_RECORDS}/{name}")] = text
+        texts.update(more_texts or {})
+        root = Path(tempfile.mkdtemp(dir=self.root))
+        evals = fake_evals(root)
+        (evals / EVALS_RECORDS).mkdir(parents=True)
+        for name, text in now.items():
+            (evals / EVALS_RECORDS / name).write_text(text, "utf-8")
+        gh = FakeGitHub(releases or self.RELEASES, artifacts=artifacts, ancestors=ancestors,
+                        texts=texts, fail=fail, assets={50: b"{}"})
+        code, out = drive(gh, tag, evals, root / "work")
+        found = [data for _, name, data in gh.uploads if name == RECORDS_ASSET]
+        got = [json.loads(line) for line in found[0].decode().splitlines()] if found else []
+        return got, code, out
+
+    def test_the_records_added_since_the_previous_releases_pin_go_out(self):
+        old = record("answer.accuracy", 0.5, commit=PARENT)
+        got, code, out = self.drive_evals(
+            {"old.jsonl": old, "new.jsonl": record("answer.accuracy", 0.7, commit=PARENT)},
+            before={"old.jsonl": old})
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r["value"] for r in got], [0.7])
+        self.assertIn("records: 1 of new.jsonl of paseka-evals\n", out)
+        self.assertNotIn("old.jsonl", out)
+
+    def test_a_changed_file_gives_its_new_records_only(self):
+        kept = record("answer.accuracy", 0.5, commit=PARENT)
+        got, code, out = self.drive_evals(
+            {"run.jsonl": kept + "\n" + record("answer.accuracy", 0.6, commit=PARENT) + "\n"},
+            before={"run.jsonl": kept + "\n"})
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r["value"] for r in got], [0.6])
+
+    def test_a_line_corrected_since_the_previous_pin_does_not_fail_the_release(self):
+        kept = record("answer.accuracy", 0.5, commit=PARENT)
+        got, code, out = self.drive_evals(
+            {"run.jsonl": kept + "\n" + record("answer.accuracy", 0.6, commit=PARENT)},
+            before={"run.jsonl": kept + "\n{broken"})
+        self.assertEqual((code, [r["value"] for r in got]), (0, [0.6]), out)
+
+    def test_the_records_of_a_release_whose_job_failed_go_out_with_the_next(self):
+        # v0.1.1 has the new pin, which holds the file, and no metrics file: its job failed.
+        text, new_pin = record("answer.accuracy", 0.7, commit=PARENT), "a" * 40
+        got, code, out = self.drive_evals(
+            {"run.jsonl": text}, before={}, tag="v0.1.2",
+            releases=[release("v0.1.2", 7)] + self.RELEASES,
+            more_texts={("o/r", "v0.1.1", EVALS_PIN): new_pin,
+                        (EVALS_REPO, new_pin, f"{EVALS_RECORDS}/run.jsonl"): text})
+        self.assertEqual((code, [r["value"] for r in got]), (0, [0.7]), out)
+
+    def test_without_an_earlier_pin_every_record_of_the_history_goes_out(self):
+        files = {"a.jsonl": record("answer.accuracy", 0.5, commit=PARENT),
+                 "b.jsonl": record("answer.accuracy", 0.6, commit=SHA)}
+        got, code, out = self.drive_evals(files)
+        self.assertEqual((code, [r["value"] for r in got]), (0, [0.5, 0.6]), out)
+        # The first release of all has no previous one to compare with.
+        got, code, out = self.drive_evals(files, tag="v0.1.0")
+        self.assertEqual((code, [r["value"] for r in got]), (0, [0.5, 0.6]), out)
+
+    def test_a_record_of_another_history_or_of_no_commit_is_left_out(self):
+        text = "\n".join([record("answer.accuracy", 0.5, commit=OTHER),
+                          record("answer.accuracy", 0.6),
+                          record("answer.accuracy", 0.7, commit=PARENT)])
+        got, code, out = self.drive_evals({"run.jsonl": text}, before={})
+        self.assertEqual(code, 0, out)
+        self.assertEqual([(r["value"], r["subject"]["commit"]) for r in got], [(0.7, PARENT)])
+        self.assertIn("records: 1 of run.jsonl of paseka-evals, 2 left out: no subject.commit in "
+                      "this release's history", out)
+
+    def test_records_of_version_1_x_are_taken_as_they_are_and_2_fails(self):
+        got, code, out = self.drive_evals(
+            {"run.jsonl": record("answer.accuracy", 0.5, commit=PARENT, version=1.1)}, before={})
+        self.assertEqual((code, [r["version"] for r in got]), (0, [1.1]), out)
+        for version in (2, "1.1", True):
+            with self.subTest(version=version):
+                got, code, out = self.drive_evals(
+                    {"run.jsonl": record("answer.accuracy", 0.5, commit=PARENT) + "\n"
+                     + record("answer.accuracy", 0.5, commit=PARENT, version=version)}, before={})
+                self.assertEqual((code, got), (1, []))
+                self.assertIn("records: results/metrics/run.jsonl: line 2 is no paseka-metric "
+                              "version 1 record", out)
+
+    def test_a_record_a_ci_job_gave_too_appears_once(self):
+        same = record("retrieval.mrr", 0.5, commit=PARENT)
+        got, code, out = self.drive_evals(
+            {"run.jsonl": same}, before={},
+            artifacts=[artifact(11, "metrics-evals-snapshot", 1, {"records.jsonl": same})])
+        self.assertEqual((code, len(got)), (0, 1), out)
+
+    def test_an_api_error_fails_the_step_and_writes_nothing(self):
+        for call in ("file", "files", "is_ancestor"):
+            with self.subTest(call=call):
+                got, code, out = self.drive_evals(
+                    {"run.jsonl": record("answer.accuracy", 0.5, commit=PARENT)}, before={},
+                    fail=call)
+                self.assertEqual((code, got), (1, []))
+                self.assertIn(f"::error title=release metrics records::records: {call}: HTTP 502",
+                              out)
+
+
+class Api(unittest.TestCase):
+    """What the driver makes of a 404 of the REST API."""
+
+    def github(self, status):
+        class Answers(GitHub):
+            def send(self, method, url, data=None, headers=None):
+                raise ApiError(f"{method} {url}: HTTP {status}", status)
+
+        return Answers("o/r", None)
+
+    def test_a_missing_file_directory_or_commit_is_no_error(self):
+        gh = self.github(404)
+        self.assertIsNone(gh.file("o/r", "ci/x.pin", "v1"))
+        self.assertEqual(gh.files("o/r", "results", "v1"), {})
+        self.assertFalse(gh.is_ancestor(OTHER, SHA))
+
+    def test_a_file_and_a_directory_are_read_at_the_ref(self):
+        asked = []
+
+        class Answers(GitHub):
+            def send(self, method, url, data=None, headers=None):
+                asked.append((method, url, (headers or {}).get("Accept")))
+                if headers:
+                    return b"pin\n", None
+                return json.dumps([{"name": "a.jsonl", "sha": "1", "type": "file"},
+                                   {"name": "sub", "sha": "2", "type": "dir"}]).encode(), None
+
+        gh = Answers("o/r", None)
+        self.assertEqual(gh.file("o/r", "ci/x.pin", "v1"), "pin\n")
+        self.assertEqual(gh.files("o/e", "results/metrics", "abc"), {"a.jsonl": "1"})
+        self.assertEqual(asked, [
+            ("GET", "https://api.github.com/repos/o/r/contents/ci/x.pin?ref=v1",
+             "application/vnd.github.raw+json"),
+            ("GET", "https://api.github.com/repos/o/e/contents/results/metrics?ref=abc", None)])
+
+    def test_any_other_status_is(self):
+        gh = self.github(403)
+        for call in (lambda: gh.file("o/r", "ci/x.pin", "v1"),
+                     lambda: gh.files("o/r", "results", "v1"),
+                     lambda: gh.is_ancestor(OTHER, SHA)):
+            with self.assertRaises(ApiError):
+                call()
+
+    def test_a_blob_id_is_gits(self):
+        self.assertEqual(_blob_id(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a")
+
+
+class RunnerEnvironment(Case):
+    def test_the_runner_gets_the_environment_without_the_token(self):
+        script = fake_evals(self.root) / "paseka-evals"
+        seen = self.root / "env.json"
+        dump = f"import json, os, pathlib\npathlib.Path({str(seen)!r}).write_text("
+        script.write_text(script.read_text("utf-8") + dump + "json.dumps(dict(os.environ)))\n")
+        with mock.patch.dict(os.environ, GH_TOKEN="synthetic", GITHUB_TOKEN="synthetic", OTHER="kept"):
+            code, out = drive(FakeGitHub([release("v0.1.0", 5)]), "v0.1.0", script.parent,
+                              self.root / "work")
+        self.assertEqual(code, 0, out)
+        env = json.loads(seen.read_text("utf-8"))
+        self.assertEqual(env.get("OTHER"), "kept")
+        self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN"} & env.keys())
 
 
 class Failures(Case):
@@ -489,6 +743,23 @@ class RealRunner(Case):
         carried = json.loads(second.uploads[0][2])
         self.assertEqual(carried["release"], "v0.1.1")
         self.assertEqual(carried["profiles"]["long"]["release"], "v0.1.0")
+
+    def test_two_releases_over_one_ancestor_run_show_it_as_the_last_run_in_the_second(self):
+        runs = {"assurance.yml": [run_of(1, PARENT, "2026-01-01T00:00:00Z", "pull_request")]}
+        artifacts = [artifact(11, "evals-long", 1, {
+            "report.json": profile_report("long", "2026-01-01T00:00:00Z", 0.75)}, head=PARENT)]
+        line = {"runs": runs, "artifacts": artifacts, "ancestors": {(PARENT, SHA), (PARENT, OTHER)}}
+        first = FakeGitHub([release("v0.1.0", 5)], **line)
+        code, out = drive(first, "v0.1.0", self.evals, self.work / "first")
+        self.assertEqual(code, 0, out)
+        [(_, _, metrics)] = first.uploads
+
+        second = FakeGitHub([release("v0.1.1", 6), release("v0.1.0", 5, [(50, ASSET)])],
+                            assets={50: metrics}, **line)
+        code, out = drive(second, "v0.1.1", self.evals, self.work / "second", commit=OTHER)
+        self.assertEqual(code, 0, out)
+        self.assertIn("| retrieval | recall@3 | synthetic | long | 0.750 | 0.750 | "
+                      "last run 2026-01-01 (v0.1.0) |", second.notes[0][1])
 
     def test_a_malformed_previous_file_is_exit_2_and_fails(self):
         gh = FakeGitHub([release("v0.1.1", 6), release("v0.1.0", 5, [(50, ASSET)])],

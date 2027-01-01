@@ -250,7 +250,7 @@ pub fn kind_json(conn: &Connection, ctx: &Ctx, k: &Kind) -> Result<Value, Fail> 
     // The form sends every field back; `builtin` is shown by the name only.
     let goal = |period: &str| -> Result<Value, Fail> {
         Ok(goal_on(conn, k.id, period, &ctx.day)?
-            .and_then(|g| g.min.or(g.max))
+            .and_then(|g| g.min)
             .map_or(Value::Null, amount::number))
     };
     Ok(json!({
@@ -424,8 +424,8 @@ fn set_goal(
     Ok(())
 }
 
-/// The minimum of a form's goal field over the goal in force: empty clears it, a number sets the
-/// minimum and keeps a maximum.
+/// The minimum of a form's goal field over the goal in force: empty clears it, a number sets it.
+/// A maximum, which the form does not show, stays unless the new minimum is above it.
 fn form_goal(
     conn: &Connection,
     ctx: &Ctx,
@@ -435,20 +435,17 @@ fn form_goal(
 ) -> Result<(), Fail> {
     let now = goal_on(conn, kind, period, &ctx.day)?;
     let text = amount::text_of(value).unwrap_or_default();
-    if value.is_null() || text.trim().is_empty() {
-        if now.is_some() {
-            set_goal(conn, ctx, kind, period, None, &ctx.day)?;
-        }
-        return Ok(());
-    }
-    let min = amount::parse(&text).map_err(|e| invalid(format!("goal_{period}: {e}")))?;
-    let max = now.and_then(|g| g.max).filter(|max| *max >= min);
-    let next = Goal {
-        min: Some(min),
-        max,
+    let min = if value.is_null() || text.trim().is_empty() {
+        None
+    } else {
+        Some(amount::parse(&text).map_err(|e| invalid(format!("goal_{period}: {e}")))?)
     };
-    if now != Some(next) {
-        set_goal(conn, ctx, kind, period, Some(next), &ctx.day)?;
+    let max = now
+        .and_then(|g| g.max)
+        .filter(|max| min.is_none_or(|min| *max >= min));
+    let next = (min.is_some() || max.is_some()).then_some(Goal { min, max });
+    if now != next {
+        set_goal(conn, ctx, kind, period, next, &ctx.day)?;
     }
     Ok(())
 }

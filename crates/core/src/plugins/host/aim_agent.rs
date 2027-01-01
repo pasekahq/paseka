@@ -17,7 +17,7 @@ use paseka_contracts::plugin_client::{AimCause, AimEdit, AimNewEntry, AimNextSte
 use serde_json::{Map, Value, json};
 
 use super::{Host, lock, now, refusal};
-use crate::plugins::aims::{Aim, MAX_TEXT, State, Who};
+use crate::plugins::aims::{Aim, MAX_TEXT, State, Who, check_due};
 
 /// Name of the tool closing a goal as done or rejected.
 pub const AIM_CLOSE: &str = "aim_close";
@@ -128,9 +128,11 @@ type Line = (Option<String>, i64, String);
 
 /// The line of live goal `aim`; none for a goal that is not live, so a done goal is never listed.
 fn line(aim: &Aim) -> Option<Line> {
-    if !LIVE.contains(&aim.state) {
-        return None;
-    }
+    LIVE.contains(&aim.state).then(|| line_of(aim))
+}
+
+/// The line of goal `aim` in any state.
+fn line_of(aim: &Aim) -> Line {
     let mut line = format!(
         "- goal {} [{}]: {}",
         aim.id,
@@ -152,7 +154,40 @@ fn line(aim: &Aim) -> Option<Line> {
     if let Some(due) = &aim.due {
         let _ = write!(line, " | due {due}");
     }
-    Some((aim.due.clone(), aim.id, line))
+    (aim.due.clone(), aim.id, line)
+}
+
+/// The goals the evening summary of a day that began at `from` may speak of (ADR-0203): the live
+/// ones and those done since, each a line as in the block with the newest journal entry since
+/// `from` as `news`; those with news first, then by due day, bounded as the block is.
+pub fn day_lines(aims: &[Aim], from: i64) -> Vec<String> {
+    let mut lines: Vec<(bool, Line)> = aims
+        .iter()
+        .filter_map(|aim| {
+            let news = aim.journal.iter().rev().find(|entry| entry.at >= from);
+            if !LIVE.contains(&aim.state) && (aim.state != State::Done || news.is_none()) {
+                return None;
+            }
+            let mut line = line_of(aim);
+            if let Some(news) = news {
+                let _ = write!(line.2, " | news: {}", cut(&news.text, GIST_CHARS));
+            }
+            Some((news.is_none(), line))
+        })
+        .collect();
+    lines.sort_by(|(a_old, a), (b_old, b)| {
+        (a_old, a.0.is_none(), &a.0, b.1).cmp(&(b_old, b.0.is_none(), &b.0, a.1))
+    });
+    let mut bytes = 0;
+    lines
+        .into_iter()
+        .take(MAX_BLOCK_GOALS)
+        .map(|(_, (_, _, line))| line)
+        .take_while(|line| {
+            bytes += line.len();
+            bytes <= MAX_BLOCK_BYTES
+        })
+        .collect()
 }
 
 /// The block of `aims`: the rules, then the live goals with a due day first, the nearest first,
@@ -230,14 +265,8 @@ fn due_edit(due: &Value) -> Result<AimEdit, Refusal> {
         return Ok(AimEdit::Due(None));
     }
     let text = due.as_str().map(str::trim).unwrap_or_default();
-    let b = text.as_bytes();
-    let shaped = b.len() == 10
-        && b.get(4) == Some(&b'-')
-        && b.get(7) == Some(&b'-')
-        && text.replace('-', "").bytes().all(|c| c.is_ascii_digit());
-    if !shaped {
-        return Err(invalid("due must be a day YYYY-MM-DD or null"));
-    }
+    // The store's own check: a day that does not exist must not fail after the first write.
+    check_due(text).map_err(|_| invalid("due must be a day YYYY-MM-DD or null"))?;
     Ok(AimEdit::Due(Some(text.to_owned())))
 }
 
@@ -254,9 +283,12 @@ fn owner_cause(why: Option<&str>) -> AimCause {
     }
 }
 
+/// The start of the source of an entry a goal tool wrote in the owner's turn.
+pub(super) const TOOL_SOURCE: &str = "chat:owner_tool:";
+
 /// The source of a journal entry written by a tool call at `at`.
 pub fn tool_source(at: i64) -> String {
-    format!("chat:owner_tool:{at}")
+    format!("{TOOL_SOURCE}{at}")
 }
 
 /// `refusal` of the write of `what` (`goal 3`, `the due of goal 3`) in words for the model.
@@ -294,6 +326,23 @@ impl Host {
             );
         }
         Ok(block(&live))
+    }
+
+    /// The [`day_lines`] of the store for the day that began at `from`.
+    ///
+    /// # Errors
+    /// `internal` when the store fails.
+    pub fn aims_of_day(&self, from: i64) -> Result<Vec<String>, Refusal> {
+        let store = lock(&self.aims);
+        let mut aims = Vec::new();
+        for state in LIVE.into_iter().chain([State::Done]) {
+            aims.extend(
+                store
+                    .list(Some(state))
+                    .map_err(|e| refusal(RefusalCode::Internal, e.to_string()))?,
+            );
+        }
+        Ok(day_lines(&aims, from))
     }
 
     /// Calls the tool `name`, one of [`AIM_CLOSE`], [`AIM_UPDATE`] and [`AIM_STEP`], with `args`.
@@ -450,6 +499,46 @@ mod tests {
         assert!(text.starts_with("<goals-live>\n"), "{text}");
         assert!(text.ends_with("</goals-live>"), "{text}");
         assert_eq!(block(&[aim(2, State::Done, None)]), None);
+    }
+
+    #[test]
+    fn a_days_goals_are_the_live_ones_and_those_done_since_news_first() {
+        let entry = |at, text: &str| super::super::super::aims::Entry {
+            id: 1,
+            aim: 1,
+            at,
+            text: text.to_owned(),
+            source: "chat:synthetic".to_owned(),
+        };
+        let aims = [
+            aim(1, State::Open, Some("2030-01-01")),
+            Aim {
+                journal: vec![entry(50, "old"), entry(120, "the form is\nsent")],
+                ..aim(2, State::Open, None)
+            },
+            Aim {
+                journal: vec![entry(130, "it is paid")],
+                ..aim(3, State::Done, None)
+            },
+            Aim {
+                journal: vec![entry(99, "done before the day")],
+                ..aim(4, State::Done, None)
+            },
+            aim(5, State::Rejected, None),
+        ];
+        let lines = day_lines(&aims, 100);
+        let starts: Vec<&str> = lines.iter().map(|l| &l[..l.find(':').unwrap()]).collect();
+        assert_eq!(
+            starts,
+            ["- goal 3 [done]", "- goal 2 [open]", "- goal 1 [open]"]
+        );
+        assert!(lines[0].ends_with("| news: it is paid"), "{}", lines[0]);
+        assert!(
+            lines[1].ends_with("| news: the form is sent"),
+            "{}",
+            lines[1]
+        );
+        assert!(!lines[2].contains("news"), "{}", lines[2]);
     }
 
     #[test]

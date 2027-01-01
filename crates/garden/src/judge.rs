@@ -12,12 +12,17 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::edge::{Edge, EdgeConfig, EdgeError, bump, source_rank, stated_at};
 use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::search::Basis;
-use crate::store::{LinkReason, Store, StoreError, add_sources, link, unlink};
+use crate::statements;
+use crate::store::{
+    LinkReason, Store, StoreError, add_sources, both_births, link, overlap, source_kind_str, unlink,
+};
 use crate::wire::c7;
 
 /// Upper bounds in seconds of the buckets of the time from a fact's recording to its judgement;
 /// a last bucket holds the rest (ADR-0096 section 5).
 pub const LATENCY_BUCKETS: [UnixTime; 5] = [3_600, 21_600, 86_400, 259_200, 604_800];
+
+const DAY: UnixTime = 86_400;
 
 /// A fact waiting for the judge with its hints, as [`waiting`] reads it.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +39,8 @@ pub struct Waiting {
     pub basis: Basis,
     /// The embedder's model of dense hints.
     pub model: Option<String>,
+    /// Whether it was proposed as taking back something held or said before.
+    pub takes_back: bool,
 }
 
 /// The other fact of an open judged contradiction and the judge's reason.
@@ -168,7 +175,8 @@ pub fn waiting(store: &Store, after: i64, limit: usize) -> Result<Vec<Waiting>, 
     let rows: Vec<(i64, String)> = store
         .conn()
         .prepare(
-            "SELECT rowid, fact FROM reconcile_queue WHERE state = 'hinted' AND rowid > ?1
+            "SELECT rowid, fact FROM reconcile_queue
+             WHERE state = 'hinted' AND rowid > ?1
              ORDER BY rowid LIMIT ?2",
         )?
         .query_map(
@@ -194,6 +202,7 @@ pub fn waiting(store: &Store, after: i64, limit: usize) -> Result<Vec<Waiting>, 
         if fact.superseded_at.is_some() || current.is_empty() {
             continue;
         }
+        let takes_back = statements::takes_back(store, &fact)?;
         out.push(Waiting {
             seq,
             fact,
@@ -201,6 +210,7 @@ pub fn waiting(store: &Store, after: i64, limit: usize) -> Result<Vec<Waiting>, 
             hints: current,
             basis,
             model,
+            takes_back,
         });
     }
     Ok(out)
@@ -354,12 +364,13 @@ fn precedence(r: c7::ReconcileRelation) -> u8 {
 
 /// Applies the judge `judge`'s verdicts on one fact at `now` in one unit of work (ADR-0096
 /// section 2), after [`check`]: every contradiction is recorded as an open digest item; only
-/// without one are the supersedes applied, by source rank or, for a later dated `raw` or `owner`
-/// fact, over an open-ended earlier one (one the rule forbids is recorded as a contradiction);
-/// only without either is the first duplicate, by hint rank, applied, which retracts the new
-/// fact in favour of the earlier one, adds its sources and a proof to it. A supersede or
-/// duplicate of a pair of different visibility ([`Store::same_visibility`]) links the two
-/// instead and is `not_applied` with the note [`LINKED`], a change. A verdict whose hint or new
+/// without one are the supersedes applied, by source rank, for a later dated `raw` or `owner`
+/// fact over an open-ended earlier one, or for a fact told later over one that was still ahead
+/// (one the rule forbids is recorded as a contradiction); only without either is the first
+/// duplicate, by hint rank, applied, which retracts the new fact in favour of the earlier one,
+/// adds its sources and a proof to it, unless the new fact names a day that was still ahead and
+/// the earlier one names another day. A supersede or duplicate of a pair of different visibility
+/// ([`Store::same_visibility`]) links the two instead and is `not_applied` with the note [`LINKED`], a change. A verdict whose hint or new
 /// fact is no longer current is `stale`, and one another verdict took precedence over
 /// `not_applied`.
 /// Every verdict is a row of `reconcile_judgement`, the fact leaves the queue, and the counters
@@ -418,11 +429,6 @@ pub fn apply(
             } else {
                 v
             };
-            let Did {
-                applied,
-                proposal,
-                linked,
-            } = did;
             let change = record(
                 edge.store().conn(),
                 &Judged {
@@ -433,14 +439,14 @@ pub fn apply(
                     now,
                 },
                 v,
-                applied,
-                proposal,
+                &did,
             )?;
+            let applied = did.applied;
             outcomes.push(c7::ReconcileOutcome {
                 hint: v.hint.clone(),
                 relation: v.relation,
                 applied,
-                change_id: is_change(applied, linked).then(|| change.unsigned_abs()),
+                change_id: is_change(applied, did.linked).then(|| change.unsigned_abs()),
             });
         }
         settle(
@@ -463,6 +469,8 @@ struct Did {
     applied: c7::ReconcileApplied,
     /// The digest item of a contradiction, the proof of a merge.
     proposal: Option<i64>,
+    /// The fact that stands took the pin of the retracted one.
+    pinned: bool,
     /// The pair is linked instead, for its different visibility.
     linked: bool,
 }
@@ -472,17 +480,98 @@ impl Did {
         Self {
             applied,
             proposal,
+            pinned: false,
             linked: false,
         }
+    }
+
+    fn pinned(self, pinned: bool) -> Self {
+        Self { pinned, ..self }
     }
 
     fn linked() -> Self {
         Self {
             applied: c7::ReconcileApplied::NotApplied,
             proposal: None,
+            pinned: false,
             linked: true,
         }
     }
+}
+
+/// What [`apply_pair`] did with one verdict.
+pub(crate) struct Paired {
+    /// The outcome.
+    pub(crate) applied: c7::ReconcileApplied,
+    /// The change [`undo`] reverses, if there is one.
+    pub(crate) change: Option<i64>,
+    /// The open digest item of the pair when it stays disputed.
+    pub(crate) disputed: Option<i64>,
+}
+
+/// Applies the verdict `v` of `judge` on two current facts that need not wait for the judge
+/// (ADR-0202 section 3), by the rules of [`apply`] and with the same record. A pair kept apart is
+/// `not_applied`, and one already in an open digest item gets no second one.
+///
+/// # Errors
+///
+/// Failures of the store or the edge tables.
+pub(crate) fn apply_pair(
+    edge: &mut Edge<'_>,
+    fact: &Fact,
+    candidate: &str,
+    v: &c7::ReconcileVerdict,
+    judge: &str,
+    now: UnixTime,
+) -> Result<Paired, EdgeError> {
+    let hint = FactId(v.hint.clone());
+    let conn = edge.store().conn();
+    let nothing = |disputed| Paired {
+        applied: c7::ReconcileApplied::NotApplied,
+        change: None,
+        disputed,
+    };
+    if kept_pair(conn, &fact.id, &hint)? {
+        return Ok(nothing(None));
+    }
+    let open: Option<i64> = conn
+        .query_row(
+            "SELECT p.id FROM edge_proposal p JOIN reconcile_judgement j ON j.proposal = p.id
+             WHERE p.status = 'queued' AND p.reason = 'contradiction'
+               AND ((p.fact_id = ?1 AND p.conflicts_with = ?2)
+                 OR (p.fact_id = ?2 AND p.conflicts_with = ?1)) LIMIT 1",
+            [&fact.id.0, &hint.0],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if open.is_some() {
+        return Ok(nothing(open));
+    }
+    let mut applied = Applied {
+        rests: Rests::Sources,
+        ..Applied::default()
+    };
+    let did = applied.apply(edge, fact, candidate, v, now)?;
+    let linked = c7::ReconcileVerdict {
+        note: Some(LINKED.to_owned()),
+        ..v.clone()
+    };
+    let judged = Judged {
+        fact,
+        judge,
+        basis: Basis::Lexical,
+        model: None,
+        now,
+    };
+    let v = if did.linked { &linked } else { v };
+    let change = record(edge.store().conn(), &judged, v, &did)?;
+    Ok(Paired {
+        applied: did.applied,
+        change: is_change(did.applied, did.linked).then_some(change),
+        disputed: (did.applied == c7::ReconcileApplied::Contradiction)
+            .then_some(did.proposal)
+            .flatten(),
+    })
 }
 
 /// What the verdicts of one fact applied so far.
@@ -491,11 +580,25 @@ struct Applied {
     disputed: bool,
     superseded: bool,
     merged: bool,
+    /// What a supersede rests on.
+    rests: Rests,
+}
+
+/// What lets a supersede stand.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Rests {
+    /// The rank and the dates of the facts ([`supersedes`]).
+    #[default]
+    Rank,
+    /// Their sources, which were read, so [`said_later`] is enough too.
+    Sources,
 }
 
 impl Applied {
     /// Applies verdict `v` on the new `fact` (queued with `candidate`) at `now` after the ones
-    /// before it, by the precedence of [`apply`].
+    /// before it, by the precedence of [`apply`]. Neither of the two is a proof of the other when one
+    /// takes something back, nor when the new fact names a day that was still ahead and the hint
+    /// another one ([`other_day`]): a merge would lose the new fact's day.
     fn apply(
         &mut self,
         edge: &mut Edge<'_>,
@@ -517,6 +620,18 @@ impl Applied {
         let Some(hint) = hint.filter(|_| new_current) else {
             return Ok(Did::of(c7::ReconcileApplied::Stale, None));
         };
+        if v.relation == c7::ReconcileRelation::Duplicate
+            && (statements::takes_back(edge.store(), fact)?
+                || statements::takes_back(edge.store(), &hint)?
+                || other_day(
+                    edge.store(),
+                    began(edge.store(), fact)?,
+                    fact.provenance.observed_at,
+                    &hint,
+                )?)
+        {
+            return Ok(Did::of(c7::ReconcileApplied::NotApplied, None));
+        }
         let apart = match v.relation {
             c7::ReconcileRelation::Contradiction => false,
             c7::ReconcileRelation::Supersedes => !self.disputed,
@@ -540,53 +655,131 @@ impl Applied {
                 Did::of(c7::ReconcileApplied::NotApplied, None)
             }
             c7::ReconcileRelation::Supersedes => {
-                if supersedes(fact, &hint) {
-                    edge.retract(&hint_id, id, true, now)?;
-                    self.superseded = true;
-                    Did::of(c7::ReconcileApplied::Superseded, None)
-                } else {
-                    self.disputed = true;
-                    let row = dispute(edge, candidate, id, &hint_id, now)?;
-                    Did::of(c7::ReconcileApplied::Contradiction, Some(row))
-                }
+                self.supersede(edge, fact, candidate, &hint, now)?
             }
             c7::ReconcileRelation::Duplicate if self.disputed || self.superseded || self.merged => {
                 Did::of(c7::ReconcileApplied::NotApplied, None)
             }
             c7::ReconcileRelation::Duplicate => {
                 edge.retract(id, &hint_id, false, now)?;
+                let pinned = edge.carry_pin(id, &hint_id)?;
                 add_sources(edge.store().conn(), &hint_id, id)?;
                 self.merged = true;
                 let row = proof(edge, &hint_id, fact, now)?;
-                Did::of(c7::ReconcileApplied::Merged, Some(row))
+                Did::of(c7::ReconcileApplied::Merged, Some(row)).pinned(pinned)
             }
         })
+    }
+
+    /// Applies the verdict that the new `fact` supersedes `hint`, or records it as a contradiction
+    /// where no rule lets it. A part an earlier supersede kept is weighed by the start of its
+    /// statement, and one that begins once `fact` is over stays as it is.
+    fn supersede(
+        &mut self,
+        edge: &mut Edge<'_>,
+        fact: &Fact,
+        candidate: &str,
+        hint: &Fact,
+        now: UnixTime,
+    ) -> Result<Did, EdgeError> {
+        let since = began(edge.store(), hint)?;
+        let ahead = ahead(edge.store(), fact, hint)?;
+        let after = fact.valid_to.is_some_and(|end| end <= hint.valid_from);
+        if after && since < hint.valid_from && !ahead {
+            return Ok(Did::of(c7::ReconcileApplied::NotApplied, None));
+        }
+        let stated = Fact {
+            valid_from: since,
+            ..hint.clone()
+        };
+        if supersedes(fact, &stated)
+            || (ahead && replans(edge.store(), fact, hint)?)
+            || (self.rests == Rests::Sources && said_later(fact, &stated))
+        {
+            // Nothing a plan says ever held, so no part of it stays believed.
+            edge.retract(&hint.id, &fact.id, !ahead, now)?;
+            let pinned = edge.carry_pin(&hint.id, &fact.id)?;
+            self.superseded = true;
+            Ok(Did::of(c7::ReconcileApplied::Superseded, None).pinned(pinned))
+        } else {
+            self.disputed = true;
+            let row = dispute(edge, candidate, &fact.id, &hint.id, now)?;
+            Ok(Did::of(c7::ReconcileApplied::Contradiction, Some(row)))
+        }
     }
 }
 
 /// The supersede rule of a judge's verdict (ADR-0096 section 2): `new` wins over an `old` it
 /// [`outranks`], and a later dated `new` from a trusted source (rank at least `raw`) wins over an
-/// open-ended `old` whatever its rank, since a present-tense statement goes stale.
+/// open-ended `old` whatever its rank, since a present-tense statement goes stale; a birth date
+/// does not.
 fn supersedes(new: &Fact, old: &Fact) -> bool {
     outranks(new, old)
         || (source_rank(new.provenance.kind) >= source_rank(SourceKind::Raw)
             && new.valid_from > old.valid_from
-            && old.valid_to.is_none())
+            && old.valid_to.is_none()
+            && !both_births(new, old))
+}
+
+/// When the statement that `f` or the version it was copied from first made began: before `f` does
+/// when an earlier supersede kept only a later part of it.
+fn began(store: &Store, f: &Fact) -> Result<UnixTime, StoreError> {
+    let line = store.lineage(&f.id)?;
+    Ok(line.last().map_or(f.valid_from, |first| first.valid_from))
+}
+
+/// Whether a statement that holds from `from` names a day that was still ahead when it was `told`,
+/// and `old` names another one: an event that was moved or happens again. A fact without a day of
+/// its own begins when it was told, or at 00:00 UTC of that day, so the new one loses no day then;
+/// `old` names none when it begins at the moment it was told, and may name one at 00:00 UTC before
+/// it.
+pub(crate) fn other_day(
+    store: &Store,
+    from: UnixTime,
+    told: UnixTime,
+    old: &Fact,
+) -> Result<bool, StoreError> {
+    let (began, old_told) = (began(store, old)?, old.provenance.observed_at);
+    let named = began > old_told || (began < old_told && began % DAY == 0);
+    Ok(from > told && named && from.div_euclid(DAY) != began.div_euclid(DAY))
+}
+
+/// Whether the statement of `old` [`began`] after `new` does and was still ahead when `new` was
+/// told: a plan that `new` moves to an earlier day or cancels.
+pub(crate) fn ahead(store: &Store, new: &Fact, old: &Fact) -> Result<bool, StoreError> {
+    Ok(began(store, old)? > new.valid_from.max(new.provenance.observed_at))
+}
+
+/// Whether `new` replaces the plan `old` ([`ahead`]), although the earlier `valid_from` loses by
+/// the rank order: its source ranks no lower, and none has stated `old` since `new` was told.
+fn replans(store: &Store, new: &Fact, old: &Fact) -> Result<bool, EdgeError> {
+    let trusted = source_rank(new.provenance.kind) >= source_rank(old.provenance.kind);
+    Ok(trusted && stated_at(store, &old.id)? <= new.provenance.observed_at)
+}
+
+/// Whether `new` may supersede `old` by its date alone, once the check of a card has read what the
+/// sources of both say (ADR-0202 section 3): it was observed later and holds from no earlier, and
+/// `old` is not the owner's own word, which only their later word replaces.
+fn said_later(new: &Fact, old: &Fact) -> bool {
+    source_rank(old.provenance.kind) < source_rank(SourceKind::Owner)
+        && new.provenance.observed_at > old.provenance.observed_at
+        && new.valid_from >= old.valid_from
 }
 
 /// The rank order of facts (ADR-0046 section 2): whether `new` wins over `old` by the higher
-/// [`source_rank`], then the later `valid_from`, then the later `recorded_at`; a full tie goes to
-/// `new`.
+/// [`source_rank`], then the later `valid_from`, of two birth dates the one observed later, then
+/// the later `recorded_at`; a full tie goes to `new`.
 pub(crate) fn outranks(new: &Fact, old: &Fact) -> bool {
-    (
-        source_rank(new.provenance.kind),
-        new.valid_from,
-        new.recorded_at,
-    ) >= (
-        source_rank(old.provenance.kind),
-        old.valid_from,
-        old.recorded_at,
-    )
+    let births = both_births(new, old);
+    let key = |f: &Fact| {
+        let since = if births {
+            f.provenance.observed_at
+        } else {
+            f.valid_from
+        };
+        (source_rank(f.provenance.kind), since, f.recorded_at)
+    };
+    key(new) >= key(old)
 }
 
 /// Retracts `loser` in favour of `winner` at `now` as an applied supersede, kept outside the
@@ -605,6 +798,7 @@ pub(crate) fn supersede_for_merge(
     now: UnixTime,
 ) -> Result<(), EdgeError> {
     edge.retract(&loser.id, &winner.id, true, now)?;
+    let pinned = edge.carry_pin(&loser.id, &winner.id)?;
     record(
         edge.store().conn(),
         &Judged {
@@ -619,8 +813,7 @@ pub(crate) fn supersede_for_merge(
             relation: c7::ReconcileRelation::Supersedes,
             note: Some(note.to_owned()),
         },
-        c7::ReconcileApplied::Superseded,
-        None,
+        &Did::of(c7::ReconcileApplied::Superseded, None).pinned(pinned),
     )?;
     Ok(())
 }
@@ -634,36 +827,36 @@ struct Judged<'a> {
     now: UnixTime,
 }
 
-/// Records verdict `v` of `j` with what was `applied` and its proposal row as an audit row and
-/// in the counters; the row's id.
+/// Records verdict `v` of `j` with what it `did` as an audit row and in the counters; the row's
+/// id.
 fn record(
     conn: &Connection,
     j: &Judged<'_>,
     v: &c7::ReconcileVerdict,
-    applied: c7::ReconcileApplied,
-    proposal: Option<i64>,
+    did: &Did,
 ) -> Result<i64, rusqlite::Error> {
     conn.execute(
         "INSERT INTO reconcile_judgement (fact, hint, entity, relation, applied, note,
-             judge, basis, embedder, at, proposal)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             judge, basis, embedder, at, proposal, pinned)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             j.fact.id.0,
             v.hint,
             j.fact.entity.0,
             v.relation.as_str(),
-            applied.as_str(),
+            did.applied.as_str(),
             v.note.as_deref().map(|n| clip(n, MAX_NOTE)),
             j.judge,
             j.basis.as_str(),
             j.model,
             j.now,
-            proposal
+            did.proposal,
+            did.pinned
         ],
     )?;
     let change = conn.last_insert_rowid();
     bump(conn, &format!("verdict_{}", v.relation.as_str()), 1)?;
-    let counter = match applied {
+    let counter = match did.applied {
         c7::ReconcileApplied::Merged => "applied_duplicate",
         c7::ReconcileApplied::Superseded => "applied_supersedes",
         c7::ReconcileApplied::Contradiction => "applied_contradiction",
@@ -742,14 +935,22 @@ fn dispute(
 }
 
 /// A proof of `earlier` from the evidence of its repeat `new`: a decided `duplicate` proposal row
-/// naming it, said when `new` last was, which [`crate::edge::proof_count`] counts; its row.
+/// naming it, of the kind of `new` and said when `new` last was, which [`crate::edge::proof_count`]
+/// counts; its row.
 fn proof(edge: &Edge<'_>, earlier: &FactId, new: &Fact, now: UnixTime) -> Result<i64, EdgeError> {
     let said_at = stated_at(edge.store(), &new.id)?;
     let conn = edge.store().conn();
     conn.execute(
-        "INSERT INTO edge_proposal (status, fact_id, source_ref, created_at, resolved_at, said_at)
-         VALUES ('duplicate', ?1, ?2, ?3, ?3, ?4)",
-        params![earlier.0, new.provenance.source_ref, now, said_at],
+        "INSERT INTO edge_proposal (status, fact_id, source_ref, created_at, resolved_at, said_at,
+             source_kind)
+         VALUES ('duplicate', ?1, ?2, ?3, ?3, ?4, ?5)",
+        params![
+            earlier.0,
+            new.provenance.source_ref,
+            now,
+            said_at,
+            source_kind_str(new.provenance.kind)
+        ],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -792,45 +993,48 @@ pub fn add_stats(store: &mut Store, stats: &c7::JudgeStats) -> Result<(), StoreE
     })
 }
 
-/// Whether the garden holds any open contradiction the judge recorded: a `search` looks up
-/// the conflicts of its hits only then.
+/// The open contradictions the judge recorded, by each fact they are about, the oldest of each.
 ///
-/// # Errors
-///
-/// SQLite errors.
-pub fn any_open_conflict(store: &Store) -> Result<bool, StoreError> {
-    Ok(store
-        .conn()
-        .prepare(
-            "SELECT 1 FROM edge_proposal WHERE status = 'queued' AND reason = 'contradiction'
-               AND fact_id IS NOT NULL LIMIT 1",
-        )?
-        .exists([])?)
-}
+/// One request reads them once ([`OpenConflicts::read`]) and marks every fact it answers from
+/// here: the read costs a scan of the judge's journal, so one per fact made a page of
+/// `reconcile_take`, some 600 facts, hold the garden for seconds.
+#[derive(Clone, Debug, Default)]
+pub struct OpenConflicts(HashMap<String, Conflict>);
 
-/// The open contradiction the judge recorded that `id` is part of, the oldest first.
-///
-/// # Errors
-///
-/// SQLite errors.
-pub fn open_conflict(store: &Store, id: &FactId) -> Result<Option<Conflict>, StoreError> {
-    Ok(store
-        .conn()
-        .query_row(
-            "SELECT CASE WHEN p.fact_id = ?1 THEN p.conflicts_with ELSE p.fact_id END, j.note
-             FROM edge_proposal p JOIN reconcile_judgement j ON j.proposal = p.id
+impl OpenConflicts {
+    /// The open contradictions of `store` now.
+    ///
+    /// # Errors
+    ///
+    /// SQLite errors.
+    pub fn read(store: &Store) -> Result<Self, StoreError> {
+        let mut open = HashMap::new();
+        let mut rows = store.conn().prepare(
+            "SELECT p.fact_id, p.conflicts_with, j.note
+             FROM reconcile_judgement j CROSS JOIN edge_proposal p ON p.id = j.proposal
              WHERE p.status = 'queued' AND p.reason = 'contradiction'
-               AND (p.fact_id = ?1 OR p.conflicts_with = ?1)
-             ORDER BY p.id LIMIT 1",
-            [&id.0],
-            |r| {
-                Ok(Conflict {
-                    other: FactId(r.get(0)?),
-                    note: r.get(1)?,
-                })
-            },
-        )
-        .optional()?)
+               AND p.fact_id IS NOT NULL AND p.conflicts_with IS NOT NULL
+             ORDER BY p.id, j.id",
+        )?;
+        let mut rows = rows.query([])?;
+        while let Some(r) = rows.next()? {
+            let (fact, other): (String, String) = (r.get(0)?, r.get(1)?);
+            let note: Option<String> = r.get(2)?;
+            for (id, other) in [(&fact, &other), (&other, &fact)] {
+                open.entry(id.clone()).or_insert_with(|| Conflict {
+                    other: FactId(other.clone()),
+                    note: note.clone(),
+                });
+            }
+        }
+        Ok(Self(open))
+    }
+
+    /// The open contradiction `id` is part of, the oldest first.
+    #[must_use]
+    pub fn of(&self, id: &FactId) -> Option<&Conflict> {
+        self.0.get(&id.0)
+    }
 }
 
 /// One row of `reconcile_judgement` that is a change.
@@ -1005,18 +1209,110 @@ pub fn review(
     Ok(c7::ReconcileReviewResponse { changes, next })
 }
 
+/// Writes the retracted version `closed` back at `now` and closes every current version that
+/// carries it on; returns the version that stands for it. That is one an earlier undo wrote back
+/// of what `closed` was cut from, and no second copy is written, or `None` when that one no longer
+/// spans the valid interval of `closed`.
+fn put_back(
+    store: &mut Store,
+    closed: &FactId,
+    now: UnixTime,
+) -> Result<Option<FactId>, StoreError> {
+    let line = store.lineage(closed)?;
+    let (Some(fact), Some(origin)) = (line.first(), line.last()) else {
+        return Ok(None);
+    };
+    // Read before `restore` writes a copy, which carries `closed` on too and must stay current.
+    let mut parts = Vec::new();
+    let mut standing = Vec::new();
+    for v in store.current_copies(&origin.id)? {
+        if store.lineage(&v.id)?.iter().any(|f| f.id == *closed) {
+            parts.push(v.id);
+        } else if overlap(&v, fact) {
+            standing.push(v);
+        }
+    }
+    let end = |f: &Fact| f.valid_to.unwrap_or(UnixTime::MAX);
+    let whole = standing
+        .iter()
+        .find(|v| v.valid_from <= fact.valid_from && end(v) >= end(fact));
+    let back = match whole {
+        Some(v) => v.id.clone(),
+        None if standing.is_empty() => store.restore(closed, now)?,
+        None => return Ok(None),
+    };
+    for part in parts {
+        store.supersede_by(&part, now, &back, &[])?;
+    }
+    Ok(Some(back))
+}
+
+/// The rows of `reconcile_judgement` in force, but the change `?2`, that carry a pin to the
+/// statement `?1` or to a copy of it ([`Edge::carry_pin`]).
+const CARRIED: &str = "pinned = 1 AND undone_at IS NULL AND id <> ?2
+    AND (CASE applied WHEN 'merged' THEN hint ELSE fact END = ?1
+      OR (CASE applied WHEN 'merged' THEN hint ELSE fact END > ?1 || '~'
+        AND CASE applied WHEN 'merged' THEN hint ELSE fact END < ?1 || char(127)))";
+
+/// The id of the statement the version `id` carries on, whose copies are named after it.
+fn first_id(id: &FactId) -> &str {
+    id.0.split('~').next().unwrap_or(&id.0)
+}
+
+/// Whether a change in force but `except` carries a pin to the statement of `id`.
+fn carried_but(store: &Store, id: &FactId, except: i64) -> Result<bool, StoreError> {
+    let sql = format!("SELECT 1 FROM reconcile_judgement WHERE {CARRIED}");
+    let mut found = store.conn().prepare(&sql)?;
+    Ok(found.exists(params![first_id(id), except])?)
+}
+
+/// Whether the pin of `id` is one a change in force carried to it.
+pub(crate) fn pin_is_carried(store: &Store, id: &FactId) -> Result<bool, StoreError> {
+    carried_but(store, id, 0)
+}
+
+/// Makes the pin of `id` its own, which no undo takes back.
+pub(crate) fn keep_pin(store: &Store, id: &FactId) -> Result<(), StoreError> {
+    let sql = format!("UPDATE reconcile_judgement SET pinned = 0 WHERE {CARRIED}");
+    store.conn().execute(&sql, params![first_id(id), 0])?;
+    Ok(())
+}
+
+/// Takes the pin off the statement of `standing` when the change `change` carried it there and no
+/// other in force did; a later statement that inherited it keeps it.
+fn unpin_carried(store: &Store, change: i64, standing: &FactId) -> Result<(), StoreError> {
+    let conn = store.conn();
+    let carried = conn
+        .prepare("SELECT 1 FROM reconcile_judgement WHERE id = ?1 AND pinned = 1")?
+        .exists([change])?;
+    if !carried || carried_but(store, standing, change)? {
+        return Ok(());
+    }
+    let first = FactId(first_id(standing).to_owned());
+    let mut unpin = conn.prepare("DELETE FROM pins WHERE fact = ?1")?;
+    unpin.execute([&first.0])?;
+    for copy in store.current_copies(&first)? {
+        unpin.execute([&copy.id.0])?;
+    }
+    Ok(())
+}
+
 /// Reverses the change `change_id` at `now` in one unit of work (ADR-0096 section 4): a merge
 /// writes the retracted new fact back as a current copy and withdraws its proof row; a
-/// supersede writes the retracted earlier fact back as a current copy and closes the slices of
-/// it the retraction kept; a contradiction withdraws its open digest item; a link of a pair of
-/// different visibility is removed, which alone marks it undone. The pair, and the copy with the
-/// other fact, are then kept apart from the judge. Returns the change as it now stands.
+/// supersede writes the retracted earlier fact back as a current copy and closes the parts of
+/// it the retraction kept, however often they were cut or moved since; neither writes a copy
+/// beside the whole fact an earlier undo wrote back, and both take back the pin the other fact got
+/// with the change; a contradiction withdraws its open digest
+/// item; a link of a pair of different visibility is removed, which alone marks it undone. The
+/// pair, and the version that stands with the other fact, are then kept apart from the judge.
+/// Returns the change as it now stands.
 ///
 /// # Errors
 ///
 /// [`Refused::NotFound`] for an unknown change; [`Refused::Invalid`] for one already undone, a
-/// contradiction the owner resolved, or a merge or supersede whose retracted fact was closed
-/// again since by something else; failures of the store. Nothing changes then.
+/// contradiction the owner resolved, or a merge or supersede whose retracted fact, or the whole
+/// an earlier undo wrote back for it, was closed again since by something else; failures of the
+/// store. Nothing changes then.
 pub fn undo(
     store: &mut Store,
     change_id: u64,
@@ -1052,13 +1348,14 @@ pub fn undo(
                 if !closed_by(store, &r.fact, &r.hint)? {
                     return Err(cannot());
                 }
-                let copy = store.restore(&r.fact, now)?;
+                let copy = put_back(store, &r.fact, now)?.ok_or_else(cannot)?;
                 if let Some(p) = r.proposal {
                     store.conn().execute(
                         "UPDATE edge_proposal SET status = 'undone' WHERE id = ?1",
                         [p],
                     )?;
                 }
+                unpin_carried(store, r.id, &r.hint)?;
                 keep(store.conn(), &copy, &r.hint, now)?;
                 restored = Some(copy);
             }
@@ -1066,21 +1363,8 @@ pub fn undo(
                 if !closed_by(store, &r.hint, &r.fact)? {
                     return Err(cannot());
                 }
-                // The kept slices are read before the copy is written: an undo in the second of
-                // the verdict gives the copy an id of the slices' form, which must stay current.
-                let base = format!("{}~{}", r.hint.0, r.at);
-                let slices: Vec<String> = store
-                    .conn()
-                    .prepare(
-                        "SELECT id FROM facts WHERE superseded_at IS NULL
-                           AND (id = ?1 OR (id > ?1 || '.' AND id < ?1 || '/'))",
-                    )?
-                    .query_map([&base], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?;
-                let copy = store.restore(&r.hint, now)?;
-                for s in slices {
-                    store.supersede_by(&FactId(s), now, &copy, &[])?;
-                }
+                let copy = put_back(store, &r.hint, now)?.ok_or_else(cannot)?;
+                unpin_carried(store, r.id, &r.fact)?;
                 keep(store.conn(), &copy, &r.fact, now)?;
                 restored = Some(copy);
             }

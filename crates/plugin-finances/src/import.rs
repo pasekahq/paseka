@@ -185,6 +185,8 @@ struct Parsed {
     raw: String,
     args: LogArgs,
     force: bool,
+    /// The first line of the text that reads the same and is not skipped, when this is not it.
+    repeats: Option<usize>,
     currency_from_default: bool,
 }
 
@@ -216,8 +218,17 @@ fn non_empty(text: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_owned())
 }
 
+/// The record of line `n`, the `nth` line of its text that reads the same; `repeats` is the first
+/// of them that is not skipped, when this is a later one. The source of the first is the hash of
+/// the line alone, as every import so far stored it.
 #[allow(clippy::too_many_lines)]
-fn read_line(n: usize, raw: &str, args: &ImportArgs, default: &str) -> Read {
+fn read_line(
+    (n, nth, repeats): (usize, usize, Option<usize>),
+    raw: &str,
+    args: &ImportArgs,
+    default: &str,
+    day_start: i64,
+) -> Read {
     let trimmed = raw.trim();
     let Some(rest) = trimmed
         .strip_prefix("- ")
@@ -288,13 +299,19 @@ fn read_line(n: usize, raw: &str, args: &ImportArgs, default: &str) -> Read {
     let what = fix.what.clone().or_else(|| non_empty(fields[4]));
     let words_field = fields.get(5..).map_or_else(String::new, |w| w.join(" | "));
     let words = non_empty(&words_field).unwrap_or_else(|| trimmed.to_owned());
-    let at = fix.at.clone().unwrap_or_else(|| {
+    let at = if let Some(at) = &fix.at {
+        crate::time::at_on_day(at, fields[0], day_start)
+    } else {
         let time = what
             .as_deref()
             .and_then(time_in)
             .unwrap_or_else(|| NOON.to_owned());
         format!("{} {time}", fields[0])
-    });
+    };
+    let mut source = format!("ledger:{}", fnv(trimmed));
+    if nth > 1 {
+        let _ = write!(source, ":{nth}");
+    }
     Read::Record(Box::new(Parsed {
         line: n,
         raw: trimmed.to_owned(),
@@ -309,12 +326,13 @@ fn read_line(n: usize, raw: &str, args: &ImportArgs, default: &str) -> Read {
             direction,
             at: Some(at),
             origin: "import".to_owned(),
-            source_ref: Some(format!("ledger:{}", fnv(trimmed))),
+            source_ref: Some(source),
             photo_ref: None,
             items: Vec::new(),
             force: fix.force,
         },
         force: fix.force,
+        repeats,
         currency_from_default: from_default,
     }))
 }
@@ -362,8 +380,16 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
     let mut parsed = Vec::new();
     let mut unread_lines = Vec::new();
     let mut skipped = Vec::new();
+    // How often each line came so far, and where it came first.
+    let mut same: BTreeMap<&str, (usize, Option<usize>)> = BTreeMap::new();
     for (i, raw) in args.text.lines().enumerate() {
-        match read_line(i + 1, raw, args, &default) {
+        let (nth, first) = same.entry(raw.trim()).or_default();
+        *nth += 1;
+        let line = read_line((i + 1, *nth, *first), raw, args, &default, ctx.day_start);
+        if !matches!(line, Read::Skipped { .. }) {
+            first.get_or_insert(i + 1);
+        }
+        match line {
             Read::Record(p) => parsed.push(*p),
             Read::Unread { line, text, reason } => {
                 unread_lines.push(json!({"line": line, "text": text, "reason": reason}));
@@ -374,8 +400,15 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
     }
     let tx = conn.transaction()?;
     let mut ready = Vec::new();
+    let mut already = Vec::new();
     for p in parsed {
-        match record::check(&tx, ctx, &p.args) {
+        // Before the checks: a line stored by an older version stays imported when they refuse it.
+        let source = p.args.source_ref.as_deref().unwrap_or_default();
+        if let Some(id) = imported(&tx, source)? {
+            already.push(json!({"line": p.line, "txn_id": id}));
+            continue;
+        }
+        match record::check(&tx, ctx, &p.args, None) {
             Ok(Checked::Ready(r)) => ready.push((p, r)),
             Ok(Checked::Missing { .. }) => unread_lines.push(json!({
                 "line": p.line, "text": p.raw, "reason": "no amount or no currency"
@@ -388,20 +421,17 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
     // Deposits before their returns, debts before theirs: by time, then by line.
     ready.sort_by_key(|(p, r)| (r.when.at, p.line));
     let mut records = Vec::new();
-    let mut already = Vec::new();
     let mut duplicates = Vec::new();
     let mut written: Vec<(usize, i64)> = Vec::new();
     for (p, r) in ready {
-        let source = r.source_ref.clone().unwrap_or_default();
-        if let Some(id) = imported(&tx, &source)? {
-            already.push(json!({"line": p.line, "txn_id": id}));
-            continue;
-        }
         if !p.force {
             let near = record::duplicate_of(&tx, &r, None, false)?.map(|(id, _)| id);
             let same = same_day(&tx, &r)?;
-            if let Some(id) = near.or(same) {
-                let line = written.iter().find(|w| w.1 == id).map(|w| w.0);
+            let id = near.or(same);
+            // An equal line is held out also when the record of the first one was changed since.
+            if id.is_some() || p.repeats.is_some() {
+                let line = written.iter().find(|w| Some(w.1) == id).map(|w| w.0);
+                let line = p.repeats.or(line);
                 duplicates.push(json!({
                     "line": p.line, "text": p.raw, "txn_id": id, "repeats_line": line,
                 }));
@@ -477,7 +507,7 @@ pub fn import(conn: &mut Connection, ctx: &Ctx, args: &ImportArgs) -> Result<Don
         drop(tx);
         result["note"] = json!(ctx.say(
             "note.preview",
-            "Preview: nothing stored. Show the owner the records, kinds, currencies and unread lines; write only \
+            "Preview: nothing stored. Show the owner the records, kinds, currencies, unread lines and possible duplicates; write only \
              after his yes, with the same text and fixes, confirm = true and this digest."
         ));
         return Ok(Done::only(result));

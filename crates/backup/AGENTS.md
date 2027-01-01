@@ -32,7 +32,8 @@ them, and `restore-test`, which
 compares one restored file with its live copy by sha256, with restic's snapshot time read in UTC.
 The repository `r2` comes from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163): `config.rs`
 finds the stash through `paseka.toml` and adds it last, an `s3:` url copying the first repository,
-and `restic.rs` gives its S3 keys only to its own commands' environment.
+and `restic.rs` gives its S3 keys only to its own commands' environment; `src/bucket.rs` is
+`r2-bucket`, which puts another bucket into the entry.
 `src/replicate.rs` is the Litestream side (ADR-0118 section 16): the replica of each database
 `config.rs` lists as replicated while `[replication] enabled` (the core's of `paseka.toml` and
 `sqlite` states with `replicate = true`) and `paseka-backup litestream-config`, the YAML whose
@@ -45,8 +46,9 @@ is `replicate`, which checks each database's WAL header and runs `litestream rep
 child, so that a stop's SIGTERM ends it cleanly whatever Litestream exits with, and
 `replica-restore`, which runs `litestream restore`, checks the output and checkpoints its WAL into
 it, leaving no `-wal` or `-shm` beside it; `src/replica.rs` is
-`replica-watch`, the lag of each replica from `litestream generations` and the replicate unit's
-state from `systemctl --user show`, alerting once per episode through its
+`replica-watch`, the lag of each replica, the age of the oldest change it lacks, from `litestream
+generations` and the shadow WAL that `src/shadow.rs` compares with the live one, and the
+replicate unit's state from `systemctl --user show`, alerting once per episode through its
 state file in the cache directory, and `replica-check`, which restores each replica after the
 spool's lock and checks the copy as `src/sqlite.rs` checks one. They find Litestream as restic
 is found, require v0.3.14 or a later 0.3, write the config 0600 under the cache directory and give
@@ -78,8 +80,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   file, keeps the previous copy or output (and a copy's fingerprint entry), and fails the run.
   The one exception: a previous copy above 1 GiB is removed with its fingerprint entry, as are the
   copy's stale temporary files of any pid, before its database is copied, so the spool never holds
-  two full copies of a large database (ADR-0118 section 7.1). A rows copy is whole when its read
-  transaction ends and gets no check until `restore` rebuilds it (section 7.5).
+  two full copies of a large database (ADR-0118 section 7.1). A rows copy replaces the
+  previous one once a database was built from it; `integrity_check` runs only in `restore` (section
+  7.5).
 - The password file's contents are never read; restic gets its path as `RESTIC_PASSWORD_FILE`
   and loses the parent's `RESTIC_PASSWORD`, `RESTIC_PASSWORD_COMMAND`, `RESTIC_REPOSITORY` and
   `RESTIC_REPOSITORY_FILE`. Tests run the fake restic of `tests/common`, a POSIX sh script that

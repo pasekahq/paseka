@@ -379,7 +379,8 @@ def test_a_directory_that_cannot_be_listed_is_kept(world, monkeypatch):
     scandir = rotation.os.scandir
 
     def refusing(path):
-        if Path(path).name == 'locked':
+        # shutil.rmtree, which clears tmp_path before the patch is undone, passes a file descriptor.
+        if not isinstance(path, int) and Path(path).name == 'locked':
             raise PermissionError(13, 'Permission denied', str(path))
         return scandir(path)
     monkeypatch.setattr(rotation.os, 'scandir', refusing)

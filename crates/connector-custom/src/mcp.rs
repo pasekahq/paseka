@@ -88,7 +88,8 @@ impl Wrapped {
         )))
     }
 
-    /// The content of the recipe's tool's answer for the entries after the request's cursor:
+    /// The content of the recipe's tool's answer for the entries after the request's cursor, whose
+    /// argument is left out when there is none:
     /// its `structuredContent`, else the JSON of its first text content.
     ///
     /// # Errors
@@ -100,7 +101,16 @@ impl Wrapped {
             .as_deref()
             .ok_or_else(|| internal("the recipe names no tool to call".to_owned()))?;
         let mut arguments = Map::new();
-        arguments.insert(recipe.after.clone(), request.cursor.clone().into());
+        if let Some(cursor) = &request.cursor {
+            let schema = self
+                .tools
+                .iter()
+                .find(|listed| listed["name"] == tool)
+                .map_or(&Value::Null, |listed| {
+                    &listed["inputSchema"]["properties"][&recipe.after]
+                });
+            arguments.insert(recipe.after.clone(), cursor_argument(schema, cursor));
+        }
         if let Some(limit) = &recipe.limit {
             arguments.insert(limit.clone(), request.limit.into());
         }
@@ -191,6 +201,29 @@ impl Wrapped {
     }
 }
 
+/// The argument that carries `cursor` to a tool whose input schema declares it as `schema`: a
+/// number when the declaration takes one and no string, else the stored text.
+fn cursor_argument(schema: &Value, cursor: &str) -> Value {
+    let takes = |kinds: &[&str]| {
+        [&schema["anyOf"], &schema["oneOf"]]
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .chain([schema])
+            .any(|form| match &form["type"] {
+                Value::Array(types) => types.iter().any(|t| kinds.iter().any(|kind| t == kind)),
+                one => kinds.iter().any(|kind| one == kind),
+            })
+    };
+    if takes(&["integer", "number"])
+        && !takes(&["string"])
+        && let Ok(number) = cursor.parse::<serde_json::Number>()
+    {
+        return Value::Number(number);
+    }
+    cursor.into()
+}
+
 /// The content of `result`, the answer of `tool`: its `structuredContent`, else the JSON of its first
 /// text content.
 ///
@@ -223,4 +256,34 @@ fn text(result: &Value) -> &str {
         .flatten()
         .find_map(|block| block["text"].as_str())
         .unwrap_or("no text")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cursor_is_a_number_only_for_an_argument_that_takes_a_number_and_no_string() {
+        for (schema, cursor, want) in [
+            (json!({"type": "integer"}), "7", json!(7)),
+            (json!({"type": "number"}), "1.5", json!(1.5)),
+            (json!({"type": ["integer", "null"]}), "7", json!(7)),
+            (
+                json!({"anyOf": [{"type": "integer"}, {"type": "null"}]}),
+                "7",
+                json!(7),
+            ),
+            (json!({"type": "integer"}), "page-7", json!("page-7")),
+            (json!({"type": "string"}), "7", json!("7")),
+            (json!({"type": ["string", "integer"]}), "7", json!("7")),
+            (
+                json!({"oneOf": [{"type": "integer"}, {"type": "string"}]}),
+                "7",
+                json!("7"),
+            ),
+            (Value::Null, "7", json!("7")),
+        ] {
+            assert_eq!(cursor_argument(&schema, cursor), want, "{schema} {cursor}");
+        }
+    }
 }

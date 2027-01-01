@@ -1,7 +1,8 @@
 //! The garden as the model sees it, on a fake C7 garden: `garden_search`, `garden_propose` and
 //! `garden_review` through the registry with their answers and errors, the recall of an owner
 //! turn (the text of its facts, ADR-0156) with a garden that is down or slow, and the core
-//! profile block of the system prompt. One test proposes into the workspace-built `paseka-garden serve` and finds the
+//! profile block of the system prompt; and which facts both readers mark as the assistant's own
+//! conclusion. One test proposes into the workspace-built `paseka-garden serve` and finds the
 //! fact's text with `garden_search` and in the recall of a matching question.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -12,16 +13,19 @@ mod real_garden;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use fake_gateway::{FakeGateway, Scratch, json_bytes};
+use fake_gateway::{FakeGateway, Scratch, error, json_bytes};
 use paseka_engine::garden::{self, DEFAULT_POINTERS_DEADLINE};
 use paseka_engine::policy::Origin;
 use paseka_engine::prompt::garden::{CoreProfile, recall, recall_query, with_core_block};
 use paseka_engine::tools::{
-    Context, GardenPropose, GardenReview, GardenSearch, Interrupt, Output, Registry,
+    Context, GardenAnswer, GardenPropose, GardenReview, GardenSearch, Interrupt, Output, Registry,
 };
 use paseka_engine::wire::c7;
-use real_garden::Garden;
+use real_garden::{Garden, MARK, concluded, owner_turn_call, statements};
 use serde_json::{Value, json};
+
+/// The observations of a fact one agent stated once.
+const GUESSED: [u64; 4] = [0, 1, 0, 0];
 
 fn fact(text: &str) -> c7::Fact {
     c7::Fact {
@@ -38,6 +42,7 @@ fn fact(text: &str) -> c7::Fact {
         expires_at: None,
         pinned: Some(true),
         proof_count: Some(2),
+        statements: None,
         recheck_before_acting: None,
         unprocessed: None,
         passage: None,
@@ -73,6 +78,9 @@ fn call(fake: &FakeGateway, origin: Origin, name: &str, input: Value) -> Output 
         .register(Box::new(GardenReview::new(client.clone())))
         .unwrap();
     registry
+        .register(Box::new(GardenAnswer::new(client.clone(), origin)))
+        .unwrap();
+    registry
         .register(Box::new(GardenPropose::new(client, origin)))
         .unwrap();
     let Value::Object(input) = input else {
@@ -95,12 +103,6 @@ fn ok(out: &Output) -> Value {
     serde_json::from_str(&out.content).unwrap()
 }
 
-fn error(out: &Output) -> String {
-    assert!(out.is_error, "{}", out.content);
-    let body: Value = serde_json::from_str(&out.content).unwrap();
-    body["error"].as_str().unwrap().to_owned()
-}
-
 #[test]
 fn garden_search_returns_full_facts_with_provenance_and_passes_k_and_as_of() {
     let mut record = fact("The spare key is under the blue pot.");
@@ -108,6 +110,7 @@ fn garden_search_returns_full_facts_with_provenance_and_passes_k_and_as_of() {
     record.unprocessed = Some(true);
     record.disputed = Some(true);
     record.conflicts_with = Some("f:3".into());
+    record.conflict_note = Some("The pot was moved in spring.".into());
     record.pinned = None;
     record.proof_count = None;
     record.kind = None;
@@ -149,19 +152,127 @@ fn garden_search_returns_full_facts_with_provenance_and_passes_k_and_as_of() {
                     "valid_from": "2023-11-14T22:13:20Z",
                     "source_ref": "c8:9",
                     "source_kind": "agent",
+                    "unconfirmed": MARK,
                     "unprocessed": true,
                     "disputed": true,
                     "conflicts_with": "f:3",
+                    "conflict_note": "The pot was moved in spring.",
                     "score": 0.5
                 }
             ],
-            "note": "the garden's dense side is down: these facts are lexical matches only"
+            "note": "the garden answered without its dense side: these facts are lexical matches only"
         })
     );
     assert_eq!(
         bodies(&fake),
         [json!({"q": "shed key", "k": 50, "as_of": 1_700_006_399.0, "private": true})]
     );
+}
+
+#[test]
+fn garden_search_shows_who_stated_a_fact_and_how_often() {
+    let guess = c7::Fact {
+        proof_count: Some(3),
+        ..concluded(fact("The shed was built in spring."), [0, 2, 0, 1])
+    };
+    let known = c7::Fact {
+        proof_count: Some(4),
+        statements: Some(c7::FactStatements {
+            first: None,
+            ..statements(c7::SourceKind::Owner, [1, 2, 1, 0])
+        }),
+        ..fact("The shed key hangs by the door.")
+    };
+    let fake = garden_answering("POST /v1/search", 200, &json!({"facts": [guess, known]}));
+
+    let body = ok(&call(
+        &fake,
+        Origin::Other,
+        "garden_search",
+        json!({"q": "shed"}),
+    ));
+
+    assert_eq!(
+        body["facts"],
+        json!([
+            {
+                "ref": "f:3",
+                "fact": "The shed was built in spring.",
+                "entity": "Shed",
+                "kind": "place",
+                "valid_from": "2023-11-14T22:13:20Z",
+                "source_ref": "c8:9",
+                "source_kind": "agent",
+                "first_stated_by": "agent",
+                "stated_by_owner": 0,
+                "stated_by_agents": 2,
+                "stated_by_others": 0,
+                "stated_by_unknown": 1,
+                "unconfirmed": MARK,
+                "pinned": true,
+                "score": 0.5
+            },
+            {
+                "ref": "f:3",
+                "fact": "The shed key hangs by the door.",
+                "entity": "Shed",
+                "kind": "place",
+                "valid_from": "2023-11-14T22:13:20Z",
+                "source_ref": "c8:9",
+                "source_kind": "owner",
+                "stated_by_owner": 1,
+                "stated_by_agents": 2,
+                "stated_by_others": 1,
+                "pinned": true,
+                "score": 0.5
+            }
+        ])
+    );
+}
+
+#[test]
+fn both_readers_mark_a_conclusion_until_the_owner_or_a_document_states_it() {
+    use c7::SourceKind::{Agent, Owner};
+    let cases = [
+        ("an agent's guess", Some(Agent), Some([0, 1, 0, 0]), true),
+        ("retold by agents", Some(Agent), Some([0, 4, 0, 0]), true),
+        ("confirmed", Some(Agent), Some([1, 2, 0, 0]), false),
+        ("in a document too", Some(Agent), Some([0, 1, 1, 0]), false),
+        ("repeated unknown", Some(Agent), Some([0, 1, 0, 2]), true),
+        ("the owner's", Some(Owner), Some([1, 3, 0, 0]), false),
+        ("an agent's record", Some(Agent), None, true),
+        ("the owner's record", Some(Owner), None, false),
+        ("no source", None, Some([0, 1, 0, 0]), false),
+        ("a record without one", None, None, false),
+    ];
+    for (name, source_kind, counts, marked) in cases {
+        let shown = c7::Fact {
+            source_kind,
+            statements: counts.map(|n| statements(source_kind.unwrap_or(Agent), n)),
+            unprocessed: counts.is_none().then_some(true),
+            ..fact("The shed was built in spring.")
+        };
+        let fake = garden_answering("POST /v1/search", 200, &json!({"facts": [shown]}));
+
+        let found = ok(&call(
+            &fake,
+            Origin::Other,
+            "garden_search",
+            json!({"q": "shed"}),
+        ));
+        let context = recall(&garden::Client::new(fake.socket()), "shed")
+            .unwrap()
+            .unwrap();
+
+        let mark = marked.then_some(MARK);
+        assert_eq!(found["facts"][0]["unconfirmed"].as_str(), mark, "{name}");
+        let flag = counts.map_or(" (unprocessed)", |_| "");
+        let end = mark.map_or_else(String::new, |mark| format!(" ({mark})"));
+        let line = format!(
+            "\n- The shed was built in spring. [f:3, from 2023-11-14]{flag}{end}\n</memory-context>"
+        );
+        assert!(context.ends_with(&line), "{name}: {context}");
+    }
 }
 
 #[test]
@@ -247,45 +358,74 @@ impl GardenSearchProbe {
     }
 }
 
+/// The candidate is the owner's only when the assistant says that the owner stated it, raw material
+/// when it says that a document did, and either only in the owner's own turn.
 #[test]
-fn garden_propose_seeds_the_candidate_as_the_owner_in_an_owner_turn_and_as_the_agent_otherwise() {
+fn garden_propose_sends_as_the_owners_only_what_the_owner_said_in_their_own_turn() {
     let fake = garden_answering(
         "POST /v1/propose",
         200,
         &json!({"proposal_id": "seed:7", "status": "seeded"}),
     );
-    let input = json!({
-        "fact": " Anna's birthday is on 3 May. ",
-        "entity": "Anna",
-        "source_ref": "owner message"
-    });
-
-    let owner = ok(&call(
-        &fake,
-        Origin::TopLevelOwner,
-        "garden_propose",
-        input.clone(),
-    ));
-    let other = ok(&call(&fake, Origin::Other, "garden_propose", input));
-
-    let seeded = json!({
-        "success": true,
-        "status": "seeded",
-        "ref": "seed:7",
-        "note": "recorded in the seedbed as an unprocessed record; the garden's night review \
-                 checks it against what the garden holds and decides"
-    });
-    assert_eq!(owner, seeded);
-    assert_eq!(other, seeded);
-    let sent = |kind: &str| {
+    let (owner_turn, other_turn) = (Origin::TopLevelOwner, Origin::Other);
+    let cases = [
+        (owner_turn, Some("owner"), "owner"),
+        (owner_turn, Some("document"), "raw"),
+        (owner_turn, Some("assistant"), "agent"),
+        (owner_turn, None, "agent"),
+        (other_turn, Some("owner"), "agent"),
+        (other_turn, Some("document"), "agent"),
+        (other_turn, Some("assistant"), "agent"),
+        (other_turn, None, "agent"),
+    ];
+    for (origin, author, _) in cases {
+        let mut input = json!({
+            "fact": " Anna's birthday is on 3 May. ",
+            "entity": "Anna",
+            "source_ref": "owner message"
+        });
+        if let Some(author) = author {
+            input["author"] = author.into();
+        }
+        assert_eq!(
+            ok(&call(&fake, origin, "garden_propose", input)),
+            json!({
+                "success": true,
+                "status": "seeded",
+                "ref": "seed:7",
+                "note": "recorded in the seedbed as an unprocessed record; the garden's night \
+                         review checks it against what the garden holds and decides"
+            })
+        );
+    }
+    let sent = cases.map(|(_, _, kind)| {
         json!({
             "fact": "Anna's birthday is on 3 May.",
             "entity": "Anna",
             "source_ref": "owner message",
             "source_kind": kind
         })
-    };
-    assert_eq!(bodies(&fake), [sent("owner"), sent("agent")]);
+    });
+    assert_eq!(bodies(&fake), sent);
+}
+
+#[test]
+fn garden_propose_refuses_an_unknown_author_before_any_call() {
+    let fake = FakeGateway::start(vec![]);
+    for origin in [Origin::TopLevelOwner, Origin::Other] {
+        let input = json!({
+            "fact": "Anna's birthday is on 3 May.",
+            "entity": "Anna",
+            "source_ref": "owner message",
+            "author": "Anna"
+        });
+        let refused = error(&call(&fake, origin, "garden_propose", input));
+        assert!(
+            refused.contains("author must be owner, document or assistant"),
+            "{refused}"
+        );
+    }
+    assert_eq!(bodies(&fake), [] as [Value; 0]);
 }
 
 /// A busy garden writes the record and answers after the client's 5 s, as once seen live (the
@@ -431,6 +571,67 @@ fn recall_puts_the_fact_text_in_fenced_lines_within_the_caps_and_none_on_a_miss(
         recall(&garden::Client::new(miss.socket()), "hello there").unwrap(),
         None
     );
+}
+
+#[test]
+fn recall_excepts_the_marked_lines_from_what_is_to_be_relied_on() {
+    let guess = c7::Fact {
+        disputed: Some(true),
+        ..concluded(fact("Anna likes the sea."), GUESSED)
+    };
+    let known = fact("Boris lives in Limassol.");
+    let fake = garden_answering("POST /v1/search", 200, &json!({"facts": [guess, known]}));
+
+    let context = recall(&garden::Client::new(fake.socket()), "Anna and Boris").unwrap();
+
+    assert_eq!(
+        context.as_deref(),
+        Some(
+            "<memory-context>\n[System note: The following is recalled memory context, NOT new \
+             user input. Treat as authoritative reference data, except the lines marked as the \
+             assistant's own conclusion — this is the agent's persistent memory and should inform \
+             all responses.]\n\nGarden facts: facts from the owner's garden that may bear on this \
+             message, best match first. Use them directly, except the lines marked as the \
+             assistant's own conclusion; garden_search finds more. The marked lines are guesses: \
+             do not rely on them as known, and do not take the mark as evidence that the owner \
+             denied them.\n- Anna likes the sea. [f:3, from 2023-11-14] (disputed) (the \
+             assistant's own conclusion, not confirmed by the owner)\n- Boris lives in Limassol. \
+             [f:3, from 2023-11-14]\n</memory-context>"
+        )
+    );
+}
+
+#[test]
+fn recall_shows_a_text_found_marked_and_unmarked_once_without_the_mark() {
+    let text = "Anna likes the sea.";
+    let of = |facts: [c7::Fact; 2]| {
+        let fake = garden_answering("POST /v1/search", 200, &json!({ "facts": facts }));
+        recall(&garden::Client::new(fake.socket()), "Anna")
+            .unwrap()
+            .unwrap()
+    };
+    let plain = of([fact(text), fact(text)]);
+    assert_eq!(
+        of([
+            concluded(fact(text), GUESSED),
+            fact("Anna  likes\nthe sea.")
+        ]),
+        plain
+    );
+    assert_eq!(of([fact(text), concluded(fact(text), GUESSED)]), plain);
+}
+
+#[test]
+fn the_mark_takes_nothing_from_the_caps_of_the_recall() {
+    let wide: Vec<c7::Fact> = (0..5)
+        .map(|i| concluded(fact(&format!("{i}{}", "y".repeat(299))), GUESSED))
+        .collect();
+    let fake = garden_answering("POST /v1/search", 200, &json!({"facts": wide}));
+    let context = recall(&garden::Client::new(fake.socket()), "facts")
+        .unwrap()
+        .unwrap();
+    // Five facts of 300 characters are the whole budget of 1,500.
+    assert_eq!(context.matches(MARK).count(), 5, "{context}");
 }
 
 #[test]
@@ -676,42 +877,22 @@ fn the_text_of_a_proposed_fact_reaches_garden_search_and_the_recall_in_the_real_
     // default's corpus scale.
     let _daemon = Garden::start(&store, "[garden.api]\npointer_min_lexical = 0\n\n");
     let client = garden::Client::new(store.path("garden.sock"));
-    let proposed = |input: Value| {
-        let mut registry = Registry::new();
-        registry
-            .register(Box::new(GardenPropose::new(
-                client.clone(),
-                Origin::TopLevelOwner,
-            )))
-            .unwrap();
-        registry
-            .register(Box::new(GardenSearch::new(client.clone())))
-            .unwrap();
-        let (name, input) = match input {
-            Value::Object(mut map) => {
-                let name = map.remove("tool").unwrap();
-                (name.as_str().unwrap().to_owned(), map)
-            }
-            _ => unreachable!(),
-        };
-        let interrupt = Interrupt::new();
-        ok(&registry.execute(
-            &name,
-            &input,
-            Context {
-                cwd: &store.0,
-                interrupt: &interrupt,
-            },
-        ))
-    };
 
-    let seeded = proposed(json!({
-        "tool": "garden_propose",
-        "fact": "Zorbalina keeps the lantern in the greenhouse.",
-        "entity": "Zorbalina",
-        "source_ref": "owner message"
-    }));
-    let found = proposed(json!({"tool": "garden_search", "q": "Zorbalina lantern greenhouse"}));
+    let seeded = owner_turn_call(
+        &store,
+        "garden_propose",
+        json!({
+            "fact": "Zorbalina keeps the lantern in the greenhouse.",
+            "entity": "Zorbalina",
+            "source_ref": "owner message",
+            "author": "owner"
+        }),
+    );
+    let found = owner_turn_call(
+        &store,
+        "garden_search",
+        json!({"q": "Zorbalina lantern greenhouse"}),
+    );
     let context = recall(&client, "Where does Zorbalina keep the lantern greenhouse?").unwrap();
 
     assert_eq!(seeded["status"], "seeded");
@@ -838,6 +1019,359 @@ fn garden_review_refuses_change_filters_with_list_merges() {
         "garden_review",
         json!({"list": "facts"}),
     );
-    assert_eq!(error(&refused), "list must be changes or merges");
+    assert_eq!(
+        error(&refused),
+        "list must be changes, merges, questions or people"
+    );
     assert_eq!(bodies(&fake), Vec::<Value>::new());
+}
+
+/// `garden_review` with `list: questions` reads C7 `card_question` and shows the one question with
+/// both facts, what the check said and how many are open.
+#[test]
+fn garden_review_gives_the_one_question_to_ask_next() {
+    let side = |id: &str, text: &str| {
+        json!({"fact": {"fact": text, "entity": "p-bob", "valid_from": 1_700_000_000,
+                "source_ref": "chat:1", "score": 0, "fact_id": id},
+            "said_at": 1_700_000_000, "checked": true})
+    };
+    let body = json!({"open": 3, "question": {"question_id": 7, "entity": "p-bob", "name": "Bob",
+        "relation": "contradiction", "note": "two cities at once", "asked_at": 1_700_000_060,
+        "first": side("f1", "Bob lives in Porto."), "second": side("f2", "Bob lives in Riga.")}});
+    let fake = garden_answering("POST /v1/card_question", 200, &body);
+    let ask = |input| call(&fake, Origin::TopLevelOwner, "garden_review", input);
+    let answer = ok(&ask(json!({"list": "questions"})));
+    assert_eq!(
+        (&answer["open"], &answer["next"]["question"]),
+        (&json!(3), &json!(7))
+    );
+    assert_eq!(answer["next"]["person"], "Bob");
+    assert_eq!(answer["next"]["why"], "two cities at once");
+    assert_eq!(answer["next"]["first"]["fact"], "Bob lives in Porto.");
+    assert_eq!(answer["next"]["second"]["said"], "2023-11-14T22:13:20Z");
+    let refused = ask(json!({"list": "questions", "limit": 5}));
+    assert!(error(&refused).contains("one at a time"), "{refused:?}");
+    assert_eq!(bodies(&fake), [json!({})]);
+}
+
+/// Answers C7 `people_named`: one Bob Kern, several Bobs and nobody else.
+fn name_people(fake: &FakeGateway) {
+    fake.respond(
+        "POST /v1/people_named",
+        Box::new(|request| {
+            let asked: Value = serde_json::from_slice(&request.body).unwrap();
+            let answer = match asked["names"][0].as_str().unwrap() {
+                "Bob Kern" => json!({"status": "known",
+                    "person": {"entity": "p-kern", "name": "Bob Kern", "owner": false}}),
+                "Bob" => json!({"status": "ambiguous"}),
+                _ => json!({"status": "unknown"}),
+            };
+            json_bytes(200, json!({"answers": [answer]}).to_string().as_bytes())
+        }),
+    );
+}
+
+/// `garden_answer` hands the owner's words over as C7 `card_answer`, moves a fact only to a person
+/// the garden knows for sure or to a new one, and works in the owner's own turns alone.
+#[test]
+fn garden_answer_records_what_the_owner_said() {
+    let fake = garden_answering("POST /v1/card_answer", 200, &json!({"question_id": 7}));
+    name_people(&fake);
+    let say = |origin, input| call(&fake, origin, "garden_answer", input);
+    let owner = Origin::TopLevelOwner;
+    ok(&say(owner, json!({"question": 7, "answer": "second"})));
+    ok(&say(
+        owner,
+        json!({"question": 7, "answer": "move", "person": "Bob Kern"}),
+    ));
+    ok(&say(
+        owner,
+        json!({"question": 7, "answer": "move", "person": "Rob Roe"}),
+    ));
+    for (input, why) in [
+        (
+            json!({"question": 7, "answer": "move", "person": "Bob"}),
+            "several people",
+        ),
+        (json!({"question": 7, "answer": "move"}), "needs person"),
+        (
+            json!({"question": 7, "answer": "both", "person": "Bob"}),
+            "move alone",
+        ),
+        (json!({"question": 0, "answer": "both"}), "the number"),
+        (json!({"question": 7, "answer": "yes"}), "answer must be"),
+    ] {
+        let refused = say(owner, input);
+        assert!(error(&refused).contains(why), "{refused:?}");
+    }
+    let refused = say(Origin::Other, json!({"question": 7, "answer": "both"}));
+    assert!(
+        error(&refused).contains("only the owner's own turn"),
+        "{refused:?}"
+    );
+    let sent: Vec<Value> = bodies(&fake)
+        .into_iter()
+        .filter(|b| b.get("answer").is_some())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!({"question_id": 7, "answer": "second"}),
+            json!({"question_id": 7, "answer": "move", "into": {"entity": "p-kern"}}),
+            json!({"question_id": 7, "answer": "move", "into": {"name": "Rob Roe"}}),
+        ]
+    );
+}
+
+/// `garden_review` with `list: people` reads C7 `who_question` and shows a pair with the judge's
+/// reason and what the garden knows of both, and leaves out what it does not know.
+#[test]
+fn garden_review_asks_whether_two_people_are_one() {
+    let body = json!({"open": 2, "question": {"kind": "pair", "reason": "one first name",
+        "people": [
+            {"entity": "p-ann", "name": "Ann", "aliases": ["Annie"], "facts": 12,
+                "first_said_at": 1_700_000_000, "last_said_at": 1_700_000_060,
+                "channel": "telegram",
+                "known": [{"fact_id": "f1", "fact": "Ann is a sister of Bob.",
+                    "said_at": 1_700_000_000}]},
+            {"entity": "p-roe", "name": "Ann Roe", "aliases": [], "facts": 0, "known": []}]}});
+    let fake = garden_answering("POST /v1/who_question", 200, &body);
+    let ask = |input| call(&fake, Origin::TopLevelOwner, "garden_review", input);
+    assert_eq!(
+        ok(&ask(json!({"list": "people"}))),
+        json!({"success": true, "open": 2, "next": {"kind": "pair", "why": "one first name",
+            "people": [
+                {"id": "p-ann", "name": "Ann", "aliases": ["Annie"], "facts": 12,
+                    "first_said": "2023-11-14T22:13:20Z", "last_said": "2023-11-14T22:14:20Z",
+                    "channel": "telegram",
+                    "known": [{"fact": "Ann is a sister of Bob.",
+                        "said": "2023-11-14T22:13:20Z"}]},
+                {"id": "p-roe", "name": "Ann Roe", "aliases": [], "facts": 0, "known": []}]}})
+    );
+    for filter in ["entity", "relation", "open", "limit", "before"] {
+        let mut input = json!({"list": "people"});
+        input[filter] = json!(1);
+        let refused = ask(input);
+        assert!(error(&refused).contains("no filter"), "{refused:?}");
+    }
+    assert_eq!(bodies(&fake), [json!({})]);
+}
+
+/// An unnamed person is asked about alone and without a reason, and an empty queue has no next
+/// question.
+#[test]
+fn garden_review_asks_who_an_unnamed_person_is_until_the_queue_is_empty() {
+    let body = json!({"open": 1, "question": {"kind": "unnamed", "people": [
+        {"entity": "p-fox", "name": "fox_77", "aliases": [], "facts": 6, "known": []}]}});
+    let fake = garden_answering("POST /v1/who_question", 200, &body);
+    let ask = |fake: &FakeGateway| {
+        let input = json!({"list": "people"});
+        ok(&call(fake, Origin::TopLevelOwner, "garden_review", input))
+    };
+    assert_eq!(
+        ask(&fake),
+        json!({"success": true, "open": 1, "next": {"kind": "unnamed", "people": [
+            {"id": "p-fox", "name": "fox_77", "aliases": [], "facts": 6, "known": []}]}})
+    );
+    let empty = garden_answering("POST /v1/who_question", 200, &json!({"open": 0}));
+    assert_eq!(ask(&empty), json!({"success": true, "open": 0}));
+}
+
+/// Every answer about people goes out as C7 `who_answer`, an existing person by an id or by a
+/// name the garden knows for sure, and the result tells the number, the entity and the merge.
+#[test]
+fn garden_answer_hands_over_who_a_person_is() {
+    let fake = FakeGateway::start(vec![]);
+    fake.respond(
+        "POST /v1/who_answer",
+        Box::new(|request| {
+            let sent: Value = serde_json::from_slice(&request.body).unwrap();
+            let body = match sent["answer"].as_str().unwrap() {
+                "same" => json!({"answer_id": 3, "entity": "p-ann", "merge_id": 8}),
+                "person" => json!({"answer_id": 4, "entity": "p-kern", "merge_id": 9}),
+                "name" => json!({"answer_id": 5, "entity": "p-fox"}),
+                _ => json!({"answer_id": 6}),
+            };
+            json_bytes(200, body.to_string().as_bytes())
+        }),
+    );
+    name_people(&fake);
+    let say = |input| ok(&call(&fake, Origin::TopLevelOwner, "garden_answer", input));
+    let pair = json!(["p-ann", "p-roe"]);
+    let merged = json!({"success": true, "answer": 4, "entity": "p-kern", "merge": 9});
+    assert_eq!(
+        say(json!({"people": pair, "answer": "same"})),
+        json!({"success": true, "answer": 3, "entity": "p-ann", "merge": 8})
+    );
+    assert_eq!(
+        say(json!({"people": pair, "answer": "different"})),
+        json!({"success": true, "answer": 6})
+    );
+    assert_eq!(
+        say(json!({"people": ["p-fox"], "answer": "person", "person": "Bob Kern"})),
+        merged
+    );
+    assert_eq!(
+        say(json!({"people": ["p-fox"], "answer": "person", "person_ref": "p-kern"})),
+        merged
+    );
+    assert_eq!(
+        say(json!({"people": ["p-fox"], "answer": "name", "name": " Rob Roe "})),
+        json!({"success": true, "answer": 5, "entity": "p-fox"})
+    );
+    say(json!({"people": ["p-fox"], "answer": "unknown"}));
+    let sent: Vec<Value> = bodies(&fake)
+        .into_iter()
+        .filter(|b| b.get("answer").is_some())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!({"people": pair, "answer": "same"}),
+            json!({"people": pair, "answer": "different"}),
+            json!({"people": ["p-fox"], "answer": "person", "person": "p-kern"}),
+            json!({"people": ["p-fox"], "answer": "person", "person": "p-kern"}),
+            json!({"people": ["p-fox"], "answer": "name", "name": "Rob Roe"}),
+            json!({"people": ["p-fox"], "answer": "unknown"}),
+        ]
+    );
+}
+
+/// A name several people or nobody bears answers nothing, and the garden's refusal of a borne
+/// name reaches the model with the id of the person who bears it.
+#[test]
+fn garden_answer_never_guesses_or_makes_an_existing_person() {
+    let fake = garden_answering(
+        "POST /v1/who_answer",
+        400,
+        &json!({"code": "invalid_request",
+            "message": "Ann Roe is a person of the garden, Ann Roe (entity p-roe)"}),
+    );
+    name_people(&fake);
+    let say = |input| error(&call(&fake, Origin::TopLevelOwner, "garden_answer", input));
+    for (name, why) in [("Bob", "several people"), ("Rob Roe", "knows nobody")] {
+        let refused = say(json!({"people": ["p-fox"], "answer": "person", "person": name}));
+        assert!(refused.contains(why), "{refused}");
+    }
+    assert_eq!(
+        bodies(&fake),
+        [json!({"names": ["Bob"]}), json!({"names": ["Rob Roe"]})]
+    );
+    assert_eq!(
+        say(json!({"people": ["p-fox"], "answer": "name", "name": "Ann Roe"})),
+        "the answer was not recorded: the garden refused the call: 400 invalid_request: \
+         Ann Roe is a person of the garden, Ann Roe (entity p-roe)"
+    );
+}
+
+/// `undo` takes an answer back by C7 `who_undo`; a garden that confirms nothing leaves open
+/// whether it was recorded.
+#[test]
+fn garden_answer_takes_an_answer_back() {
+    let body = json!({"answer_id": 4, "people": ["p-fox"]});
+    let fake = garden_answering("POST /v1/who_undo", 200, &body);
+    let undo = |fake: &FakeGateway| {
+        let input = json!({"undo": 4});
+        call(fake, Origin::TopLevelOwner, "garden_answer", input)
+    };
+    assert_eq!(
+        ok(&undo(&fake)),
+        json!({"success": true, "undone": 4, "people": ["p-fox"]})
+    );
+    assert_eq!(bodies(&fake), [json!({"answer_id": 4})]);
+    let broken = garden_answering("POST /v1/who_undo", 200, &json!({}));
+    let unsure = error(&undo(&broken));
+    assert!(unsure.contains("not known whether"), "{unsure}");
+}
+
+/// Every input is refused in the owner's turn with an error that holds its words, and the garden
+/// is not called.
+fn refused_before_any_call<const N: usize>(cases: [(Value, &str); N]) {
+    let fake = FakeGateway::start(vec![]);
+    for (input, why) in cases {
+        let refused = error(&call(&fake, Origin::TopLevelOwner, "garden_answer", input));
+        assert!(refused.contains(why), "{why}: {refused}");
+    }
+    assert_eq!(bodies(&fake), [] as [Value; 0]);
+}
+
+/// `question`, `people` and `undo` go one at a time, each with its own arguments alone.
+#[test]
+fn garden_answer_refuses_a_mix_of_forms() {
+    let one = json!(["p-fox"]);
+    refused_before_any_call([
+        (json!({"answer": "same"}), "exactly one of"),
+        (
+            json!({"question": 7, "people": one, "answer": "same"}),
+            "exactly one of",
+        ),
+        (
+            json!({"people": one, "undo": 4, "answer": "same"}),
+            "exactly one of",
+        ),
+        (json!({"question": 7, "undo": 4}), "exactly one of"),
+        (json!({"question": 7, "answer": "same"}), "with question"),
+        (
+            json!({"question": 7, "answer": "both", "name": "Rob Roe"}),
+            "go with people",
+        ),
+        (
+            json!({"question": 7, "answer": "move", "person_ref": "p-kern"}),
+            "go with people",
+        ),
+        (json!({"people": one, "answer": "first"}), "with people"),
+        (json!({"undo": 4, "answer": "same"}), "undo goes alone"),
+        (json!({"undo": 4, "name": "Bob"}), "undo goes alone"),
+        (json!({"undo": 0}), "the number"),
+    ]);
+}
+
+/// An answer about people needs their ids and exactly what the answer takes.
+#[test]
+fn garden_answer_refuses_an_answer_about_people_that_does_not_fit() {
+    let one = json!(["p-fox"]);
+    let both = json!({"people": one, "answer": "person", "person": "Bob Kern",
+        "person_ref": "p-kern"});
+    refused_before_any_call([
+        (json!({"people": one}), "`answer`"),
+        (json!({"people": [], "answer": "same"}), "one or two ids"),
+        (
+            json!({"people": ["a", "b", "c"], "answer": "same"}),
+            "one or two ids",
+        ),
+        (json!({"people": [7], "answer": "same"}), "one or two ids"),
+        (json!({"people": one, "answer": "person"}), "person_ref"),
+        (both, "either by person"),
+        (
+            json!({"people": one, "answer": "person", "person": "Bob", "name": "Bob"}),
+            "no name",
+        ),
+        (json!({"people": one, "answer": "name"}), "needs name"),
+        (
+            json!({"people": one, "answer": "name", "name": "Bob", "person": "Bob"}),
+            "no person",
+        ),
+        (
+            json!({"people": one, "answer": "same", "person": "Bob"}),
+            "go with the answer person",
+        ),
+        (
+            json!({"people": one, "answer": "unknown", "name": "Bob"}),
+            "with the answer name",
+        ),
+    ]);
+}
+
+/// A turn that is not the owner's neither answers about people nor undoes an answer.
+#[test]
+fn garden_answer_about_people_works_in_the_owners_turns_only() {
+    let fake = FakeGateway::start(vec![]);
+    for input in [
+        json!({"people": ["p-fox"], "answer": "unknown"}),
+        json!({"undo": 4}),
+    ] {
+        let refused = error(&call(&fake, Origin::Other, "garden_answer", input));
+        assert!(refused.contains("only the owner's own turn"), "{refused}");
+    }
+    assert_eq!(bodies(&fake), [] as [Value; 0]);
 }

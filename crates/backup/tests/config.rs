@@ -20,7 +20,7 @@ fn dir_state(module: &str, path: PathBuf) -> State {
         optional: true,
         kind: Kind::Dir {
             exclude: Vec::new(),
-            follow: false,
+            follow: true,
             scan_sqlite: true,
         },
         line: None,

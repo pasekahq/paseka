@@ -515,6 +515,7 @@ fn every_method_round_trips_over_the_socket_and_the_store_outlives_a_restart() {
             passages_deferred: None,
             model_check: None,
             reconcile: None,
+            merges_refused: Some(0),
         }
     );
 
@@ -935,6 +936,104 @@ fn an_ambiguous_name_waits_in_the_digest_until_resolve_names_its_entity() {
 }
 
 #[test]
+fn a_refused_identifier_or_proposal_is_named_in_no_answer_in_no_log_and_not_in_health() {
+    let scratch = Scratch::new();
+    let daemon = start(&scratch);
+    let socket = scratch.socket();
+    let (good, bad) = ("+12025550143", "+1202555O143");
+    let told = |entity: &str, kind: &str, phone: &str| {
+        let mut c = owner_fact(entity, "Paints on Sundays.");
+        c["kind"] = json!(kind);
+        c["identifiers"] = json!([{"type": "phone", "value": phone}]);
+        c
+    };
+    let written = decided(&socket, &told("Ana Sample", "person", good));
+    assert_eq!(written.status, c7::ProposalStatus::Accepted);
+    let queued = queue_weak_address(&socket);
+    for (candidate, value) in [
+        (told("Ana Sample", "person", bad), bad),
+        (told("Cafe Lumen", "place", good), good),
+        (told("owner", "person", good), good),
+    ] {
+        let done = json!({"items": [{"ref": "seed:1", "candidates": [&candidate]}]});
+        let replace =
+            json!({"proposal_id": queued, "action": "replace", "replacement": &candidate});
+        for (method, body) in [
+            ("propose", &candidate),
+            ("seedbed_done", &done),
+            ("resolve", &replace),
+        ] {
+            let answer = post(&socket, method, body);
+            let text = String::from_utf8_lossy(&answer.1).into_owned();
+            assert!(!text.contains(value), "{method}: {text}");
+            assert_eq!(
+                refused(answer),
+                (400, c7::ErrorCode::InvalidRequest),
+                "{method}"
+            );
+        }
+    }
+    let health = ok(&socket, "health", &json!({}));
+    let text = String::from_utf8_lossy(&health).into_owned();
+    let health: c7::Health = serde_json::from_slice(&health).unwrap();
+    assert_eq!(health.failed_proposes, 0);
+    let logged = daemon.stopped();
+    for value in [good, bad] {
+        assert!(!text.contains(value) && !logged.contains(value), "{logged}");
+    }
+}
+
+#[test]
+fn an_account_of_a_known_person_is_taken_over_the_socket_and_named_in_no_answer_and_no_log() {
+    let scratch = Scratch::new();
+    let daemon = start(&scratch);
+    let socket = scratch.socket();
+    decided(&socket, &owner_fact("Ana Sample", "Paints on Sundays."));
+    let asked = || -> c7::PersonRef {
+        let who = json!({"names": ["Ana Sample"]});
+        let mut found: c7::PeopleNamedResponse =
+            serde_json::from_slice(&ok(&socket, "people_named", &who)).unwrap();
+        found.answers.remove(0).person.unwrap()
+    };
+    let ana = asked();
+    assert_eq!(ana.has_account, Some(false));
+    let value = "1000000001";
+    let told = |entity: &str, of_type: &str| {
+        json!({"entity": entity, "source_ref": "msg:7",
+            "identifier": {"type": of_type, "value": value}})
+    };
+    let written = ok(
+        &socket,
+        "person_identifier",
+        &told(&ana.entity, "telegram_user"),
+    );
+    let written: c7::PersonIdentifierResponse = serde_json::from_slice(&written).unwrap();
+    assert_eq!(written.status, c7::PersonIdentifierStatus::Written);
+    assert_eq!(asked().has_account, Some(true));
+    for (body, expected) in [
+        (
+            told("p-nobody", "telegram_user"),
+            (404, c7::ErrorCode::NotFound),
+        ),
+        (
+            told(&ana.entity, "phone"),
+            (400, c7::ErrorCode::InvalidRequest),
+        ),
+    ] {
+        let answer = post(&socket, "person_identifier", &body);
+        let text = String::from_utf8_lossy(&answer.1).into_owned();
+        assert!(!text.contains(value), "{text}");
+        assert_eq!(refused(answer), expected);
+    }
+    let health = String::from_utf8_lossy(&ok(&socket, "health", &json!({}))).into_owned();
+    let logged = daemon.stopped();
+    assert!(
+        !health.contains(value) && !logged.contains(value),
+        "{logged}"
+    );
+}
+
+#[test]
 fn search_meets_other_case_forms_and_latin_spellings_of_cyrillic_names() {
     let scratch = Scratch::new();
     let _daemon = start(&scratch);
@@ -1032,6 +1131,80 @@ fn a_person_taken_with_their_facts_gets_a_summary_the_next_read_of_them_shows() 
     let blank = json!({"model": " ", "prompt_version": "v1", "items": written["items"]});
     assert_eq!(
         refused(post(&socket, "summary_done", &blank)),
+        (400, c7::ErrorCode::InvalidRequest)
+    );
+}
+
+#[test]
+fn a_card_is_checked_and_its_question_asked_and_answered_over_the_socket() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    decided(&socket, &owner_fact("Bob", "Bob sails on weekends."));
+    let wanted = json!({"min_facts": 1});
+    let take = || -> c7::CardTakeResponse {
+        serde_json::from_slice(&ok(&socket, "card_take", &wanted)).unwrap()
+    };
+    let bob = take().card.unwrap();
+    let fact = bob.facts[0].fact.fact_id.clone().unwrap();
+    let important = json!({"entity": bob.entity, "important": true});
+    ok(&socket, "person_important", &important);
+    let found = json!({"entity": bob.entity, "judge": "sample-model card-v1", "checked": [fact],
+        "findings": [{"fact": fact, "relation": "other_person", "note": "a namesake sails"}]});
+    let done: c7::CardDoneResponse =
+        serde_json::from_slice(&ok(&socket, "card_done", &found)).unwrap();
+    assert_eq!(take().card, None);
+    let asked = || -> c7::CardQuestionResponse {
+        serde_json::from_slice(&ok(&socket, "card_question", &json!({}))).unwrap()
+    };
+    let question = asked().question.unwrap();
+    assert_eq!(Some(question.question_id), done.outcomes[0].question_id);
+    assert_eq!(question.first.fact.fact, "Bob sails on weekends.");
+    let answer = json!({"question_id": question.question_id, "answer": "both"});
+    ok(&socket, "card_answer", &answer);
+    assert_eq!((asked().question, asked().open), (None, 0));
+    assert_eq!(
+        refused(post(&socket, "card_answer", &answer)),
+        (404, c7::ErrorCode::NotFound)
+    );
+}
+
+#[test]
+fn an_unnamed_person_is_asked_about_named_and_unnamed_again_over_the_socket() {
+    let scratch = Scratch::new();
+    let _daemon = start(&scratch);
+    let socket = scratch.socket();
+    for said in [
+        "Skiff mends nets.",
+        "Skiff bakes rye bread.",
+        "Skiff teaches chess.",
+        "Skiff owns a red bicycle.",
+        "Skiff sings in a choir.",
+    ] {
+        decided(&socket, &owner_fact("Skiff", said));
+    }
+    let asked = || -> c7::WhoQuestionResponse {
+        serde_json::from_slice(&ok(&socket, "who_question", &json!({}))).unwrap()
+    };
+    let first = asked();
+    assert_eq!(first.open, 1);
+    let skiff = first.question.unwrap().people.remove(0);
+    assert_eq!((skiff.name.as_str(), skiff.facts), ("Skiff", 5));
+    let answer = json!({"people": [skiff.entity], "answer": "name", "name": "Nora Vale"});
+    let named: c7::WhoAnswerResponse =
+        serde_json::from_slice(&ok(&socket, "who_answer", &answer)).unwrap();
+    assert_eq!((asked().question, asked().open), (None, 0));
+    assert_eq!(
+        refused(post(&socket, "who_answer", &answer)),
+        (404, c7::ErrorCode::NotFound)
+    );
+    let undo = json!({"answer_id": named.answer_id});
+    let undone: c7::WhoUndoResponse =
+        serde_json::from_slice(&ok(&socket, "who_undo", &undo)).unwrap();
+    assert_eq!(undone.people, std::slice::from_ref(&skiff.entity));
+    assert_eq!(asked().question.unwrap().people, [skiff]);
+    assert_eq!(
+        refused(post(&socket, "who_undo", &undo)),
         (400, c7::ErrorCode::InvalidRequest)
     );
 }
@@ -1624,7 +1797,7 @@ fn a_reranker_other_than_none_stops_the_start_with_one_line_naming_the_key() {
 }
 
 #[test]
-fn pointer_thresholds_of_the_config_reach_the_gate() {
+fn the_lexical_pointer_threshold_of_the_config_reaches_the_gate() {
     let fact = owner_fact("Ivo Sample", "Ivo Sample keeps bees on the roof.");
     let defaults = Scratch::new();
     let daemon = start(&defaults);
@@ -1913,6 +2086,52 @@ fn health_answers_dense_ready_with_the_helper_and_off_without_it() {
     let helper = fake_helper(&scratch);
     let _ready = start_with(&scratch, &embedder_section(&scratch, &helper, &model, ""));
     assert_eq!(dense(&scratch), c7::DenseState::Ready);
+}
+
+#[test]
+fn the_cosine_pointer_threshold_of_the_config_reaches_the_gate() {
+    let scratch = Scratch::new();
+    let model = scratch.0.join("model");
+    fs::create_dir_all(model.join(ONNX_FILE).parent().unwrap()).unwrap();
+    fs::write(model.join(ONNX_FILE), "synthetic model").unwrap();
+    fs::write(model.join(TOKENIZER_FILE), "{}").unwrap();
+    let section = embedder_section(&scratch, &fake_helper(&scratch), &model, "");
+    // No lexical score of one fact reaches 1000, so only the cosine lets a pointer through.
+    let gated = |cosine: u8| {
+        start_with(
+            &scratch,
+            &format!(
+                "{section}[garden.api]\npointer_min_cosine = {cosine}\npointer_min_lexical = 1000\n"
+            ),
+        )
+    };
+    let found = || -> c7::PointersResponse {
+        // Well above the default threshold of 0.3 and below 1.
+        let query = json!({"q": "Ivo keeps bees on a roof"});
+        serde_json::from_slice(&ok(&scratch.socket(), "pointers", &query)).unwrap()
+    };
+
+    // The fact is let in without an embedder, where no judge waits for its vector.
+    let daemon = start(&scratch);
+    decided(
+        &scratch.socket(),
+        &owner_fact("Ivo Sample", "Ivo Sample keeps bees on the roof."),
+    );
+    drop(daemon);
+
+    let open = gated(0);
+    let since = std::time::Instant::now();
+    while rows(&scratch, "SELECT count(*) FROM fact_vectors") == 0 {
+        assert!(since.elapsed() < Duration::from_secs(20), "not embedded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(found().pointers.len(), 1);
+    drop(open);
+
+    let _closed = gated(1);
+    let none = found();
+    assert_eq!(none.lexical_only, None);
+    assert_eq!(none.pointers.len(), 0);
 }
 
 #[test]

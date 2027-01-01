@@ -2,9 +2,10 @@
 //! person a card in the garden only when a fact plainly shows the person matters to the owner or
 //! when enough facts about the person gathered; until then their facts wait here, in
 //! `people.json` of the state directory, without a card, and every run counts them again at its
-//! end. A person's held facts are kept once by their words, so a retelling of the same fact
-//! does not count twice. An old statement of a changing state is dated into the past here: a
-//! person's by [`age`], the owner's by [`age_owner`].
+//! end. A person's held facts are kept once by their words, from the source that ranks highest, so
+//! a retelling of the same fact does not count twice, unless their identifiers differ: one name may
+//! be two people, or only one of them takes something back. An old statement of a changing state is
+//! dated into the past here: a person's by [`age`], the owner's by [`age_owner`].
 
 use std::collections::BTreeMap;
 use std::io;
@@ -14,7 +15,7 @@ use paseka_lasting::{Nature, STALE_SECONDS, nature};
 use serde_json::{Map, Value, json};
 
 use crate::night::extract::{About, Candidate};
-use crate::wire::c7::ProposeRequest;
+use crate::wire::c7::{ProposeRequest, SourceKind};
 
 /// The ledger's file in the state directory.
 pub const FILE: &str = "people.json";
@@ -49,7 +50,8 @@ pub struct Person {
     pub name: String,
     /// Whether the person has a card in the garden: their facts go straight to it.
     pub card: bool,
-    /// Why the person got a card: `close` or `facts`.
+    /// Why the person gets a card, `close` or `facts`; set before the card while the garden has
+    /// taken none of a close person's facts.
     pub why: Option<String>,
     /// Facts proposed to the garden, by type.
     pub proposed: BTreeMap<String, u64>,
@@ -69,12 +71,17 @@ pub struct Held {
 /// What became of a fact about a person.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Admitted {
-    /// Propose these now: the fact, after the held facts of a person who just got a card.
-    Propose(Vec<ProposeRequest>),
+    /// The person has a card: propose the fact now.
+    Propose(Box<ProposeRequest>),
+    /// The person gets a card for this fact, held last: propose their held facts now.
+    Due,
     /// Held until the person gets a card.
     Held,
-    /// The person's held facts already state it in nearly the same words.
+    /// The person's held facts already state it in nearly the same words with the same
+    /// identifiers, from a source of the same or a higher rank.
     Repeated,
+    /// As [`Admitted::Repeated`], and the person gets a card for it: propose their held facts now.
+    RepeatedDue,
 }
 
 /// The ledger's key of a person's name: lower case, letters and digits, one space between words.
@@ -114,11 +121,23 @@ fn overlap(a: &std::collections::BTreeSet<String>, b: &std::collections::BTreeSe
     }
 }
 
+/// The rank of the source of `request` in the garden's order, the owner highest; a request
+/// without a source ranks as the agent's.
+fn rank(request: &ProposeRequest) -> u8 {
+    match request.source_kind {
+        Some(SourceKind::Owner) => 3,
+        Some(SourceKind::Raw) => 2,
+        Some(SourceKind::Internet) => 1,
+        Some(SourceKind::Agent) | None => 0,
+    }
+}
+
 impl Ledger {
     /// The ledger of `dir`, empty when it has none.
     ///
     /// # Errors
     /// The file cannot be read or is not a ledger.
+    #[cold]
     pub fn read(dir: &Path) -> io::Result<Self> {
         let bytes = match std::fs::read(dir.join(FILE)) {
             Ok(bytes) => bytes,
@@ -215,9 +234,11 @@ impl Ledger {
     }
 
     /// Admits `request`, a fact of type `topic` about the person `name`; `close` when the unit
-    /// shows the person matters to the owner. A person with a card takes it at once; a close one
-    /// gets a card now and takes their held facts with it; any other waits until
-    /// [`Ledger::release`] finds `least` facts held.
+    /// shows the person matters to the owner. A person with a card takes it at once; the held facts
+    /// of a close one are due now, this one among them; any other waits until [`Ledger::due`]
+    /// finds `least` facts held. A repeat of held facts takes the place of the first of them when
+    /// its source ranks above all of them, else it is dropped; of a close person it makes them due.
+    #[cold]
     pub fn admit(
         &mut self,
         name: &str,
@@ -231,40 +252,70 @@ impl Ledger {
         });
         if person.card {
             *person.proposed.entry(topic.to_owned()).or_default() += 1;
-            return Admitted::Propose(vec![request]);
+            return Admitted::Propose(Box::new(request));
         }
-        let said = stems(&request.fact);
-        if person
-            .held
-            .iter()
-            .any(|h| overlap(&stems(&h.request.fact), &said) >= SAME_STEMS)
-        {
-            return Admitted::Repeated;
+        let (said, same) = (stems(&request.fact), words(&request.fact));
+        let repeats: Vec<usize> = (0..person.held.len())
+            .filter(|&n| {
+                let held = &person.held[n].request;
+                held.identifiers == request.identifiers
+                    && held.takes_back == request.takes_back
+                    // Too short to compare, but one message sent again states it once.
+                    && (held.source_ref == request.source_ref && words(&held.fact) == same
+                        || overlap(&stems(&held.fact), &said) >= SAME_STEMS)
+            })
+            .collect();
+        let above = |&n: &usize| rank(&request) > rank(&person.held[n].request);
+        if !repeats.iter().all(above) {
+            if !close {
+                return Admitted::Repeated;
+            }
+            person.why = Some("close".to_owned());
+            return Admitted::RepeatedDue;
         }
-        person.held.push(Held {
+        let fact = Held {
             topic: topic.to_owned(),
             request,
-        });
+        };
+        match repeats.first() {
+            Some(&n) => person.held[n] = fact,
+            None => person.held.push(fact),
+        }
         if !close {
             return Admitted::Held;
         }
-        person.card = true;
         person.why = Some("close".to_owned());
-        Admitted::Propose(take(person))
+        Admitted::Due
     }
 
-    /// Gives a card to every person without one who has `least` facts held, and takes their
-    /// held facts to propose; the people and their facts.
-    pub fn release(&mut self, least: usize) -> Vec<(String, Vec<ProposeRequest>)> {
-        let mut out = Vec::new();
-        for person in self.people.values_mut() {
-            if !person.card && person.held.len() >= least.max(1) {
-                person.card = true;
-                person.why = Some("facts".to_owned());
-                out.push((person.name.clone(), take(person)));
-            }
-        }
-        out
+    /// The keys of the people whose held facts go to the garden now: those with `least` of them,
+    /// and those with a card or a reason for one, whose facts an earlier try left behind.
+    #[must_use]
+    pub fn due(&self, least: usize) -> Vec<String> {
+        let due = |p: &Person| p.card || p.why.is_some() || p.held.len() >= least.max(1);
+        self.people
+            .iter()
+            .filter(|(_, p)| !p.held.is_empty() && due(p))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// The held fact `n` of the person `key`.
+    #[must_use]
+    pub fn held(&self, key: &str, n: usize) -> Option<&Held> {
+        self.people.get(key)?.held.get(n)
+    }
+
+    /// The garden took the held fact `n` of the person `key`: the fact leaves the ledger, counted
+    /// as proposed, and the person has a card. Whether the card is new.
+    pub fn took(&mut self, key: &str, n: usize) -> bool {
+        let Some(person) = self.people.get_mut(key).filter(|p| n < p.held.len()) else {
+            return false;
+        };
+        let fact = person.held.remove(n);
+        *person.proposed.entry(fact.topic).or_default() += 1;
+        person.why.get_or_insert_with(|| "facts".to_owned());
+        !std::mem::replace(&mut person.card, true)
     }
 
     /// People with a card, and those without one with their held facts.
@@ -275,17 +326,6 @@ impl Ledger {
         let held = self.people.values().map(|p| p.held.len() as u64).sum();
         (cards, waiting, held)
     }
-}
-
-/// The held facts of `person`, now counted as proposed.
-fn take(person: &mut Person) -> Vec<ProposeRequest> {
-    let held = std::mem::take(&mut person.held);
-    held.into_iter()
-        .map(|h| {
-            *person.proposed.entry(h.topic).or_default() += 1;
-            h.request
-        })
-        .collect()
 }
 
 /// The years from `from` to `now`, 0 for a later `from`.
@@ -305,8 +345,11 @@ fn weigh_down(request: &mut ProposeRequest, age: f64) {
 /// time of its line), at `now`: it starts when it was stated; one older than [`STALE_SECONDS`]
 /// with no end given ends [`STALE_SECONDS`] after it, so the garden keeps it as history; and its
 /// confidence halves every [`HALF_LIFE_YEARS`] of age, not below [`LEAST_CONFIDENCE`]. Whether it
-/// was dated into the past.
+/// was dated into the past. A request that takes something back is no state and stays as it is.
 pub fn age(request: &mut ProposeRequest, stated: Option<f64>, now: f64) -> bool {
+    if request.takes_back == Some(true) {
+        return false;
+    }
     let Some(from) = request.valid_from.or(stated) else {
         return false;
     };
@@ -421,38 +464,67 @@ mod tests {
             Admitted::Held,
             "a short fact of another person is no repeat"
         );
-        assert_eq!(ledger.release(3), Vec::new());
+        assert_eq!(ledger.due(3), Vec::<String>::new());
         ledger.admit(
             "Ada Example",
             "relation",
             false,
             request("Ada is Bo's sister."),
         );
-        let released = ledger.release(3);
-        assert_eq!(released.len(), 0, "two facts each");
-        let released = ledger.release(2);
-        assert_eq!(released.len(), 2);
-        let released: Vec<_> = released
-            .into_iter()
-            .filter(|(name, _)| name == "Ada Example")
-            .collect();
-        assert_eq!(released[0].1.len(), 2);
-        assert!(ledger.people["ada example"].card);
+        assert_eq!(ledger.due(3).len(), 0, "two facts each");
+        assert_eq!(ledger.due(2), ["ada example", "eve example"]);
+        assert!(ledger.took("ada example", 0), "the first gives the card");
+        assert_eq!(ledger.due(3), ["ada example"], "the rest stays due");
+        assert!(!ledger.took("ada example", 0));
+        assert!(!ledger.took("ada example", 0), "nothing is left");
+        assert_eq!(ledger.people["ada example"].why.as_deref(), Some("facts"));
         assert_eq!(
             ledger.admit("Ada Example", "work", false, request("Ada left Acme.")),
-            Admitted::Propose(vec![request("Ada left Acme.")])
+            Admitted::Propose(Box::new(request("Ada left Acme.")))
         );
-        let Admitted::Propose(both) = ledger.admit(
-            "Bo Example",
-            "relation",
-            true,
-            request("Bo is the owner's brother."),
-        ) else {
-            panic!("a close person gets a card at once");
-        };
-        assert_eq!(both.len(), 1);
-        assert_eq!(ledger.counts(), (3, 0, 0));
+        let close = request("Bo is the owner's brother.");
+        assert_eq!(
+            ledger.admit("Bo Example", "relation", true, close.clone()),
+            Admitted::Due,
+            "a close person gets a card at once"
+        );
+        assert_eq!(
+            ledger.held("bo example", 0).map(|h| &h.request),
+            Some(&close)
+        );
+        assert_eq!(ledger.counts(), (1, 2, 3), "no card before the garden took");
+        assert_eq!(ledger.due(3), ["bo example"]);
+        assert!(ledger.took("bo example", 0));
+        assert_eq!(ledger.counts(), (2, 1, 2));
+        assert_eq!(ledger.people["bo example"].why.as_deref(), Some("close"));
         assert_eq!(ledger.people["ada example"].proposed["work"], 2);
+    }
+
+    /// Three stems are too few to compare: such a fact repeats only itself, sent again.
+    #[test]
+    fn a_short_fact_is_held_once_for_each_message_that_states_it() {
+        let mut ledger = Ledger::default();
+        let mut admit = |fact: &str, source: &str| {
+            let mut ill = request(fact);
+            ill.source_ref = source.to_owned();
+            ledger.admit("Eve Example", "state", false, ill)
+        };
+        assert_eq!(admit("Eve is ill.", "archive:1"), Admitted::Held);
+        assert_eq!(admit("Eve is ill", "archive:1"), Admitted::Repeated);
+        assert_eq!(admit("Eve is ill.", "archive:2"), Admitted::Held);
+        assert_eq!(ledger.counts(), (0, 1, 2));
+    }
+
+    #[test]
+    fn a_close_fact_that_repeats_a_held_one_makes_the_held_facts_due() {
+        let mut ledger = Ledger::default();
+        let fact = request("Bo is the owner's brother.");
+        let mut admit = |close| ledger.admit("Bo Example", "relation", close, fact.clone());
+        assert_eq!(admit(false), Admitted::Held);
+        assert_eq!(admit(true), Admitted::RepeatedDue);
+        assert_eq!(ledger.counts(), (0, 1, 1), "the fact is held once");
+        assert_eq!(ledger.due(3), ["bo example"]);
+        assert_eq!(ledger.people["bo example"].why.as_deref(), Some("close"));
     }
 
     #[test]

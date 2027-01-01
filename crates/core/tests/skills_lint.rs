@@ -87,7 +87,7 @@ fn every_shipped_skill_passes_the_lint() {
     let skills = shipped_skills();
     assert!(
         skills.len() >= 9,
-        "the six core skills and the plugins' skills: {skills:?}"
+        "the core skills and the plugins' skills: {skills:?}"
     );
     let tools = known_tools();
     for tool in [

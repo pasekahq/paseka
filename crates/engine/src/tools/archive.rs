@@ -2,8 +2,9 @@
 //! garden's C7 `search`, the forest's C10 `forest_search` (ADR-0079), the history index, then the
 //! archive's C10 `search`, which it asks only when the earlier tiers find nothing; a forest
 //! record that compresses a forgotten dialogue message is left out, an archive hit loses its
-//! forgotten dialogue entries, and every archive hit it returns is lifted into the garden's
-//! seedbed through C7 `propose`.
+//! forgotten dialogue entries and shows the author of each other one, and every archive hit it
+//! returns is lifted into the garden's seedbed through C7 `propose`. `archive_read` shows the
+//! authors of a text original the same way.
 
 use std::path::PathBuf;
 
@@ -13,10 +14,11 @@ use serde_json::{Map, Value, json};
 use super::forget::{forest_failure, garden_failure, history_hit};
 use super::{
     ARCHIVE_READ, ARCHIVE_SEARCH, Args, Context, MAX_READ_CHARS, Output, json_array, json_object,
-    json_str, object_schema,
+    json_str, object_schema, text_arg,
 };
-use crate::journal::Journal;
 use crate::journal::search::{Hit, Search, Sort};
+use crate::journal::{Journal, Turn};
+use crate::night::inventory;
 use crate::zone::rfc3339_f64;
 use crate::{archive, garden};
 
@@ -54,11 +56,10 @@ const NO_FOREST: &str = "the forest is not configured (memory.socket is unset)";
 const NOT_SYNCED: &str = "the archive could not pull the engine's latest dialogue first; recent \
     messages may be missing from its hits";
 
-/// `archive_search` of one turn: the garden, the journal and the archive it asks, and the
-/// session the turn runs in.
+/// `archive_search` of one turn: the garden, the journal and the archive it asks, and the turn.
 pub struct ArchiveSearch {
     journal: PathBuf,
-    current: u64,
+    turn: Turn,
     garden: Option<garden::Client>,
     archive: Option<archive::Client>,
 }
@@ -75,22 +76,23 @@ struct Query<'a> {
 }
 
 impl ArchiveSearch {
-    /// The tool of a turn of session `current` over the journal file `journal`, the garden of
+    /// The tool of `turn` over the journal file `journal`, the garden of
     /// `garden` and the archive of `archive`, each `None` when not configured.
     pub fn new(
         journal: PathBuf,
-        current: u64,
+        turn: Turn,
         garden: Option<garden::Client>,
         archive: Option<archive::Client>,
     ) -> Self {
         Self {
             journal,
-            current,
+            turn,
             garden,
             archive,
         }
     }
 
+    #[cold]
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
         let text = args.str("query")?.trim();
         if text.is_empty() {
@@ -228,7 +230,10 @@ impl ArchiveSearch {
             if kept.len() as u64 >= query.limit {
                 break;
             }
-            if hit.session == self.current && journal.placement(hit.n)?.is_none_or(|(_, live)| live)
+            if hit.session == self.turn.session
+                && journal
+                    .placement(hit.n)?
+                    .is_none_or(|placed| placed.precedes(self.turn))
             {
                 continue;
             }
@@ -255,7 +260,7 @@ impl ArchiveSearch {
             limit: Some(query.limit),
         };
         let found = archive.search(&request).map_err(|e| archive_failure(&e))?;
-        Ok((unforgotten(journal, found.hits)?, found.synced))
+        Ok((kept(journal, found.hits, query.who)?, found.synced))
     }
 
     /// The seedbed ref of each of `hits` lifted, in order, and the line naming how many were not
@@ -290,12 +295,17 @@ impl ArchiveSearch {
     }
 }
 
-/// The seedbed ref of `hit` proposed as a raw record, or why the garden refused it; the outer
-/// error when the call itself failed.
+/// The seedbed ref of `hit`, one of [`kept`], proposed as the agent's when every entry of it is by
+/// the assistant or an event, else as raw material, or why the garden refused it; the outer error
+/// when the call itself failed.
 fn lift_one(garden: &garden::Client, hit: &c10::Hit) -> Result<Result<String, String>, String> {
     let Some(text) = &hit.text else {
         return Ok(Err("has no text in the archive's answer".into()));
     };
+    let by_agent = hit
+        .entries
+        .iter()
+        .all(|e| e.who.as_deref().is_some_and(inventory::agent_role));
     let request = c7::ProposeRequest {
         fact: text.clone(),
         entity: None,
@@ -305,7 +315,11 @@ fn lift_one(garden: &garden::Client, hit: &c10::Hit) -> Result<Result<String, St
         domain: None,
         attribute: None,
         valid_to: None,
-        source_kind: Some(c7::SourceKind::Raw),
+        source_kind: Some(if by_agent {
+            c7::SourceKind::Agent
+        } else {
+            c7::SourceKind::Raw
+        }),
         observed_at: hit
             .entries
             .iter()
@@ -316,6 +330,8 @@ fn lift_one(garden: &garden::Client, hit: &c10::Hit) -> Result<Result<String, St
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
+        takes_back: None,
     };
     let answer = garden.propose(&request).map_err(|e| garden_failure(&e))?;
     Ok(match answer.status {
@@ -338,30 +354,12 @@ impl super::Tool for ArchiveSearch {
             description: SEARCH_DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "query": {
-                        "type": "string",
-                        "description": "Words to look for in every tier."
-                    },
-                    "source": {
-                        "type": "string",
-                        "description": "Forest and archive: summaries and items of this source, dialogue or a connector's name."
-                    },
-                    "who": {
-                        "type": "string",
-                        "description": "Archive only: items with this author (user or assistant in the dialogue)."
-                    },
-                    "kind": {
-                        "type": "string",
-                        "description": "Archive only: items of this media type."
-                    },
-                    "since": {
-                        "type": "string",
-                        "description": "Only forest summaries, history messages and archive items not before this UTC time, RFC 3339 or YYYY-MM-DD."
-                    },
-                    "until": {
-                        "type": "string",
-                        "description": "Only forest summaries, history messages and archive items not after this UTC time, RFC 3339 or YYYY-MM-DD."
-                    },
+                    "query": text_arg("Words to look for in every tier."),
+                    "source": text_arg("Forest and archive: summaries and items of this source, dialogue or a connector's name."),
+                    "who": text_arg("Archive only: items with this author (user, assistant or event in the dialogue)."),
+                    "kind": text_arg("Archive only: items of this media type."),
+                    "since": text_arg("Only forest summaries, history messages and archive items not before this UTC time, RFC 3339 or YYYY-MM-DD."),
+                    "until": text_arg("Only forest summaries, history messages and archive items not after this UTC time, RFC 3339 or YYYY-MM-DD."),
                     "limit": {
                         "type": "integer",
                         "minimum": 1,
@@ -391,8 +389,11 @@ impl ArchiveRead {
         Self { archive }
     }
 
+    #[cold]
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
+        // The refs that archive_search shows are `archive:<id>`; the archive takes the bare id.
         let id = args.str("id")?;
+        let id = id.strip_prefix("archive:").unwrap_or(id);
         let archive = self
             .archive
             .as_ref()
@@ -406,22 +407,29 @@ impl ArchiveRead {
             .map_err(|e| format!("the archive was not read: {}", archive_failure(&e)))?;
         let bytes = decode(&item.bytes_b64)
             .ok_or("the archive was not read: malformed archive answer: bytes_b64 is not base64")?;
+        let text = String::from_utf8(bytes)
+            .ok()
+            .filter(|_| is_text(&item.kind));
+        let entries = item.entries.into_iter().map(|mut e| {
+            e.who = author(&e, text.as_deref()).map(str::to_owned);
+            entry(&e)
+        });
         let mut fields = vec![
             ("success", "true".to_owned()),
             ("id", json_str(id)),
             ("kind", json_str(&item.kind)),
             ("len", item.len.to_string()),
-            ("entries", json_array(item.entries.iter().map(entry))),
+            ("entries", json_array(entries)),
         ];
-        match String::from_utf8(bytes) {
-            Ok(text) if is_text(&item.kind) => match text.char_indices().nth(MAX_READ_CHARS) {
+        match text {
+            Some(text) => match text.char_indices().nth(MAX_READ_CHARS) {
                 Some((cut, _)) => {
                     fields.push(("text", json_str(&text[..cut])));
                     fields.push(("text_truncated", "true".into()));
                 }
                 None => fields.push(("text", json_str(&text))),
             },
-            _ => fields.push((
+            None => fields.push((
                 "note",
                 json_str("the original is not text; only its length and media type are shown"),
             )),
@@ -437,10 +445,7 @@ impl super::Tool for ArchiveRead {
             description: READ_DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "id": {
-                        "type": "string",
-                        "description": "The id of an archive hit."
-                    }
+                    "id": text_arg("The id of an archive hit.")
                 }),
                 &["id"],
             ),
@@ -453,15 +458,32 @@ impl super::Tool for ArchiveRead {
     }
 }
 
-/// `hits` without their forgotten dialogue entries, a hit left with none dropped.
-fn unforgotten(journal: &Journal, hits: Vec<c10::Hit>) -> Result<Vec<c10::Hit>, String> {
+/// The author of `entry` by [`inventory::author`] of its item's `text`, the stored name without one.
+fn author<'a>(entry: &'a c10::Entry, text: Option<&str>) -> Option<&'a str> {
+    let stored = entry.who.as_deref();
+    text.map_or(stored, |text| inventory::author(stored, text))
+}
+
+/// `hits` with their [`author`] as the `who` of each entry, without the forgotten dialogue
+/// entries and, when the search `asked` for an author, the events it found stored as the owner's;
+/// a hit left with no entry is dropped.
+fn kept(
+    journal: &Journal,
+    hits: Vec<c10::Hit>,
+    asked: Option<&str>,
+) -> Result<Vec<c10::Hit>, String> {
     let mut kept = Vec::with_capacity(hits.len());
     for mut hit in hits {
         let mut entries = Vec::with_capacity(hit.entries.len());
-        for entry in hit.entries {
-            if !forgotten(journal, &entry.source, &entry.external_id)? {
-                entries.push(entry);
+        for mut entry in hit.entries {
+            let author = author(&entry, hit.text.as_deref());
+            // The archive filters by the stored name.
+            let mismatched = asked.is_some() && author != entry.who.as_deref();
+            if mismatched || forgotten(journal, &entry.source, &entry.external_id)? {
+                continue;
             }
+            entry.who = author.map(str::to_owned);
+            entries.push(entry);
         }
         if !entries.is_empty() {
             hit.entries = entries;
@@ -512,6 +534,9 @@ fn fact(fact: &c7::Fact) -> String {
     fields.push(("entity", json_str(&fact.entity)));
     fields.push(("when", json_str(&rfc3339_f64(fact.valid_from))));
     fields.push(("source_ref", json_str(&fact.source_ref)));
+    if garden::unconfirmed(fact) {
+        fields.push(("unconfirmed", json_str(garden::UNCONFIRMED)));
+    }
     json_object(fields)
 }
 

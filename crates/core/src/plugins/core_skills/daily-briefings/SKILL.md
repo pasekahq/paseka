@@ -18,10 +18,10 @@ metadata:
   change a briefing.
 
 ## How briefings run
-- Evening summary of the modules: the core builds it at the time the owner set in the dashboard
-  (Settings, General) and sends you an evening_summary event. Its event policy says exactly what
-  to send: one message, each module's block, numbers as given, no other topics. Follow it; this
-  skill adds nothing to it.
+- Evening summary: the core sends you an evening_summary event at the time the owner set in the
+  dashboard (Settings, General). The owner also chose there who writes it: short, each module's
+  line in order, or you, about the whole day and with questions. The event's policy says exactly
+  what to send in each case. Follow it; this skill adds only where the answers go (below).
 - Goal lines and the goals' morning message come from the core's own goal events. Do not repeat
   them in a briefing.
 - Morning briefing, and an evening briefing if the owner wants one: a reminder series of the
@@ -31,6 +31,14 @@ metadata:
   example: "Morning briefing. If you see this line, it was not assembled: ask me for it."
 - Before creating one, hive_list with placement `hidden` to find an existing briefing series. To
   change the time, hive_cancel the old series and create a new one.
+
+## The answer to the evening summary
+- What they ate or spent: log it with that module's tools for the day it belongs to, only what
+  they said or confirmed. A question they left unanswered is not asked again.
+- Plans for tomorrow: keep them with day_plan for that day, whole and in their words. The core's
+  morning summary carries them. When its answer has morning_summary_at null, put the plan where
+  the owner's morning briefing reads it, or set a reminder for the morning.
+- A plan with a time of its own: offer a reminder or a calendar event, do not make one unasked.
 
 ## When the trigger fires
 1. Claim the reminder at once with hive_reminder. An unclaimed reminder, or a claim left silent
@@ -46,16 +54,18 @@ metadata:
    answer in chat; withdraw the trigger when it comes later that day.
 
 ## Morning: what goes in, in this order
-1. Today's fixed points: calendar_events from now to the end of the day, as time, what, where.
+1. What the owner planned for today: day_plan with today's date and no text. Leave it out when the
+   core's morning summary already said it.
+2. Today's fixed points: calendar_events from now to the end of the day, as time, what, where.
    An early start or travel goes first.
-2. Deadlines due today and within the next seven days: open reminders and cards (hive_list,
+3. Deadlines due today and within the next seven days: open reminders and cards (hive_list,
    state `created` for reminders not yet due, placement `hidden` for series), dates the owner
    gave you, documents you filed. Show every deadline in the window, not only the most urgent.
-3. Mail that needs the owner, triaged as in mail-triage: urgent letters and replies needed, one
+4. Mail that needs the owner, triaged as in mail-triage: urgent letters and replies needed, one
    line each. Noise as a count or not at all.
-4. Results that came in overnight and were held for the morning, and card results he has not seen.
-5. Up to three questions only he can answer, and only if something waits on them.
-6. Only if the owner asked for them: weather for his day (web_search), other agreed blocks.
+5. Results that came in overnight and were held for the morning, and card results he has not seen.
+6. Up to three questions only he can answer, and only if something waits on them.
+7. Only if the owner asked for them: weather for his day (web_search), other agreed blocks.
    World news only above a high bar (a war begins or ends, a major disaster, a market crash);
    otherwise no news section at all.
 

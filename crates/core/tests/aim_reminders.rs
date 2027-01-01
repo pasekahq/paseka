@@ -162,6 +162,113 @@ fn a_step_of_someone_else_reminds_only_when_its_goal_moved_or_was_silent_for_lon
 }
 
 #[test]
+fn news_added_between_an_offer_and_its_report_is_offered_next() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let step = Step {
+        text: "the synthetic bank answers".to_owned(),
+        who: Who::ThirdParty,
+    };
+    let new = NewAim {
+        next_step: Some(&step),
+        ..aim("a synthetic account is open")
+    };
+    let by = By::Actor(Actor::Agent);
+    let id = store
+        .create(&new, &cause(by, "the agent found it", 0), None)
+        .unwrap()
+        .id;
+    // The reminders see the goal without news first.
+    assert_eq!(
+        host.goals_context(t + HOUR, "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+    let letter = mail(2);
+    let (told, added) = ("the bank asked for a form", "the bank has the form");
+    store.append(id, &entry(told, Some(&letter), 120)).unwrap();
+    let at = t + 3 * HOUR;
+    let (offer, goal) = offered_aim(&host, at);
+    assert_eq!((goal.id, goal.news.as_deref()), (id, Some(told)));
+    store.append(id, &entry(added, Some(&letter), 181)).unwrap();
+    host.goals_nudged(&offer, true, at + 120).unwrap();
+
+    let (offer, goal) = offered_aim(&host, t + DAY);
+    assert_eq!(
+        (goal.id, goal.why, goal.news.as_deref()),
+        (id, AimWhy::Movement, Some(added))
+    );
+    host.goals_nudged(&offer, true, t + DAY + 60).unwrap();
+    assert_eq!(
+        host.goals_context(t + DAY + 7 * HOUR, "en").none,
+        Some(GoalsNone::NoGaps),
+        "both were told"
+    );
+
+    // The same with a reminder that tells no news: an answer added after "silence" was offered.
+    let at = t + 16 * DAY;
+    let (offer, goal) = offered_aim(&host, at);
+    assert_eq!((goal.id, goal.why), (id, AimWhy::Silence));
+    let answer = "the bank answered";
+    let minutes = (at - t) / 60 + 1;
+    store
+        .append(id, &entry(answer, Some(&letter), minutes))
+        .unwrap();
+    host.goals_nudged(&offer, true, at + 120).unwrap();
+    let (offer, goal) = offered_aim(&host, at + DAY);
+    assert_eq!(
+        (goal.id, goal.why, goal.news.as_deref()),
+        (id, AimWhy::Movement, Some(answer))
+    );
+
+    // What the owner says in the offer's own turn does not come back as news.
+    let said = "chat:owner_tool:1";
+    let minutes = (at + DAY - t) / 60 + 1;
+    store
+        .append(id, &entry("the user called the bank", Some(said), minutes))
+        .unwrap();
+    host.goals_nudged(&offer, true, at + DAY + 120).unwrap();
+    assert_eq!(
+        host.goals_context(at + 2 * DAY, "en").none,
+        Some(GoalsNone::NoGaps)
+    );
+}
+
+#[test]
+fn the_first_sight_of_many_goals_is_stored_in_one_commit() {
+    let scratch = Scratch::new();
+    let t = AIM_AT;
+    let (host, mut store) = aim_host(&scratch, t);
+    let by = By::Actor(Actor::Owner);
+    let mut last = 0;
+    for n in 0..30 {
+        let gist = format!("synthetic goal {n}");
+        last = store
+            .create(&aim(&gist), &cause(by, "the user set it", 0), None)
+            .unwrap()
+            .id;
+    }
+    let registry = rusqlite::Connection::open(host.settings().state.join("host.sqlite")).unwrap();
+    let marks = || -> i64 {
+        registry
+            .query_row("SELECT count(*) FROM aim_reminder", [], |r| r.get(0))
+            .unwrap()
+    };
+    // The write of the last goal fails: with a commit for each goal the others would be stored.
+    registry
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON aim_reminder WHEN NEW.aim_id = {last}
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+        ))
+        .unwrap();
+    assert_eq!(host.due_aims(t + 60), []);
+    assert_eq!(marks(), 0);
+    registry.execute_batch("DROP TRIGGER refuse").unwrap();
+    assert_eq!(host.due_aims(t + 60), []);
+    assert_eq!(marks(), 30);
+}
+
+#[test]
 fn a_goal_of_someone_else_created_with_an_entry_reminds_only_after_a_new_one() {
     let scratch = Scratch::new();
     let t = AIM_AT;
@@ -996,6 +1103,43 @@ fn the_morning_summary_leaves_out_a_line_a_reply_gave_and_is_not_sent_with_nothi
 }
 
 #[test]
+fn the_morning_summary_waits_for_the_report_of_an_offer_or_its_ten_minutes() {
+    for reported in [true, false] {
+        let scratch = Scratch::new();
+        let t = nine();
+        let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+        let [due, draft, step] = morning_goals(&host, &mut store, t);
+        let id = morning_event(&host, t);
+        // A reply of 08:55 holds the goal due today and is not sent yet at nine.
+        let given = t - 5 * 60;
+        let (offer, goal) = offered_aim(&host, given);
+        assert_eq!(goal.id, due);
+        assert_eq!(host.morning_summary(t), Some(t + 60));
+        assert_eq!(host.morning_summary(given + 570), Some(given + 600));
+        assert_eq!(inbox_event(&root, &id).1, 0);
+
+        let at = if reported {
+            host.goals_nudged(&offer, true, t + 90).unwrap();
+            t + 120
+        } else {
+            given + 600
+        };
+        host.morning_summary(at);
+        let rest = [
+            (draft, "still_needed".to_owned()),
+            (step, "step".to_owned()),
+        ];
+        let lines = message_lines(&root, &id);
+        if reported {
+            assert_eq!(lines, rest);
+        } else {
+            assert_eq!(lines[0], (due, "due".to_owned()));
+            assert_eq!(lines[1..], rest);
+        }
+    }
+}
+
+#[test]
 fn the_morning_summary_keeps_the_pause_and_the_quiet_window_and_is_off_when_empty() {
     let scratch = Scratch::new();
     let t = nine();
@@ -1248,4 +1392,189 @@ fn setting_a_goals_people_changes_neither_today_nor_its_reminders() {
     }
     let (_, reminded) = offered_aim(&host, t + DAY);
     assert_eq!((reminded.id, reminded.why), (mine, AimWhy::Step));
+}
+
+/// The text of a tool call's `arguments`.
+fn plan(host: &Host, arguments: &Value, t: i64) -> Result<Value, String> {
+    host.agent_plan(arguments.as_object().unwrap(), t)
+        .map_err(|refused| refused.message)
+}
+
+/// The payload of the morning summary of the logical day of `at` in the inbox of `root`.
+fn morning_payload(host: &Host, root: &std::path::Path, at: i64) -> Option<Value> {
+    let packet = inbox_event(root, &morning_event(host, at)).0?;
+    serde_json::from_str(packet["payload"].as_str().unwrap()).ok()
+}
+
+#[test]
+fn a_day_plan_reaches_that_days_morning_summary_once_and_without_a_due_goal() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, _store, root) = aim_host_with_inbox(&scratch, t);
+    // The evening before, in answer to the evening summary's question.
+    let evening = t - 12 * HOUR;
+    let day = host.day_of(t);
+    let kept = plan(
+        &host,
+        &json!({"day": day, "text": "the dentist at ten\ncall the synthetic bank"}),
+        evening,
+    )
+    .unwrap();
+    assert_eq!(
+        kept,
+        json!({"day": day, "text": "the dentist at ten\ncall the synthetic bank",
+            "morning_summary_at": "09:00"})
+    );
+    host.morning_summary(t);
+    let payload = morning_payload(&host, &root, t).unwrap();
+    assert_eq!(
+        payload["plan"],
+        json!("the dentist at ten\ncall the synthetic bank")
+    );
+    assert_eq!(payload["items"], json!([]));
+    host.morning_summary(t + 60);
+    assert_eq!(inbox_event(&root, &morning_event(&host, t)).1, 1);
+    // It is no nudge: no offer of the day was used, and the plan stays readable.
+    let registry = rusqlite::Connection::open(scratch.0.join("state/host.sqlite")).unwrap();
+    let offers: i64 = registry
+        .query_row("SELECT COUNT(*) FROM goal_offer", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(offers, 0);
+    let read = plan(&host, &json!({"day": day}), t + 60).unwrap();
+    assert_eq!(read["text"], kept["text"]);
+    assert_eq!(read["morning_summary_at"], Value::Null, "it was sent");
+    // The next day has no plan and nothing due: nothing is sent.
+    host.morning_summary(t + DAY);
+    assert_eq!(morning_payload(&host, &root, t + DAY), None);
+}
+
+#[test]
+fn a_day_plan_goes_beside_the_due_goals_and_with_the_nudges_off() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, mut store, root) = aim_host_with_inbox(&scratch, t);
+    let goals = morning_goals(&host, &mut store, t);
+    plan(&host, &json!({"day": host.day_of(t), "text": "rest"}), t).unwrap();
+    host.morning_summary(t);
+    let payload = morning_payload(&host, &root, t).unwrap();
+    assert_eq!(payload["plan"], json!("rest"));
+    assert_eq!(payload["items"].as_array().unwrap().len(), goals.len());
+
+    host.set_core_setting("goal_nudges", "false", "en").unwrap();
+    let next = t + DAY;
+    plan(
+        &host,
+        &json!({"day": host.day_of(next), "text": "a walk"}),
+        t,
+    )
+    .unwrap();
+    host.morning_summary(next);
+    let payload = morning_payload(&host, &root, next).unwrap();
+    assert_eq!(
+        (&payload["plan"], &payload["items"]),
+        (&json!("a walk"), &json!([]))
+    );
+}
+
+#[test]
+fn a_day_plan_goes_at_a_time_in_the_quiet_window_but_not_long_after_it() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, _store, root) = aim_host_with_inbox(&scratch, t);
+    // The owner chose 07:30, half an hour before the quiet window ends.
+    host.set_core_setting("morning_summary_time", "07:30", "en")
+        .unwrap();
+    let early = host.morning_at(t).unwrap();
+    plan(
+        &host,
+        &json!({"day": host.day_of(t), "text": "a run"}),
+        early - DAY / 2,
+    )
+    .unwrap();
+    host.morning_summary(early);
+    assert_eq!(
+        morning_payload(&host, &root, early).unwrap()["plan"],
+        json!("a run")
+    );
+    // The host was down all day and starts near midnight: too late for a morning message.
+    let late = t + DAY + 14 * HOUR + HOUR / 2;
+    plan(
+        &host,
+        &json!({"day": host.day_of(late), "text": "a swim"}),
+        t,
+    )
+    .unwrap();
+    host.morning_summary(late);
+    assert_eq!(morning_payload(&host, &root, late), None);
+}
+
+#[test]
+fn a_day_plan_is_replaced_removed_and_refused_outside_its_bounds() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, _store, _root) = aim_host_with_inbox(&scratch, t);
+    let day = host.day_of(t + DAY);
+    let set = |text: &str| plan(&host, &json!({"day": day, "text": text}), t).unwrap();
+    set("one");
+    assert_eq!(set("two")["text"], json!("two"));
+    assert_eq!(set("")["text"], Value::Null);
+    assert_eq!(host.plan_of(&day), Ok(None));
+    let today = host.day_of(t);
+    plan(&host, &json!({"day": today, "text": "past soon"}), t).unwrap();
+    for bad in [
+        json!({"day": host.day_of(t - DAY), "text": "x"}),
+        json!({"day": host.day_of(t + 32 * DAY), "text": "x"}),
+        json!({"day": "tomorrow", "text": "x"}),
+        json!({"text": "x"}),
+        json!({"day": day, "text": 5}),
+        json!({"day": day, "text": "x".repeat(2_001)}),
+    ] {
+        assert!(plan(&host, &bad, t).is_err(), "{bad}");
+    }
+    // A day that is over is dropped at the next write.
+    plan(&host, &json!({"day": day, "text": "new"}), t + DAY).unwrap();
+    assert_eq!(host.plan_of(&today), Ok(None));
+    // With the morning summary off nothing will carry it, and the answer says so.
+    host.set_core_setting("morning_summary_time", "", "en")
+        .unwrap();
+    let off = plan(&host, &json!({"day": day}), t).unwrap();
+    assert_eq!(off["morning_summary_at"], Value::Null);
+}
+
+#[test]
+fn the_agents_face_lists_the_day_plan() {
+    let scratch = Scratch::new();
+    let (host, _store) = aim_host(&scratch, now());
+    let listed = mcp::Server::new(Arc::new(host), "token".to_owned()).list();
+    let tool = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == json!("day_plan"))
+        .unwrap();
+    assert_eq!(tool["inputSchema"]["required"], json!(["day"]));
+}
+
+#[test]
+fn the_assistants_evening_summary_carries_the_days_goals_and_the_short_one_does_not() {
+    let scratch = Scratch::new();
+    let t = nine();
+    let (host, mut store, _root) = aim_host_with_inbox(&scratch, t);
+    morning_goals(&host, &mut store, t);
+    let payload = |host: &Host| -> Value {
+        serde_json::from_str(&host.evening_payload("2030-01-15", Vec::new(), t)).unwrap()
+    };
+    assert_eq!(payload(&host)["goals"], Value::Null);
+    host.set_core_setting("summary_style", "assistant", "en")
+        .unwrap();
+    let own = payload(&host);
+    let lines = own["goals"].as_array().unwrap();
+    assert_eq!(lines.len(), 3, "{own}");
+    assert!(
+        lines[0]
+            .as_str()
+            .unwrap()
+            .contains("a synthetic parcel is collected"),
+        "the due one first: {own}"
+    );
 }

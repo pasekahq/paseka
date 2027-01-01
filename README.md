@@ -95,7 +95,7 @@ about your life, source connectors, the web dashboard. Standalone products such 
   [example config](docs/paseka.example.toml), [resource budgets](docs/budgets.md)
 - [Command line](docs/cli.md), [web dashboard](docs/dashboard.md), [secrets](docs/secrets.md),
   [plugins and nutrition](docs/plugins.md), [skills](docs/skills.md), [feedback](docs/feedback.md),
-  [source connectors](docs/connectors.md)
+  [source connectors](docs/connectors.md), [sprints of ummanu](docs/ummanu.md)
 - [Backup and restore](docs/runbooks/backup-restore.md),
   [moving to a fresh host](docs/runbooks/fresh-host-restore.md),
   [nightly updates with a rollback](docs/runbooks/canary.md),

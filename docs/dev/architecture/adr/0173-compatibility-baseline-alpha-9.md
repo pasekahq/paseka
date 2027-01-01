@@ -78,9 +78,9 @@ This replaces the rollbacks of other ADRs: the older release installed again of 
 context and section 2), the previous release's hive on data a newer one touched of ADR-0068
 section 5, the rollback to the previous release in the release gate of ADR-0153 (section 6, step
 3) and the scenario `install.rollback` of ADR-0125 (section 6.1). Their rules stay for the upgrade
-itself: the hive's store still changes only additively (ADR-0068 section 5), so the dispatcher of
-the previous release in `hive/previous`, which runs until the upgrade restarts it, keeps working on
-a store the new release opened, and wire changes stay additive with fallbacks for the same reason.
+itself: the hive's store still changes only additively (ADR-0068 section 5, whose amendment of
+2026-12-26 lets an index be made anew), so the dispatcher of the previous release in
+`hive/previous`, which runs until the upgrade restarts it, keeps working on a store the new release opened, and wire changes stay additive with fallbacks for the same reason.
 
 ## Rules carried over from retired ADRs
 

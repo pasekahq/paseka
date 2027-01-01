@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-23
 Affects: crates/hive, hive-py, xtask, .github/workflows/ci.yml, dep:py:cronsim, dep:py:pytest
-Amended by: ADR-0173 (the amendments of 2026-12-07 in section 1's table and section 5: the store's migration scripts are gone, and only keys no template since v0.1.0-alpha.9 holds are refused; its amendment of 2026-12-07 on downgrades: no release rollback, the store stays additive for the upgrade); ADR-0197 (sections 1.4, 3.2 and 3.5: `mutmut` in the test lock, which may also hold PSF-2.0); the amendment of 2026-12-27 below (the ladder names model families, a run records the model that answered)
+Amended by: ADR-0173 (the amendments of 2026-12-07 in section 1's table and section 5: the store's migration scripts are gone, and only keys no template since v0.1.0-alpha.9 holds are refused; its amendment of 2026-12-07 on downgrades: no release rollback, the store stays additive for the upgrade); ADR-0197 (sections 1.4, 3.2 and 3.5: `mutmut` in the test lock, which may also hold PSF-2.0); the amendment of 2026-12-26 below (section 5: a migration may make an index anew under its name); the amendment of 2026-12-27 below (the ladder names model families, a run records the model that answered)
 
 ## Context
 
@@ -184,7 +184,7 @@ the previous release's hive on the live data after a newer release touched it.
 | Format | Promise |
 |---|---|
 | Live root layout | Byte-compatible paths: the store, workspaces, run directories, `job.json`, `last-message.txt`, `REPORT.md` and `REPORT-<label>.md`, result files, watch continuity files and their locks keep their relative paths and names. |
-| SQLite store | Schema-compatible: tables, columns, types, constraints, indexes and the meaning of every value stay. A change is additive only, through the existing `CREATE ... IF NOT EXISTS` and add-column path: a new table, index or nullable column. Never a rename, drop, retype or new meaning. A new value in an existing column is allowed only where the previous release reads it safely; otherwise it goes into a new column. |
+| SQLite store | Schema-compatible: tables, columns, types, constraints, indexes and the meaning of every value stay. A change is additive only, through the existing `CREATE ... IF NOT EXISTS` and add-column path: a new table, index or nullable column. Never a rename, drop, retype or new meaning; the one exception, an index made anew under its name, is the amendment of 2026-12-26 below. A new value in an existing column is allowed only where the previous release reads it safely; otherwise it goes into a new column. |
 | TOML config | Every existing key keeps its name, type and meaning. A key the hive stops reading is ignored, so a config that still names it loads. Amended 2026-12-07 (ADR-0173): a config written from the template of v0.1.0-alpha.9 or a later release loads. Only a key no template since alpha.9 holds is listed in `store.REMOVED_KEYS`, and a config naming one is refused with the key and what replaced it: `urgent_reserve`, `urgent_max_step`, `head_io_read_max` and `head_io_write_max`, which `store.OBSOLETE_KEYS` let load with a warning before. |
 | C1 packets of the drop and `ulei` adapters | Byte-compatible: for the same outbox row and producer key both adapters publish the same canonical packet bytes, so an event published again through the other adapter dedupes on its digest. A golden fixture in `hive-py/tests/` pins them: the arguments the drop adapter passes for a synthetic outbox row and the packet the real inbox library makes of them. The fake inbox of section 2.2 and the `ulei` adapter must give the same packet, and the fixture validates against C1. |
 | JSON files the hive writes and reads back (`job.json`, continuity, run records) and the collector stdout `{"signals": [...]}` | Schema-compatible: same keys and types; a new key is optional to the reader. |
@@ -202,6 +202,40 @@ the previous release's hive on the live data after a newer release touched it.
 ## Consequences
 
 - The repository holds one Python tree besides `ci/`, bounded to the hive and to P6.
+
+## Amendment 2026-12-26: a migration may make an index anew
+
+The owner's decision of 2026-12-25, for issue #1201. The unique index `runs_reviewer_claim` gives a
+card's round one place for a reviewer run and counted a reviewer that the overload stop ended. Its
+replacement could never be claimed: each tick wrote one `claim_conflict`, and the card stayed in
+`review` until somebody cancelled it. Section 5 kept every index as it was, and no change of code
+alone frees the place: the stopped run's row cannot be started again, because its `overload_stop`
+event, looked up by run id, would count the new reviewer as stopped too.
+
+1. The exception. `store.connect` may drop an index and create it with another definition in an
+   existing store when all of this holds:
+   - No row changes: the migration touches the schema only.
+   - The drop, the create and any column the new definition needs are one transaction, so a process
+     killed part way leaves the store as it was and the next `connect` starts over.
+   - The table's pages are read before the write lock is taken. Making an index reads the whole table,
+     and from a cold cache on a busy disk that takes minutes, longer than the 30 s the other writers wait.
+   - The index keeps its name, so the hive of an earlier release, which looks for it by name, still
+     opens the store.
+   - Only a definition an earlier release made (`store.EARLIER_INDEXES`) is replaced; one the running
+     release does not know is a newer release's and stays.
+   - What an earlier release writes satisfies the new definition's constraint whenever it satisfied
+     the old one.
+   - Tests upgrade a store of the earlier schema with rows in the table, and kill the upgrade part way.
+2. Everything else of section 5 stands: no table, column, type, constraint or meaning is renamed,
+   dropped or changed, and every other change is additive.
+3. The first use. `runs` gains the nullable column `replaced`, and the index's condition becomes
+   `role='reviewer' AND replaced IS NULL`. The dispatcher sets `replaced` to 1 on the round's reviewer
+   runs with an `overload_requeue` event in the transaction that claims the next reviewer, so a card
+   stuck before the upgrade gets its reviewer too. Every other reviewer run, whatever its status, holds
+   the round's one place, and the database still refuses a second.
+4. The previous release on an upgraded store, as in an upgrade until its dispatcher restarts, opens it
+   and claims as before: it leaves `replaced` NULL, so a reviewer it stops for overload is not replaced
+   until the newer release runs. It never makes the old index again.
 
 ## Amendment 2026-12-27: the ladder names model families, a run records the model that answered
 

@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use common::{Root, s, stderr, stdout, write};
@@ -150,7 +151,7 @@ fn a_hive_directory_at_a_core_directory_gives_it_its_excludes_and_nested_ones_me
             optional: true,
             kind: Kind::Dir {
                 exclude: strings(&BUILD_OUTPUT),
-                follow: false,
+                follow: true,
                 scan_sqlite: true,
             },
             line: None,
@@ -207,6 +208,38 @@ fn plan_copies_the_store_as_rows_and_walks_no_hive_tree() {
         .collect();
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains(&s(&inbox)));
+}
+
+#[test]
+fn the_hive_inside_a_linked_core_directory_keeps_its_excludes_under_the_target() {
+    let root = Root::new();
+    let hive = hive(&root);
+    let target = root.srv.join("disk/paseka");
+    fake_db(&target.join("inbox.sqlite3"));
+    fake_db(&target.join("hive/workspaces/card/index.db"));
+    symlink(&target, root.dirs.state.join("paseka")).expect("symlink");
+    let out = root.run(&["plan"]);
+    let lines = stdout(&out);
+    let workspaces = target.join("hive/workspaces");
+    assert!(
+        lines.contains(&format!(
+            "dir hive {} -> {}",
+            s(&hive.workspaces),
+            s(&workspaces)
+        )),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&format!(
+        "  exclude {}/{}",
+        escape(&workspaces),
+        BUILD_OUTPUT[0]
+    )));
+    let found: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("sqlite found"))
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains(&s(&target.join("inbox.sqlite3"))));
 }
 
 #[test]

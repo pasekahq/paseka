@@ -11,7 +11,8 @@ After=network-online.target
 [Service]
 Type=oneshot
 ExecStart=%h/.local/bin/paseka-canary run
-TimeoutStartSec=4h
+# Above the limits of the script's steps together, its wait for the nightly included.
+TimeoutStartSec=13h
 Nice=10
 # The IO and CPU class of background work (ADR-0103), shipped by every install.
 Slice=background.slice

@@ -320,6 +320,71 @@ fn a_file_with_two_bad_lines_reports_both_and_writes_nothing_with_and_without_dr
     }
 }
 
+/// The line numbers and rules a dry run of the file `text` refuses.
+fn refused_lines(scratch: &Scratch, text: &str) -> Vec<(u64, String)> {
+    let file = scratch.file("refused.md", text);
+    let (code, answer) = places(&["import".as_ref(), file.as_os_str(), "--dry-run".as_ref()]);
+    assert_eq!((code, &answer["error"]), (1, &json!("refused")), "{answer}");
+    answer["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            (
+                l["line"].as_u64().unwrap(),
+                l["rule"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_mistyped_key_of_an_unconfirmed_value_is_refused() {
+    let scratch = Scratch::new();
+    let text = "as_of: 2031-03-20\n## Profile\n- min_raiting: n/a\n- currency: n/a\n\
+                ## Active\n### Lantern Noodle Bar\n- raiting: n/a\n- rating: n/a\n\
+                - verdict: N/A\n";
+    assert_eq!(
+        refused_lines(&scratch, text),
+        [(3, "unknown_key".to_owned()), (7, "unknown_key".to_owned())]
+    );
+    let known = text.replace("raiting", "rating");
+    let file = scratch.file("known.md", &known);
+    let (code, dry) = places(&["import".as_ref(), file.as_os_str(), "--dry-run".as_ref()]);
+    assert_eq!((code, &dry["unconfirmed"]), (0, &json!(5)), "{dry}");
+}
+
+#[test]
+fn every_bad_line_under_a_refused_heading_is_reported_in_one_run() {
+    let scratch = Scratch::new();
+    // A numbered heading without a name, and one that repeats a place of the file.
+    for (heading, rule) in [
+        ("### 2. ", "empty_name"),
+        ("### lantern  bar", "repeated_place"),
+    ] {
+        let text = format!(
+            "as_of: 2031-03-20\n## Active\n### Lantern Bar\n\
+             - rating: 4.5 [fixture-maps, 2031-03-08]\n{heading}\n\
+             - cuisine: noodles [fixture-listing, 2031-02-08]\n\
+             - review_count: many [fixture-maps, 2031-03-08]\n\
+             - raiting: 4.5 [fixture-maps, 2031-03-08]\n\
+             - verdict: great [chat:msg-9001, 2031-02-28]\n\
+             - raiting: n/a\n"
+        );
+        let want = [
+            (5, rule),
+            (7, "bad_value"),
+            (8, "unknown_key"),
+            (9, "bad_verdict"),
+            (10, "unknown_key"),
+        ];
+        assert_eq!(
+            refused_lines(&scratch, &text),
+            want.map(|(line, rule)| (line, rule.to_owned()))
+        );
+    }
+}
+
 /// `places` with `args` and `--config config`.
 fn command(config: &Path, args: &[&str]) -> (i32, Value) {
     let mut all: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();

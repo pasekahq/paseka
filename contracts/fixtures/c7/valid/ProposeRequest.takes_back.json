@@ -1,0 +1,8 @@
+{
+  "fact": "Ada did not say she prefers trains, it was a guess.",
+  "entity": "Ada Example",
+  "source_ref": "msg:51",
+  "kind": "person",
+  "source_kind": "owner",
+  "takes_back": true
+}

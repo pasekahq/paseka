@@ -17,6 +17,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
+use crate::journal::search::EVENT_PREFIX;
 use crate::night::spend::{WEIGHT_PER_TOKEN, weight};
 use crate::sort;
 use crate::zone;
@@ -29,6 +30,8 @@ pub const HEAD_CHARS: u64 = 400;
 pub const DOC_CHARS: u64 = 16_384;
 /// Bytes of one part of a longer text document, read by range.
 pub const PART_BYTES: u64 = 40_000;
+/// Most bytes past its end a part reads on to finish its last line; less than [`PART_BYTES`].
+pub const PART_LINE_BYTES: u64 = 32_768;
 /// Most estimated tokens of one unit of messages or slices.
 pub const UNIT_TOKENS: u64 = 10_000;
 /// Samples of a group the label call shows.
@@ -69,6 +72,10 @@ const REMEMBER_EN: [&str; 6] = [
 ];
 /// The `who` of a message the owner wrote.
 const OWNER_ROLES: [&str; 3] = ["user", "owner", "me"];
+/// The `who` of a background event of the owner's session.
+const EVENT: &str = "event";
+/// The `who` of messages whose facts are the agent's.
+const AGENT_ROLES: [&str; 2] = ["assistant", EVENT];
 /// The `who` of service records of a dialogue.
 const SERVICE_ROLES: [&str; 6] = [
     "tool",
@@ -167,6 +174,7 @@ pub fn has_extension(segment: &str) -> bool {
 /// first `/`, or by its source when the session has none; an id without either is a calendar
 /// event of the day its text names, or a message of its source's one dialogue.
 #[must_use]
+#[cold]
 pub fn key(source: &str, external_id: &str, kind: &str, text: &str) -> Key {
     if is_kind(kind, "message/rfc822") {
         let subject = base_subject(text.lines().next().unwrap_or_default());
@@ -356,6 +364,7 @@ impl Verdict {
 
 /// The screen of an entry without the model, by its key, author, media type and text length.
 #[must_use]
+#[cold]
 pub fn screen(key: &Key, who: Option<&str>, kind: &str, text_len: u64) -> Verdict {
     if text_len == 0 {
         return Verdict::Empty;
@@ -424,7 +433,24 @@ pub fn asks_to_remember(text: &str) -> bool {
             .any(|m| text.contains(m))
 }
 
-/// Whether the owner wrote a message of `who`.
+/// The author of an entry of the archive by its `who` and its `text`, of which the head is enough:
+/// `event` for a background event, stored under that name or as a message of the owner, else `who`.
+#[must_use]
+pub fn author<'a>(who: Option<&'a str>, text: &str) -> Option<&'a str> {
+    if owner_role(who) && text.starts_with(EVENT_PREFIX) {
+        Some(EVENT)
+    } else {
+        who
+    }
+}
+
+/// Whether a fact of a message of the author `who` is the agent's: the assistant's or an event's.
+#[must_use]
+pub fn agent_role(who: &str) -> bool {
+    AGENT_ROLES.contains(&who.to_ascii_lowercase().as_str())
+}
+
+/// Whether the owner wrote a message of the author `who`; of an entry, ask about its [`author`].
 #[must_use]
 pub fn owner_role(who: Option<&str>) -> bool {
     who.is_some_and(|w| OWNER_ROLES.contains(&w.to_ascii_lowercase().as_str()))
@@ -441,6 +467,36 @@ pub fn texty(kind: &str, path: &str) -> bool {
             .any(|e| path.to_ascii_lowercase().ends_with(e))
 }
 
+/// The lines of a part of a longer text in `bytes`, read from one byte before the part when it is
+/// not the first (`later`) to [`PART_LINE_BYTES`] past its end. A line belongs to the part it
+/// starts in; one that goes on more than [`PART_LINE_BYTES`] past the border is cut there, at a
+/// character. Two parts that meet find the same place, so every byte is in exactly one.
+#[must_use]
+pub fn part_lines(bytes: &[u8], later: bool) -> &[u8] {
+    let start = usize::from(later);
+    let from = if later { border(bytes, start) } else { 0 };
+    let to = border(bytes, start + PART_BYTES as usize);
+    &bytes[from..to.max(from)]
+}
+
+/// Where the part before the byte `at` of `bytes` ends: after the first line end from the byte
+/// before `at` on, within [`PART_LINE_BYTES`], else at the first character from `at` on.
+fn border(bytes: &[u8], at: usize) -> usize {
+    if at >= bytes.len() {
+        return bytes.len();
+    }
+    let most = bytes.len().min(at + PART_LINE_BYTES as usize);
+    if let Some(n) = bytes[at - 1..most].iter().position(|&b| b == b'\n') {
+        return at + n;
+    }
+    // The text ends within reach: its last line has no line end.
+    if most < at + PART_LINE_BYTES as usize {
+        return most;
+    }
+    let inside = |b: &&u8| **b & 0b1100_0000 == 0b1000_0000;
+    at + bytes[at..].iter().take(3).take_while(inside).count()
+}
+
 /// Estimated tokens of a text of `len` characters whose head is `head`.
 #[must_use]
 pub fn tokens_of(head: &str, len: u64) -> u64 {
@@ -453,7 +509,7 @@ pub fn tokens_of(head: &str, len: u64) -> u64 {
 }
 
 /// The keys of a chat line's time.
-const WHEN: [&str; 7] = [
+pub const WHEN: [&str; 7] = [
     "d",
     "date",
     "at",
@@ -468,6 +524,9 @@ const WHEN: [&str; 7] = [
 pub struct ChatLine {
     /// The message's own time (Unix time), `None` when the line gives none that reads.
     pub at: Option<f64>,
+    /// `assistant` for a line of that role, else the author as `text` names them, an owner's line
+    /// marked; empty when the line names none.
+    pub who: String,
     /// `who: text`, after the time as the line writes it when that does not read.
     pub text: String,
 }
@@ -489,25 +548,27 @@ pub fn chat_line(line: &str) -> Option<ChatLine> {
     };
     let text = pick(&["t", "text", "content", "message", "body"])?;
     let when = pick(&WHEN).unwrap_or_default();
-    let who = pick(&["from", "who", "author", "sender", "role"]).unwrap_or_default();
-    let me = map.get("me").and_then(Value::as_bool) == Some(true);
+    let mut who = pick(&["from", "who", "author", "sender", "role"]).unwrap_or_default();
+    if map.get("me").and_then(Value::as_bool) == Some(true) {
+        who.push_str(" (owner)");
+    }
     let at = chat_time(&when);
     let mut out = String::new();
     if at.is_none() && !when.is_empty() {
         let _ = write!(out, "{} ", when.chars().take(16).collect::<String>());
     }
-    out.push_str(&who);
-    if me {
-        out.push_str(" (owner)");
+    let _ = write!(out, "{who}: {}", text.trim());
+    if let Some(role) = pick(&["role"]).filter(|role| role.eq_ignore_ascii_case("assistant")) {
+        who = role;
     }
-    let _ = write!(out, ": {}", text.trim());
-    Some(ChatLine { at, text: out })
+    Some(ChatLine { at, who, text: out })
 }
 
 /// The Unix time of a chat line's `when`: a date, a date-time (in UTC without an offset, since an
 /// export names no zone) or a Unix time in seconds or milliseconds of 1980 to 2100; `None` for
 /// anything else.
-fn chat_time(when: &str) -> Option<f64> {
+#[must_use]
+pub fn chat_time(when: &str) -> Option<f64> {
     let when = when.trim();
     if let Ok(at) = when.parse::<f64>() {
         let at = if at >= 1e11 { at / 1e3 } else { at };
@@ -589,7 +650,8 @@ pub fn compact_chat(text: &str) -> Option<Vec<ChatLine>> {
     if cut {
         let at = kept.first().and_then(|l| l.at);
         let text = lines[0].trim().to_owned();
-        kept.insert(0, ChatLine { at, text });
+        let who = String::new();
+        kept.insert(0, ChatLine { at, who, text });
     }
     Some(kept)
 }
@@ -612,6 +674,7 @@ fn transcript(lines: &[&str]) -> Option<Vec<ChatLine>> {
             }
             (None, None) => out.push(ChatLine {
                 at: lines.iter().find_map(|l| stamped(l)).and_then(|m| m.at),
+                who: String::new(),
                 text: line.trim().to_owned(),
             }),
         }
@@ -635,6 +698,7 @@ fn stamped(line: &str) -> Option<ChatLine> {
     let at = chat_time(&format!("{day}T{clock}"))?;
     Some(ChatLine {
         at: Some(at),
+        who: who.to_owned(),
         text: text.to_owned(),
     })
 }
@@ -885,6 +949,7 @@ Answer with one JSON object and nothing else: {\"groups\":[{\"g\":1,\"what\":\".
 ///
 /// # Errors
 /// A text when the answer holds no object with a `groups` list.
+#[cold]
 pub fn parse_labels(text: &str, count: usize) -> Result<Vec<(usize, Label)>, &'static str> {
     let start = text.find('{').ok_or("no JSON object")?;
     let end = text.rfind('}').ok_or("no JSON object")?;
@@ -1350,13 +1415,18 @@ mod tests {
                     {\"id\":2,\"d\":\"2022-01-11T14:25:00\",\"from\":\"Bob\",\"me\":false,\"t\":[\"see \",{\"type\":\"link\",\"text\":\"you\"}]}\n\
                     {\"id\":3,\"d\":\"2022-01-11T14:26:00\",\"from\":\"Bob\",\"svc\":\"pin\",\"t\":\"x\"}";
         let compact = compact_chat(text).expect("a chat export");
-        let line = |at, text: &str| ChatLine {
+        let line = |at, who: &str, text: &str| ChatLine {
             at: Some(at),
+            who: who.to_owned(),
             text: text.to_owned(),
         };
         let messages = [
-            line(1_641_910_994.0, "Ada (owner): Moving to Sample Town"),
-            line(1_641_911_100.0, "Bob: see you"),
+            line(
+                1_641_910_994.0,
+                "Ada (owner)",
+                "Ada (owner): Moving to Sample Town",
+            ),
+            line(1_641_911_100.0, "Bob", "Bob: see you"),
         ];
         assert_eq!(compact, messages);
         assert_eq!(owner_share_of_export(text), Some(0.5));
@@ -1364,8 +1434,53 @@ mod tests {
         // A part of a long file starts inside a line: the rest of it keeps the time of the next.
         let part = format!("ld place\"}}\n{text}");
         let compact = compact_chat(&part).expect("a part of a chat export");
-        assert_eq!(compact[0], line(1_641_910_994.0, "ld place\"}"));
+        assert_eq!(compact[0], line(1_641_910_994.0, "", "ld place\"}"));
         assert_eq!(compact[1..], messages);
+    }
+
+    /// The parts of `text` as the queue reads them.
+    fn parts_of(text: &str) -> Vec<&[u8]> {
+        let (bytes, part) = (text.as_bytes(), PART_BYTES as usize);
+        (0..bytes.len().div_ceil(part))
+            .map(|n| {
+                let start = n * part;
+                let end = bytes.len().min(start + part + PART_LINE_BYTES as usize);
+                part_lines(&bytes[start.saturating_sub(1)..end], start > 0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_parts_of_a_text_hold_each_line_and_each_byte_once() {
+        let (part, reach) = (PART_BYTES as usize, PART_LINE_BYTES as usize);
+        let wide = |bytes: usize| "\u{f6}".repeat(bytes / 2);
+        let texts = [
+            format!("{}\n", wide(98)).repeat(1_300),
+            // Line ends just before, at and just after a border.
+            format!("{}\n{}\nend", wide(part - 2), wide(part)),
+            format!("{}\n{}\nend", wide(part), wide(part)),
+            format!("a{}\n{}\nend", wide(part - 2), wide(part)),
+            // The end of a line, and of the text, at the last byte in reach and one past it.
+            format!("{}\nend", "a".repeat(part + reach - 1)),
+            format!("{}\nend", "a".repeat(part + reach)),
+            "a".repeat(part + reach - 1),
+            "a".repeat(part + reach),
+            "a".repeat(part + reach + 1),
+            // One line of several parts, with a character over each border.
+            format!("a{}", wide(4 * part)),
+            format!("a{}", "\u{1f600}".repeat(part)),
+        ];
+        for (n, text) in texts.iter().enumerate() {
+            let parts = parts_of(text);
+            assert_eq!(parts.concat(), text.as_bytes(), "text {n}");
+            for (part, next) in parts.iter().zip(parts.iter().skip(1)) {
+                assert!(std::str::from_utf8(part).is_ok(), "text {n}");
+                let cut = !part.is_empty() && !part.ends_with(b"\n") && !next.is_empty();
+                assert!(!cut || text.lines().any(|l| l.len() > reach), "text {n}");
+            }
+        }
+        let lines = parts_of(&texts[0]);
+        assert!(lines.iter().all(|part| part.ends_with(b"\n")));
     }
 
     #[test]
@@ -1396,7 +1511,8 @@ mod tests {
         }
         for (when, text) in [(json!("11 Jan"), "11 Jan Bo: hi"), (json!(17), "17 Bo: hi")] {
             let line = read(when).unwrap();
-            assert_eq!((line.at, line.text.as_str()), (None, text));
+            let read = (line.at, line.who.as_str(), line.text.as_str());
+            assert_eq!(read, (None, "Bo", text));
         }
     }
 
@@ -1404,16 +1520,17 @@ mod tests {
     fn a_chat_kept_as_text_is_one_line_per_message() {
         let text = "Chat with Bo, 2 messages\n\n2022-01-11 14:23 Ada:  Moving\nto Sample Town\n\
                     2022-01-11 14:25:00 Bo: see you";
-        let line = |at, text: &str| ChatLine {
+        let line = |at, who: &str, text: &str| ChatLine {
             at: Some(at),
+            who: who.to_owned(),
             text: text.to_owned(),
         };
         assert_eq!(
             compact_chat(text).expect("a transcript"),
             [
-                line(1_641_910_980.0, "Chat with Bo, 2 messages"),
-                line(1_641_910_980.0, "Ada:  Moving\nto Sample Town"),
-                line(1_641_911_100.0, "Bo: see you"),
+                line(1_641_910_980.0, "", "Chat with Bo, 2 messages"),
+                line(1_641_910_980.0, "Ada", "Ada:  Moving\nto Sample Town"),
+                line(1_641_911_100.0, "Bo", "Bo: see you"),
             ]
         );
         for other in [

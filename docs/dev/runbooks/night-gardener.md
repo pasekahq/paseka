@@ -16,7 +16,7 @@ Placeholders. Fill them on the host only; never write a value into this reposito
 | `<ROUTE>` | The cheap route alias of the gateway the night calls; it must be in the gateway's config. |
 | `<PRICES>` | The USD prices per million tokens of `<ROUTE>`'s model: input, output, cache read, cache write. |
 | `<SOURCE>` | An archive source the history comes from: `dialogue` for the engine's own, or the name an import gave (`docs/dev/runbooks/memory-archive.md`). |
-| `<BUDGET>` | The USD stages a, c and g of one night may spend. |
+| `<BUDGET>` | The USD stages a, c, g and h of one night may spend. |
 
 The night needs the gateway (`qb.socket`), the garden (`garden.socket`, `docs/dev/runbooks/garden-service.md`)
 and, for the history, the archive (`memory.socket`, `docs/dev/runbooks/memory-archive.md`) running.
@@ -85,7 +85,7 @@ calendar events and other people's turns it left out of that source are.
 and system text stay out of the transcripts; a message is cut at `message_chars` (default 3,000).
 The keys `separator` and `roles` have no effect; a `paseka.toml` that sets them still loads.
 
-`max_usd` fixes the budget of stages a, c and g (section 6d). Without it a run spends `weekly_share` (default
+`max_usd` fixes the budget of stages a, c, g and h (section 6d). Without it a run spends `weekly_share` (default
 `"0.05"`) of the weekly limit of the subscriptions `<ROUTE>` runs on, at `<PRICES>` (ADR-0078
 section 6). That needs `api.qbd_bearer_file`, which `deploy/bootstrap.sh` sets in root mode, and the
 gateway's usage ledger with a line from before the weekly window opened. A week used under 5% gives
@@ -106,8 +106,9 @@ messages and calls, each with `tokens_in`, `tokens_out` (taken as a quarter of t
 `d` the facts already hinted for the judge and its calls (ADR-0096), without those whose hints
 are all under the cosine 0.90 (ADR-0186 section 8), which a run settles without a call, and with no wait for
 the hints of new facts (section 6); `e` the pairs of entities
-one `merge_take` offers and the merge judge's calls over them (ADR-0178); `g` the people due a
-summary and the calls for them (section 6d).
+one `merge_take` offers and the merge judge's calls over them (ADR-0178); `h` the people whose card holds
+facts not checked yet and one check for each (section 6e); `g` the people due a summary and the
+calls for them (section 6d).
 Nothing is sent to the model and nothing is written, so the archive is asked for no pull: `c`
 counts the dialogue up to the archive's last pull. The sum of `usd` is what a full pass costs at
 `<PRICES>`; `--stage c --limit-sessions 20` estimates the first twenty calls only. The summary
@@ -144,7 +145,7 @@ the gateway lost before the answer are sent again, at most 6 tries within 31 s (
 the gateway error after `in <s> s`, with `after <n> tries` when the tries ran out; what was done
 before it stays done.
 
-`budget <y>` is what stages a, c and g could spend, while `usd <x>` counts the judges' calls too; a
+`budget <y>` is what stages a, c, g and h could spend, while `usd <x>` counts the judges' calls too; a
 run without any of the three names none. `<source>` is `max_usd`; `estimate, <n>% of the week used`;
 `last estimate of <date>` (UTC) when a login counts by its stored estimate; or
 `default: <reason>`, where the reason says what to repair: `api.qbd_bearer_file is not set`, qbd
@@ -156,6 +157,13 @@ deferred to the next night` follows: they are out of the garden until a later ni
 (section 6). `; the count of deferred facts could not be read: <error>` means the garden's `health`
 failed after the last stage: the run's work is done and its `<stop>` stands; read the count by hand
 (section 6).
+
+When the model refused calls (`stop_reason` `refusal`), `; the model refused <n> calls` follows, of
+whatever stage; `refused <n>` earlier on the line counts the facts the garden refused. A unit of the
+history refused alone is not sent again on the same route: section 7 tells how to queue it again.
+
+When stage h ran, `; cards checked <n> facts <n> homes <n> refuted <n> merged <n> superseded <n> disputed <n>
+questions <n> left <n> calls <n> usd <x>` follows (section 6e).
 
 When stage g ran, `; summaries written <n> refused <n> left <n> calls <n> usd <x>` follows: the people
 whose summary the garden stored, refused and never got, and what the stage cost, part of `usd <x>`
@@ -187,10 +195,10 @@ Each source segment reads `; <source> taken <n> skipped <n> (<reason> <n>, ...)`
 the queue; `; <source> empty` when the archive holds no entry of it; `; <source> not_reached`
 when the run failed before it counted its stock. The reasons (ADR-0078 section 5): `role` counts
 the entries the screen dropped (tool output, duplicates, blank text and the like), `earlier` those
-an earlier night sent, the ones of an earlier release's `cursor.json` among them, and `not_reached`
-those left in the queue. A part of a session starts at its first message not sent before and holds
-every one after it, so `taken` may count some an earlier release sent. A source with nothing new
-reads `taken 0` with its past in `earlier`. A source that reads `empty` while it should have history
+an earlier night sent, the ones of an earlier release's `cursor.json` among them, `not_reached`
+those left in the queue, and `model_refused` those in a unit the model refused. A part of a session
+starts at its first message not sent before and holds every one after it, so `taken` may count some
+an earlier release sent. A source with nothing new reads `taken 0` with its past in `earlier`. A source that reads `empty` while it should have history
 is a misspelt name in `night.sources` or a source the archive does not import.
 
 To try a few calls first: `PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine
@@ -207,25 +215,37 @@ last `total` line:
 - `forget`: forget queue rows taken and facts closed.
 - `seedbed`: a batch of records with its outcome: `done` with the edge's outcomes (`accepted`,
   `digest`, `refused`, `duplicate`), `as_written` for secret pointers and pins the edge decided as
-  written, or `left` with `why` when the answer was malformed twice; its records wait for the next
-  night. An answer that hits `max_tokens` is not asked again: the batch's line reads `split` and
+  written, or `left` with `why` when the answer was malformed twice or the model refused it; its
+  records wait for the next night. `none` lists the owner's records done with an empty list, each with
+  its ref and the model's reason. `unanswered` counts the owner's records of the batch the answer gave neither a candidate
+  nor a reason; each is asked about again and has a line of its own with `asked_again`, its outcome
+  `done`, or `own_words` when its own words went to the digest. An answer that hits `max_tokens` is
+  not asked again: the batch's line reads `split` and
   its two halves follow as lines of their own, halved again down to one record. A single record
   whose answer still hits `max_tokens` is `left` with `why` `the answer hit max_tokens`.
 - `session`: a call of stage c, one unit of the history or a pack of small ones (`units`), with its
   source, group, first unit (`session`), messages, the id of its first forest record (`forest`),
   candidates and their outcomes; `left` with `why` when its answer was malformed twice. A `left`
   unit does not stop the run: the night goes on with the next one, and the unit stays in the queue
-  and is tried again on each later run.
+  and is tried again on each later run. `refused` is a unit the model refused, with the `nights` it
+  did: it leaves the queue. `split` with `why` is a pack whose answer hit `max_tokens` or was
+  refused; its units follow, one call each. `rest` `queued` on a line of a unit too long for one call:
+  the next calls of the run send what is left of it.
+- `card`: a window of a person's card stage h checked, with counts only (section 6e).
 - `summary`: a call of stage g (section 6d).
 - `dropped` on a `seedbed` or `session` line: the candidates of its answer dropped for breaking
   their schema, each with `why`, `key` and `value` (a number or a short word such as
   an unknown kind, never the fact's text); the rest of the answer went on (ADR-0078 section 3).
-- `total`: the run's counts, `stop`, tokens and `usd`; `budget` holds the budget of stages a, c and
-  g in `usd` with its `source` (`max_usd`, `estimate`, `last estimate` or `default`) and that
+- `total`: the run's counts, `stop`, tokens and `usd`; `budget` holds the budget of stages a, c, g
+  and h in `usd` with its `source` (`max_usd`, `estimate`, `last estimate` or `default`) and that
   source's `used`, `date`, `reason` and `left_out` (`null` when none of them ran);
-  `summaries` holds stage g's `written`, `refused`, `left`, `calls` and `usd` (`null` without the
+  `takes_back` counts the candidates that take a statement back, `takes_back_duplicate` the judge's
+  `duplicate` verdicts on such facts, not applied, `asked_again` the owner's records asked about a
+  second time and `own_words` those of them sent to the digest in their own words;
+  `cards` holds stage h's counts and `summaries` stage g's `written`, `refused`, `left`, `calls` and `usd` (`null` without the
   stage); `split` counts
-  the batches split, `dropped` the candidates dropped for breaking their schema, `waiting` the
+  the batches and packs split, `model_refused` the calls the model refused, `dropped` the
+  candidates dropped for breaking their schema, `waiting` the
   units of the history that failed in this run and are tried again;
   `pulled` counts the dialogue items the archive's pull before stage c put, and `pull_error`
   holds why that pull failed (`null` when it did not); `sources` holds the source segments'
@@ -236,6 +256,11 @@ last `total` line:
   for the reason in `deferred_error`);
   `screened_undated` counts the facts of stage c dropped because neither they nor their message
   have a date, `ended` those a message told as over, kept as history;
+  `identified` counts the proposals sent with the Telegram user id of their person, and
+  `accounts_written` the ids written on people the garden knew before without one, each proven by a
+  fact from the private chat with them; someone known under another name than the chat's or with two
+  accounts under one name gets none, and a namesake only spoken of in that chat can get the
+  bearer's (ADR-0186 section 10);
   `screened_assistant` and `screened_outsider` count the candidates dropped before the garden
   because the model classed them as about the assistant's own operation or about a person outside
   the owner's life (ADR-0078 section 3).
@@ -390,7 +415,7 @@ It prints case accuracy overall and per gold relation with the number of cases `
 of failed calls (`cases_failed`) and dropped ones (`cases_dropped`) are unscored and counted
 apart, so compare runs on the same `scored` count. `--save-raw DIR` keeps the raw replies of
 calls with a malformed attempt or a dropped case; `--rescore FILE` scores an earlier `--out`
-file again without a model.
+file again without a model, a case that file lacks counting as unscored.
 
 With `--gate` the eval exits 1 unless the judge meets all of:
 
@@ -441,11 +466,17 @@ precision is not noise.
 
 Stage e runs after stage d. It takes from the garden the pairs of entities of one kind that may
 be one (`merge_take`, 100 pairs per take), asks the "same entity?" judge in calls of 10 pairs
-(fewer when the prompt would pass `night.max_prompt_tokens`), and hands every verdict with its
-one-line reason to `merge_done`. The garden merges a pair judged `same` into the entity with more
+(fewer when the prompt would pass `night.max_prompt_tokens`), asks again about each pair judged
+`same` beside others in a call of its own, since the judge may give a pair its neighbour's verdict,
+and hands every verdict with its one-line reason to `merge_done`; what the pair's own call says
+counts, and a pair it leaves undecided waits for the next night. The garden merges a pair judged `same` into the entity with more
 current facts; when current facts of one attribute keep the pair apart, it first settles them by
-the rank order of stage d's supersede rule and tries once more. `different` and `unsure` are only
-recorded. Every verdict handed over is recorded, so the garden never offers that pair again.
+the rank order of stage d's supersede rule until nothing clashes. `different` and `unsure` are only
+recorded. Every verdict handed over is recorded, and the garden offers a judged pair again only when
+its last verdict is `same` and the store refused the merge: such pairs come after the new ones, each
+night until they merge or get another verdict. The garden's `health` counts them as `merges_refused`.
+Two people who each have a Telegram account are offered only with a phone or an email in common, and
+people with one in common come before every other new pair.
 
 A pair the answer leaves out, names twice or names with a defective item stays undecided; an
 answer that decides no pair is malformed, asked once more, then its pairs are left. A left pair
@@ -453,16 +484,18 @@ is offered again on the next night; a run never sends one pair twice, and the st
 take brings no pair the run has not sent.
 
 The stage spends from a budget of its own, `night.judge_max_usd` again (default 0.5 USD), apart
-from stage d's and from the budget of stages a, c and g: neither judge can starve the other, and both
+from stage d's and from the budget of stages a, c, g and h: neither judge can starve the other, and both
 run after stage a or c met their limit. A run with `--stage e` merges only.
 
 The run report has one `merge` line per call with counts only, no names, ids or reasons:
 `pairs`, the garden's outcomes `merged`, `refused` (judged `same` but still not mergeable),
 `recorded` and `stale` (an entity of the pair was merged away), `dropped` (pairs left
-undecided), `superseded` (facts retracted so that a pair could merge), `attempts`, `tokens_in`,
-`tokens_out` and `usd`; a call malformed twice reads `outcome` `left` with `why`. The totals add
+undecided), `superseded` (facts retracted so that a pair could merge), `asked_again` (calls about
+one pair judged `same`), `unconfirmed` (those that did not say `same`), `attempts`, and
+`tokens_in`, `tokens_out` and `usd` of all these calls; a call malformed twice reads `outcome` `left` with `why`. The totals add
 `merge_judged`, `merged_entities`, `merge_refused`, `merge_failures`, `merge_dropped` and
-`merge_usd`, and `merge_timeouts` counts the merge judge's calls that timed out.
+`merge_usd`, and `merge_timeouts` counts the merge judge's calls that timed out. With refusals in the
+run, `; <n> pairs judged same not merged` stands in the summary line on stderr.
 
 ## 6c. One-off merge pass over a garden copy
 
@@ -559,13 +592,52 @@ be read at all reads `outcome` `left` with `why`, and so does the line of people
 fits a prompt, for whom no call is made.
 
 Roll back: to keep the timer's runs without the stage, name the others in a drop-in of the unit
-(`ExecStart=` with `--stage f,b,a,c,d,e`). A stored summary is replaced when its person's facts
+(`ExecStart=` with `--stage f,b,a,c,d,e,h`). A stored summary is replaced when its person's facts
 change.
+
+## 6e. Stage h: the check of whole cards
+
+Stage h (ADR-0202) runs after the judges and before the summaries. It takes one person's card at a
+time (`card_take`): the owner, the close people (those marked important and the 20 with the most
+facts, 50 at least), then everyone with at least
+`night.summary_min_facts` facts, as long as the card holds facts no check has read. The model sees
+those and every fact with an attribute, and names duplicates, facts a later one replaced, pairs that
+cannot both hold and facts about somebody else. All but the duplicates are then checked against the
+lines of the sources, read from the archive. `card_done` applies what stands by the rules of the
+judge: nothing is deleted, `reconcile_review` lists each change and `reconcile_undo` reverses it.
+
+Before that it compares the places where the person lives now (a city, a country, an address), by one
+call with the lines of their sources, for anyone with two or more that were not compared with each
+other, read or not. Each stays because it agrees with the rest, goes to history, is merged as a
+repeat or is disputed; one the model does not settle is disputed.
+
+What the sources do not settle marks both facts `disputed`, and about the owner and close people
+it is a question. The secretary reads one at a time with `garden_review` and `list` `questions` and
+hands the owner's answer over with `garden_answer`.
+
+Its money is a tenth of the run's budget, set aside as stage g's is; one selected alone has the
+whole budget, both without stages a and c half each. A large card is read in windows, one per person
+in turn, over as many nights as it takes. To read the cards of a filled garden at once, first make a
+copy of the store, then give the stage a run of its own:
+
+```sh
+PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night ~/.local/bin/paseka-engine night --stage h --dry-run
+PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \
+  ~/.local/bin/paseka-engine night --stage h
+```
+
+Expected: the dry run prints one line, stage `h`, with the people due in `items` and one check for
+each, without what the sources cost; the run's last line holds `cards checked <n>`.
+
+Roll back: `reconcile_undo` with a `change_id` of `reconcile_review`; to keep the timer's runs
+without the stage, name the others in a drop-in of the unit (`--stage f,b,a,c,d,e,g`).
 
 ## 7. The first full pass over an imported history
 
 Set `max_usd` to `<BUDGET>` for one run by hand, or let the timer do it night by night on the
-budget of step 2:
+budget of step 2. Only one run works in the state directory at a time, and a second one ends with
+exit 1 and `another night run works in ...`: before a pass by hand stop a timer that is already on
+(`systemctl --user stop paseka-night.timer`), and start it again after the pass.
 
 ```sh
 PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \
@@ -574,7 +646,13 @@ PASEKA_NIGHT_MAX_USD=<BUDGET> PASEKA_NIGHT_STATE=<STATE_HOME>/paseka/night \
 
 The queue is in `<STATE_HOME>/paseka/night/`: `queue-done.txt` names the units done,
 `queue-units.tsv` those left, in the order the next runs take them, and `queue.json` the groups by
-rank. A run stopped by the limit, a timeout or a kill resumes at the next unsent unit; no unit done
+rank. `queue-refused.tsv` names the units the model refused, with their last entry `seq`, the nights they
+were refused on and the route: a night on that route leaves them out, and one on another `night.route`
+sends them again. To send one again on the same route, say after the gateway put another model
+behind it, put `-` for the route in its line between two runs. Keep the line: its `seq` tells where the
+unit ends, and without it the unit also takes the later messages of its session, already sent or not.
+
+A run stopped by the limit, a timeout or a kill resumes at the next unsent unit; no unit done
 is sent twice. A failed unit does not stop the pass; it stays in the queue until it is done. A pass
 larger than one night's budget continues on the next nights. Check the dry run of step 3 again
 between runs: its stage `c` shrinks to the history still unsorted.

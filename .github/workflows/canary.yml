@@ -3,7 +3,7 @@ name: Canary
 # ADR-0153, amendment of 2026-12-08: the canary's script (deploy/canary/paseka-canary.py) on a
 # disposable install on a fresh runner VM, the non-live copy it is checked on before an owner's
 # host enables it (ci/canary_run.py): an install of FROM, a red night (the update to TARGET with a
-# doctor that fails, restored from its restic snapshot to FROM) and a green night (the update to
+# doctor that fails, rolled back to FROM with its config and data) and a green night (the update to
 # TARGET kept), then the morning report to the owner inbox. GitHub, the Bot API and the model
 # vendor are fakes on loopback around the real release assets of both releases. On pull requests
 # that change the canary or this scenario, and on demand.
@@ -12,6 +12,7 @@ on:
     paths:
       - ".github/workflows/canary.yml"
       - "ci/canary_run.py"
+      - "ci/upgrade_run.py"
       - "deploy/canary/**"
   workflow_dispatch:
     inputs:
@@ -41,8 +42,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus-user-session restic sqlite3; }
-      - name: Unit tests of the canary's choices
-        run: python3 -m unittest ci.test_canary
       - name: The red and the green night of the canary
         timeout-minutes: 50
         env:

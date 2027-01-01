@@ -1,10 +1,12 @@
 """Whether a run's process lives, read from the cgroup files of the user manager or from /proc."""
 import os
+import re
 from pathlib import Path
 
 CGROUP_ROOT = Path('/sys/fs/cgroup')
 PROC_ROOT = Path('/proc')
 CMDLINE_CHARS = 500
+RUN_UNIT = re.compile(r'hive-run-(?P<id>[0-9]+)\.service')
 
 
 def manager_cgroup(cgroup_root):
@@ -32,6 +34,38 @@ def unit_cgroup(cgroup_root, unit):
         except (FileNotFoundError, NotADirectoryError):
             continue  # the manager is gone or the slice ended between the listing and this read
         pending += [child for child in children if child.name.endswith('.slice') and child.is_dir()]
+    return None
+
+
+def run_units(cgroup_root):
+    """{unit: its cgroup} of the units of runs, `hive-run-<id>.service` in any slice of the user manager, whichever hive
+    of this account they belong to. Empty without a user manager."""
+    found, pending = {}, [manager_cgroup(cgroup_root)]
+    while pending:
+        try:
+            children = sorted(child for child in pending.pop(0).iterdir() if child.is_dir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # no manager, or the slice ended between the listing and this read
+        pending += [child for child in children if child.name.endswith('.slice')]
+        found.update({child.stem: child for child in children if RUN_UNIT.fullmatch(child.name)})
+    return found
+
+
+def runner_db(cgroup, proc_root):
+    """The database the runner in the unit's cgroup works on, by its command line; None when no runner is left in it."""
+    run_id = RUN_UNIT.fullmatch(cgroup.name)['id']
+    try:
+        pids = (cgroup / 'cgroup.procs').read_text().split()
+    except OSError:  # the unit ended: its file is gone, or answers ENODEV when it goes while being read
+        return None
+    for pid in pids:
+        try:
+            argv = (proc_root / pid / 'cmdline').read_bytes().decode(errors='replace').split('\0')
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        options = dict(zip(argv, argv[1:]))
+        if options.get('--run-id') == run_id and '--db' in options:
+            return os.path.realpath(options['--db'])
     return None
 
 

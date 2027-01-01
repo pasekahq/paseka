@@ -321,12 +321,12 @@ impl Chat {
     }
 
     /// The item of `entry`: the user's or the assistant's message of the owner's session, none
-    /// when `journal` marks it forgotten.
+    /// for an event or when `journal` marks it forgotten.
     fn item(&self, entry: Listed, journal: &Journal) -> Result<Option<Item>, String> {
         let Some((session, seq)) = owner_message(&entry.external_id, &self.owner) else {
             return Ok(None);
         };
-        let who = entry.who.as_deref();
+        let who = inventory::author(entry.who.as_deref(), &entry.text);
         let (what, owner) = if inventory::owner_role(who) {
             ("owner", true)
         } else if who.is_some_and(|w| w.eq_ignore_ascii_case("assistant")) {

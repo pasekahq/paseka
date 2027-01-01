@@ -5,8 +5,10 @@
 //! loop's inputs, so a replayed conversation sends the same bytes.
 
 mod command;
+pub(crate) mod cut;
 mod dispatch;
 pub(crate) mod empty;
+mod repetition;
 pub mod steer;
 pub(crate) mod summary;
 pub(crate) mod think;
@@ -31,7 +33,8 @@ use crate::policy::{Chain, Origin, StopDecision};
 use crate::tools::{
     Context, Interrupt, Output, Registry, VIEW_IMAGE, py_strip, squeeze, thousands,
 };
-use crate::trace::{self, Break, Trace};
+use crate::trace::{self, Trace};
+use cut::Cut;
 use empty::{EMPTY_REPLY, EMPTY_TOOL_RESPONSE_NUDGE, Guard, Recovery};
 use steer::Steers;
 
@@ -250,7 +253,18 @@ impl Outcome {
     }
 }
 
-/// The pieces a loop runs with.
+/// The pieces one turn runs with. Its request takes the system prompt and the images out of them, so
+/// [`Agent::run`] and [`Agent::request`] consume the agent: a second turn, which would go without
+/// both, does not compile.
+///
+/// ```compile_fail,E0382
+/// use paseka_engine::agent::Agent;
+///
+/// fn twice(mut agent: Agent<'_>) {
+///     agent.request(Vec::new());
+///     agent.request(Vec::new());
+/// }
+/// ```
 pub struct Agent<'a> {
     /// The qb gateway.
     pub client: &'a Client,
@@ -260,8 +274,9 @@ pub struct Agent<'a> {
     pub chain: &'a mut Chain,
     /// Working directory of the tool calls.
     pub cwd: &'a Path,
-    /// Fields every request shares.
-    pub template: &'a Template,
+    /// Fields every request shares. The turn takes the system prompt, so no second copy waits
+    /// beside its request.
+    pub template: Template,
     /// Deadline of one parallel segment of tool calls; `None` waits for every call.
     pub batch_timeout: Option<Duration>,
     /// How long one tool call may keep the turn waiting, set for the top-level owner turns of
@@ -304,6 +319,8 @@ enum Kind {
     /// The `(empty)` stand-in of a reply to tool results, a reply that stopped for tool use
     /// without a call, or the nudge after either.
     Nudge,
+    /// A part of a reply cut by the output limit, or the request to continue it.
+    Cut,
 }
 
 /// The messages of the turn so far; of those after the history, the turn keeps the
@@ -332,6 +349,8 @@ struct Live {
     image_ids: images::Ids,
     /// The text blocks of the history the labels changed, as they were.
     labelled: Vec<images::Original>,
+    /// The reply the output limit cut, until its rest came.
+    cut: Cut,
 }
 
 /// The turn's input when the request carries it with the turn's images, and its context as the
@@ -349,7 +368,7 @@ impl Live {
     /// The turn before its first step: `messages` are the history, `input` the turn's and
     /// `tail` its context.
     fn new(
-        template: &Template,
+        template: &mut Template,
         tools: Vec<Tool>,
         messages: Vec<Message>,
         (input, tail): Opened,
@@ -358,7 +377,7 @@ impl Live {
             history: messages.len(),
             request: TurnRequest {
                 route: template.route.clone(),
-                system: template.system.clone(),
+                system: template.system.take(),
                 messages,
                 tools: (!tools.is_empty()).then_some(tools),
                 max_tokens: template.max_tokens,
@@ -378,6 +397,7 @@ impl Live {
             images: false,
             image_ids: Vec::new(),
             labelled: Vec::new(),
+            cut: Cut::default(),
         };
         live.label();
         live
@@ -403,6 +423,7 @@ impl Live {
         let Some(steers) = steers.filter(|steers| !steers.is_empty()) else {
             return false;
         };
+        self.cut.steered = self.is_cut();
         let blocks = steers.iter().map(|text| steer::block(text));
         match (self.kinds.last(), self.request.messages.last_mut()) {
             (Some(Kind::Kept), Some(last)) if last.role == Role::User => {
@@ -587,6 +608,7 @@ impl Live {
             }
         }
         self.label();
+        self.resume_cut();
     }
 
     fn outcome(mut self, steps: Vec<Step>, ended: Ended) -> Outcome {
@@ -630,14 +652,17 @@ impl Agent<'_> {
     /// `tool_use` without visible text takes the text of the last step whose calls were all
     /// housekeeping as its reply, which the stop policies then see, else is nudged, kept as a
     /// prefill or retried; a `tool_use` reply without a call is nudged up to 3 times in a row;
+    /// a reply cut by the output limit is continued up to 3 times and its parts joined;
     /// any other step ends the loop with its stop reason unless `end` or `tool_use` and a policy
-    /// continues. After `max_steps` steps one more request without tools asks for a summary.
-    /// With a compaction, a step whose prompt reached [`Compaction::between_steps`] is preceded
+    /// continues. A steer that waits when the loop would end, also on empty replies, joins the turn
+    /// for one more step. After `max_steps` steps one more request without tools, with the steers
+    /// that wait, asks for a summary.
+    /// With a compaction, a step whose prompt reached [`compress::Window::emergency_tokens`] is preceded
     /// by one, and a step answered `context_too_long` is compacted and retried;
     /// [`MAX_COMPRESSION_ATTEMPTS`] bounds both until a step's usage proves a compaction brought
     /// the prompt under that limit.
     pub fn run(
-        &mut self,
+        mut self,
         history: Vec<Message>,
         request_id: &dyn Fn(usize) -> String,
         interrupt: &Interrupt,
@@ -665,11 +690,7 @@ impl Agent<'_> {
                 Ok(step) => step,
                 Err(ended) => break ended,
             };
-            let Reply {
-                mut message,
-                calls,
-                reason,
-            } = match self.answer(&mut live, interrupt, sleeper, &mut step) {
+            let reply = match self.answer(&mut live, interrupt, sleeper, &mut step) {
                 Ok(reply) => reply,
                 Err(ended) => {
                     steps.push(step);
@@ -680,9 +701,12 @@ impl Agent<'_> {
                     continue;
                 }
             };
-            if let Some(usage) = &step.usage {
-                self.observe(usage, &mut compactions);
-            }
+            self.observe(step.usage.as_ref(), &mut compactions);
+            let calls = reply.calls;
+            let Some((mut message, reason)) = live.complete(reply.message, reply.reason) else {
+                steps.push(step);
+                continue;
+            };
             if !calls.is_empty() {
                 steps.push(step);
                 let prefilled = live.drop_trailing(&[Kind::Prefill]);
@@ -712,10 +736,10 @@ impl Agent<'_> {
                     message = text_message(Role::Assistant, &answer);
                     dropped_call = false;
                 } else {
-                    let recovery =
+                    let next =
                         guard.recover(&message, &content, &live.request.messages, &step, reason);
                     steps.push(step);
-                    if recover(&mut live, recovery, message, (sleeper, interrupt)) {
+                    if self.recover(&mut live, &mut guard, next, message, (sleeper, interrupt)) {
                         continue;
                     }
                     break Ended::Stopped(reason);
@@ -746,9 +770,58 @@ impl Agent<'_> {
         self.finish(live, steps, ended)
     }
 
+    /// Applies `recovery` from the empty `reply`; false when the turn ends with an `(empty)` answer,
+    /// which a steer that waits puts off ([`Agent::steer_instead`]).
+    fn recover(
+        &self,
+        live: &mut Live,
+        guard: &mut Guard,
+        recovery: Recovery,
+        reply: Message,
+        (sleeper, interrupt): (&mut dyn Sleeper, &Interrupt),
+    ) -> bool {
+        match recovery {
+            Recovery::Nudge => {
+                let mut stand_in = text_message(Role::Assistant, EMPTY_REPLY);
+                let thinking = reply
+                    .content
+                    .into_iter()
+                    .filter(|b| b.r#type == BlockType::Thinking);
+                stand_in.content.splice(0..0, thinking);
+                live.push(stand_in, Kind::Nudge);
+                live.push(
+                    text_message(Role::User, EMPTY_TOOL_RESPONSE_NUDGE),
+                    Kind::Nudge,
+                );
+            }
+            Recovery::Prefill => live.push(reply, Kind::Prefill),
+            Recovery::Retry(wait) => sleeper.sleep(wait, interrupt),
+            Recovery::GiveUp if self.steer_instead(live, guard) => {}
+            Recovery::GiveUp => {
+                live.push(text_message(Role::Assistant, EMPTY_REPLY), Kind::Kept);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Adds the steers that wait to a turn about to end on empty replies, whose prefills and nudges
+    /// are dropped, and starts its `guard` anew; whether there was one, else none joins the turn
+    /// any more.
+    #[cold]
+    fn steer_instead(&self, live: &mut Live, guard: &mut Guard) -> bool {
+        let steers = self.steers.map(Steers::close_or_take);
+        if steers.as_ref().is_none_or(Vec::is_empty) {
+            return false;
+        }
+        *guard = Guard::new(self.empty_guard);
+        live.drop_trailing(&[Kind::Prefill, Kind::Nudge]);
+        live.steer(steers)
+    }
+
     /// The request the first step of [`Agent::run`] sends after `history` when no compaction or
     /// steer comes before it, with an empty `request_id`; nothing reaches the gateway.
-    pub fn request(&mut self, history: Vec<Message>) -> TurnRequest {
+    pub fn request(mut self, history: Vec<Message>) -> TurnRequest {
         let live = self.start(history);
         let mut request = live.sent().into_owned();
         request.messages.extend(live.tail);
@@ -759,15 +832,23 @@ impl Agent<'_> {
     fn start(&mut self, history: Vec<Message>) -> Live {
         let images = !self.images.is_empty();
         let (messages, opened) = self.open(history);
-        let mut live = Live::new(self.template, self.tools.definitions(), messages, opened);
+        let mut live = Live::new(
+            &mut self.template,
+            self.tools.definitions(),
+            messages,
+            opened,
+        );
         live.images = images;
         live
     }
 
     /// The turn's outcome, its steers closed, a steer left untaken said in one stderr line; with a
     /// trace, its `turn_end` line written first.
-    fn finish(&self, live: Live, steps: Vec<Step>, ended: Ended) -> Outcome {
+    fn finish(&self, mut live: Live, steps: Vec<Step>, mut ended: Ended) -> Outcome {
         let untaken = self.steers.map_or(0, |steers| steers.close().len());
+        if live.is_cut() {
+            ended = live.end_cut(ended, untaken > 0);
+        }
         if untaken > 0 {
             eprintln!("paseka-engine: {untaken} queued steers were not taken: {ended}");
         }
@@ -819,14 +900,14 @@ impl Agent<'_> {
     }
 
     /// Takes a step's usage; the first prompt size after a compaction that is under the limit
-    /// of [`Compaction::between_steps`] in the window in use proves the compaction worked and
+    /// of [`compress::Window::emergency_tokens`] in the window in use proves the compaction worked and
     /// gives the turn its compactions back. A rough estimate never does.
-    fn observe(&mut self, usage: &Usage, compactions: &mut usize) {
+    fn observe(&mut self, usage: Option<&Usage>, compactions: &mut usize) {
         let max_tokens = self.template.max_tokens;
-        let Some(compaction) = &mut self.compaction else {
+        let (Some(usage), Some(compaction)) = (usage, &mut self.compaction) else {
             return;
         };
-        let limit = compaction.between_steps(compaction.overflow_window(max_tokens));
+        let limit = compaction.overflow_window(max_tokens).emergency_tokens();
         let after = compaction.compressor.observe(usage, compaction.window);
         if after.is_some_and(|tokens| tokens > 0 && tokens < limit) {
             *compactions = 0;
@@ -851,8 +932,10 @@ impl Agent<'_> {
         Ok(compacted)
     }
 
-    /// Compacts the turn when the next step's prompt reached [`Compaction::between_steps`] of a
-    /// known window and the turn has compactions left; whether it did, or how the turn ends.
+    /// Compacts the turn when the next step's prompt reached [`compress::Window::emergency_tokens`] of a
+    /// known window and the turn has compactions left; whether it did, or how the turn ends. One
+    /// that its failed summary turn aborted is not counted: the wait it started holds the next
+    /// one back.
     /// Otherwise, with or without a window, a step after tool calls may prune old tool results
     /// ([`Agent::prune`]).
     fn compact_if_due(
@@ -867,7 +950,7 @@ impl Agent<'_> {
         };
         let now = (compaction.clock)();
         let due = compaction.window.is_some_and(|window| {
-            let limit = compaction.between_steps(window);
+            let limit = window.emergency_tokens();
             *compactions < MAX_COMPRESSION_ATTEMPTS
                 && compaction
                     .compressor
@@ -877,12 +960,15 @@ impl Agent<'_> {
             self.prune(live);
             return Ok(false);
         }
-        *compactions += 1;
         let (trace, started, before) = (self.trace, trace::now(), live.request.messages.len());
         let compacted = compact(compaction, max_tokens, live, interrupt);
-        trace_compaction(trace, "threshold", started, before, live, compacted.is_ok());
+        let done = matches!(compacted, Ok(Shrunk::To(_) | Shrunk::Not));
+        trace_compaction(trace, "threshold", started, before, live, done);
         compacted?;
-        Ok(true)
+        if done {
+            *compactions += 1;
+        }
+        Ok(done)
     }
 
     /// The reference's post-tool proactive prune ([`crate::compress::Compressor::prune`]): when
@@ -951,15 +1037,13 @@ impl Agent<'_> {
         };
         let (trace, started, count) = (self.trace, trace::now(), live.request.messages.len());
         let compression = compact(compaction, max_tokens, live, interrupt);
-        trace_compaction(
-            trace,
-            "context_too_long",
-            started,
-            count,
-            live,
-            compression.is_ok(),
-        );
-        if let Some(tokens) = no_progress(before, compression?) {
+        let done = matches!(compression, Ok(Shrunk::To(_) | Shrunk::Not));
+        trace_compaction(trace, "context_too_long", started, count, live, done);
+        let after = match compression? {
+            Shrunk::To(size) => Some(size),
+            Shrunk::Not | Shrunk::Aborted => None,
+        };
+        if let Some(tokens) = no_progress(before, after) {
             return Err(Ended::ContextExhausted {
                 line: format!(
                     "Context length exceeded ({} tokens). Cannot compress further.",
@@ -1064,7 +1148,7 @@ impl Agent<'_> {
                 ..block(BlockType::ToolResult)
             })
             .collect();
-        results.extend(images::blocks(&shown));
+        results.extend(images::blocks(&shown, images::held(&live.request.messages)));
         Message {
             role: Role::User,
             content: results,
@@ -1245,7 +1329,7 @@ pub(crate) fn read_unless_interrupted(
 }
 
 /// The `compaction` line of a compaction that started at `started` with `before` messages in
-/// the request; `ok` is false when the interrupt stopped it.
+/// the request; `ok` is false when its failed summary turn aborted it or the interrupt stopped it.
 fn trace_compaction(
     trace: Option<&Trace>,
     trigger: &str,
@@ -1254,33 +1338,14 @@ fn trace_compaction(
     live: &Live,
     ok: bool,
 ) {
-    let Some(trace) = trace else {
-        return;
-    };
-    if ok {
-        trace.rewrote(if trigger == "proactive_prune" {
-            Break::Prune
-        } else {
-            Break::Compaction
-        });
+    if let Some(trace) = trace {
+        let after = live.request.messages.len();
+        trace.compaction(trigger, started, (before, after), ok, &[]);
     }
-    let end = trace::now();
-    trace.record(
-        "compaction",
-        serde_json::json!({
-            "trigger": trigger,
-            "start": started,
-            "end": end,
-            "ms": trace::millis(started, end),
-            "messages_before": before,
-            "messages_after": live.request.messages.len(),
-            "ok": ok,
-        }),
-    );
 }
 
 /// Compacts the turn's conversation, sized for requests reserving `max_tokens`, and makes a
-/// compacted result its history; the size of that history, `None` when nothing was compacted.
+/// compacted result its history.
 ///
 /// # Errors
 /// [`Ended::Interrupted`] when the interrupt fired.
@@ -1289,19 +1354,35 @@ fn compact(
     max_tokens: u64,
     live: &mut Live,
     interrupt: &Interrupt,
-) -> Result<Option<Size>, Ended> {
+) -> Result<Shrunk, Ended> {
     let window = compaction.overflow_window(max_tokens);
     let now = (compaction.clock)();
     let compression = compaction
         .compressor
         .compress(&live.conversation(), window, now, interrupt)
         .ok_or(Ended::Interrupted)?;
-    let Compression::Compacted { messages, .. } = compression else {
-        return Ok(None);
-    };
-    let size = Size::of(&messages);
-    live.replace(messages, 0);
-    Ok(Some(size))
+    let took = (compaction.clock)() - now;
+    compaction.compressor.delay_cooldown(now, took);
+    Ok(match compression {
+        Compression::Compacted { messages, .. } | Compression::Pruned { messages } => {
+            let size = Size::of(&messages);
+            live.replace(messages, 0);
+            Shrunk::To(size)
+        }
+        Compression::Skipped(_) => Shrunk::Not,
+        Compression::Aborted { .. } => Shrunk::Aborted,
+    })
+}
+
+/// What a compaction made of the turn's conversation.
+#[derive(Debug, Clone, Copy)]
+enum Shrunk {
+    /// A history of this size.
+    To(Size),
+    /// Nothing: there was nothing to compact.
+    Not,
+    /// Nothing: the summary turn failed.
+    Aborted,
 }
 
 /// How large a conversation is.
@@ -1442,37 +1523,6 @@ fn nudge_dropped_call(live: &mut Live, reply: Message) {
         text_message(Role::User, DROPPED_TOOL_CALL_NUDGE),
         Kind::Nudge,
     );
-}
-
-/// Applies `recovery` from the empty `reply`; false when the turn ends with an `(empty)` answer.
-fn recover(
-    live: &mut Live,
-    recovery: Recovery,
-    reply: Message,
-    (sleeper, interrupt): (&mut dyn Sleeper, &Interrupt),
-) -> bool {
-    match recovery {
-        Recovery::Nudge => {
-            let mut stand_in = text_message(Role::Assistant, EMPTY_REPLY);
-            let thinking = reply
-                .content
-                .into_iter()
-                .filter(|b| b.r#type == BlockType::Thinking);
-            stand_in.content.splice(0..0, thinking);
-            live.push(stand_in, Kind::Nudge);
-            live.push(
-                text_message(Role::User, EMPTY_TOOL_RESPONSE_NUDGE),
-                Kind::Nudge,
-            );
-        }
-        Recovery::Prefill => live.push(reply, Kind::Prefill),
-        Recovery::Retry(wait) => sleeper.sleep(wait, interrupt),
-        Recovery::GiveUp => {
-            live.push(text_message(Role::Assistant, EMPTY_REPLY), Kind::Kept);
-            return false;
-        }
-    }
-    true
 }
 
 /// Collects the blocks of one stream in order; consecutive text deltas form one block.

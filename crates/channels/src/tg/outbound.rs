@@ -534,36 +534,45 @@ impl Worker {
         self.send_files(chat_id, &reply);
     }
 
-    /// The reference's `_send_with_retry` around `send`: transient failures are retried and
-    /// end in the failure notice, any other failure but a response timeout resends the start
-    /// of the reply once.
+    /// The reference's `_send_with_retry` around [`Self::send_from`]: transient failures are
+    /// retried from the message that failed and end in the failure notice; one too long for
+    /// Telegram is replaced by its start as plain text, and the ones after it still go out.
     fn deliver_text(&self, chat_id: i64, reply_to: Option<i64>, text: &str) {
         let plan = plan_reply(text, reply_to, true, &self.options);
         if plan.messages.is_empty() {
             return;
         }
-        let mut calls = 0;
-        let mut gave_up = None;
-        let result = self.sender.send_with_retry(
-            || {
-                calls += 1;
-                self.send(chat_id, &plan)
-            },
-            |notice| gave_up = Some(notice.to_owned()),
-        );
-        let Err(err) = result else { return };
-        eprintln!("paseka-tg: delivery to chat {chat_id} failed: {err}");
-        let resend = match gave_up {
-            Some(notice) => notice,
-            None if calls == 1 && err.description.to_lowercase().contains("timed out") => return,
-            None => {
-                let head: String = text.chars().take(FORMATTING_FALLBACK_CHARS).collect();
-                format!("{FORMATTING_FAILED}{head}")
+        let report = |err: &bot_api::Error| {
+            eprintln!("paseka-tg: delivery to chat {chat_id} failed: {err}");
+        };
+        let resend = |text: &str, reply_to: Option<i64>| {
+            let plan = plan_reply(text, reply_to, true, &self.options);
+            if let Err(err) = self.send(chat_id, &plan) {
+                report(&err);
             }
         };
-        let plan = plan_reply(&resend, reply_to, true, &self.options);
-        if let Err(err) = self.send(chat_id, &plan) {
-            eprintln!("paseka-tg: delivery to chat {chat_id} failed: {err}");
+        let mut next = 0;
+        loop {
+            let mut gave_up = None;
+            let result = self.sender.send_with_retry(
+                || self.send_from(chat_id, &plan, &mut next),
+                |notice| gave_up = Some(notice.to_owned()),
+            );
+            let Err(err) = result else { return };
+            report(&err);
+            if let Some(notice) = gave_up {
+                resend(&notice, reply_to);
+                return;
+            }
+            let Some(failed) = plan.messages.get(next) else {
+                return;
+            };
+            let unformatted = failed.plain_fallback().text;
+            let head: String = (unformatted.chars())
+                .take(FORMATTING_FALLBACK_CHARS)
+                .collect();
+            resend(&format!("{FORMATTING_FAILED}{head}"), failed.reply_to);
+            next += 1;
         }
     }
 
@@ -580,7 +589,7 @@ impl Worker {
         };
         let plan = plan_reply(&reply.text, reply_to, notify, &self.options);
         let texts_sent = match self.send(chat_id, &plan) {
-            Ok(()) => true,
+            Ok(sent) => sent,
             Err(err) => {
                 eprintln!("paseka-tg: message to chat {chat_id} failed: {err}");
                 false
@@ -602,11 +611,35 @@ impl Worker {
         })
     }
 
-    /// The reference's `send`: every chunk as `MarkdownV2`, as plain text when Telegram
-    /// rejects the markup; `typing` again after a silent message.
-    fn send(&self, chat_id: i64, plan: &SendPlan) -> Result<(), bot_api::Error> {
-        for message in &plan.messages {
-            self.send_chunk(chat_id, message)?;
+    /// [`Self::send_from`] the first message of `plan`.
+    fn send(&self, chat_id: i64, plan: &SendPlan) -> Result<bool, bot_api::Error> {
+        self.send_from(chat_id, plan, &mut 0)
+    }
+
+    /// The reference's `send`: every chunk of `plan` from `next` on as `MarkdownV2`, as plain
+    /// text when Telegram rejects the markup; `typing` again after a silent message. A chunk whose
+    /// answer timed out may have arrived: it is logged, not sent again, and the ones after it go
+    /// out. True when Telegram answered each; after an error `next` is the chunk that failed.
+    fn send_from(
+        &self,
+        chat_id: i64,
+        plan: &SendPlan,
+        next: &mut usize,
+    ) -> Result<bool, bot_api::Error> {
+        let mut answered = true;
+        while let Some(message) = plan.messages.get(*next) {
+            match self.send_chunk(chat_id, message) {
+                Err(err) if err.may_have_arrived() => {
+                    answered = false;
+                    let part = *next + 1;
+                    let parts = plan.messages.len();
+                    eprintln!(
+                        "paseka-tg: message {part} of {parts} to chat {chat_id} may not have arrived: {err}"
+                    );
+                }
+                sent => sent?,
+            }
+            *next += 1;
         }
         if plan.retrigger_typing {
             // Waiting keeps it before the next message, which clears the indicator.
@@ -615,7 +648,7 @@ impl Worker {
                 let _ = sent.recv();
             }
         }
-        Ok(())
+        Ok(answered)
     }
 
     fn send_chunk(&self, chat_id: i64, message: &OutgoingText) -> Result<(), bot_api::Error> {

@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "a": {
+        "entity": "p-3",
+        "name": "Ada Example",
+        "aliases": [],
+        "facts": []
+      },
+      "b": {
+        "entity": "p-4",
+        "name": "The neighbour",
+        "aliases": [],
+        "facts": []
+      },
+      "kind": "person",
+      "signals": ["judged_same"]
+    }
+  ]
+}

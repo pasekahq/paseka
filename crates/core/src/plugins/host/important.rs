@@ -108,7 +108,7 @@ fn dated(socket: &Path, from: &str, to: &str) -> Result<Value, String> {
 }
 
 /// `text` cut to at most `max` characters, its end an ellipsis when cut.
-pub(super) fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }

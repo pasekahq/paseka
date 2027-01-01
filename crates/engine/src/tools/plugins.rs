@@ -14,7 +14,7 @@ use paseka_contracts::generated::c4g;
 use paseka_contracts::plugin_client::{ClientOp, PluginEntry};
 use serde_json::{Map, Value, json};
 
-use super::{Args, Context, DuplicateTool, Output, Registry, object_schema, py_json};
+use super::{Args, Context, DuplicateTool, Output, Registry, object_schema, py_json, text_arg};
 use crate::plugin_host;
 pub use crate::plugin_host::Error;
 use crate::policy::Origin;
@@ -173,9 +173,16 @@ struct PluginToggle {
 impl PluginToggle {
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
         let plugin = args.str("plugin")?;
-        let entry = self.host.toggle(plugin, self.on).map_err(|e| match e {
-            Error::Timeout => format!("{e}; call plugins_list to see whether {plugin} changed"),
-            e => format!("nothing changed: {e}"),
+        let entry = self.host.toggle(plugin, self.on).map_err(|e| match &e {
+            // An internal fault of the host may come after it saved the switch.
+            Error::Refused(why) if !why.starts_with("internal:") => {
+                format!("nothing changed: {e}")
+            }
+            Error::Connect(_) => format!("nothing changed: {e}"),
+            // The host may have saved the switch before its answer was lost.
+            Error::Refused(_) | Error::Io(_) | Error::Timeout | Error::Malformed(_) => {
+                format!("{e}; call plugins_list to see whether {plugin} changed")
+            }
         })?;
         let note = if self.on {
             "on: its tools reach you from the owner's next message, not in this turn"
@@ -205,10 +212,7 @@ impl super::Tool for PluginToggle {
             description: description.into(),
             input_schema: object_schema(
                 json!({
-                    "plugin": {
-                        "type": "string",
-                        "description": "The plugin's name, as plugins_list gives it."
-                    }
+                    "plugin": text_arg("The plugin's name, as plugins_list gives it.")
                 }),
                 &["plugin"],
             ),
@@ -259,5 +263,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["food"]);
+    }
+
+    /// What `plugin_enable` says over the host at `socket`.
+    fn enabled(socket: &std::path::Path) -> String {
+        let toggle = PluginToggle {
+            host: PluginHost::new(socket),
+            on: true,
+            origin: Origin::TopLevelOwner,
+        };
+        let input = Map::from_iter([("plugin".to_owned(), json!("food"))]);
+        toggle.call(&Args(&input)).unwrap_err()
+    }
+
+    #[test]
+    fn a_lost_answer_leaves_the_switch_unknown_and_a_failed_connection_unchanged() {
+        let dir = std::env::temp_dir().join(format!("paseka-plugins-lost-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("plugins.sock");
+        let _ = std::fs::remove_file(&socket);
+        assert!(enabled(&socket).starts_with("nothing changed: "));
+        let listener = UnixListener::bind(&socket).unwrap();
+        let host = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+        });
+        let error = enabled(&socket);
+        host.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!error.contains("nothing changed"), "{error}");
+        assert!(
+            error.contains("call plugins_list to see whether food changed"),
+            "{error}"
+        );
     }
 }

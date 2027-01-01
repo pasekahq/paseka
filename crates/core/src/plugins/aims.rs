@@ -485,7 +485,11 @@ fn check_step(step: &Step) -> Result<(), Error> {
     check_text("next_step", &step.text)
 }
 
-fn check_due(due: &str) -> Result<(), Error> {
+/// Checks that `due` is a calendar day `YYYY-MM-DD`.
+///
+/// # Errors
+/// [`Error::Invalid`] naming the form.
+pub fn check_due(due: &str) -> Result<(), Error> {
     if is_date(due) {
         Ok(())
     } else {

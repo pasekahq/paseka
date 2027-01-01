@@ -70,8 +70,8 @@ Rejected:
 
 ### 2. Replace, not duplicate
 
-A put supersedes every current record of the same `source` and `session` that links any entry
-of the put. The superseded record stays in the file with the record that superseded it and the
+A put supersedes every current record of the same `source` that links any entry of the put,
+whatever its `session`: the parts of one session have keys of their own (`S`, `S#2`). The superseded record stays in the file with the record that superseded it and the
 time, out of search, as ADR-0044 keeps a closed fact. So a part sent again replaces its record;
 a continuation, whose entries are new, stays beside the earlier part; parts of one session never
 share an entry and never replace each other; a different split of a session sent again replaces
@@ -79,7 +79,10 @@ every record it overlaps. A put equal in text, span and link set to the one curr
 would replace stores nothing and answers that record `duplicate`.
 
 A live forget mark of a superseded record passes to the new record in the put's transaction, so
-a rerun never brings a forgotten summary back.
+a rerun never brings a forgotten summary back. When a forgotten record is split, its first part
+supersedes it, so each later part takes the mark from the last record of any of its entries,
+superseded or not. An undo that names the record lifts the mark from every part; an undo of one
+part holds for later records of its entries, since that part is their last record.
 
 Rejected: dropping the superseded record. The forest keeps what it said and when, as the garden
 keeps a closed fact; the rows are small and never searched.

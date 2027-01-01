@@ -1,11 +1,13 @@
-//! Client of the garden's C7 `forget`, `propose`, `search`, `reconcile_review`, `merge_review`
-//! and `people_named`: HTTP/1.1 with JSON bodies over its Unix socket, one request per connection,
+//! Client of the garden's C7 `forget`, `propose`, `search`, `reconcile_review`, `merge_review`,
+//! `card_question`, `card_answer`, `who_question`, `who_answer`, `who_undo` and `people_named`:
+//! HTTP/1.1 with JSON bodies over its Unix socket, one request per connection,
 //! every connect, read and write within 5 s; the `search` of an owner turn's recall (ADR-0156)
 //! ends within the deadline `garden.pointers_deadline_ms`, by default
 //! [`DEFAULT_POINTERS_DEADLINE`] (ADR-0047 section 3b, ADR-0107). A `propose` that times out is
 //! sent once more with [`PROPOSE_RETRY_TIMEOUT`]: the garden serves one connection at a time, so a
 //! busy daemon can write the record and answer after the client gave up, and the seedbed answers
-//! the same candidate again with the record it already holds.
+//! the same candidate again with the record it already holds. `unconfirmed` tells which facts are
+//! only the assistant's conclusions, for every reader that shows facts to the model.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -13,9 +15,11 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c7::{
-    Error as GardenError, ForgetRequest, ForgetResponse, MergeReviewRequest, MergeReviewResponse,
-    PeopleNamedRequest, PeopleNamedResponse, ProposeRequest, ProposeResponse,
-    ReconcileReviewRequest, ReconcileReviewResponse, SearchRequest, SearchResponse,
+    CardAnswerRequest, CardAnswerResponse, CardQuestionResponse, Error as GardenError, Fact,
+    ForgetRequest, ForgetResponse, MergeReviewRequest, MergeReviewResponse, PeopleNamedRequest,
+    PeopleNamedResponse, ProposeRequest, ProposeResponse, ReconcileReviewRequest,
+    ReconcileReviewResponse, SearchRequest, SearchResponse, SourceKind, WhoAnswerRequest,
+    WhoAnswerResponse, WhoQuestionResponse, WhoUndoRequest, WhoUndoResponse,
 };
 
 use crate::config::{self, Config};
@@ -32,6 +36,20 @@ pub const DEFAULT_POINTERS_DEADLINE: Duration = Duration::from_millis(750);
 pub const PROPOSE_RETRY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Most bytes of a C7 body.
 const MAX_BODY: usize = 1024 * 1024;
+
+/// The mark of an [`unconfirmed`] fact, as the model reads it.
+pub(crate) const UNCONFIRMED: &str = "the assistant's own conclusion, not confirmed by the owner";
+
+/// Whether `fact` is the assistant's own conclusion that nobody else stated: its source is an
+/// agent, and its statements, where it has them, count none of the owner and none of `other`, raw
+/// material that may be the owner's own message. `unknown` statements confirm nothing.
+pub(crate) fn unconfirmed(fact: &Fact) -> bool {
+    fact.source_kind == Some(SourceKind::Agent)
+        && fact
+            .statements
+            .as_ref()
+            .is_none_or(|stated| stated.owner == 0 && stated.other == 0)
+}
 
 /// The recall deadline `garden.pointers_deadline_ms` names: `env` when set, else the file's
 /// integer, else [`DEFAULT_POINTERS_DEADLINE`]; milliseconds above 0, a value past 5 s cut to it.
@@ -200,6 +218,57 @@ impl Client {
             .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
         let answer = self.call("POST /v1/merge_review", &body)?;
         serde_json::from_slice(&answer).map_err(|_| malformed("not a MergeReviewResponse"))
+    }
+
+    /// C7 `card_question`: the question to ask the owner next.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn card_question(&self) -> Result<CardQuestionResponse, Error> {
+        let answer = self.call("POST /v1/card_question", b"{}")?;
+        serde_json::from_slice(&answer).map_err(|_| malformed("not a CardQuestionResponse"))
+    }
+
+    /// C7 `card_answer`: the owner's answer to a question.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn card_answer(&self, request: &CardAnswerRequest) -> Result<CardAnswerResponse, Error> {
+        let body = serde_json::to_vec(request)
+            .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
+        let answer = self.call("POST /v1/card_answer", &body)?;
+        serde_json::from_slice(&answer).map_err(|_| malformed("not a CardAnswerResponse"))
+    }
+
+    /// C7 `who_question`: the question of who a person is to ask the owner next.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn who_question(&self) -> Result<WhoQuestionResponse, Error> {
+        let answer = self.call("POST /v1/who_question", b"{}")?;
+        serde_json::from_slice(&answer).map_err(|_| malformed("not a WhoQuestionResponse"))
+    }
+
+    /// C7 `who_answer`: the owner's answer to a question of who a person is.
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn who_answer(&self, request: &WhoAnswerRequest) -> Result<WhoAnswerResponse, Error> {
+        let body = serde_json::to_vec(request)
+            .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
+        let answer = self.call("POST /v1/who_answer", &body)?;
+        serde_json::from_slice(&answer).map_err(|_| malformed("not a WhoAnswerResponse"))
+    }
+
+    /// C7 `who_undo`: takes back one answer of [`Client::who_answer`].
+    ///
+    /// # Errors
+    /// [`Error`].
+    pub fn who_undo(&self, request: &WhoUndoRequest) -> Result<WhoUndoResponse, Error> {
+        let body = serde_json::to_vec(request)
+            .map_err(|e| Error::Unreachable(gateway::Error::Io(e.into())))?;
+        let answer = self.call("POST /v1/who_undo", &body)?;
+        serde_json::from_slice(&answer).map_err(|_| malformed("not a WhoUndoResponse"))
     }
 
     /// C7 `people_named`, one answer for each name in its place.

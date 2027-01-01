@@ -228,6 +228,7 @@ impl NoAskGuard {
 
     /// The new chain id when `reply` is suppressed; every verdict is logged, and a suppression
     /// that cannot be logged does not happen.
+    #[cold]
     fn check(
         &self,
         thread: &Thread,

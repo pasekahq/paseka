@@ -2,13 +2,17 @@
 one is refused) and the config checks at load."""
 import importlib.util
 import json
+import os
 import re
+import signal
 import sqlite3
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
 import pytest
-from hive import api, classification, delivery, dispatcher, store
+from hive import api, classification, delivery, dispatcher, start_latency, store
 
 HERE = Path(__file__).resolve().parent
 EXAMPLE = HERE.parents[1] / 'config.example.toml'
@@ -16,8 +20,9 @@ EXAMPLE = HERE.parents[1] / 'config.example.toml'
 # stopped), with their events and links; its times are moved to synthetic ones.
 ALPHA9_STORE = json.loads((HERE / 'alpha9_store.json').read_text())
 NARROW_CHECK = "CHECK(card_class IN ('owner_task','series_run','system','followup'))"
-# What this release's connect adds to a store of v0.1.0-alpha.9.
-ADDED = [f'ALTER TABLE {table} ADD COLUMN {column} {definition}' for table, column, definition in store.ADDED_COLUMNS]
+# What this release's connect changes in a store of v0.1.0-alpha.9.
+UPGRADE = [*(f'ALTER TABLE {table} ADD COLUMN {column} {definition}' for table, column, definition in store.ADDED_COLUMNS),
+           *store.ADDED_TABLES.values(), 'DROP INDEX runs_reviewer_claim', store.schema()[1]['runs_reviewer_claim']]
 
 
 def schema(path):
@@ -108,7 +113,7 @@ def test_statistics_of_analyze_are_not_a_schema_change(tmp_path):
 def test_a_store_of_alpha9_gains_the_added_columns_and_its_cards_read_and_take_new_ones(tmp_path):
     db = alpha9_store(tmp_path / 'hive.db')
     with pytest.raises(store.OldStore, match=f"^store {re.escape(str(db))} lacks cards.privileged, runs.end_notice, "
-                                             "runs.answered_model of this release: open it once with this release's paseka-hive migrate$"):
+                                             "runs.replaced, runs.answered_model, head_starts of this release: open it once with this release's paseka-hive migrate$"):
         store.connect_readonly(db)
     conn = store.connect(db)
     assert store.lacking(conn) == []
@@ -130,13 +135,135 @@ def test_a_store_of_alpha9_gains_the_added_columns_and_its_cards_read_and_take_n
     ('ALTER TABLE cards DROP COLUMN tag', 'ALTER TABLE cards ADD COLUMN tag TEXT'),
     # What a newer release adds while this one's dispatcher still runs, and what nothing in the hive reads.
     ('ALTER TABLE cards ADD COLUMN extra TEXT', 'CREATE INDEX cards_extra ON cards(title)', 'CREATE TABLE extra(x)'),
+    # A definition of the index that this release does not know: a newer release's.
+    ('DROP INDEX runs_reviewer_claim',
+     "CREATE UNIQUE INDEX runs_reviewer_claim ON runs(card_id, round) WHERE role='reviewer' AND replaced IS NULL"),
 ])
 def test_a_store_holding_the_schema_in_another_order_or_with_more_opens_as_it_is(tmp_path, changes):
-    db = alpha9_store(tmp_path / 'hive.db', *ADDED, *changes)
+    db = alpha9_store(tmp_path / 'hive.db', *UPGRADE, *changes)
     before = schema(db)
     store.connect_readonly(db).close()
     store.connect(db).close()
     assert schema(db) == before
+
+
+RUN = """INSERT INTO runs(card_id, round, role, vendor, model, effort, step, prompt, status, started_at)
+         VALUES('{card}', {round}, '{role}', 'codex', 'm', 'high', 3, '', '{status}', 1)"""
+
+
+def reviewed_store(path):
+    """A store of v0.1.0-alpha.9 whose task card has a worker run and a stopped reviewer run in round 1 and an ended
+    reviewer run in round 2."""
+    card = ALPHA9_STORE['cards']['task']
+    return alpha9_store(path, RUN.format(card=card, round=1, role='worker', status='exited'),
+                        RUN.format(card=card, round=1, role='reviewer', status='interrupted'),
+                        RUN.format(card=card, round=2, role='reviewer', status='exited'))
+
+
+def rows(path):
+    """Every row of the store by table, as {column: value} without the columns and tables connect adds."""
+    added = {(table, column) for table, column, _ in store.ADDED_COLUMNS}
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+              if r[0] not in store.ADDED_TABLES]
+    out = {t: [{k: r[k] for k in r.keys() if (t, k) not in added} for r in conn.execute(f'SELECT * FROM {t} ORDER BY rowid')]
+           for t in tables}
+    conn.close()
+    return out
+
+
+def test_the_upgrade_changes_the_reviewer_index_and_no_row_and_one_reviewer_still_holds_a_round(tmp_path):
+    db = reviewed_store(tmp_path / 'hive.db')
+    before, kept, card = schema(db), rows(db), ALPHA9_STORE['cards']['task']
+    conn = store.connect(db)
+    assert rows(db) == kept
+    assert {name for _, name, _, sql in set(schema(db)) ^ set(before)} == {'cards', 'runs', 'runs_reviewer_claim', 'head_starts'}
+    assert "WHERE role='reviewer' AND replaced IS NULL" in dict((n, q) for _, n, _, q in schema(db))['runs_reviewer_claim']
+    # Whatever its status, a reviewer run not marked replaced holds its round; an insert of an earlier release's
+    # dispatcher, which knows no such column, is held to the same.
+    for round_no in (1, 2):
+        with pytest.raises(sqlite3.IntegrityError, match='UNIQUE constraint failed'):
+            conn.execute(RUN.format(card=card, round=round_no, role='reviewer', status='exited'))
+    conn.execute("UPDATE runs SET replaced=1 WHERE round=1 AND role='reviewer'")
+    conn.execute(RUN.format(card=card, round=1, role='reviewer', status='exited'))
+    with pytest.raises(sqlite3.IntegrityError, match='UNIQUE constraint failed'):
+        conn.execute(RUN.format(card=card, round=1, role='reviewer', status='exited'))
+    conn.close()
+    after = schema(db)
+    store.connect(db).close()
+    assert schema(db) == after
+
+
+def test_the_upgrade_reads_the_table_before_it_takes_the_write_lock(tmp_path, monkeypatch):
+    """Making the index reads the whole table, minutes from a busy disk: under the lock only pages already read."""
+    ran = []
+
+    class Recorded(store.Connection):
+        def execute(self, sql, *args):
+            ran.append((sql.split('(')[0], self.in_transaction))
+            return super().execute(sql, *args)
+    monkeypatch.setattr(store, 'Connection', Recorded)
+    db = reviewed_store(tmp_path / 'hive.db')
+    store.connect(db).close()
+    read = ran.index(('SELECT count', False))
+    assert read < ran.index(('BEGIN IMMEDIATE', False)) < ran.index(('CREATE UNIQUE INDEX runs_reviewer_claim ON runs', True))
+    ran.clear()
+    store.connect(db).close()  # an upgraded store is not read again
+    assert not {'SELECT count', 'BEGIN IMMEDIATE'} & {sql for sql, _ in ran}
+
+
+def test_a_store_with_the_columns_but_the_earlier_index_gets_the_index(tmp_path):
+    db = alpha9_store(tmp_path / 'hive.db', *UPGRADE[:-2])
+    store.connect(db).close()
+    whole = alpha9_store(tmp_path / 'whole.db', *UPGRADE)
+    assert schema(db) == schema(whole)
+
+
+KILLED_AT = """
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+from hive import store
+class Killed(store.Connection):
+    def execute(self, sql, *args):
+        if sql.startswith(sys.argv[3]):
+            os.kill(os.getpid(), signal.SIGKILL)
+        return super().execute(sql, *args)
+store.Connection = Killed
+store.connect(sys.argv[2])
+"""
+
+
+@pytest.mark.parametrize('statement', [
+    'ALTER TABLE runs ADD COLUMN replaced', 'CREATE TABLE IF NOT EXISTS head_starts', 'DROP INDEX runs_reviewer_claim', 'CREATE UNIQUE INDEX runs_reviewer_claim', 'COMMIT'])
+def test_an_upgrade_killed_part_way_leaves_the_store_as_it_was_and_the_next_one_completes_it(tmp_path, statement):
+    db = reviewed_store(tmp_path / 'hive.db')
+    before, kept = schema(db), rows(db)
+    done = subprocess.run([sys.executable, '-c', KILLED_AT, str(HERE.parents[1]), str(db), statement],
+                          env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}, capture_output=True, text=True, timeout=60)
+    assert done.returncode == -signal.SIGKILL, done.stderr
+    assert schema(db) == before and rows(db) == kept
+    store.connect(db).close()
+    assert schema(db) == schema(alpha9_store(tmp_path / 'whole.db', *UPGRADE)) and rows(db) == kept
+
+
+def test_connections_upgrading_one_store_at_once_upgrade_it_once(tmp_path):
+    db = reviewed_store(tmp_path / 'hive.db')
+    errors, start = [], threading.Barrier(4)
+
+    def open_it():
+        try:
+            start.wait()
+            store.connect(db).close()
+        except Exception as e:  # noqa: BLE001 - the test reports every failure of any opener
+            errors.append(e)
+    openers = [threading.Thread(target=open_it) for _ in range(4)]
+    for t in openers:
+        t.start()
+    for t in openers:
+        t.join()
+    assert errors == []
+    assert schema(db) == schema(alpha9_store(tmp_path / 'whole.db', *UPGRADE))
 
 
 @pytest.mark.parametrize('changes,replace,named', [
@@ -163,6 +290,7 @@ def test_config_example_loads_with_every_required_key():
 def test_config_example_shows_the_keys_a_hive_reads_with_a_default_of_its_own():
     cfg = store.load_config(EXAMPLE)
     assert cfg['provider_cooldown'] == {'base_s': 60, 'max_s': 3600}
+    assert cfg['start_latency'] == start_latency.DEFAULTS
     assert cfg['live_steer_grace_s'] == dispatcher.LIVE_STEER_GRACE_S
     assert {name: vendor['live_input'] for name, vendor in cfg['vendors'].items()} == {'claude': True, 'codex': True}
 

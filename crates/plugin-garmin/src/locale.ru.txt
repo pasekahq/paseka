@@ -26,3 +26,4 @@ status.key_saved = Ключ сохранён через /secret ({secret}).
 status.sync_failed = Синхронизация {at}: ошибка.
 status.last_sync = Последняя синхронизация: {at} (каждый час).
 status.stored = Хранится: шаги за {days} дн., тренировок {workouts}, взвешиваний {weigh_ins}.
+status.nights_left = Прошлых ночей ещё не загружено: {n}.

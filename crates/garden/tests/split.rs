@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 use paseka_garden::api::{ApiError, Garden, MAX_SPLIT_FACTS};
-use paseka_garden::decisions::{Decision, DecisionKind};
+use paseka_garden::decisions::DecisionKind;
 use paseka_garden::model::{EntityKind, FactId};
 use paseka_garden::people::set_important;
 use paseka_garden::store::{SplitInto, SplitOrder, Store};
@@ -20,8 +20,9 @@ use paseka_garden::wire::c7;
 use serde_json::{Value, json};
 use support::{
     DECIDED, Scratch, accept, all_rows, apply, attributed, before_the_journal, bulk_import,
-    cand_of, card, done, entity, entity_id, entity_named, fact, facts_page, fed, hint, hits,
-    lexical_garden, merge, observed, people_page, place, repeat, searched, verdict, visit_with,
+    cand_of, card, done, entity, entity_id, entity_named, fact, fact_saying, facts_page, fed, hint,
+    hits, lexical_garden, merge, new, observed, order, payloads, people_page, place, repeat,
+    searched, takes_nothing_more, undo, verdict, visit_with,
 };
 
 const GARDEN: &str = env!("CARGO_BIN_EXE_paseka-garden");
@@ -62,15 +63,6 @@ fn mixed() -> Garden {
     g
 }
 
-/// A new entity `name`.
-fn new(name: &str) -> c7::SplitInto {
-    c7::SplitInto {
-        entity: None,
-        name: Some(name.into()),
-        aliases: None,
-    }
-}
-
 /// The stored entity `id`.
 fn existing(id: &str) -> c7::SplitInto {
     c7::SplitInto {
@@ -80,24 +72,9 @@ fn existing(id: &str) -> c7::SplitInto {
     }
 }
 
-/// The owner's order to move `facts` off `entity`.
-fn order(entity: &str, facts: &[&str], into: c7::SplitInto) -> c7::SplitRequest {
-    c7::SplitRequest {
-        entity: entity.into(),
-        facts: facts.iter().map(|f| (*f).to_owned()).collect(),
-        into,
-        asked_by: "owner".into(),
-        reason: Some("two people of one first name".into()),
-    }
-}
-
 /// Moves `facts` off Sasha Reed at `at`.
 fn split(g: &mut Garden, facts: &[&str], into: c7::SplitInto, at: i64) -> c7::SplitResponse {
     g.garden_split(&order("p-sasha", facts, into), at).unwrap()
-}
-
-fn undo(g: &mut Garden, split_id: u64, at: i64) -> Result<c7::SplitUndoResponse, ApiError> {
-    g.garden_split_undo(&c7::SplitUndoRequest { split_id }, at)
 }
 
 /// The entity and the text of each fact C7 `search` finds for `q` at `now`, by text.
@@ -534,18 +511,6 @@ fn records() -> Vec<c7::ProposeRequest> {
     ]
 }
 
-/// The current fact of `g` that says `text`.
-fn fact_saying(g: &Garden, text: &str) -> String {
-    g.store()
-        .conn()
-        .query_row(
-            "SELECT id FROM facts WHERE text = ?1 AND superseded_at IS NULL",
-            [text],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
 /// A garden fed [`records`] where the night's judge moved the bread and the bass off Sasha Reed to
 /// the new Alexander Moss, and the owner the knots to Boris Vale and back.
 fn decided() -> Garden {
@@ -608,24 +573,6 @@ fn left_by_split(entry: u8, id: &str) -> String {
         "{entry} split applied: source msg:14 moved in part: facts [{id}] stay on {SASHA}, 0 moved \
          texts not found"
     )
-}
-
-/// Applies the journal of `old`, `entries` long, once more to `rebuilt`, which holds the effect of
-/// each: every one is present and no row changes.
-fn takes_nothing_more(rebuilt: &mut Garden, old: &mut Garden, entries: usize) {
-    let rows = all_rows(rebuilt.store());
-    assert_eq!(
-        apply(rebuilt, old, APPLIED + 100),
-        [format!("applied 0 present {entries} pending 0 refused 0")]
-    );
-    assert_eq!(all_rows(rebuilt.store()), rows);
-}
-
-fn payloads(decisions: &[Decision]) -> Vec<(DecisionKind, &str, &Value)> {
-    decisions
-        .iter()
-        .map(|d| (d.kind, d.by.as_str(), &d.payload))
-        .collect()
 }
 
 #[test]
@@ -699,7 +646,7 @@ fn a_rebuilt_garden_takes_a_split_and_an_undo_once_and_names_what_stays_of_a_sha
         payloads(&new.store().decisions().unwrap()),
         payloads(&old.store().decisions().unwrap())
     );
-    takes_nothing_more(&mut new, &mut old, 3);
+    takes_nothing_more(&mut new, &mut old, 3, APPLIED + 100);
 }
 
 #[test]
@@ -726,7 +673,7 @@ fn two_splits_of_a_shared_source_into_one_namesake_are_both_taken_again() {
         "Sasha Reed teaches knots.",
     ];
     assert_eq!(held_by(&rebuilt, SASHA), hers);
-    takes_nothing_more(&mut rebuilt, &mut old, 2);
+    takes_nothing_more(&mut rebuilt, &mut old, 2, APPLIED + 100);
 }
 
 #[test]
@@ -762,7 +709,7 @@ fn a_split_leaves_the_fact_of_a_shared_source_to_the_split_that_waits_for_an_imp
     assert_eq!(held(&rebuilt, "Boris Vale"), vale);
     let hers = ["Sasha Reed owns a small boat.", "Sasha Reed teaches knots."];
     assert_eq!(held(&rebuilt, "Sasha Reed"), hers);
-    takes_nothing_more(&mut rebuilt, &mut old, 2);
+    takes_nothing_more(&mut rebuilt, &mut old, 2, APPLIED + 100);
 }
 
 #[test]
@@ -783,7 +730,7 @@ fn a_fact_split_on_from_a_namesake_takes_no_other_fact_of_its_source_along() {
     );
     let vale = ["Boris Vale plays chess.", bass[0]];
     assert_eq!(held(&rebuilt, "Boris Vale"), vale);
-    takes_nothing_more(&mut rebuilt, &mut old, 2);
+    takes_nothing_more(&mut rebuilt, &mut old, 2, APPLIED + 100);
 
     let mut reworded = records();
     reworded[3].fact = "Sasha Reed sings low.".into();

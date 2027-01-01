@@ -2,11 +2,11 @@
 
 ``python3 ci/miri_tests.py OUT [--filter PREFIX] [--per-test SECONDS] [--jobs N] [-- CARGO_ARGS...]``
 lists the lib tests (``cargo miri test ... -- --list``), runs each alone with a time limit and
-classifies it: ``passed``, ``ub`` (Miri reported undefined behaviour: "Undefined Behavior"),
+classifies it: ``passed``, ``ignored`` (the test is marked so, nothing ran), ``ub`` (Miri reported undefined behaviour: "Undefined Behavior"),
 ``unsupported`` (an operation Miri cannot execute: file ``mmap``, ``mprotect``, inline ``asm!``,
 foreign calls), ``failed`` (an ordinary test failure under Miri), ``timeout``. Writes
 ``OUT/miri.json`` and a table into ``$GITHUB_STEP_SUMMARY``. Exit 1 on any ``ub`` or ``failed``;
-``unsupported`` and ``timeout`` are listed, not failures (what Miri cannot reach is named, not
+``ignored``, ``unsupported`` and ``timeout`` are listed, not failures (what Miri cannot reach is named, not
 hidden). RUSTFLAGS and MIRIFLAGS come from the environment (the job sets them).
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -29,7 +30,11 @@ def classify(rc: int | None, out: str) -> str:
     if "Undefined Behavior" in out:
         return "ub"
     if rc == 0:
-        return "passed"
+        ran = re.search(r"^test result: ok\. (\d+) passed; \d+ failed; (\d+) ignored;", out, re.MULTILINE)
+        if ran and ran[1] != "0":
+            return "passed"
+        # Neither run nor ignored: the name matched no test.
+        return "ignored" if ran and ran[2] != "0" else "failed"
     if "unsupported operation" in out or "can't call foreign function" in out or "inline assembly" in out:
         return "unsupported"
     return "failed"

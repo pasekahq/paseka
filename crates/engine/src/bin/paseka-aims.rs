@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use paseka_engine::aim_run::{self, HiveCli, Run, Settings};
+use paseka_engine::aim_run::{self, Run, Settings};
 use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
+use paseka_engine::hive_series::{Flags, HiveCli};
 use paseka_engine::journal;
 use paseka_engine::night::extract::Gateway;
 
@@ -74,31 +75,21 @@ fn parse(args: &[OsString]) -> Option<(Command, Option<PathBuf>)> {
     {
         return Some((Command::Version, None));
     }
-    let (verb, mut rest) = match args.first().and_then(|a| a.to_str()) {
+    let (verb, rest) = match args.first().and_then(|a| a.to_str()) {
         Some(verb @ ("run" | "register" | "unregister")) => (verb, &args[1..]),
         _ => ("run", args),
     };
-    let mut config = None;
-    let mut cron = None;
-    while let [flag, value, tail @ ..] = rest {
-        match flag.to_str()? {
-            "--config" if config.is_none() => config = Some(PathBuf::from(value)),
-            "--cron" if verb == "register" && cron.is_none() => {
-                cron = Some(value.to_str()?.to_owned());
-            }
-            _ => return None,
-        }
-        rest = tail;
-    }
-    if !rest.is_empty() {
-        return None;
-    }
+    let flags = Flags::read(rest, verb == "register")?;
     let command = match verb {
-        "register" => Command::Register(cron.unwrap_or_else(|| aim_run::DEFAULT_CRON.to_owned())),
+        "register" => Command::Register(
+            flags
+                .cron
+                .unwrap_or_else(|| aim_run::DEFAULT_CRON.to_owned()),
+        ),
         "unregister" => Command::Unregister,
         _ => Command::Run,
     };
-    Some((command, config))
+    Some((command, flags.config))
 }
 
 /// The settings of the config at `path`, else the one the environment names.

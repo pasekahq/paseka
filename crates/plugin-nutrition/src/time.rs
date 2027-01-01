@@ -132,6 +132,19 @@ pub fn day_of_local(local: i64, day_start: i64) -> String {
     date((local - day_start).div_euclid(86_400))
 }
 
+/// The `at` of a correction of the meal of logical day `day`: a bare `HH:MM` is a time of that
+/// day, not of today, so one before `day_start` falls on the next date. Any other text is
+/// returned as it is, for [`when`] to read.
+pub fn at_on_day(at: &str, day: &str, day_start: i64) -> String {
+    match (parse_hhmm(at.trim()), parse_date(day)) {
+        (Some(secs), Some(days)) => {
+            let next = if secs < day_start { 86_400 } else { 0 };
+            local_text(days * 86_400 + next + secs)
+        }
+        _ => at.to_owned(),
+    }
+}
+
 /// When a meal named `at` (`HH:MM`, `YYYY-MM-DD HH:MM` or `YYYY-MM-DDTHH:MM` local) was eaten,
 /// given the host's `now`, `utc_offset` and `day_start`; `now` when `at` is none. A bare time
 /// later than now is yesterday's.
@@ -175,6 +188,17 @@ pub fn when(at: Option<&str>, now: i64, utc_offset: i64, day_start: i64) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_time_of_a_correction_stays_on_the_logical_day() {
+        let at = |text| at_on_day(text, "2026-01-10", 4 * 3600);
+        assert_eq!(at("07:30"), "2026-01-10 07:30");
+        assert_eq!(at("04:00"), "2026-01-10 04:00");
+        assert_eq!(at(" 01:00 "), "2026-01-11 01:00");
+        for other in ["2026-01-09 07:30", "7:30", ""] {
+            assert_eq!(at(other), other);
+        }
+    }
 
     #[test]
     fn dates_round_trip() {

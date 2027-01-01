@@ -16,6 +16,7 @@ use super::glob::Pattern;
 use super::{
     Args, Context, Output, SKILL_VIEW, SKILLS_LIST, Tool, failure, file_name, json_array,
     json_object, json_str, object_schema, os_error_text, py_strip, py_suffix, realpath, repr,
+    text_arg,
 };
 use crate::skills::frontmatter::{self, Mapping, Yaml};
 use crate::skills::{
@@ -72,10 +73,14 @@ pub(super) struct SkillView {
     pub(super) views: Mutex<Vec<View>>,
 }
 
-/// A served view: the skill name and file path asked for, and the file with its stamp.
+/// A skill's directory, unless it is a flat `<name>.md`, and its file.
+type Located = (Option<PathBuf>, PathBuf);
+
+/// A served view: the skill name asked for, whether it was a linked file, and the file with its
+/// stamp.
 pub(super) struct View {
     name: String,
-    file_path: String,
+    linked: bool,
     source: PathBuf,
     stamp: (SystemTime, u64),
 }
@@ -94,10 +99,7 @@ impl Tool for SkillsList {
             description: LIST_DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "category": {
-                        "type": "string",
-                        "description": "Optional category filter to narrow results"
-                    }
+                    "category": text_arg("Optional category filter to narrow results")
                 }),
                 &[],
             ),
@@ -237,19 +239,17 @@ impl Tool for SkillView {
             description: VIEW_DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "name": {
-                        "type": "string",
-                        "description": "The skill name (use skills_list to see available skills). \
-                                        For plugin-provided skills, use the qualified form \
-                                        'plugin:skill' (e.g. 'superpowers:writing-plans')."
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "OPTIONAL: Path to a linked file within the skill (e.g., \
-                                        'references/api.md', 'templates/config.yaml', \
-                                        'scripts/validate.py'). Omit to get the main SKILL.md \
-                                        content."
-                    }
+                    "name": text_arg(
+                        "The skill name (use skills_list to see available skills). \
+                         For plugin-provided skills, use the qualified form \
+                         'plugin:skill' (e.g. 'superpowers:writing-plans')."
+                    ),
+                    "file_path": text_arg(
+                        "OPTIONAL: Path to a linked file within the skill (e.g., \
+                         'references/api.md', 'templates/config.yaml', \
+                         'scripts/validate.py'). Omit to get the main SKILL.md \
+                         content."
+                    )
                 }),
                 &["name"],
             ),
@@ -263,10 +263,15 @@ impl Tool for SkillView {
             (Ok(name), Ok(file_path)) => (name, file_path.unwrap_or("")),
             (Err(e), _) | (_, Err(e)) => return Output::error(e),
         };
-        if let Some(stub) = self.unchanged(name, file_path) {
+        let found = match self.find(name) {
+            Ok(found) => found,
+            Err(refusal) => return refusal,
+        };
+        if let Some(stub) = self.unchanged(&found, file_path) {
             return stub;
         }
-        let (output, served) = self.view(name, file_path);
+        let linked = found.0.is_some() && !file_path.is_empty();
+        let (output, served) = self.view(name, file_path, found);
         if let Some((served_name, source)) = served {
             if file_path.is_empty() {
                 note_use(&self.skills.dir, &served_name);
@@ -274,7 +279,7 @@ impl Tool for SkillView {
             if let Some(stamp) = stamp(&source) {
                 self.record(View {
                     name: served_name,
-                    file_path: file_path.to_owned(),
+                    linked,
                     source,
                     stamp,
                 });
@@ -289,25 +294,26 @@ impl SkillView {
         self.views.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The dedup answer when this file of this skill was served before and has not changed;
-    /// a changed or vanished file drops its record.
-    fn unchanged(&self, name: &str, file_path: &str) -> Option<Output> {
+    /// The dedup answer when `file_path` of the skill `found` was served before and has not
+    /// changed, whichever name asked for it; a changed or vanished file drops its record.
+    fn unchanged(&self, (skill_dir, skill_md): &Located, file_path: &str) -> Option<Output> {
+        let linked = skill_dir
+            .as_deref()
+            .filter(|_| !file_path.is_empty())
+            .map(|dir| child(dir, file_path));
+        let source = linked.as_ref().unwrap_or(skill_md);
         let mut views = self.views();
-        let at = views.iter().position(|view| {
-            view.file_path == file_path
-                && (view.name == name
-                    || name.ends_with(&format!("/{}", view.name))
-                    || view.name.ends_with(&format!("/{name}"))
-                    || name.rsplit(':').next() == Some(view.name.as_str()))
-        })?;
+        let at = views
+            .iter()
+            .position(|view| view.linked == linked.is_some() && view.source == *source)?;
         if stamp(&views[at].source) != Some(views[at].stamp) {
             views.remove(at);
             return None;
         }
-        let file = if file_path.is_empty() {
-            "SKILL.md"
-        } else {
+        let file = if linked.is_some() {
             file_path
+        } else {
+            "SKILL.md"
         };
         Some(Output::ok(json_object([
             ("success", "true".into()),
@@ -320,13 +326,13 @@ impl SkillView {
         ])))
     }
 
-    /// Remembers `view`, keeping the place of an earlier record of the same name and file
-    /// and dropping the oldest records beyond [`VIEW_DEDUP_CAP`].
+    /// Remembers `view`, keeping the place of an earlier record of the same file and dropping the
+    /// oldest records beyond [`VIEW_DEDUP_CAP`].
     fn record(&self, view: View) {
         let mut views = self.views();
         match views
             .iter_mut()
-            .find(|v| v.name == view.name && v.file_path == view.file_path)
+            .find(|v| v.linked == view.linked && v.source == view.source)
         {
             Some(old) => *old = view,
             None => views.push(view),
@@ -337,11 +343,13 @@ impl SkillView {
 
     /// The answer to a view and, when it served a file, the name to record it under and the
     /// file.
-    fn view(&self, name: &str, file_path: &str) -> (Output, Option<(String, PathBuf)>) {
-        let (skill_dir, skill_md) = match self.find(name) {
-            Ok(found) => found,
-            Err(refusal) => return (refusal, None),
-        };
+    #[cold]
+    fn view(
+        &self,
+        name: &str,
+        file_path: &str,
+        (skill_dir, skill_md): Located,
+    ) -> (Output, Option<(String, PathBuf)>) {
         let content = match read_text(&skill_md) {
             Ok(content) => content,
             Err(e) => {
@@ -389,7 +397,8 @@ impl SkillView {
 
     /// The one skill `name` names, with its directory unless it is a flat `<name>.md`, or the
     /// refusal of the name: outside the skills directory, missing or ambiguous.
-    fn find(&self, name: &str) -> Result<(Option<PathBuf>, PathBuf), Output> {
+    #[cold]
+    fn find(&self, name: &str) -> Result<Located, Output> {
         if let Some(error) = lookup_error(name) {
             return Err(failure([
                 ("error", json_str(error)),
@@ -648,6 +657,7 @@ fn slash(rel: &[String]) -> String {
 }
 
 /// One linked file of the skill in `skill_dir`, refused when the path climbs out of it.
+#[cold]
 fn linked_file(
     name: &str,
     file_path: &str,
@@ -750,6 +760,7 @@ fn available_files(skill_dir: &Path) -> String {
 }
 
 /// The `SKILL.md` of a skill with its frontmatter fields and linked files.
+#[cold]
 fn main_view(
     found: &Found<'_>,
     fm: &Mapping,

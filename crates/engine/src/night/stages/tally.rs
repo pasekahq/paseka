@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 /// How far a run got in one source.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Reach {
-    /// The run stopped before the source, or stage c did not run.
+    /// The run stopped before the source.
     #[default]
     NotReached,
     /// The run left entries of the source for a later one.
@@ -26,11 +26,13 @@ pub enum Skip {
     Earlier,
     /// Its unit failed, or the run stopped before it; a later run sends it.
     NotReached,
+    /// The model refused its unit, in this run or an earlier one on the same route.
+    Refused,
 }
 
 impl Skip {
     /// Every reason, in the order of the summary line.
-    pub const ALL: [Self; 3] = [Self::Role, Self::Earlier, Self::NotReached];
+    pub const ALL: [Self; 4] = [Self::Role, Self::Earlier, Self::NotReached, Self::Refused];
 
     /// The reason's word in the summary line and the `total` line.
     #[must_use]
@@ -39,6 +41,7 @@ impl Skip {
             Self::Role => "role",
             Self::Earlier => "earlier",
             Self::NotReached => "not_reached",
+            Self::Refused => "model_refused",
         }
     }
 }
@@ -53,7 +56,7 @@ pub struct SourceCounts {
     /// Entries in a unit that was sent and answered.
     pub taken: u64,
     /// Entries skipped, by reason in the order of [`Skip::ALL`].
-    pub skipped: [u64; 3],
+    pub skipped: [u64; 4],
 }
 
 impl SourceCounts {
@@ -97,6 +100,7 @@ impl SourceCounts {
 
     /// The source's segment of the summary line, from `; ` on.
     #[must_use]
+    #[cold]
     pub fn segment(&self) -> String {
         let state = self.state();
         if matches!(state, "not_reached" | "empty") {

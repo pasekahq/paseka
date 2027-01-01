@@ -32,7 +32,7 @@ Placeholders. Fill them on the hosts only; never write a value into this reposit
 | `<AGE_KEY>` | The file `age-identity` beside `<KEY>`: the age identity of the replicas. |
 | `<STASH>` | The stash directory: `stash.dir` of `paseka.toml`, else `<STATE_HOME>/paseka/telegram/stash`. |
 | `<HOST>` | `host` of `[backup]` in `backup.toml`, default `paseka`: restic's `--host` of every snapshot. |
-| `<OLD_BUCKET>` | The old host's bucket, `paseka-<old hostname>` (the hostname lowercased, every other character than `a-z`, `0-9` and `-` turned into `-`). |
+| `<OLD_BUCKET>` | The old host's bucket, the one of the `repository r2` line of its `plan` (step 1). Without that line it is, on a host that was never moved, `paseka-<old hostname>` (the hostname lowercased, every other character than `a-z`, `0-9` and `-` turned into `-`); Cloudflare's dashboard lists the account's buckets. |
 | `<KEEP_DIR>` | A directory off the old host that only the owner reads, such as encrypted removable storage. |
 | `<SNAPSHOT>` | The ID of the old host's last snapshot in `r2`, from step 5. |
 | `<RESTORE_DIR>` | A directory that does not exist yet, on the same file system as the restored paths, e.g. `$HOME/paseka-restore`. |
@@ -72,7 +72,7 @@ Expected, each value read from these lines:
 - `backup.toml` and the manifests under `backup.d` (none when `ls` finds no directory);
 - the `host` value: the `host` line, or `paseka` when there is none;
 - the old bucket name: `<OLD_BUCKET>` of the `repository r2` line, which is `paseka-` and the
-  `hostname` as the placeholder table maps it;
+  `hostname` as the placeholder table maps it, unless this host was itself moved from another one;
 - each line `replicated <module> <path> -> s3 <endpoint>/<OLD_BUCKET>/litestream/<module>/<name>`.
 
 Copy them into `<KEEP_DIR>`:
@@ -182,19 +182,21 @@ Fail: no `repository r2` line means the stash was not found or holds no entry (t
 `r2: ...` says which); `snapshots r2` failing with restic's `wrong password or no key found` means
 `<KEY>` is not the old one.
 
-Instead of the stash files, the entry alone can be saved through the bot once `paseka-tg` runs:
-`/secret`, the name `CLOUDFLARE_R2_BACKUP` and the value
-`{"endpoint":"https://<ACCOUNT_ID>.r2.cloudflarestorage.com","bucket":"<OLD_BUCKET>","access_key_id":"<TOKEN_ID>","secret_access_key":"<TOKEN_SHA256>"}`,
-where `<ACCOUNT_ID>` is the Cloudflare account, `<TOKEN_ID>` the id of the Cloudflare API token
-of the old host (its line in the dashboard's API tokens) and `<TOKEN_SHA256>` the output of
-`printf '%s' '<TOKEN>' | sha256sum | cut -d' ' -f1`.
+Without the stash files, send the Cloudflare API token to the bot once `paseka-tg` runs, a token
+of the old host's account (`/secret CLOUDFLARE_API_TOKEN`), then name the old bucket and check it
+with the `plan` and `snapshots` lines above:
 
-Precondition for the life of the new host: `/secret CLOUDFLARE_API_TOKEN` saved on it rewrites
-`CLOUDFLARE_R2_BACKUP` with the bucket `paseka-<hostname>` of the machine it runs on, and the code
-offers no setting that names another bucket. On a host whose hostname differs from the old one,
-the next run then creates a new repository in a new bucket and Litestream starts new replicas
-there, while the series in `<OLD_BUCKET>` stops. Do not send that token again on the new host,
-or give the new host the old hostname first (`sudo hostnamectl set-hostname <old hostname>`).
+```sh
+~/.local/bin/paseka-backup r2-bucket <OLD_BUCKET>
+```
+
+Expected: `r2-bucket: CLOUDFLARE_R2_BACKUP: bucket paseka-<new hostname> -> <OLD_BUCKET>`, then
+`snapshots r2` with the old host's snapshots; another bucket name of the account fails there or
+shows none of them, and `r2-bucket` with the right one corrects it. The empty bucket `paseka-<new hostname>` that saving the token made can be deleted in Cloudflare's dashboard.
+
+The new host stays on `<OLD_BUCKET>` whatever its hostname: a token saved again goes on with the
+bucket the entry names. Only `/secret_delete` of `CLOUDFLARE_API_TOKEN` or `CLOUDFLARE_R2_BACKUP`
+forgets it; run `r2-bucket` again after the next save then.
 
 ## 4. Stop the units
 
@@ -240,6 +242,23 @@ sed -n 's/^enabled //p' <CONFIG_HOME>/paseka/bootstrap.record
 The record must describe this host's install: with the old one, step 7's bootstrap counts every
 unit the old host enabled as already enabled here and never enables the replicator. Expected: the
 units step 2's bootstrap enabled, without `paseka-backup-replicate.service`.
+
+The restored stash holds the old host's token and S3 keys. Check that they still work:
+
+```sh
+~/.local/bin/paseka-backup snapshots r2
+```
+
+When it fails because the token was revoked or replaced, run the bot alone in the terminal, not by
+its unit, which would start the engine on an empty journal:
+
+```sh
+~/.local/bin/paseka-tg
+```
+
+Send it `/secret CLOUDFLARE_API_TOKEN` with the valid token. Its answer `R2 backups: bucket
+<OLD_BUCKET> ready` is the one that counts, since the entry keeps the bucket; a later message that
+the engine is unavailable is expected here. Stop it with Ctrl-C and repeat the check before step 6.
 
 Fail: as parts 5 and 6 say; roll back by step 8.
 

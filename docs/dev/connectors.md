@@ -78,7 +78,8 @@ ABI and, under `direct`, the connect ports Landlock limited (`connect_ports`) to
 `direct` in `direct connect ports [<ports>]` or `direct connect ports not limited`. A run whose unit
 `systemd-run` reports with result `timeout` ends `timeout` with the cursors it stored kept; a
 `systemd-run` that cannot start the unit ends the run `refused` with code `unit_start_failed`, and a
-broker socket that cannot be bound with code `broker`; a run the runner ends early (`protocol`,
+broker socket that cannot be bound with code `broker`, and a unit a killed runner left that cannot be
+stopped with code `leftover_unit`; a run the runner ends early (`protocol`,
 `archive`) has its unit stopped through `systemctl --user stop`. A stdout line or an item of an MCP
 page over 1 MiB plus 4 KiB is not kept: an item whose top-level `external_id` is readable anywhere
 in it counts as `too_large` with that id, and any other such line or item ends the run `protocol`;

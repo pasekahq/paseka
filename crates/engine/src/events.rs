@@ -42,7 +42,7 @@ pub const ERROR_CLASSES: &[&str] = &[
 const ENDS: &[&str] = &["stopped", "max_steps", "halted", "error"];
 const STOPS: &[&str] = &["end", "tool_use", "max_tokens", "refusal"];
 const ORIGINS: &[&str] = &["TopLevelOwner", "Other"];
-const TRIGGERS: &[&str] = &["threshold", "context_too_long", "proactive_prune"];
+const TRIGGERS: &[&str] = &["threshold", "context_too_long", "proactive_prune", "idle"];
 
 /// Longest [`Field::Token`].
 const TOKEN_CHARS: usize = 128;
@@ -361,6 +361,7 @@ pub struct Exported {
 /// [`ExportError::NoJournal`] when neither file exists; [`ExportError::OutIsJournal`] when `out`
 /// resolves to either, before anything is opened for writing; [`ExportError::Io`] when one cannot
 /// be read or `out` cannot be written.
+#[cold]
 pub fn export(events: &Path, out: &Path) -> Result<Exported, ExportError> {
     let journal = [trace::rotated(events), events.to_path_buf()];
     let real = |path: &Path| {

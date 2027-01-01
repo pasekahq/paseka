@@ -34,7 +34,9 @@ and the other plugins run. Fixed, it comes back on or off as it was.
   had.
 - **The evening summary.** One evening summary carries a block from each plugin that is on and has
   one. It is off until you set its time in Settings → General (`summary_time`, `HH:MM` in
-  `engine.timezone`), so turning a plugin on sends nothing unasked.
+  `engine.timezone`), so turning a plugin on sends nothing unasked. Below the time you choose who
+  writes it (`summary_style`): "Short", each plugin's line in order, or "By the assistant", a
+  message about your day ([dashboard.md](dashboard.md#the-evening-summary)).
 - **Notices.** A plugin may tell the bot of something new, such as an invoice that came in. The
   bot gets it as data, never as an instruction, and decides whether you need to hear of it now;
   at most 6 of a plugin reach it in an hour.
@@ -70,8 +72,9 @@ introduces. A plugin may also ask for operations of your Google account (such as
 deletes. Turning the plugin on approves exactly those: the host makes them for it with your
 Google grant, and the plugin never sees the grant. The plugin stays off until you turn it on.
 
-Installing the same package again changes nothing; a changed package replaces the old one, keeps
-its data and, when the plugin is on, turns it on again. An archive whose member is not a plain
+Installing the same package again changes no file; a changed package replaces the old one and keeps
+its data. Either way a plugin that is on is turned on again, which brings its data to the package's
+version: when that step failed, repeat the same command. An archive whose member is not a plain
 file or directory, or whose path leaves the archive, is refused, and so is a package with a
 symlink or with the name of one of paseka's own plugins.
 
@@ -148,8 +151,9 @@ kind; its block in the evening summary is each goal against the day. Steps and
 workouts come from any connected data connector (Garmin below) by type; the calorie balance is out
 of scope. Its rows in the calendar are "Sport / steps" (the day's steps against the steps goal,
 the day's workouts beside them), "Sleep" and "Weight", judged only against the goals you set in
-Settings → Plugins → "Sport and movement" (`sleep_goal_hours`, hours a night at least, and
-`weight_goal_kg`, kg at most), open without them.
+Settings → Plugins → "Sport and movement" (`sleep_goal_hours`, hours a night, and `weight_goal_kg`,
+kg: each a least and a most, either may stay empty), open without them. Weight is judged by the
+mean of the last 7 days, so one odd weigh-in does not change the colour.
 
 ## Garmin
 

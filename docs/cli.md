@@ -16,7 +16,9 @@ and `paseka-hive` lists everything they do.
 | `paseka inbox reconcile`, `paseka inbox unit-failed` | close an `uncertain` event; report a failed service to the agent | [below](#paseka-inbox-reconcile) |
 | `paseka-api login` | a one-time link into the dashboard | [dashboard](dashboard.md) |
 | `paseka-hive board`, `list`, `show CARD`, `health`, `cancel CARD` | the task hive: its cards and its state | [install](install.md#hive) |
-| `paseka-backup plan`, `snapshots [REPO]`, `restore REPO TARGET [SNAPSHOT]` | what a backup takes, the snapshots, a restore into an empty directory | [backup and restore](runbooks/backup-restore.md) |
+| `paseka-ummanu check`, `run`, `register [--cron EXPR]`, `unregister` | the connection to ummanu: test it, look at its questions and sprints once, make or stop the series that looks every ten minutes | [ummanu](ummanu.md) |
+| `paseka-inbox sprint-event` | give the assistant a question of a sprint that only you can settle, or the end or stall of a sprint, as JSON on stdin; `paseka-ummanu run` calls it | [ummanu](ummanu.md) |
+| `paseka-backup plan`, `r2-bucket BUCKET`, `snapshots [REPO]`, `restore REPO TARGET [SNAPSHOT]` | what a backup takes, the R2 bucket it goes on in, the snapshots, a restore into an empty directory | [backup and restore](runbooks/backup-restore.md) |
 | `paseka-memory delete ID --reason TEXT` | delete one item of the memory archive | [its README](../crates/memory/README.md) |
 | `paseka-garden places import FILE [--dry-run]` | import a list of places | [places import](runbooks/places-import.md) |
 
@@ -35,7 +37,7 @@ offer. Exit 0 only when every line is `ok`. Every check in detail: [install](ins
 ## `paseka feedback`
 
 ```sh
-paseka feedback insights [DAYS]     # your own use, 30 days by default; stays on the host
+paseka feedback insights [DAYS]     # your own use, 30 days by default, at most 90; stays on the host
 paseka feedback cases [DAYS]        # the noticed failures, 7 days by default; stay on the host
 paseka feedback digest              # build the batch, if there is anything to say
 paseka feedback preview [--json]    # the batch that waits for your answer, --json its exact bytes
@@ -43,7 +45,7 @@ paseka feedback approve SHA         # or reject SHA: your answer for exactly thi
 paseka feedback upload [SHA]        # send what you approved to the developers' intake
 paseka feedback export [--out FILE] # or write it to a file to forward yourself
 paseka feedback sent                # what has left this host
-paseka feedback forget [--all]      # delete the cases and the pending batches
+paseka feedback forget [--all]      # delete the cases and the pending batches; --all: everything collected and the exports in its out/
 ```
 
 The same from Telegram, and what a batch holds: [feedback](feedback.md). Nothing is sent before

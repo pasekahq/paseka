@@ -312,6 +312,10 @@
               "source": {
                 "type": "string",
                 "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              },
+              "free": {
+                "type": "boolean",
+                "description": "Store a free item as described although the catalogue has a product of that name; only after the tool named the product and it is another food or a part of this one."
               }
             }
           },
@@ -492,6 +496,10 @@
               "source": {
                 "type": "string",
                 "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              },
+              "free": {
+                "type": "boolean",
+                "description": "Store a free item as described although the catalogue has a product of that name; only after the tool named the product and it is another food or a part of this one."
               }
             }
           },
@@ -499,7 +507,7 @@
         },
         "at": {
           "type": "string",
-          "description": "The corrected time eaten, as in nutrition_log."
+          "description": "The right local time eaten: HH:MM of the meal's own day, or YYYY-MM-DD HH:MM."
         },
         "words": {
           "type": "string",
@@ -652,6 +660,10 @@
               "source": {
                 "type": "string",
                 "description": "Where a free item's values come from: label, off:<barcode>, estimate or owner."
+              },
+              "free": {
+                "type": "boolean",
+                "description": "Store a free item as described although the catalogue has a product of that name; only after the tool named the product and it is another food or a part of this one."
               }
             }
           },
@@ -704,7 +716,7 @@
     },
     "output": {
       "type": "object",
-      "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary"
+      "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary, and whose no_records names the numbers of it that nothing was logged for"
     }
   },
   "nutrition_goals": {

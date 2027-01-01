@@ -8,6 +8,7 @@
 | `paseka status` run | 1 file opened (`paseka.toml`), ≤ 3.25 MiB peak RSS |
 | `paseka-engine` (static) | ≤ 5 MiB binary, ≤ 4 MiB peak RSS (the lowest of 3 runs, each a fresh process) and 0 wake-ups while `run` waits for the gateway and while `serve` is idle, ≤ 11.5 MiB peak RSS in a turn with a 2 MiB photo on a conversation of 1 MiB that is compacted and ≤ 4 MiB private memory idle after it, `session_search` p50 ≤ 20 ms over 100 sessions of 100 messages |
 | `paseka-aims` goals' run (static; a hive series starts it, no process between runs) | ≤ 2 MiB binary |
+| `paseka-ummanu`, the check of the connection to ummanu and the run over its questions (static; no process between runs) | ≤ 2 MiB binary |
 | `paseka-web` helper (static) | ≤ 2,752,512 B binary (ADR-0185), ≤ 46 MiB peak RSS for a `web_extract` reply near the 16 MiB cap |
 | `paseka-tg` channel (static) | ≤ 3,670,016 B binary (ADR-0185), ≤ 3.125 MiB peak RSS and 0 wake-ups while blocked in `getUpdates` |
 | `paseka-garden` daemon (static) | ≤ 5 MiB binary (ADR-0178), ≤ 4.25 MiB peak RSS, ready ≤ 10 ms, 0 wake-ups when idle, `pointers` p50 ≤ 10 ms and `search` p50 ≤ 20 ms on 2,000 facts, `places_search` p95 ≤ 100 ms on 1,000 places, ≤ 128 KiB written per seedbed write and per processed record |

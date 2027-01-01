@@ -175,7 +175,7 @@ fn answer(mut stream: UnixStream, shared: &(Mutex<State>, Condvar), socket: &Pat
         .split("\r\n")
         .find_map(|l| l.strip_prefix("Content-Length: ")?.parse().ok())
         .expect("Content-Length");
-    let reply = {
+    let mut reply = {
         let mut state = shared.0.lock().expect("fake engine");
         let queue = state.script.get_mut(&method);
         match queue {
@@ -195,6 +195,14 @@ fn answer(mut stream: UnixStream, shared: &(Mutex<State>, Condvar), socket: &Pat
         }
         serde_json::from_slice(&buf[end..]).expect("C6 request body")
     };
+    // As C6 says, a `status` answer has a `turn` only when the request named one.
+    if let Some(Reply::Ok(answer)) = &mut reply
+        && method == "status"
+        && body.get("turn").is_none()
+        && let Some(answer) = answer.as_object_mut()
+    {
+        answer.remove("turn");
+    }
     {
         let (state, changed) = shared;
         state.lock().expect("fake engine").calls.push(Call {
@@ -1116,6 +1124,103 @@ fn a_processing_row_a_killed_consumer_left_expires_uncertain_without_a_publish()
     );
 }
 
+/// The `status` answer of a session whose turn runs in the background for each of `events`.
+fn in_background(events: &[&str]) -> Reply {
+    let events: Vec<Value> = events
+        .iter()
+        .map(|id| json!({"event_id": id, "turn": TURN}))
+        .collect();
+    Reply::Ok(json!({
+        "session": SESSION, "running": false, "since": 1.0, "queue_depth": 0, "route": "main",
+        "turn": {"turn": TURN, "state": "running"}, "background_events": events,
+    }))
+}
+
+/// A pace whose tick makes a test of several ticks short.
+const QUICK: Pace = Pace {
+    tick: Duration::from_millis(20),
+    ..Pace::DEFAULT
+};
+
+#[test]
+fn an_event_in_the_background_lets_the_next_one_in_and_is_acked_once_its_result_was_told() {
+    let mut run = Run::with(own_uid().expect("uid"), QUICK);
+    run.engine.script("is_idle", idle(true));
+    run.engine.script("inject", accepted());
+    run.engine.script("status", in_background(&["evt:1"]));
+    run.publish("evt:1", "task_blocked", "A card is blocked.");
+    let claimed = run.wait_row("evt:1", |r| r.status == "processing");
+    run.publish("evt:2", "task_result", "Card finished.");
+    let calls = run.engine.wait_calls("inject", 2);
+    assert_eq!(calls[1].0["event_id"], json!("evt:2"));
+    let row = run.wait_row("evt:1", |r| r.lease_until > claimed.lease_until);
+    assert_eq!(state(&row), ("processing", None, 1), "renewed, not settled");
+    run.engine.set("status", status("ended", Some("sent")));
+    for id in ["evt:1", "evt:2"] {
+        assert_eq!(
+            state(&run.wait_row(id, settled)),
+            ("done", Some("success"), 1)
+        );
+    }
+    assert_eq!(run.engine.calls("inject").len(), 2);
+}
+
+#[test]
+fn no_more_events_than_the_limit_go_to_the_background_at_once() {
+    let ids: Vec<String> = (0..=deliver::MAX_BACKGROUND)
+        .map(|n| format!("evt:{n}"))
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut run = Run::with(own_uid().expect("uid"), QUICK);
+    run.engine.script("is_idle", idle(true));
+    run.engine.script("inject", accepted());
+    run.engine.script("status", in_background(&ids));
+    for id in &ids {
+        run.publish(id, "task_result", "Card finished.");
+    }
+    run.engine.wait_calls("inject", deliver::MAX_BACKGROUND);
+    let seen = run.engine.calls("status").len();
+    run.engine
+        .wait_calls("status", seen + 5 * deliver::MAX_BACKGROUND);
+    assert_eq!(run.engine.calls("inject").len(), deliver::MAX_BACKGROUND);
+    run.engine.set("status", status("ended", Some("sent")));
+    run.wait_row(ids[deliver::MAX_BACKGROUND], settled);
+}
+
+#[test]
+fn a_restarted_consumer_follows_an_event_the_engine_still_has_in_the_background() {
+    let scratch = Scratch::new();
+    let root = enabled_root(&scratch);
+    let engine = FakeC6::start(&scratch.socket());
+    engine.script("is_idle", idle(true));
+    engine.script("inject", accepted());
+    engine.script("status", in_background(&["evt:1"]));
+    let killed = daemon(&scratch, &root);
+    publish_c1(&killed, "evt:1", "task_blocked", "A card is blocked.");
+    let mut inbox = Inbox::open(&root).expect("inbox");
+    let row = wait_row(&inbox, "evt:1", |r| r.status == "processing");
+    engine.wait_calls("status", 1);
+    drop(killed);
+    // Over before the restart: the engine's word counts, not the lease.
+    assert!(
+        inbox
+            .renew("evt:1", row.lease.as_deref().expect("lease"), 1.0, 1.0)
+            .expect("renew")
+    );
+    let asked = engine.calls("status").len();
+    // The engine restarts too: its first answer is cut.
+    engine.set("status", Reply::Raw(b"HTTP/1.1 200 OK\r\n"));
+    engine.script("status", in_background(&["evt:1"]));
+    let _restarted = daemon(&scratch, &root);
+    engine.wait_calls("status", asked + 4);
+    let row = inbox.get("evt:1").expect("get").expect("row");
+    assert_eq!(state(&row), ("processing", None, 1));
+    engine.set("status", status("ended", Some("silent_done")));
+    let row = wait_row(&inbox, "evt:1", settled);
+    assert_eq!(state(&row), ("done", Some("silent"), 1));
+    assert_eq!(engine.calls("inject").len(), 1);
+}
+
 #[test]
 fn each_pace_flag_takes_its_range_and_only_with_inbox_deliver() {
     let scratch = Scratch::new();
@@ -1499,6 +1604,49 @@ fn an_event_uncertain_before_the_start_is_handed_on_at_the_first_step() {
         ("uncertain", Some("expired-processing"), 1),
         "only the agent's reconcile closes it"
     );
+}
+
+#[test]
+fn an_event_is_handed_on_past_a_hundred_older_ones_that_already_were() {
+    let (run, ()) = Run::seeded(
+        own_uid().expect("uid"),
+        Pace::DEFAULT,
+        None,
+        |inbox, engine| {
+            let at = unix_now();
+            let mut publish = |id: &str, kind: &str, at: f64| {
+                inbox.publish(&packet(id, kind, "{}"), at).expect("publish");
+            };
+            for n in 0..100_u32 {
+                // Every tenth id is too long to stand in its handoff's id as it is.
+                let tail = if n % 10 == 0 {
+                    "x".repeat(80)
+                } else {
+                    String::new()
+                };
+                let id = format!("old:{n}{tail}");
+                let created = at - 1_000.0 + f64::from(n);
+                publish(&id, "task_result", created);
+                publish(&uncertain_event_id(&id), "watchdog_alert", created);
+            }
+            publish("new:1", "task_result", at);
+            for _ in 0..201 {
+                let row = inbox.claim(at, 60.0).expect("claim").expect("row");
+                let lease = row.lease.expect("lease");
+                assert!(inbox.start(&row.id, &lease, SESSION).expect("start"));
+            }
+            inbox.recover(at + 61.0).expect("recover");
+            assert_eq!(inbox.counts().expect("counts").uncertain, 201);
+            engine.script("is_idle", idle(true));
+            engine.script("inject", accepted());
+            engine.script("status", status("ended", Some("silent_done")));
+        },
+    );
+    let handed = wait_stored(&run.inbox, "inbox:uncertain:new:1", settled);
+    assert_eq!(payload_of(&handed)["uncertain_event"], "new:1");
+    assert_eq!(run.engine.calls("inject").len(), 1, "an old one again");
+    let left = run.inbox.uncertain_unhanded(100).expect("unhanded");
+    assert_eq!(left, []);
 }
 
 #[test]

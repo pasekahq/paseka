@@ -20,14 +20,22 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `GET /v1/state` to its bearer.
 - The garden reaches the model in three ways, all only with `garden.socket` or `garden.core_file`
   set (ADR-0077): the core profile block that ends the system prompt, re-read every turn and
-  stored only when it changed; the recall of an owner turn, the text of the facts C7 `search` finds
+  stored only when it changed; the recall of an owner turn outside ummanu's sprint sessions
+  (`ummanu::is_sprint_session`), the text of the facts C7 `search` finds
   for its message (`prompt::garden::recall`, ADR-0156), into its ephemeral context, within
   `garden.pointers_deadline_ms` (`garden::DEFAULT_POINTERS_DEADLINE`, 750 ms, when unset;
   ADR-0107), a failure one stderr line and never a failed or delayed turn; and the tools
   `garden_search` and `garden_propose`, registered only when the socket is set, with
   `garden_review` (C7 `reconcile_review`, what the night's judge changed on its own, and with
   `list: merges` C7 `merge_review`, the entities the garden merged; it never reports them
-  unasked). `tests/garden.rs` runs them on the fake and once on a real `paseka-garden serve`.
+  unasked; with `list: questions` C7 `card_question`, with `list: people` C7 `who_question`) and
+  `garden_answer` (by `question` C7 `card_answer`, by `people` C7 `who_answer`, by `undo` C7
+  `who_undo`; the owner's own turns only). The source of a proposed fact follows who stated it:
+  in a top-level owner turn `garden_propose` sends `owner` for `author` `owner` and `raw` for
+  `document`, else and in any other turn `agent` (ADR-0077 section 4). `tests/garden.rs` runs them
+  on the fake and once on a real `paseka-garden serve`. `garden::unconfirmed` alone decides which
+  fact is only the assistant's conclusion; the recall, `garden_search` and the garden tier of
+  `archive_search` mark it with the words of `garden::UNCONFIRMED` (ADR-0156 section 0).
 - The one test of a real gateway is `tests/qb_contract.rs`: qb's binary at the pin, on fake vendors,
   ignored in the ordinary run and run by the CI job `qb-contract` (ADR-0038 section 6).
 - MCP servers are reached only on loopback over the `gateway.rs` reader (ADR-0015, ADR-0026);
@@ -41,6 +49,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   one place that decides who may ask for urgent work: a tool call whose arguments set `urgent` to
   `true`, such as `hive_create`'s, is refused unless the turn is `Origin::TopLevelOwner`. An
   owner-designed addition, not a port.
+- The policy `turn-result` (`src/policy/turn_result.rs`, ADR-0140 section 5), always in the chain,
+  refuses every tool but `react_to_message` in the turn whose input is the `task_result` of a card
+  of class `turn`: the answer is there, and the turn only tells it. An answer the hive cut may be
+  read with `hive_show` and `hive_file`. The tool definitions stay as they are, so that the
+  session's prompt cache holds. An owner-designed addition, not a port.
+- The policy `wide-walk` (`src/policy/wide_walk.rs`, ADR-0016 section 17), always in the chain,
+  refuses a `terminal` command that walks the root, `/home` or a whole home folder (`find`, `du`,
+  `grep -r`, `ls -R`, `tree`, `fd`, `rg`, also behind `sudo`, `timeout`, `ssh` or `sh -c`) and says
+  how to narrow it; the comment `# whole-tree` in the command lets it run. It is a hint about time,
+  not a safety floor: what it cannot read passes.
 - Synchronous: no async runtime, no background threads or timers when idle, except a lane's idle
   compaction in `serve` (ADR-0025 section 4), whose thread waits only after a turn left its
   session at the compaction threshold and ends with that compaction or the next turn's start,
@@ -55,7 +73,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   the runner builds the Google requests and holds the grant, the engine never, which also keeps
   the engine within its binary budget. `mail_send`, `mail_trash` and `calendar_delete` come back
   `awaiting_confirmation` with a one-time token; the tool passes it back only on a turn of
-  `Origin::TopLevelOwner` and refuses it on any other turn before it connects. Tests:
+  `Origin::TopLevelOwner` and refuses it on any other turn before it connects. An interrupt closes
+  the socket; a call that changes something and got no answer, also one stopped at the owner call
+  budget, says that its outcome is unknown and where to check it (`check` of `DEFINITIONS`). Tests:
   `tests/connectors.rs` and the replayed eval
   `tests/mail_eval.rs` on the fake socket `tests/fake_assistant/` (`mod fake_assistant;`).
 - The day's meetings (`src/day_meetings.rs`, ADR-0194 section 3) are an owner-designed addition, not
@@ -101,9 +121,13 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0079; no tool writes it), and keeps its queue and run reports in `night.state`. Stage c runs one queue
   (ADR-0186, `night/stages/queue.rs`) over the sources
   `night.sources` lists or, for `*`, over every source of the archive; it reads the `cursor.json` of
-  an earlier release as a floor and never writes it. A record or unit is never marked done without
-  an answer of the model or the edge; a malformed answer is asked once more (not in stage g), then
-  left for the next night; a left unit of the history does not stop the run and stays in the queue,
+  an earlier release as a floor and never writes it. `night/stages/counterpart.rs` tells whom a
+  private chat is with, and the facts about that person carry their Telegram user id;
+  `night/stages/accounts.rs` gives the garden the ids of people it knew before, each with a fact from
+  that chat, before stage c calls the model (ADR-0186 section 10); no report line or log holds an
+  id. A record or unit is never marked done without an answer of the model or the edge; a malformed
+  answer is asked once more (not in stage g), then left for the next night; a left unit of the
+  history does not stop the run and stays in the queue,
   and the run then stops `done_with_failures`. An answer of the garden or the archive over the client's body limit
   (`night/client.rs`, 1 MiB) ends only the stage that asked for it, with an `over_limit` report
   line naming the method; the run goes on to its next stage and stops `done_with_failures`. A seedbed batch whose answer hits `max_tokens` is split in halves
@@ -111,15 +135,29 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   each sent alone in the same run. A seed line carries the record's `source_ref` and, from a
   `#YYYY-MM-DD...` fragment of it, its `section_date`; an undated candidate starts on that date and
   the file's later date never reaches the model, and both extraction prompts keep the subject of a
-  clause (ADR-0161). Every candidate carries `about`; one about the assistant's own operation or an
+  clause (ADR-0161). A record or line that takes a statement back gives a candidate with `takes_back`,
+  proposed without an attribute, dates or ageing and in stage a in the record's own words
+  (`stages::seed_proposal`); no screen by `matters` or cosine drops it before the judge. An owner's
+  record answered with neither a candidate nor a reason in `none` is asked about once more, alone, then
+  goes to the digest in its own words (`night/stages/unanswered.rs`, ADR-0078 section 3). Every
+  candidate carries `about`; one about the assistant's own operation or an
   outsider is dropped before `propose` and counted, and one about the owner is proposed on entity
-  `owner` as a person (ADR-0078 section 3).
+  `owner` as a person (ADR-0078 section 3). `stages::history_proposal` alone decides the source of a
+  fact of stage c: `agent` for a retold one or one of a line whose author is `assistant` or `event`,
+  else `raw`; only a retold one counts in `retold` and meets the stricter `matters`. A line of a chat export
+  has its author in `who` too, beside the text that names them (`Message::named`); a line with the
+  role `assistant` is the assistant's whatever name it shows. The author of an archive entry is
+  `inventory::author` of its `who` and its text, never `who` alone: a background event is `event`,
+  also one an earlier release stored as `user`, and no line of the owner. In the ledger of
+  people (`night/people.rs`) a fact takes the place of a held one it repeats only from a source of
+  a higher rank, and an `agent` fact gives nobody a card at once.
   A call of stages a, c and g starts only under the run's budget (`night/budget.rs`, ADR-0078 section
   6): `night.max_usd` when set, else `night.weekly_share` of the weekly limit of the route's
   subscriptions (`src/weekly_limit.rs`, its last estimates in `weekly-limits.json` of
   `night.state`), else 1 USD. The limit is asked once a run; a failure is a reason in the report and
   never ends the run. Stage d, the judge (ADR-0096, `night/judge.rs`, its prompt `night/judge.txt`,
-  `judge::PROMPT_VERSION`), takes the facts the garden hinted with `reconcile_take`, sends whole
+  `judge::PROMPT_VERSION`: raise it with every change of the prompt), takes the facts the garden
+  hinted with `reconcile_take`, sends whole
   entities per call up to `night.judge_batch` new facts, reads the answer per new fact (a fact left
   out or named by a defective item waits, none of its verdicts applied, counted in `judge_dropped`;
   an answer deciding no fact is malformed) and hands the verdicts with its own counts to
@@ -146,6 +184,14 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   reserve the expected answer of each call too, so that they leave the share whole. It proposes nothing, no
   stage reads a summary, and its report lines hold counts and refusal reasons only. `--dry-run` calls
   no model and writes nothing.
+  Stage h, the check of whole cards (ADR-0202, `night/stages/card.rs`, its rendering and parsers
+  `night/card_check.rs`, its prompts `card_check.txt`, `card_verify.txt` and `card_homes.txt`
+  under one `card_check::CARD_PROMPT_VERSION`: raise it with every change of one), runs before stage g on
+  `night::CARD_SHARE` of the budget: a window of `card_take`, one check, one check of its findings
+  against the source lines of the archive, `card_done`. A claim the sources refute is dropped, a pair
+  they do not settle becomes a contradiction, and whom a fact is about is only ever a question.
+  The places where the person lives now (`PersonCard.homes`) come first, in a call of their own:
+  `card_check::parse_homes` leaves no two of them side by side unless the answer says they agree.
   `paseka-engine merge-pass --out PATH [--apply]` runs stage e's walk alone over the garden its
   config names, by hand on a copy (runbook `night-gardener.md` 6c): it judges every pair, hands the
   verdicts to `merge_done` only with `--apply`, and writes names, reasons and outcomes per pair to
@@ -161,7 +207,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   memory and answered `failed` for `day_summary::RETRY_AFTER`, never as a file. A generation reads
   the archive (C10 `sources`, then `list` twice: the metadata of every entry, then the text of the
   window's entries), keeping what the night's screen keeps, never an entry of `who` `assistant`,
-  and of `dialogue` only the owner's messages of `engine.owner_session` that are not forgotten;
+  and of `dialogue` only the owner's messages, no event, of `engine.owner_session` that are not forgotten;
   and the plugin host's `days` of the day as raw JSON (ADR-0187). It sends one request without
   tools on `night.route`, asked once more when malformed, the records framed as data, about what
   happened to the owner and never what agents did; a day with no record is stored empty without a
@@ -169,6 +215,48 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `engine.c6_socket` and never changes the night's exit status. Tests: `tests/day_summary.rs`
   (`serve` with the fake gateway as model and archive, and `night --stage f`) and the unit tests
   of `day_summary`.
+- The connection to ummanu (`src/ummanu.rs`, the binary `src/bin/paseka-ummanu.rs`, ADR-0204) is an
+  owner-designed addition, not a port. `check` calls ummanu's `list_products` and `list_sprints`
+  through `mcp::Connection` with the token of the stash; the token is in no output, and of the
+  server's text only a tool error's code and message is shown, masked. Tests: `tests/ummanu.rs`
+  runs the binary against `tests/fake_ummanu/`, a server on
+  `tests/fake_mcp/` that answers from the products, sprints and questions a test sets and takes the
+  writes with the contract's refusals (`mod fake_gateway; mod fake_mcp; mod fake_ummanu;`).
+- The tool `ummanu` (`src/tools/ummanu.rs`, ADR-0204 sections 3 to 5) is an owner-designed addition, not a
+  port, registered for every turn when `ummanu.url` is set. Nothing connects before a call, and one
+  call is one session with ummanu's server, 15 s at most with its closing. `ACTIONS` alone says which
+  turns may use an action and which action shows a write; `Ummanu::admit` refuses before anything
+  connects. The engine sets the `request_id` of a write and refuses one from the model. The owner's
+  answer (`record_owner_answer`) is a quotation the engine checks: `serve` keeps in memory the C6
+  `own_words` of the last 8 owner turns on the main channel of each session, 64 KiB in all
+  (`src/own_words.rs`), and the tool reads the card on the same session, then takes only whole lines
+  of one message later than its current handover and fills `message_ref` itself. A new action
+  is a row of `ACTIONS`, not a tool of its own: the engine is close to its budgets. Tests:
+  `tests/ummanu_tool.rs`, and `tests/ummanu_answer.rs` for the owner's answer.
+- The run over ummanu's questions (`src/ummanu_run.rs`, `paseka-ummanu run`, ADR-0204 sections 2 and
+  3) is an owner-designed addition, not a port; `paseka-engine` never calls it. It starts turns over C6
+  in the sessions of `ummanu::session_key` and keeps what it started in `ummanu_run.json`. `RULES` is
+  the whole input but the list of `Question::shown`: never add a text of the board to it. `Stop` alone
+  says what exits 0, and a `Stop` ends one `Part` of the run, never another. Its deadlines together
+  stay under 60 s. A part keeps its state in a `StateFile` of its own. A C6 call of a program of this package goes through `c6::call`. `register` and
+  `unregister` keep its series in `ummanu_series.json`, which a run never writes. Tests:
+  `tests/ummanu_run.rs`, the binary against `tests/fake_ummanu/` and a real `serve`, and
+  `tests/ummanu_series.rs`.
+- The owner's part of that run (`src/ummanu_owner.rs`, ADR-0204 section 6) gives each handover once to
+  the owner inbox and keeps what the inbox took in `ummanu_owner.json`. The part of the sprints
+  (`src/ummanu_sprints.rs`) follows the sprints seen open in `ummanu_sprints.json` and gives each end and
+  each stall of 6 hours once. Both publish only through `Inbox` (`src/ummanu_inbox.rs`), which runs
+  `paseka-inbox sprint-event` beside the binary and holds the end of their time. A card's title and reason
+  and a sprint's goal go into the event only, and no other text of a sprint leaves the board. Tests:
+  `tests/ummanu_owner.rs`, `tests/ummanu_sprints.rs`. A test whose board gives an event runs the copy of
+  `tests/ummanu_world/` with its scripted `paseka-inbox`, never the binary in `target/`, which a real
+  `paseka-inbox` may lie beside.
+- A hive series that runs a program of this package (`src/hive_series.rs`, ADR-0189 section 11,
+  ADR-0204 section 2) is made and stopped only through `hive_series::Series`; the program gives its
+  card's texts and a `Keeper`, the file that keeps the series. The hive starts a script with no
+  argument, so no argument means `run`. `paseka-aims` and `paseka-ummanu` run another program through
+  `child::run`, which kills it at its deadline. Tests use the scripted hive CLI of `tests/fake_hive/`
+  (`mod fake_gateway; mod fake_hive;`).
 - The goals' run (`src/aim_run.rs`, `src/aim_sources.rs`, `src/aim_explore.rs`,
   `src/aim_people.rs`, the binary `src/bin/paseka-aims.rs`, ADR-0189 sections 10 and 11 and its
   amendments of 2026-12-19, ADR-0193 section 12) is an owner-designed addition, not a port.
@@ -192,13 +280,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   through `aim_people`. Names the garden does not know wait in `aims_run.json` for
   `aim_people::WAIT` and cost no second model request; a failure of the pass is a line of the
   outcome and never fails the run, and no outcome holds a name. A later change of a goal's text
-  does not look for its people again. `register` and `unregister` make and stop its Hive series
-  through the hive's CLI. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
+  does not look for its people again. `register` and `unregister` make and stop its Hive series,
+  kept in `aims_run.json`. Tests: `tests/aim_run.rs`, `tests/aim_sources.rs`,
   `tests/aim_explore.rs`, `tests/aims_eval.rs` and the unit tests of `aim_run`.
 - The core's prompts (`src/prompt/store.rs`, ADR-0138) are an owner-designed addition, not a
   port: the code holds only the seeds (`prompt::core`: the six safeguards and meta-skills and
   the guidance texts, `owner_channel`, the rules of every turn with the owner of ADR-0138
   section 7, in the install language (the Russian one in `src/prompt/owner_channel.ru.md`),
+  `sending_files`, the `MEDIA:` lines and limits of `paseka-tg` (ADR-0138 section 8; Russian in
+  `src/prompt/sending_files.ru.md`; keep it equal to the checks of `crates/channels/src/tg/media.rs`),
+  which a stored prompt without it gets once,
   `background_work`, the owner's flow for long work of ADR-0140 section 8,
   with its seed in the install language of `engine.language`, the Russian one in the locale file
   `src/prompt/background_work.ru.md`, enabled only with an MCP server `hive`; a seed names an
@@ -308,6 +399,18 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `<goals-today>` and `<goals-live>` in its ephemeral context (`serve::background_block`: card, title, time run, step,
   last tool, framed in `engine.language`, the Russian in the locale file `src/background.ru.txt`),
   never journaled; any other turn carries none. Tests: `tests/detach.rs`.
+- The turn of an inbox event that a message of the owner would wait for goes to the background
+  (`serve::yield_event`, ADR-0140 section 12), on the seat and the commit of the detach above but
+  with no timer, no title call and a hand-off that stays in the history (`serve::EVENT_HAND_OFF`).
+  Its result waits in the lane (`Lane::untold`) for a turn of the session that tells it
+  (`serve::EVENT_RESULT`), an inbox turn whose delivery settles the event under the first turn's id
+  (`EventTurn::turn`); that one goes to the background at most once more (`serve::EVENT_PASSES`).
+  The event stays open (`Detached::open`) until a telling ended: `status` answers `running` and
+  `background_events`, `turn get` exits 2, and only then the hive hears of the end.
+  `Server::resume_events` takes up the open ones at the start, after the sweep; the columns `event`, `prompt`,
+  `passes`, `tells` and `told` of table `detached` hold what it needs. `hive::Foreground` refuses
+  the hive's tools that reach the owner once such a turn is in the background. Tests:
+  `tests/event_turns.rs`.
 - The journal (`src/journal.rs`, ADR-0014, ADR-0108) runs WAL and has one writer per process:
   every write goes through `journal::Writer` (`Writer::open(path)` hands out the process's one
   read-write `Journal`, made and switched to WAL at the start of `serve` and `run`; a file of
@@ -316,6 +419,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `Journal::open_read_only`, which neither creates nor locks for writing. Do not open
   a second read-write `Journal` outside tests and do not add a retry on `SQLITE_BUSY`; a write
   that meets it writes one `journal busy:` stderr line. Tests: `tests/journal_wal.rs`.
+- `serve` takes `<journal>.lock` (`serve::hold_journal`) and binds its socket before it sweeps the
+  detached turns and jobs of a stopped engine as lost: a sweep must never run beside the engine that
+  still runs them.
 - `inbox_turns` offers an inbox turn a channel took without a `report_delivery` again to the next
   request, before any turn not handed over, at most `serve::MAX_HANDOVERS` handovers in all; a
   report that came, stored or refused, ends the offers (ADR-0135).

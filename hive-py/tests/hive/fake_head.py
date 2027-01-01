@@ -10,7 +10,8 @@ files it found and copies the prompt's owner clarifications verbatim, except in 
 [noquote-r<round>], as a `> ` blockquote with [blockquote]; [noreport-r<round>] writes no REPORT.md in that round; [placeholder-r<round>] opens that
 round's report with an unfinished-placeholder RESULT line. A first worker call with [poisoned] or [errorend], and
 the first two with [poisoned-twice], read `401 Unauthorized` in a tool result, then end on a 400 invalid-request
-error or an unclassified error and exit 1;
+error or an unclassified error and exit 1; any worker call with [refused] and any reviewer call with
+[review-refused] ends on a refusal of the vendor in Claude's stream and exits 1;
 with [leftover] it leaves a detached child running and writes its pid to leftover.pid. `head_stream` builds the
 stream lines a head prints, for tests that need a head.log without a head.
 """
@@ -33,6 +34,8 @@ POISONED = {
     'codex': ('unexpected status 400 Bad Request: {"error":{"type":"invalid_request_error",'
               '"message":"Invalid input[42].content: expected text"}}'),
 }
+# The vendor's policy refused the answer; Claude Code says so in the `stop_reason` of its `result`.
+REFUSED = "API Error: the model's safeguards flagged this message for a policy reason."
 UNCLASSIFIED = 'the turn ended on an unexpected tool state'
 # A billing refusal the vendor sends as an invalid request.
 CREDIT_400 = ('API Error: 400 {"type":"error","error":{"type":"invalid_request_error",'
@@ -59,10 +62,10 @@ QUOTE_REPORTS = {
 }
 
 
-def head_stream(vendor, work_output, end_error, live=False):
+def head_stream(vendor, work_output, end_error, live=False, stop_reason=None):
     """The JSON lines of one head turn: a shell call whose result is `work_output`, then the vendor's terminal event,
     an error with text `end_error` or, when it is None, a success. `live` is a codex app-server session, whose log
-    ends with the runner's usage line."""
+    ends with the runner's usage line; `stop_reason` is that of a Claude `result`."""
     usage = {'input_tokens': 10, 'output_tokens': 3}
     if vendor == 'claude':
         events = [
@@ -72,7 +75,7 @@ def head_stream(vendor, work_output, end_error, live=False):
             {'type': 'user', 'session_id': 'root', 'message': {'content': [
                 {'type': 'tool_result', 'tool_use_id': 'call-1', 'content': work_output}]}},
             {'type': 'result', 'subtype': 'success', 'is_error': end_error is not None, 'session_id': 'root',
-             'result': end_error or 'fake', 'usage': usage, 'modelUsage': {'fake': {}}}]
+             'stop_reason': stop_reason, 'result': end_error or 'fake', 'usage': usage, 'modelUsage': {'fake': {}}}]
     elif live:
         root = {'threadId': 'root', 'turnId': 'turn-1'}
         error = {'message': end_error, 'codexErrorInfo': 'badRequest'}
@@ -122,6 +125,9 @@ def main():
         os.kill(os.getppid(), 9)  # kill the runner: no final status is written
         time.sleep(5)
         sys.exit(9)
+    if '[review-exit1]' in title and reviewer:
+        print('HTTP 429: too many requests', file=sys.stderr)
+        sys.exit(1)
     if '[exit1]' in title and not reviewer:
         print(json.dumps({'type': 'result', 'result': 'task failed', 'usage': {'output_tokens': 3}}))
         sys.exit(1)
@@ -131,6 +137,9 @@ def main():
         sys.exit(1)
     if '[provideroutage]' in title and not reviewer and len(open('calls.log').readlines()) <= 2:
         print('HTTP 429: too many requests', file=sys.stderr)
+        sys.exit(1)
+    if ('[review-refused]' if reviewer else '[refused]') in title:
+        print('\n'.join(head_stream('claude', WORK_401, REFUSED, stop_reason='refusal')))
         sys.exit(1)
     poisonings = int(open('poisoned').read()) if os.path.exists('poisoned') else 0
     limit = 2 if '[poisoned-twice]' in title else 1 if '[poisoned]' in title or '[errorend]' in title else 0

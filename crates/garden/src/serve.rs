@@ -712,6 +712,8 @@ enum Method {
     Merge(MergeMethod),
     People(PeopleMethod),
     Summary(SummaryMethod),
+    Card(CardMethod),
+    Who(WhoMethod),
     Places(PlacesMethod),
 }
 
@@ -735,7 +737,7 @@ enum MergeMethod {
     SplitUndo,
 }
 
-/// A C7 method of the people of the garden (ADR-0178 section 10, ADR-0199).
+/// A C7 method of the people of the garden (ADR-0178 sections 10 and 11, ADR-0199).
 #[derive(Clone, Copy, Debug)]
 enum PeopleMethod {
     Page,
@@ -744,6 +746,7 @@ enum PeopleMethod {
     Card,
     Facts,
     Important,
+    Identifier,
 }
 
 /// A C7 method of the summaries of people (ADR-0199).
@@ -751,6 +754,23 @@ enum PeopleMethod {
 enum SummaryMethod {
     Take,
     Done,
+}
+
+/// A C7 method of the check of whole cards (ADR-0202).
+#[derive(Clone, Copy, Debug)]
+enum CardMethod {
+    Take,
+    Done,
+    Question,
+    Answer,
+}
+
+/// A C7 method of the questions of who a person is (ADR-0202 section 4).
+#[derive(Clone, Copy, Debug)]
+enum WhoMethod {
+    Question,
+    Answer,
+    Undo,
 }
 
 /// A C7 method of the places bed.
@@ -778,6 +798,7 @@ impl Method {
             "person" => Self::People(PeopleMethod::Card),
             "person_facts" => Self::People(PeopleMethod::Facts),
             "person_important" => Self::People(PeopleMethod::Important),
+            "person_identifier" => Self::People(PeopleMethod::Identifier),
             "seedbed_take" => Self::SeedbedTake,
             "seedbed_done" => Self::SeedbedDone,
             "forget" => Self::Forget,
@@ -795,6 +816,13 @@ impl Method {
             "split_undo" => Self::Merge(MergeMethod::SplitUndo),
             "summary_take" => Self::Summary(SummaryMethod::Take),
             "summary_done" => Self::Summary(SummaryMethod::Done),
+            "card_take" => Self::Card(CardMethod::Take),
+            "card_done" => Self::Card(CardMethod::Done),
+            "card_question" => Self::Card(CardMethod::Question),
+            "card_answer" => Self::Card(CardMethod::Answer),
+            "who_question" => Self::Who(WhoMethod::Question),
+            "who_answer" => Self::Who(WhoMethod::Answer),
+            "who_undo" => Self::Who(WhoMethod::Undo),
             "places_search" => Self::Places(PlacesMethod::Search),
             "places_write" => Self::Places(PlacesMethod::Write),
             "places_verdict" => Self::Places(PlacesMethod::Verdict),
@@ -921,6 +949,7 @@ impl<C: Clock> Server<C> {
                 let req: c7::ProposeRequest = serde_json::from_slice(body).map_err(invalid)?;
                 match g.garden_propose(&req, now) {
                     Ok(answer) => serde_json::to_vec(&answer),
+                    Err(e @ ApiError::Invalid(_)) => return Err(failure(&e)),
                     Err(e) => return Err(self.rolled_back("propose", &e)),
                 }
             }
@@ -970,6 +999,8 @@ impl<C: Clock> Server<C> {
             Method::Merge(m) => return self.merge(m, body, now),
             Method::People(m) => people(g, m, body, now)?,
             Method::Summary(m) => summaries(g, m, body, now)?,
+            Method::Card(m) => cards(g, m, body, now)?,
+            Method::Who(m) => return self.who(m, body, now),
             Method::Places(m) => places(g, m, body, now)?,
             Method::Dated => {
                 let req: c7::DatedRequest = serde_json::from_slice(body).map_err(invalid)?;
@@ -1033,6 +1064,33 @@ impl<C: Clock> Server<C> {
                 let answer = g
                     .garden_reconcile_undo(&req, now)
                     .map_err(|e| failure(&e))?;
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+        };
+        out.map(|body| (200, body))
+            .map_err(|_| error(ErrorCode::StoreFailed, "answer does not serialize"))
+    }
+
+    /// Runs a method of the questions of who a person is at `now`: an answer and an undo may move
+    /// facts and change a name, so they render the core profile and wake the worker.
+    fn who(&mut self, method: WhoMethod, body: &[u8], now: UnixTime) -> Result<Reply, Reply> {
+        let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
+        let g = &mut self.garden;
+        let out = match method {
+            WhoMethod::Question => {
+                let _: c7::WhoQuestionRequest = serde_json::from_slice(body).map_err(invalid)?;
+                serde_json::to_vec(&g.garden_who_question(now).map_err(|e| failure(&e))?)
+            }
+            WhoMethod::Answer => {
+                let req: c7::WhoAnswerRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_who_answer(&req, now).map_err(|e| failure(&e))?;
+                self.changed(now);
+                serde_json::to_vec(&answer)
+            }
+            WhoMethod::Undo => {
+                let req: c7::WhoUndoRequest = serde_json::from_slice(body).map_err(invalid)?;
+                let answer = g.garden_who_undo(&req, now).map_err(|e| failure(&e))?;
                 self.changed(now);
                 serde_json::to_vec(&answer)
             }
@@ -1109,6 +1167,12 @@ impl<C: Clock> Server<C> {
             passages_deferred: coverage.passages_deferred,
             model_check: coverage.model_check,
             reconcile: Some(crate::judge::stats(g.store()).map_err(|e| failure(&e.into()))?),
+            merges_refused: Some(
+                g.store()
+                    .refused_pairs(self.clock.now())
+                    .map_err(|e| failure(&e.into()))?
+                    .len() as u64,
+            ),
         })
     }
 
@@ -1326,6 +1390,13 @@ fn people(
                 .map_err(|e| failure(&e))?;
             serde_json::to_vec(&answer)
         }
+        PeopleMethod::Identifier => {
+            let req: c7::PersonIdentifierRequest = serde_json::from_slice(body).map_err(invalid)?;
+            let answer = g
+                .garden_person_identifier(&req, now)
+                .map_err(|e| failure(&e))?;
+            serde_json::to_vec(&answer)
+        }
     })
 }
 
@@ -1345,6 +1416,34 @@ fn summaries(
         SummaryMethod::Done => {
             let req: c7::SummaryDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
             serde_json::to_vec(&g.garden_summary_done(&req, now).map_err(|e| failure(&e))?)
+        }
+    })
+}
+
+/// Runs `method` of the check of whole cards on `g` at `now`; `Err` is a C7 `Error` reply.
+fn cards(
+    g: &mut Garden,
+    method: CardMethod,
+    body: &[u8],
+    now: UnixTime,
+) -> Result<serde_json::Result<Vec<u8>>, Reply> {
+    let invalid = |_| error(ErrorCode::InvalidRequest, "body is not the method input");
+    Ok(match method {
+        CardMethod::Take => {
+            let req: c7::CardTakeRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_card_take(&req, now).map_err(|e| failure(&e))?)
+        }
+        CardMethod::Done => {
+            let req: c7::CardDoneRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_card_done(&req, now).map_err(|e| failure(&e))?)
+        }
+        CardMethod::Question => {
+            let _: c7::CardQuestionRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_card_question().map_err(|e| failure(&e))?)
+        }
+        CardMethod::Answer => {
+            let req: c7::CardAnswerRequest = serde_json::from_slice(body).map_err(invalid)?;
+            serde_json::to_vec(&g.garden_card_answer(&req, now).map_err(|e| failure(&e))?)
         }
     })
 }

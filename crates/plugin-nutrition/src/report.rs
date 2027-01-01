@@ -331,6 +331,19 @@ pub(crate) fn evening_line(view: &Value, ctx: &Ctx) -> String {
     parts.join(", ")
 }
 
+/// The numbers of the evening line that no record stands behind (C12 `NotifyPayload.no_records`):
+/// both on a day without a logged item, none otherwise. A logged item of 0 kcal is a true zero.
+pub(crate) fn evening_no_records(view: &Value, ctx: &Ctx) -> Vec<&'static str> {
+    if view["items"].as_i64() != Some(0) {
+        return Vec::new();
+    }
+    GOALS
+        .into_iter()
+        .filter(|(key, ..)| matches!(*key, "energy_kcal" | "protein_g"))
+        .map(|(_, ru, en, ..)| if ctx.ru { russian::text(ru) } else { en })
+        .collect()
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PeriodArgs {

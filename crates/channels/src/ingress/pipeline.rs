@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::coalesce::{Coalescer, Timing};
 use super::command::{Command, FeedbackRequest, StashRequest, is_dashboard};
-use super::event::{Event, MessageKind, ReplyContext};
+use super::event::{Event, MessageKind, OwnWords, ReplyContext};
 use super::forward::forward_label;
 use super::media::{
     self, AUDIO_TYPES, Attachment, AttachmentKind, DOCUMENT_TYPES, FetchError, Fetched, FileSource,
@@ -23,8 +23,8 @@ use super::reaction::{
     Author, MessageTexts, ReactionConfig, ReactionRecord, UNSEEN_SHOWN, context_block,
 };
 use super::text::{
-    clean_bot_trigger_text, clean_command_text, custom_emoji_text, message_plain_text,
-    rich_message_text, rich_reply_text, sanitize_display_name,
+    clean_bot_trigger_text, clean_command_text, custom_emoji_text, is_own, message_plain_text,
+    rich_message_text, rich_reply_text, sanitize_display_name, typed_text,
 };
 use super::update::{FileRef, Message, MessageReactionUpdated, Update, UpdateKind};
 use super::words::filled;
@@ -37,6 +37,10 @@ pub const LOCAL_API_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Cap of one image, audio or video download.
 pub const DEFAULT_MAX_MEDIA_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_TEXT_INJECT_BYTES: u64 = 100 * 1024;
+/// Most bytes a file's content may bring the waiting text of a chat to in the request to the
+/// engine, whose body is at most 512 KiB; the rest is for later messages, notes, the context and
+/// the owner's own words.
+const MAX_TURN_INJECT_BYTES: usize = 384 * 1024;
 
 /// Settings of the ingress.
 #[derive(Debug, Clone)]
@@ -151,6 +155,13 @@ pub struct Stats {
     pub unhandled: u64,
 }
 
+/// When the handling of an update began and the clock that tells how long it took.
+#[derive(Clone, Copy)]
+struct Taken<'a> {
+    at: Instant,
+    clock: &'a dyn Fn() -> Instant,
+}
+
 /// The inbound half of the Telegram channel.
 pub struct Ingress {
     config: IngressConfig,
@@ -190,8 +201,17 @@ impl Ingress {
         }
     }
 
-    /// Takes one update received at `now`; returns work that is due at once.
+    /// [`Ingress::accept_by`] with an update whose handling takes no time after `now`.
     pub fn accept(&mut self, update: &Update, now: Instant) -> Vec<Output> {
+        self.accept_by(update, &|| now)
+    }
+
+    /// Takes one update received now by `clock`; returns work that is due at once. A download
+    /// runs inside: the message counts from its end, and what was pending waits on for as long as
+    /// it had left before it, so neither goes before the updates that came meanwhile.
+    pub fn accept_by(&mut self, update: &Update, clock: &dyn Fn() -> Instant) -> Vec<Output> {
+        let now = clock();
+        let taken = Taken { at: now, clock };
         let mut out = Vec::new();
         match update.kind() {
             Some(UpdateKind::Message { message, edited }) => {
@@ -204,7 +224,7 @@ impl Ingress {
                 {
                     self.stats.strangers += 1;
                 } else {
-                    self.on_message(message, update.update_id, edited, now, &mut out);
+                    self.on_message(message, update.update_id, edited, taken, &mut out);
                 }
             }
             Some(UpdateKind::Reaction(reaction)) => self.on_reaction(reaction, now, &mut out),
@@ -236,6 +256,7 @@ impl Ingress {
                     date: 0,
                     kind: MessageKind::Text,
                     text: format!("{}\n\n{block}", self.config.reactions.wake_text),
+                    own_words: None,
                     context: None,
                     attachments: Vec::new(),
                     transcripts: Vec::new(),
@@ -294,6 +315,11 @@ impl Ingress {
         // A reaction on the bot's own message is also a feedback mark (ADR-0127 section 2,
         // ADR-0134); the wake-up below goes on as before.
         if matches!(record.text, Some((_, Author::Bot))) {
+            let answer_ms = self
+                .ports
+                .texts
+                .as_ref()
+                .and_then(|t| t.sent_ms(reaction.chat.id, reaction.message_id));
             for emoji in &record.emojis {
                 out.push(Output::Feedback {
                     chat_id: reaction.chat.id,
@@ -301,6 +327,7 @@ impl Ingress {
                     request: FeedbackRequest::Reaction {
                         emoji: emoji.clone(),
                         at_ms: reaction.date.saturating_mul(1000),
+                        answer_ms,
                     },
                 });
             }
@@ -321,7 +348,7 @@ impl Ingress {
         msg: &Message,
         update_id: i64,
         edited: bool,
-        now: Instant,
+        taken: Taken<'_>,
         out: &mut Vec<Output>,
     ) {
         if let Some(field) = msg.other.get("web_app_data") {
@@ -354,7 +381,7 @@ impl Ingress {
                 .first()
                 .is_some_and(|e| e.kind == "bot_command" && e.offset == 0);
         if is_command {
-            self.on_command(msg, update_id, out);
+            self.on_command(msg, update_id, taken, out);
         } else if has_text
             || (msg.text.is_none()
                 && msg
@@ -366,14 +393,26 @@ impl Ingress {
             event.text = clean_bot_trigger_text(&event.text, self.config.bot_username.as_deref());
             self.apply_forward_label(msg, &mut event);
             self.cache_replied_media(msg, &mut event);
-            self.coalescer.push_text(event, now);
-        } else if msg.location.is_some() || msg.venue.is_some() {
-            self.on_location(msg, update_id, now, out);
+            let now = self.resume(taken);
+            let due = self.coalescer.push_text(event, now);
+            self.submit(due, out);
+        } else if !edited && (msg.location.is_some() || msg.venue.is_some()) {
+            // An edited location is a live one that moved: no new message of the owner.
+            self.on_location(msg, update_id, taken.at, out);
         } else if !edited && has_media(msg) {
-            self.on_media(msg, update_id, now, out);
+            self.on_media(msg, update_id, taken, out);
         } else {
-            self.on_unhandled(msg, update_id, now);
+            self.on_unhandled(msg, update_id, taken.at, out);
         }
+    }
+
+    /// The time now, after the download the handling of an update may have waited for: the
+    /// pending timers stood still meanwhile.
+    fn resume(&mut self, taken: Taken<'_>) -> Instant {
+        let now = (taken.clock)();
+        self.coalescer
+            .postpone(now.saturating_duration_since(taken.at));
+        now
     }
 
     fn build(&self, msg: &Message, kind: MessageKind, update_id: i64) -> Event {
@@ -381,10 +420,21 @@ impl Ingress {
             chat_id: msg.chat.id,
             message_id: msg.message_id,
             update_id,
-            date: msg.date,
+            // An edit is a message of its own, sent when the owner edited.
+            date: msg
+                .other
+                .get("edit_date")
+                .and_then(Value::as_i64)
+                .unwrap_or(msg.date),
             kind,
             text: message_plain_text(msg),
+            own_words: typed_text(msg)
+                .filter(|_| is_own(msg))
+                .map(OwnWords::Typed)
+                .into_iter()
+                .collect(),
             attachments: Vec::new(),
+            inlined: Vec::new(),
             reply: self.reply_context(msg),
             forwarded: false,
             chunks: None,
@@ -426,13 +476,18 @@ impl Ingress {
         }
     }
 
-    fn on_command(&mut self, msg: &Message, update_id: i64, out: &mut Vec<Output>) {
+    fn on_command(
+        &mut self,
+        msg: &Message,
+        update_id: i64,
+        taken: Taken<'_>,
+        out: &mut Vec<Output>,
+    ) {
         let text = message_plain_text(msg);
+        // What the owner sent before the command goes out before it, keeping the order.
+        let pending = self.coalescer.flush_chat(msg.chat.id, taken.at);
+        self.submit(pending, out);
         if let Some(request) = StashRequest::parse(&text) {
-            // A pending coalesced turn goes out first, keeping the order.
-            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
-                out.push(Output::Turn(self.turn(pending)));
-            }
             out.push(Output::Stash {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,
@@ -441,9 +496,14 @@ impl Ingress {
             });
             return;
         }
-        if let Some(request) = FeedbackRequest::parse(&text) {
-            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
-                out.push(Output::Turn(self.turn(pending)));
+        if let Some(mut request) = FeedbackRequest::parse(&text) {
+            if let FeedbackRequest::Bug { answer_ms, .. } = &mut request {
+                // Telegram gives a message it can no longer show the date 0.
+                *answer_ms = msg
+                    .reply_to_message
+                    .as_deref()
+                    .filter(|m| m.date > 0 && m.from_user.as_ref().is_some_and(|u| u.is_bot))
+                    .map(|m| m.date.saturating_mul(1000));
             }
             out.push(Output::Feedback {
                 chat_id: msg.chat.id,
@@ -453,9 +513,6 @@ impl Ingress {
             return;
         }
         if is_dashboard(&text) {
-            if let Some(pending) = self.coalescer.flush_turn_now(msg.chat.id) {
-                out.push(Output::Turn(self.turn(pending)));
-            }
             out.push(Output::Dashboard {
                 chat_id: msg.chat.id,
                 message_id: msg.message_id,
@@ -465,19 +522,18 @@ impl Ingress {
         let command = Command::parse(&text);
         let mut event = self.build(msg, MessageKind::Command, update_id);
         event.text = clean_command_text(&event.text, self.config.bot_username.as_deref());
-        // A pending coalesced turn goes out before the command, keeping the order.
-        if let Some(pending) = self.coalescer.flush_turn_now(event.chat_id) {
-            out.push(Output::Turn(self.turn(pending)));
-        }
-        match command {
-            Some(command) => out.push(Output::Command {
+        if let Some(command) = command {
+            out.push(Output::Command {
                 chat_id: event.chat_id,
                 message_id: event.message_id,
                 command,
-            }),
-            // Other slash commands (skills) are the engine's to resolve.
-            None => out.push(Output::Turn(self.turn(event))),
+            });
+            return;
         }
+        // Other slash commands (skills) are the engine's to resolve.
+        self.cache_replied_media(msg, &mut event);
+        self.resume(taken);
+        self.submit(vec![event], out);
     }
 
     fn on_location(&mut self, msg: &Message, update_id: i64, now: Instant, out: &mut Vec<Output>) {
@@ -513,12 +569,18 @@ impl Ingress {
     }
 
     fn dispatch(&mut self, event: Event, now: Instant, out: &mut Vec<Output>) {
-        for due in self.coalescer.dispatch(event, now) {
-            out.push(Output::Turn(self.turn(due)));
+        let due = self.coalescer.push(event, now);
+        self.submit(due, out);
+    }
+
+    /// Adds the turns of `due` to `out`.
+    fn submit(&mut self, due: Vec<Event>, out: &mut Vec<Output>) {
+        for event in due {
+            out.push(Output::Turn(self.turn(event)));
         }
     }
 
-    fn on_unhandled(&mut self, msg: &Message, update_id: i64, now: Instant) {
+    fn on_unhandled(&mut self, msg: &Message, update_id: i64, now: Instant, out: &mut Vec<Output>) {
         let unknown: Vec<&str> = msg
             .other
             .keys()
@@ -538,7 +600,8 @@ impl Ingress {
                 &unknown.join(", "),
             );
         }
-        self.coalescer.push_text(event, now);
+        let due = self.coalescer.push_text(event, now);
+        self.submit(due, out);
     }
 
     fn surface_failure(
@@ -569,7 +632,7 @@ impl Ingress {
             .fetch(self.ports.files.as_ref(), file_id, max_bytes)
     }
 
-    fn on_media(&mut self, msg: &Message, update_id: i64, now: Instant, out: &mut Vec<Output>) {
+    fn on_media(&mut self, msg: &Message, update_id: i64, taken: Taken<'_>, out: &mut Vec<Output>) {
         let kind = if msg.sticker.is_some() {
             MessageKind::Sticker
         } else if !msg.photo.is_empty() {
@@ -594,7 +657,7 @@ impl Ingress {
                 sticker.is_animated || sticker.is_video,
             );
             self.apply_forward_label(msg, &mut event);
-            self.dispatch(event, now, out);
+            self.dispatch(event, taken.at, out);
             return;
         }
         self.apply_forward_label(msg, &mut event);
@@ -603,10 +666,12 @@ impl Ingress {
             match self.store_photo(&photo.file_id) {
                 Ok(attachment) => {
                     event.attachments.push(attachment);
-                    match group {
+                    let now = self.resume(taken);
+                    let due = match group {
                         Some(g) => self.coalescer.push_group(g, event, now),
                         None => self.coalescer.push_photo(event, now),
-                    }
+                    };
+                    self.submit(due, out);
                     return;
                 }
                 Err(e) => Self::surface_failure(&mut event, "photo", None, &e, out),
@@ -617,23 +682,31 @@ impl Ingress {
                     &mut event.text,
                     &media::too_large_note(label, size, self.config.max_file_bytes),
                 );
-                self.dispatch(event, now, out);
+                self.dispatch(event, taken.at, out);
                 return;
             }
             match self.store_av(&file.file_id, prefix, fallback, mime) {
                 Ok(mut attachment) => {
                     attachment.duration_secs = file.duration;
+                    if msg.voice.is_some() && is_own(msg) {
+                        let voice = OwnWords::Voice(attachment.path.clone());
+                        event.own_words.insert(0, voice);
+                    }
                     event.attachments.push(attachment);
                 }
                 Err(e) => Self::surface_failure(&mut event, label, None, &e, out),
             }
         } else if let Some(doc) = &msg.document
-            && !self.on_document(doc, &mut event, group.as_ref(), now, out)
+            && !self.on_document(doc, &mut event, group.as_ref(), taken, out)
         {
             return;
         }
+        let now = self.resume(taken);
         match group {
-            Some(g) => self.coalescer.push_group(g, event, now),
+            Some(g) => {
+                let due = self.coalescer.push_group(g, event, now);
+                self.submit(due, out);
+            }
             None => self.dispatch(event, now, out),
         }
     }
@@ -698,7 +771,7 @@ impl Ingress {
         doc: &FileRef,
         event: &mut Event,
         group: Option<&String>,
-        now: Instant,
+        taken: Taken<'_>,
         out: &mut Vec<Output>,
     ) -> bool {
         let name = doc.file_name.clone().unwrap_or_default();
@@ -718,11 +791,11 @@ impl Ingress {
             event.text = format!(
                 "The document is too large or its size could not be verified. Maximum: {limit_mb} MB."
             );
-            self.dispatch(event.clone(), now, out);
+            self.dispatch(event.clone(), taken.at, out);
             return false;
         }
         if IMAGE_EXTENSIONS.contains(&ext.as_str()) || mime.starts_with("image/") {
-            return self.on_image_document(doc, event, (&ext, &mime), group, now, out);
+            return self.on_image_document(doc, event, (&ext, &mime), group, taken, out);
         }
         if ext.is_empty() && !mime.is_empty() {
             media::reverse_lookup(VIDEO_TYPES, &mime)
@@ -745,6 +818,7 @@ impl Ingress {
                         size,
                         duration_secs: None,
                     });
+                    let now = self.resume(taken);
                     self.dispatch(event.clone(), now, out);
                     return false;
                 }
@@ -754,7 +828,7 @@ impl Ingress {
             }
             return true;
         }
-        match self.store_document(doc, &ext, &mime) {
+        match self.store_document(doc, &ext, &mime, event) {
             Ok((attachment, content)) => {
                 if attachment.kind == AttachmentKind::Audio {
                     event.kind = MessageKind::Audio;
@@ -789,7 +863,7 @@ impl Ingress {
         event: &mut Event,
         (ext, mime): (&str, &str),
         group: Option<&String>,
-        now: Instant,
+        taken: Taken<'_>,
         out: &mut Vec<Output>,
     ) -> bool {
         let image_ext = if IMAGE_EXTENSIONS.contains(&ext) {
@@ -811,6 +885,7 @@ impl Ingress {
                 .find(|s| !s.is_empty())
                 .unwrap_or("unknown");
             event.text = format!("Image document '{shown}' could not be read as an image.");
+            let now = self.resume(taken);
             self.dispatch(event.clone(), now, out);
             return false;
         }
@@ -841,19 +916,23 @@ impl Ingress {
             size,
             duration_secs: None,
         });
-        match group {
+        let now = self.resume(taken);
+        let due = match group {
             Some(g) => self.coalescer.push_group(g.clone(), event.clone(), now),
             None => self.coalescer.push_photo(event.clone(), now),
-        }
+        };
+        self.submit(due, out);
         false
     }
 
-    /// Saves any other file; returns it with its text when that is small UTF-8 text.
+    /// Saves any other file of `event`; returns it with its text when that is small UTF-8 text the
+    /// turn has room for.
     fn store_document(
         &mut self,
         doc: &FileRef,
         ext: &str,
         mime: &str,
+        event: &mut Event,
     ) -> Result<(Attachment, Option<String>), FetchError> {
         let filename = match doc.file_name.as_deref().filter(|n| !n.is_empty()) {
             Some(name) => name.to_owned(),
@@ -865,7 +944,15 @@ impl Ingress {
         let content = is_text
             .then(|| media::read_small(&attachment.path, MAX_TEXT_INJECT_BYTES))
             .flatten()
-            .and_then(|c| String::from_utf8(c).ok());
+            .and_then(|c| String::from_utf8(c).ok())
+            .filter(|content| {
+                let waiting = self.coalescer.texts(event.chat_id);
+                let bytes: usize = waiting.chain([content.as_str()]).map(request_bytes).sum();
+                bytes <= MAX_TURN_INJECT_BYTES
+            });
+        if content.is_some() {
+            event.inlined.push(attachment.path.clone());
+        }
         Ok((attachment, content))
     }
 
@@ -1099,6 +1186,11 @@ fn av_source(
     msg.video
         .as_ref()
         .map(|v| (v, "video file", ".mp4", "video/mp4", "video"))
+}
+
+/// The bytes `text` takes in the JSON body of a request.
+fn request_bytes(text: &str) -> usize {
+    serde_json::to_string(text).map_or(text.len(), |json| json.len())
 }
 
 fn append_note(text: &mut String, note: &str) {

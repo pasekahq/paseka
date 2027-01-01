@@ -10,6 +10,10 @@ from . import c4g
 
 DAY = 86400
 MAX_INPUT_CHARS = 1_048_576
+# What the steward may propose to the owner for a card. The Russian words are those of the prompt sample before
+# them: an installation's own copy of it may still ask for them.
+ACTIONS = {'cancel': 'cancel', 'start': 'start', 'keep': 'keep',
+           'отменить': 'cancel', 'запустить': 'start', 'оставить': 'keep'}
 
 
 def norm(value):
@@ -252,9 +256,10 @@ def model_plan(cfg, context, answer):
                 result['cancel'].append(dict(id=c['id'], version=c['version'], reason=reason, keep_id=keep,
                                              keep_version=cards[keep]['version'] if keep else None))
             else:
-                if row.get('action') not in ('отменить', 'запустить', 'оставить'):
+                action = row.get('action')
+                if not isinstance(action, str) or action not in ACTIONS:
                     raise ValueError('invalid decision action')
-                result['propose'].append(dict(id=c['id'], action=row['action'], reason=reason))
+                result['propose'].append(dict(id=c['id'], action=ACTIONS[action], reason=reason))
     cancelled = {r['id'] for r in result['cancel']}
     if any(r['keep_id'] in cancelled for r in result['cancel']):
         raise ValueError('keeper also cancelled')

@@ -92,7 +92,9 @@ def pick_vendor(allowed, recent, weights):
 
 
 def recent_vendors(conn, window):
-    rows = conn.execute('SELECT vendor FROM runs WHERE role=? ORDER BY id DESC LIMIT ?', ('worker', window)).fetchall()
+    """Vendors of the latest `window` worker heads, newest last; script and external runs are no head's share."""
+    rows = conn.execute(f"""SELECT vendor FROM runs WHERE role='worker' AND vendor IN ({','.join('?' * len(VENDORS))})
+                            ORDER BY id DESC LIMIT ?""", (*VENDORS, window)).fetchall()
     return [r['vendor'] for r in reversed(rows)]
 
 
@@ -153,10 +155,40 @@ def tag_capable(cfg, vendor):
     return bool(vc) and not vc.get('disabled') and vc['tag_launcher']
 
 
+def cooldown_name(vendor, via=None):
+    """The name of a provider cooldown: the vendor's own heads, or a via card's heads on that vendor (a name of C2's
+    cooldown pattern, `<vendor>-via-<via>`), so that a failure of one path never holds the other back."""
+    return vendor if via is None else f'{vendor}-via-{via}'
+
+
 def cooldown_key(vendor, via=None):
-    """The meta key of a provider cooldown: the vendor's own heads, or a via card's heads on that vendor (a name of
-    C2's cooldown pattern, `<vendor>-via-<via>`), so that a failure of one path never holds the other back."""
-    return f'provider_cooldown:{vendor}' if via is None else f'provider_cooldown:{vendor}-via-{via}'
+    """The meta key of the provider cooldown `cooldown_name`."""
+    return f'provider_cooldown:{cooldown_name(vendor, via)}'
+
+
+AUTH_RUNS = 200       # refused_logins and the watchdog's model_changed read only this many newest runs, by primary key
+
+
+def refused_logins(conn):
+    """{cooldown_name: run} of the logins whose newest decisive run among the newest AUTH_RUNS runs is a handled run
+    refused at login (provider failure http_401), not one that exited 0: their heads fail until the login is renewed. A
+    401 that ended before the last `cooldown_cleared` of its name decides nothing: whoever cleared it says the cause is
+    fixed. Those events have no card, so events_card finds them."""
+    cleared = dict(conn.execute("""SELECT json_extract(data, '$.name'), max(at) FROM events
+                                   WHERE card_id IS NULL AND kind='cooldown_cleared' GROUP BY 1""").fetchall())
+    decided = {}
+    for r in conn.execute("""SELECT r.id, r.vendor, r.card_id, r.status, r.exit_code, r.provider_failure, r.handled,
+                                   r.ended_at, r.run_dir, r.error, c.via FROM runs r JOIN cards c ON c.id=r.card_id
+                            WHERE r.id > (SELECT max(id) FROM runs) - ? ORDER BY r.id DESC""", (AUTH_RUNS,)):
+        name = cooldown_name(r['vendor'], r['via'])
+        if name in decided:
+            continue
+        if r['provider_failure'] == 'http_401' and r['handled']:
+            if name not in cleared or (r['ended_at'] or 0) > cleared[name]:
+                decided[name] = r
+        elif r['status'] == 'exited' and r['exit_code'] == 0:
+            decided[name] = None
+    return {name: r for name, r in decided.items() if r is not None}
 
 
 def no_via_vendor(via, vendor):
@@ -413,10 +445,27 @@ def terminal_event(vendor, log_text):
     return last or last_exec
 
 
+def is_refusal(event):
+    """The Claude `result` says that the vendor's policy refused the answer: an error with the `stop_reason` `refusal`,
+    whatever its text."""
+    return bool(event.get('is_error')) and event.get('stop_reason') == REFUSAL
+
+
+def refusal(vendor, log_text):
+    """The vendor's words when the last error that ended a turn of the head is a refusal (is_refusal), else None; a live
+    head may have answered a nudge after it. Codex names no such reason."""
+    errors = ([d for d in root_events(vendor, log_text) if d.get('type') == 'result' and d.get('is_error')]
+              if vendor == 'claude' else [])
+    return str(errors[-1].get('result') or '') if errors and is_refusal(errors[-1]) else None
+
+
 # A refused or expired login (the watchdog's vendor_auth reads the run's log with it too).
 HTTP_401 = (r'\b(?:HTTP[/ ]?401|status(?:[ _]code)?["\s:]+401|unauthorized|authentication failed'
             r'|failed to authenticate|authentication_failed|authentication_error|API Error:? 401)\b')
 SESSION_POISONED = 'session_poisoned'
+REFUSAL = 'refusal'  # the `stop_reason` of the vendor and the class
+# The classes that say nothing about the vendor's health: no cooldown, no failover, no wait for an outage.
+NOT_THE_VENDOR = (SESSION_POISONED, REFUSAL)
 # Checked in order; the first class whose pattern matches wins.
 PROVIDER_FAILURES = (
     ('http_429', r'\b(?:HTTP[/ ]?429|status(?:[ _]code)?["\s:]+429|too many requests)\b'),
@@ -438,6 +487,8 @@ def provider_failure(vendor, status, code, log_text, tokens_out, stopped=False):
     terminal = terminal_event(vendor, log_text)
     if status == 'exited' and code == 0 and not (terminal and terminal[0]):
         return None
+    if refusal(vendor, log_text) is not None:
+        return REFUSAL
     if terminal is None:
         text = '\n'.join(line for line in log_text.splitlines() if not stream_event(line))
     else:

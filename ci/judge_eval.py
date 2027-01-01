@@ -83,7 +83,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SET = ROOT / "ci" / "reconcile_eval" / "judge-eval.jsonl"
 SYSTEM = ROOT / "crates" / "engine" / "src" / "night" / "judge.txt"
 GOLDEN = ROOT / "crates" / "engine" / "tests" / "fixtures" / "judge-prompt.txt"
-PROMPT_VERSION = "judge-v4"
+PROMPT_VERSION = "judge-v5"
 RELATIONS = ("duplicate", "supersedes", "contradiction")
 # Provisional thresholds of `--gate`, set from the first three-model run (report E19):
 # (metric, at least or at most, bound).
@@ -112,12 +112,15 @@ def line(value: dict) -> str:
 
 def fact_fields(fact: dict, entity: str, valid_from: str, source: str) -> dict:
     """The fields of a fact line: a fact without its own entity is about the case's entity, one
-    without a source_ref has `SOURCE_REF`, and a quote is cut to `MAX_QUOTE_CHARS`."""
+    without a source_ref has `SOURCE_REF`, a quote is cut to `MAX_QUOTE_CHARS`, and `takes_back`
+    marks one that takes something back."""
     fields = {"entity": fact.get("entity", entity), "ref": fact["ref"], "source": source,
               "source_ref": fact.get("source_ref", SOURCE_REF), "text": fact["text"],
               "valid_from": valid_from}
     if "quote" in fact:
         fields["quote"] = fact["quote"][:MAX_QUOTE_CHARS]
+    if fact.get("takes_back"):
+        fields["takes_back"] = True
     return fields
 
 
@@ -513,7 +516,8 @@ def score(cases: list[dict], said: dict[str, dict[str, tuple[str, str | None]] |
         "judged": len(judged),
         "cases_failed": failed,
         "cases_dropped": dropped,
-        "unscored_rate": ratio(failed + dropped, len(cases)),
+        # Cases the run never asked count too: a rescored `--limit` run holds only its first ones.
+        "unscored_rate": ratio(len(cases) - len(judged), len(cases)),
         "accuracy": rates(accuracy),
         "accuracy_in_reach": rates(in_reach),
         "precision": {r: ratio(*precision[r]) for r in RELATIONS},
@@ -679,6 +683,12 @@ SAMPLE = [
      "hints": [{"ref": "f2", "text": "Ада пьёт кофе."}],
      "gold": {"relation": "none", "ref": "", "in_hints": False}},
 ]
+# Rendered after `SAMPLE` in the golden file: a new fact that takes its hint back.
+TAKEN_BACK = {"id": "s5", "entity": {"id": "cam", "name": "Cam Example"},
+              "new": {"ref": "f12", "text": "Cam never said that, it was a guess.",
+                      "takes_back": True},
+              "hints": [{"ref": "f4", "text": "Cam prefers lists."}],
+              "gold": {"relation": "supersedes", "ref": "f4", "in_hints": True}}
 
 
 def self_test() -> int:
@@ -689,7 +699,8 @@ def self_test() -> int:
             errors.append(what)
 
     golden = GOLDEN.read_text(encoding="utf-8")
-    check(render(SAMPLE) == golden, "the rendering differs from the engine's golden file")
+    check(render([*SAMPLE, TAKEN_BACK]) == golden,
+          "the rendering differs from the engine's golden file")
 
     def scripted(items_of):
         def call(_system: str, prompt: str) -> Reply:
@@ -814,6 +825,16 @@ def self_test() -> int:
     check(any(m.startswith("unscored_rate") for m in gate(scores)),
           "the gate counts dropped cases")
 
+    # A file of a run over one of the cases leaves the others unscored.
+    with tempfile.TemporaryDirectory(prefix="judge-eval-test-") as tmp:
+        partial = Path(tmp) / "partial.json"
+        _, records, _ = run(SAMPLE[:1], scripted(gold_items), 25)
+        partial.write_text(json.dumps({"cases": records}), encoding="utf-8")
+        scores = score(SAMPLE, *rescore(partial, SAMPLE))
+    check((scores["scored"], scores["unscored_rate"]) == (1, round(2 / 3, 4))
+          and any(m.startswith("unscored_rate") for m in gate(scores)),
+          f"the gate passes a rescored part of the set: {scores}")
+
     # A related hint listed under gold.also is no damage and right; any other one is damage.
     case = {"id": "s4", "entity": {"id": "eve", "name": "Eve Example"},
             "new": {"ref": "f20", "text": "Since spring Eve has no car."},
@@ -851,7 +872,7 @@ def self_test() -> int:
             check(False, "a refused CLI call did not stop the run")
         except Refused as e:
             check("Not logged in" in str(e), f"the refusal's reason: {e}")
-    table = summary_md({"judge": "scripted judge-v4", "usage": {"calls": 1, "failed_calls": 0},
+    table = summary_md({"judge": "scripted judge-v5", "usage": {"calls": 1, "failed_calls": 0},
                         "scores": perfect})
     check("| recall_in_hints.supersedes | n/a | ≥ 0.75 | **FAIL** |" in table
           and "| duplicate | 1.000 | 1.000 |" in table, f"the summary table:\n{table}")

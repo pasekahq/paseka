@@ -51,7 +51,7 @@ reference agent has no day summary.
    `00:00`, read now by the engine too, a C9 key already) of the date to that of the next date in
    `engine.timezone` (else the host's zone). The engine reads:
    - **the archive** (`memory.socket`): C10 `sources`, then per source `list` from the start
-     with one character of text and `lengths`, keeping the `seq` of every entry whose `at` falls
+     with one character of text (of `dialogue` as many as tell an event) and `lengths`, keeping the `seq` of every entry whose `at` falls
      in the window, then `list` again only over the runs of those `seq`s for their text. C10 has
      no listing by time, and `search` needs a query and stops at 50 hits; the first pass moves
      about 200 bytes per entry. An entry is kept when the night's screen without the model
@@ -59,7 +59,7 @@ reference agent has no day summary.
      sessions, code, binaries, empty items and mail no person wrote; and it is not the
      assistant's own message (`who` `assistant`): the summary is about the owner, not about
      what agents did. Of the source `dialogue` only the owner's messages of the session key
-     `engine.owner_session` are kept, never one the owner had the assistant forget (ADR-0051,
+     `engine.owner_session` are kept, no background event (ADR-0186 section 2), never one the owner had the assistant forget (ADR-0051,
      the journal's marks): the agents' task sessions stay out. A source whose name holds `mail`
      is of kind `mail`; a message of another source or of `dialogue` is `chat`; anything else
      `other`. Each record is one line, local `HH:MM`, kind, source, author and text cut to 500

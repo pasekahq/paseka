@@ -1984,6 +1984,16 @@
           "type": "string",
           "description": "A reference, such as a link or a record's id, at most 200 characters.",
           "maxLength": 200
+        },
+        "no_records": {
+          "type": "array",
+          "description": "Of the evening run (ADR-0203): the names, as the owner reads them, of the numbers of `text` that no record stands behind, so that a zero among them says nothing was logged and not that the value is zero. Empty when a record stands behind every number; absent when the plugin does not tell the two apart. The host cuts the list to 16 names of 64 characters.",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
         }
       }
     },

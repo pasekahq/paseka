@@ -619,6 +619,70 @@ fn a_long_text_is_split_with_only_the_first_part_replying() {
     assert_eq!(sent[1].get("reply_parameters"), None);
 }
 
+/// The marks `P1` to `P3` of a reply of three parts whose `sendMessage` calls get `answers` in
+/// turn, one mark for each call in the order they came, and the texts sent beside the parts.
+fn sent_parts(answers: Vec<Reply>) -> (Vec<String>, Vec<String>) {
+    let fake = FakeBotApi::start();
+    for answer in answers {
+        fake.script("sendMessage", answer);
+    }
+    let out = outbound(&fake, &SentTexts::new());
+    let part = |mark: &str| format!("{mark} {}", "word ".repeat(700));
+    let text = [part("PA"), part("PB"), part("PC")].join("\n\n");
+    out.outbox().deliver(CHAT, Some(7), text).expect("queued");
+    out.finish().expect("finished");
+    let texts = fake
+        .calls("sendMessage")
+        .into_iter()
+        .map(|call| call.json()["text"].as_str().expect("text").to_owned());
+    let (parts, other): (Vec<String>, Vec<String>) = texts.partition(|t| t.starts_with('P'));
+    (parts.iter().map(|t| t[..2].to_owned()).collect(), other)
+}
+
+#[test]
+fn a_failed_part_of_a_long_reply_repeats_no_part_and_loses_none() {
+    let sent = |id: i64| ok(json!({ "message_id": id }));
+    // The sender's own three attempts fail, then the delivery goes on from the second part.
+    let (parts, other) = sent_parts(vec![
+        sent(1),
+        Reply::Drop,
+        Reply::Drop,
+        Reply::Drop,
+        sent(2),
+        sent(3),
+    ]);
+    assert_eq!(parts, ["PA", "PB", "PB", "PB", "PB", "PC"]);
+    assert!(other.is_empty(), "{other:?}");
+    // The second part may have arrived: it is not sent again and the third still goes out.
+    let late = Reply::Delayed(Duration::from_secs(4), Box::new(sent(2)));
+    let (parts, other) = sent_parts(vec![sent(1), late, sent(3)]);
+    assert_eq!(parts, ["PA", "PB", "PC"]);
+    assert!(other.is_empty(), "{other:?}");
+    // Telegram refuses the second part as too long: its start goes out as plain text, once.
+    let refused = fail(400, "Bad Request: message is too long", None);
+    let (parts, other) = sent_parts(vec![sent(1), refused, sent(2), sent(3)]);
+    assert_eq!(parts, ["PA", "PB", "PC"]);
+    let [plain] = &other[..] else {
+        panic!("{other:?}");
+    };
+    assert!(plain.contains("formatting failed") && plain.contains("PB word"));
+    // The part after a refused one gets its retries too.
+    let refused = fail(400, "Bad Request: message is too long", None);
+    let mut answers = vec![sent(1), refused, sent(2)];
+    answers.extend((0..3).map(|_| Reply::Drop));
+    answers.push(sent(3));
+    let (parts, other) = sent_parts(answers);
+    assert_eq!(parts, ["PA", "PB", "PC", "PC", "PC", "PC"]);
+    assert_eq!(other.len(), 1, "{other:?}");
+    // Telegram stays away: the notice, and nothing twice from the start.
+    let lost = std::iter::once(sent(1)).chain((0..9).map(|_| Reply::Drop));
+    let (parts, other) = sent_parts(lost.chain([sent(2)]).collect());
+    assert_eq!(parts.iter().filter(|p| *p == "PA").count(), 1);
+    assert_eq!(parts.iter().filter(|p| *p == "PB").count(), 9);
+    assert_eq!(parts.len(), 10);
+    assert_eq!(other.len(), 1, "{other:?}");
+}
+
 #[test]
 fn a_blank_text_sends_nothing() {
     let fake = FakeBotApi::start();
@@ -783,6 +847,56 @@ fn a_reaction_to_a_sent_reply_shows_its_text_to_the_agent() {
         "{}",
         turn.text
     );
+}
+
+#[test]
+fn a_comment_sent_while_its_file_downloads_goes_in_the_files_turn() {
+    let fake = FakeBotApi::start();
+    let dir = Scratch::new("slow-file");
+    let config = write_config(&dir, &fake, 0o600, true, "coalesce_quiet = \"0.5\"\n");
+    bot_user(&fake);
+    fake.script(
+        "getFile",
+        ok(json!({ "file_id": "doc", "file_size": 8, "file_path": "documents/plan.pdf" })),
+    );
+    // Twice the quiet window.
+    let download = Reply::Bytes(b"%PDF-1.4".to_vec());
+    fake.script(
+        "plan.pdf",
+        Reply::Delayed(Duration::from_secs(1), Box::new(download)),
+    );
+    let mut file = text_update(20);
+    let message = file["message"].as_object_mut().expect("message");
+    message.remove("text");
+    message.insert(
+        "document".into(),
+        json!({ "file_id": "doc", "file_unique_id": "d", "file_name": "plan.pdf",
+                "mime_type": "application/pdf", "file_size": 8 }),
+    );
+    fake.queue_updates(&[file]);
+    let settings = Settings::load(Some(&config)).expect("settings");
+    let stop = Stop::new();
+    let channel =
+        Channel::start(settings, stop.clone(), Box::new(SentTexts::new())).expect("start");
+    let mut all = Everything {
+        turns: Vec::new(),
+        others: 0,
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            fake.wait_until("the download", |r| {
+                r.iter().any(|r| r.method() == "plan.pdf")
+            });
+            fake.queue_updates(&[text_update(21)]);
+            // The download, then the quiet window from its end and from the comment.
+            std::thread::sleep(Duration::from_secs(3));
+            stop.request();
+        });
+        channel.run(&mut all).expect("run");
+    });
+    assert_eq!(all.turns.len(), 1, "{:?}", all.turns);
+    assert_eq!(all.turns[0].attachments.len(), 1);
+    assert!(all.turns[0].text.ends_with("hi"), "{:?}", all.turns);
 }
 
 #[test]
@@ -1027,6 +1141,30 @@ fn a_photo_with_a_caption_gives_the_caption_then_the_pointer() {
             image_hint(&saved(&dir.path("inbox"), JPEG))
         )
     );
+}
+
+#[test]
+fn the_owners_own_words_go_to_the_engine_beside_the_prompt() {
+    let quoted = json!({
+        "message_id": 3, "date": 1_789_000_000, "text": "Which one?",
+        "chat": { "id": CHAT, "type": "private" }
+    });
+    for (name, extra, own_words) in [
+        (
+            "own-words",
+            json!({ "caption": "this one", "reply_to_message": quoted }),
+            Some(json!("this one")),
+        ),
+        ("no-own-words", json!({ "reply_to_message": quoted }), None),
+    ] {
+        let fake = FakeBotApi::start();
+        let dir = Scratch::new(name);
+        photo_file(&fake, "photo-a", "a.jpg", JPEG);
+        let body = submitted(&fake, &dir, &[photo_update(9, "photo-a", &extra)]);
+        let prompt = body["prompt"].as_str().expect("prompt");
+        assert!(prompt.contains("Which one?"), "{prompt}");
+        assert_eq!(body.get("own_words"), own_words.as_ref(), "{name}");
+    }
 }
 
 #[test]

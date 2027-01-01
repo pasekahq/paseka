@@ -1,4 +1,5 @@
-//! The policy chain around tool calls and turn ends, and the `state-db-guard` policy.
+//! The policy chain around tool calls and turn ends, and the `state-db-guard` and `wide-walk`
+//! policies.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -9,7 +10,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use paseka_engine::policy::{Chain, Origin, Policy, Sender, StateDbGuard, StopDecision, Verdict};
+use paseka_engine::policy::{
+    Chain, Origin, Policy, Sender, StateDbGuard, StopDecision, Verdict, WIDE_WALK_MARK, WideWalk,
+};
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry};
 use paseka_engine::wire::c4g::{Message, Role, ToolCall};
@@ -437,19 +440,157 @@ fn guard_denies_writing_the_database_through_a_file_symlink() {
     fs::write(dir.join("real/session.db-wal"), "").unwrap();
     std::os::unix::fs::symlink(dir.join("real/session.db"), dir.join("notes.txt")).unwrap();
     std::os::unix::fs::symlink(dir.join("real/session.db-wal"), dir.join("log.txt")).unwrap();
+    // Nothing is there yet, but a write through the link would make it.
+    std::os::unix::fs::symlink("real/session.db-shm", dir.join("new.txt")).unwrap();
+    std::os::unix::fs::symlink("new.txt", dir.join("newer.txt")).unwrap();
     fs::write(dir.join("plain.txt"), "").unwrap();
     let mut guard = StateDbGuard::new(dir.join("real/session.db")).unwrap();
     for (tool, input) in [
         ("write_file", json!({"path": "notes.txt", "content": ""})),
+        ("write_file", json!({"path": "newer.txt", "content": ""})),
         (
             "patch",
             json!({"path": "log.txt", "old_string": "a", "new_string": "b"}),
+        ),
+        (
+            "patch",
+            json!({"mode": "patch", "patch": "*** Update File: plain.txt\n@@\n+x\n*** Add File: new.txt\n+x\n"}),
+        ),
+        (
+            "patch",
+            json!({"mode": "patch", "patch": "*** Move File: plain.txt -> real/session.db-journal\n"}),
         ),
     ] {
         let verdict = guard.pre_tool(&tool_call(tool, input.clone()), &dir);
         assert!(matches!(verdict, Verdict::Deny(_)), "{tool} {input}");
     }
+    let patch = json!({"mode": "patch", "patch": "*** Update File: plain.txt\n@@\n+x\n"});
+    assert_eq!(
+        guard.pre_tool(&tool_call("patch", patch), &dir),
+        Verdict::Allow
+    );
     let plain = tool_call("write_file", json!({"path": "plain.txt", "content": ""}));
     assert_eq!(guard.pre_tool(&plain, &dir), Verdict::Allow);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+// Commands under `/home` are built from [`PEOPLE`]: the source lint reads that path prefix as a
+// personal path.
+const PEOPLE: &str = "/home";
+const AGENT_HOME: &str = "/srv/people/agent";
+
+/// Whether `command`, run in a project folder, is refused as a walk of a whole home or disk;
+/// `HOMES` in it is [`PEOPLE`].
+fn wide(command: &str) -> bool {
+    wide_in(command, "/srv/project")
+}
+
+fn wide_in(command: &str, cwd: &str) -> bool {
+    let command = command.replace("HOMES", PEOPLE);
+    let call = tool_call("terminal", json!({"command": command}));
+    match WideWalk::new(Some(AGENT_HOME.into())).pre_tool(&call, Path::new(cwd)) {
+        Verdict::Allow => false,
+        Verdict::Deny(reason) => {
+            assert!(reason.contains(WIDE_WALK_MARK), "{command}: {reason}");
+            true
+        }
+        other @ Verdict::Synthetic(_) => panic!("{command}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_walk_of_the_whole_home_or_disk_is_refused() {
+    let passed: Vec<&str> = [
+        "find / -name '*.db' -not -path '/proc/*' 2>/dev/null",
+        "find ~ -name x",
+        "find -L $HOME -name x",
+        "find \"${HOME}/\" -name x",
+        "find /srv/people/agent -maxdepth 7 -name node",
+        "find HOMES/alex /tmp -xdev -type f -size +20M",
+        "find /srv/people/../people/agent/ -name x",
+        "sudo -n du -xh --max-depth=1 / 2>/dev/null",
+        "nice -n 19 ionice -c3 du -xm -d 2 HOMES/alex",
+        "timeout 35 du -sm /srv/x ~ | sort -n",
+        "du -sh ~/* $HOME/.[!.]*",
+        "du -sh /*",
+        "grep -rnI needle HOMES/alex --include=*.py",
+        "grep -r --include '*.md' -e needle -A 3 ~",
+        "grep -Rl needle /",
+        "rg -n needle ~",
+        "fd -e pdf . ~",
+        "ls -laR ~",
+        "ls --recursive /",
+        "tree ~",
+        "cd ~ && find . -name x",
+        "cd / && du -sh",
+        "cd && grep -rn needle",
+        "ls /srv; if true; then find / -name x; fi",
+        "N=$(find / -name node -type f 2>/dev/null | head -1); echo $N",
+        "echo \"at $(find / -name node)\"",
+        "for p in $(find HOMES -name x); do echo $p; done",
+        "bash -lc 'cd /srv && find / -name x'",
+        "ssh -o BatchMode=yes agent@host 'sudo -n find / -xdev -iname x'",
+        "ssh agent@host find / -name x",
+        "ssh agent@host 'grep -r needle .'",
+        "ssh agent@host \"sudo bash -c 'du -sh /'\"",
+    ]
+    .into_iter()
+    .filter(|command| !wide(command))
+    .collect();
+    assert!(passed.is_empty(), "not refused: {passed:?}");
+    assert!(wide_in("find . -name x", AGENT_HOME));
+    assert!(wide_in("grep -rn needle", "/"));
+}
+
+#[test]
+fn a_search_in_a_folder_a_shallow_look_and_a_marked_walk_run() {
+    let refused: Vec<&str> = [
+        "find . -name x",
+        "find ~/projects -name x",
+        "find HOMES/alex/projects -name '*.rs'",
+        "find /tmp /var/log -name '*.log'",
+        "find ~ -maxdepth 3 -name .git",
+        "find / -maxdepth 1",
+        "tree -L 2 ~",
+        "fd --max-depth=2 needle ~",
+        "du -sh $HOME/.cache ~/projects/*",
+        "du -sh",
+        "grep -rn needle src",
+        "grep -rn / src",
+        "grep -rn -m 1 / src",
+        "grep -rne ~ src",
+        "grep needle ~/notes.md",
+        "grep -n / /etc/fstab",
+        "cat x | rg /",
+        "ls -la ~ /",
+        "ls -R src",
+        "df -h /",
+        "echo find / -name x",
+        "git log --grep find /",
+        "D=/srv/x; find $D -name x",
+        "cd ~/projects && find . -name x",
+        "cd \"$D\" && find . -name x",
+        "ssh agent@host 'find /srv/app -name x'",
+        "find / -name x # whole-tree",
+        "ssh agent@host 'du -xh /' # whole-tree",
+        "echo 'unterminated",
+    ]
+    .into_iter()
+    .filter(|command| wide(command))
+    .collect();
+    assert!(refused.is_empty(), "refused: {refused:?}");
+}
+
+#[test]
+fn the_working_directory_of_the_call_counts_and_other_tools_pass() {
+    let policy = |name: &str, input: Value| {
+        WideWalk::new(Some(AGENT_HOME.into()))
+            .pre_tool(&tool_call(name, input), Path::new("/srv/project"))
+    };
+    let walk = json!({"command": "find . -name x", "workdir": "~"});
+    assert!(matches!(policy("terminal", walk), Verdict::Deny(_)));
+    let folder = json!({"command": "find . -name x", "workdir": "~/projects"});
+    assert_eq!(policy("terminal", folder), Verdict::Allow);
+    let other = json!({"command": "find / -name x"});
+    assert_eq!(policy("write_file", other), Verdict::Allow);
 }

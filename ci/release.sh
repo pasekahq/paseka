@@ -26,13 +26,15 @@
 # identical. Results are GitHub annotations: one notice with every binary's `--version`, one with
 # every binary's linkage, one with SHA256SUMS, one with the connector tree, one with the
 # installer's check, one with the toolchain, and one with the comparison; an error per failed
-# file.
+# file. SOURCE_DATE_EPOCH is the commit's time. A build that is never shipped may set it to a
+# constant, so that a cached build of the bundled C code, which cargo repeats when the variable
+# changes, serves the next commit too. With REBUILD_DIR, as every release is built, a set one fails.
 set -euo pipefail
 
 TRIPLE=x86_64-unknown-linux-musl
 # Every [[bin]] of the workspace is here, in CONNECTORS or in ci/release_bins.py's list of the
 # binaries the owner never gets; job `architecture` runs that check.
-BINS=(paseka paseka-inbox paseka-engine paseka-aims paseka-web paseka-tg paseka-connectors paseka-connectors-https
+BINS=(paseka paseka-inbox paseka-engine paseka-aims paseka-ummanu paseka-web paseka-tg paseka-connectors paseka-connectors-https
   paseka-connector-custom paseka-memory paseka-hive-mcp paseka-priv
   paseka-backup paseka-feedback paseka-feedback-upload paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition
   paseka-plugin-finances paseka-plugin-activity paseka-plugin-garmin paseka-api)
@@ -111,7 +113,19 @@ if ! [[ $PASEKA_BUILD_VERSION =~ ^.+-[0-9]+-g[0-9a-f]{7,}(-dirty)?$ ]]; then
 fi
 export PASEKA_BUILD_VERSION
 cargo_home=$(mkdir -p "${CARGO_HOME:-$HOME/.cargo}" && cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
-SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+  if [ -n "$rebuild" ]; then
+    annotate error "build date" \
+      "release: SOURCE_DATE_EPOCH is set to $SOURCE_DATE_EPOCH; a release takes its commit's time"
+    exit 1
+  fi
+  if ! [[ $SOURCE_DATE_EPOCH =~ ^[0-9]+$ ]]; then
+    annotate error "build date" "release: SOURCE_DATE_EPOCH is not a number of seconds: $SOURCE_DATE_EPOCH"
+    exit 1
+  fi
+else
+  SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+fi
 export SOURCE_DATE_EPOCH CARGO_INCREMENTAL=0
 unset CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS
 

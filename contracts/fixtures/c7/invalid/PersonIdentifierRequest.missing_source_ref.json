@@ -1,0 +1,7 @@
+{
+  "entity": "bob-sample",
+  "identifier": {
+    "type": "telegram_user",
+    "value": "1000000001"
+  }
+}

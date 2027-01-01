@@ -10,12 +10,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use common::inbox::{inbox_down, inbox_event, serve_inbox};
+use common::inbox::{inbox_config, inbox_down, inbox_event, payload_of, published, serve_inbox};
 use common::{Scratch, refusal, text};
 use paseka_core::inbox::Inbox;
 use paseka_core::prompt::model_text;
 use paseka_core::unit_failed::{JOURNAL_BYTES, JOURNAL_LINES, event_id, tail};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const INBOX: &str = env!("CARGO_BIN_EXE_paseka-inbox");
 const PASEKA: &str = env!("CARGO_BIN_EXE_paseka");
@@ -72,12 +72,7 @@ impl Stand {
         if let Some(script) = script {
             write_script(&bin.join("journalctl"), &script);
         }
-        let config = format!(
-            "[inbox]\nroot = \"{}\"\nsocket = \"{}\"\n",
-            root.display(),
-            socket.display()
-        );
-        fs::write(scratch.0.join("paseka.toml"), config).expect("config");
+        inbox_config(&scratch.0, &root, &socket);
         Self {
             scratch,
             root,
@@ -148,27 +143,12 @@ fn write_script(path: &Path, body: &str) {
     );
 }
 
-/// The event id a successful run printed.
-fn published(out: &Output) -> String {
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stderr), "");
-    let stdout = text(&out.stdout);
-    let id = stdout.strip_suffix('\n').expect("one line");
-    assert_eq!(id.matches('\n').count(), 0, "{stdout}");
-    id.to_owned()
-}
-
 /// Lines `<prefix> 1` to `<prefix> <count>`, each ending in a newline.
 fn numbered(count: u32, prefix: &str) -> String {
     (1..=count).fold(String::new(), |mut lines, n| {
         writeln!(lines, "{prefix} {n}").expect("write to String");
         lines
     })
-}
-
-/// The decoded payload of a stored packet.
-fn payload_of(packet: &Value) -> Value {
-    serde_json::from_str(packet["payload"].as_str().expect("payload")).expect("payload JSON")
 }
 
 #[test]

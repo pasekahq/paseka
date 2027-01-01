@@ -18,6 +18,7 @@ use std::fs;
 use std::io::{self, PipeReader, Read as _};
 use std::net::{Shutdown, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -40,7 +41,8 @@ use crate::gateway::CancelHandle;
 use super::redact::{Flags, Redactor};
 use super::stash::{self, Bound};
 use super::{
-    Args, Context, Detached, Output, TERMINAL, Tool, json_object, json_str, object_schema,
+    Args, Context, Detached, Output, TERMINAL, Tool, arg_with, integer_arg, json_object, json_str,
+    object_schema, text_arg,
 };
 use super::{
     is_py_space, py_strip, python_os_error, resolve, thousands, type_name, write_exclusive,
@@ -63,9 +65,11 @@ pub const KILL_GRACE: Duration = Duration::from_secs(1);
 /// How long a group sent SIGKILL is waited for.
 const KILL_WAIT: Duration = Duration::from_secs(2);
 const GROUP_POLL: Duration = Duration::from_millis(50);
-/// How long output may still arrive after the group is gone; a process that left the group
-/// can hold the pipe open forever.
+/// How long the pipe may stay silent after the group is gone before its output counts as whole; a
+/// process that left the group can hold the pipe open forever.
 const DRAIN: Duration = Duration::from_millis(200);
+/// How long output that keeps arriving after the group is gone is read.
+const DRAIN_MAX: Duration = Duration::from_secs(2);
 const CHUNK: usize = 8 * 1024;
 
 /// A `Send + Clone` handle that stops the tool call or model stream running under it from
@@ -93,12 +97,41 @@ struct State {
     finished: bool,
     /// The supervisors of the processes running now, each under its [`Running`] token.
     running: Vec<(u64, Sender<Event>)>,
-    /// The sockets of the MCP calls running now, each under its [`Running`] token.
-    sockets: Vec<(u64, TcpStream)>,
+    /// The sockets of the MCP and connector calls running now, each under its [`Running`] token.
+    sockets: Vec<(u64, Socket)>,
     /// The handles of the calls running under this one, each under its [`Running`] token.
     children: Vec<(u64, Interrupt)>,
     next: u64,
     stream: Option<CancelHandle>,
+}
+
+/// The socket of a running call.
+#[derive(Debug)]
+pub(crate) enum Socket {
+    Tcp(TcpStream),
+    Unix(UnixStream),
+}
+
+impl Socket {
+    fn shut(&self) {
+        // A socket the call closed already needs no shutdown.
+        let _ = match self {
+            Self::Tcp(stream) => stream.shutdown(Shutdown::Both),
+            Self::Unix(stream) => stream.shutdown(Shutdown::Both),
+        };
+    }
+}
+
+impl From<TcpStream> for Socket {
+    fn from(stream: TcpStream) -> Self {
+        Self::Tcp(stream)
+    }
+}
+
+impl From<UnixStream> for Socket {
+    fn from(stream: UnixStream) -> Self {
+        Self::Unix(stream)
+    }
 }
 
 /// The registration of one running supervisor, returned by [`Interrupt::attach`].
@@ -126,8 +159,7 @@ impl Interrupt {
                 let _ = wake.send(Event::Interrupted);
             }
             for (_, socket) in state.sockets.drain(..) {
-                // A socket the call closed already needs no shutdown.
-                let _ = socket.shutdown(Shutdown::Both);
+                socket.shut();
             }
             (state.stream.take(), std::mem::take(&mut state.children))
         };
@@ -181,14 +213,14 @@ impl Interrupt {
 
     /// Registers the socket of a running call, which an interrupt shuts down; `None` when
     /// already interrupted.
-    pub(crate) fn attach_socket(&self, socket: TcpStream) -> Option<Running> {
+    pub(crate) fn attach_socket(&self, socket: impl Into<Socket>) -> Option<Running> {
         let mut state = self.lock();
         if state.interrupted {
             return None;
         }
         let token = state.next;
         state.next += 1;
-        state.sockets.push((token, socket));
+        state.sockets.push((token, socket.into()));
         Some(Running(token))
     }
 
@@ -312,27 +344,23 @@ impl Tool for Terminal {
             description: DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "command": {
-                        "type": "string",
-                        "description": "The command to execute on the VM"
-                    },
-                    "timeout": {
-                        "type": "integer",
-                        "description": format!(
+                    "command": text_arg("The command to execute on the VM"),
+                    "timeout": arg_with(
+                        integer_arg(&format!(
                             "Max seconds the command may run (default: {DEFAULT_TIMEOUT_SECS}, max: \
                              {MAX_TIMEOUT_SECS}). Returns INSTANTLY when command finishes \u{2014} set \
                              high for long tasks, you won't wait unnecessarily. A timeout above \
                              {MAX_TIMEOUT_SECS}s is rejected. In an owner turn the owner call budget \
                              still bounds the wait: past it the command goes on as a background \
                              job until this timeout."
-                        ),
-                        "minimum": 1
-                    },
-                    "workdir": {
-                        "type": "string",
-                        "description": "Working directory for this command (absolute path). \
-                                        Defaults to the session working directory."
-                    }
+                        )),
+                        "minimum",
+                        1.into()
+                    ),
+                    "workdir": text_arg(
+                        "Working directory for this command (absolute path). \
+                         Defaults to the session working directory."
+                    )
                 }),
                 &["command"],
             ),
@@ -485,9 +513,12 @@ struct Finished {
     end: End,
     /// The spill file and the count of characters the command wrote.
     spill: Option<(PathBuf, usize)>,
+    /// Output still arrived when the call stopped reading it.
+    cut: bool,
 }
 
 impl Finished {
+    #[cold]
     fn into_output(self, command: &str, redactor: Redactor, bound: &[Bound]) -> Output {
         let output = scrub(&self.rendered, command, true, (redactor, bound));
         let mut fields = vec![
@@ -506,12 +537,17 @@ impl Finished {
             });
             if rewritten.is_ok() {
                 let shown = path.display().to_string();
+                let extent = if self.cut {
+                    "The output up to there"
+                } else {
+                    "Full output"
+                };
                 fields.push(("output_total_chars", total.to_string()));
                 fields.push(("full_output_path", json_str(&shown)));
                 fields.push((
                     "truncation_note",
                     json_str(&format!(
-                        "Output exceeded the capture window (head+tail shown). Full output ({} \
+                        "Output exceeded the capture window (head+tail shown). {extent} ({} \
                          chars) saved to {shown} \u{2014} search it with search_files or page it \
                          with read_file instead of re-running the command.",
                         thousands(total)
@@ -522,9 +558,19 @@ impl Finished {
                 let _ = fs::remove_file(&path);
             }
         }
+        if self.cut {
+            fields.push((
+                "output_incomplete",
+                json_str(
+                    "Output was still arriving when the call stopped reading it; the rest is not \
+                     here.",
+                ),
+            ));
+        }
         let exit_note = exit_note::interpret(command, self.exit_code);
         let hint = match (self.exit_code, &exit_note) {
-            (0, _) => hints::masked_success(command, &output),
+            (0, _) => hints::masked_success(command, &output)
+                .or_else(|| hints::issue_texts(command, &output)),
             (_, None) => hints::failure(self.exit_code, &output),
             (_, Some(_)) => None,
         };
@@ -639,7 +685,12 @@ fn execute(
     }
     let _ = waiter.join();
     let status = child.wait().map_err(os_error)?;
-    drain(&inbox);
+    let most = if end == End::Interrupted {
+        DRAIN
+    } else {
+        DRAIN_MAX
+    };
+    let cut = !drain(&inbox, &collector, most);
 
     let (exit_code, suffix) = match end {
         End::Exited => (
@@ -661,6 +712,7 @@ fn execute(
         exit_code,
         end,
         spill,
+        cut,
     })
 }
 
@@ -758,18 +810,108 @@ fn group_gone(group: Pid, child: &mut Child, within: Duration) -> bool {
     }
 }
 
-/// Waits up to [`DRAIN`] for the reader to see the end of the output.
-fn drain(inbox: &mpsc::Receiver<Event>) {
-    let deadline = Instant::now() + DRAIN;
+/// Waits for the reader to see the end of the output or to get nothing more for [`DRAIN`]; false
+/// when output still arrives after `max`. The reader holds the collector while it writes the spill
+/// file, so a slow disk is waited for and does not count as silence.
+fn drain(inbox: &mpsc::Receiver<Event>, collector: &Mutex<Collector>, max: Duration) -> bool {
+    let mut seen = lock(collector).total_chars();
+    let start = Instant::now();
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match inbox.recv_timeout(left) {
-            Ok(Event::Eof) | Err(_) => return,
-            Ok(Event::Exited | Event::Interrupted) => {}
+        let silent = Instant::now() + DRAIN;
+        loop {
+            match inbox.recv_timeout(silent.saturating_duration_since(Instant::now())) {
+                Ok(Event::Eof) | Err(RecvTimeoutError::Disconnected) => return true,
+                Ok(Event::Exited | Event::Interrupted) => {}
+                Err(RecvTimeoutError::Timeout) => break,
+            }
         }
+        // Before the lock: a write that holds it is no output that goes on.
+        let late = start.elapsed() >= max;
+        let total = lock(collector).total_chars();
+        if total == seen {
+            return true;
+        }
+        if late {
+            return false;
+        }
+        seen = total;
     }
 }
 
 fn lock(collector: &Mutex<Collector>) -> MutexGuard<'_, Collector> {
     collector.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reader that stores ten chunks, each after `wait`, spent storing it as on a slow disk when
+    /// `storing`, else waiting for it, then sees the end; what [`drain`] says within `max` and the
+    /// chunks kept by then.
+    fn drained(wait: Duration, storing: bool, max: Duration) -> (bool, usize) {
+        let collector = Arc::new(Mutex::new(Collector::new(100, None)));
+        let sink = Arc::clone(&collector);
+        let (events, inbox) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            for _ in 0..10 {
+                if storing {
+                    let mut sink = lock(&sink);
+                    thread::sleep(wait);
+                    sink.append("x");
+                } else {
+                    thread::sleep(wait);
+                    lock(&sink).append("x");
+                }
+            }
+            let _ = events.send(Event::Eof);
+        });
+        let whole = drain(&inbox, &collector, max);
+        let kept = lock(&collector).total_chars();
+        reader.join().unwrap();
+        (whole, kept)
+    }
+
+    #[test]
+    fn output_a_slow_disk_delays_is_waited_for() {
+        let max = Duration::from_secs(30);
+        assert_eq!(drained(DRAIN * 5 / 4, true, max), (true, 10));
+    }
+
+    #[test]
+    fn an_end_right_after_a_long_write_is_seen() {
+        let collector = Arc::new(Mutex::new(Collector::new(100, None)));
+        let (events, inbox) = mpsc::channel();
+        let (started, running) = mpsc::channel();
+        let sink = Arc::clone(&collector);
+        let reader = thread::spawn(move || {
+            running.recv().unwrap();
+            thread::sleep(DRAIN / 2);
+            let mut sink = lock(&sink);
+            thread::sleep(DRAIN * 3);
+            sink.append("x");
+            drop(sink);
+            let _ = events.send(Event::Eof);
+        });
+        started.send(()).unwrap();
+        assert!(drain(&inbox, &collector, DRAIN * 2));
+        assert_eq!(lock(&collector).total_chars(), 1);
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn output_that_does_not_end_in_time_is_not_whole() {
+        let (whole, kept) = drained(DRAIN / 2, false, DRAIN);
+        assert!(!whole, "{kept}");
+        assert!((1..10).contains(&kept), "{kept}");
+    }
+
+    #[test]
+    fn a_pipe_held_open_in_silence_ends_the_wait() {
+        let (_held, inbox) = mpsc::channel();
+        let collector = Mutex::new(Collector::new(100, None));
+        let start = Instant::now();
+        assert!(drain(&inbox, &collector, DRAIN_MAX));
+        assert!(start.elapsed() < DRAIN_MAX);
+    }
 }

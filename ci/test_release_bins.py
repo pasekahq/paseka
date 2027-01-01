@@ -1,5 +1,10 @@
 """Unit tests of ci/release_bins.py: `python3 -m unittest ci.test_release_bins`."""
 
+import os
+import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -54,6 +59,73 @@ class Parse(unittest.TestCase):
         self.assertEqual(python_tuple((ROOT / "ci/install_run.py").read_text(), "BINS"), installed)
         self.assertEqual(
             python_tuple((ROOT / "ci/release_assets_run.py").read_text(), "BINARIES"), bins)
+
+
+class BuildDate(unittest.TestCase):
+    """ci/release.sh in a scratch repository, with a cargo that notes the date it gets and fails."""
+
+    COMMIT_TIME = "1600000000"
+
+    def setUp(self):
+        # The script ends while its second lane may still write: that must not fail the cleanup.
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = self.tmp / "repo"
+        (self.repo / "ci").mkdir(parents=True)
+        for name in ("release.sh", "annotations.sh"):
+            shutil.copy(ROOT / "ci" / name, self.repo / "ci" / name)
+        (self.repo / "plugins").mkdir()
+        (self.repo / "hive-py").mkdir()
+        (self.repo / "hive-py/requirements.lock").write_text("")
+        cargo = self.tmp / "bin/cargo"
+        cargo.parent.mkdir()
+        cargo.write_text(f'#!/bin/sh\necho "$SOURCE_DATE_EPOCH" >> "{self.tmp}/dates"\nexit 1\n')
+        cargo.chmod(0o755)
+        self.env = {k: v for k, v in os.environ.items()
+                    if k != "SOURCE_DATE_EPOCH" and not k.startswith("GIT_")}
+        self.env.update(PATH=f"{cargo.parent}:{os.environ['PATH']}", HOME=str(self.tmp), TMPDIR=str(self.tmp),
+                        CARGO_HOME=str(self.tmp / "cargo"),
+                        GIT_COMMITTER_DATE=f"{self.COMMIT_TIME} +0000")
+        git = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "one"]):
+            subprocess.run([*git, *args], env=self.env, check=True)
+
+    def dates(self, *args, **env):
+        """The dates the builds got, and the script's output."""
+        done = subprocess.run([str(self.repo / "ci/release.sh"), str(self.tmp / "out"), *args],
+                              env={**self.env, **env}, capture_output=True, text=True, check=False)
+        self.assertNotEqual(done.returncode, 0)
+        noted = self.tmp / "dates"
+        dates = set(noted.read_text().split()) if noted.exists() else set()
+        return dates, done.stdout + done.stderr
+
+    def test_a_build_takes_the_time_of_its_commit(self):
+        self.assertEqual(self.dates()[0], {self.COMMIT_TIME})
+        self.assertEqual(self.dates(SOURCE_DATE_EPOCH="")[0], {self.COMMIT_TIME})
+
+    def test_a_build_that_is_never_shipped_keeps_the_date_it_is_given(self):
+        self.assertEqual(self.dates(SOURCE_DATE_EPOCH="1700000000")[0], {"1700000000"})
+
+    def test_a_release_build_refuses_a_given_date(self):
+        dates, out = self.dates(str(self.tmp / "rebuild"), SOURCE_DATE_EPOCH="1700000000")
+        self.assertEqual(dates, set())
+        self.assertIn("SOURCE_DATE_EPOCH is set to 1700000000", out)
+
+    def test_a_date_that_is_no_number_fails(self):
+        dates, out = self.dates(SOURCE_DATE_EPOCH="yesterday")
+        self.assertEqual(dates, set())
+        self.assertIn("not a number of seconds: yesterday", out)
+
+    def test_only_the_jobs_with_the_faster_profile_set_a_date_and_it_is_one(self):
+        workflows = ROOT / ".github/workflows"
+        found = {path.name: re.findall(r"SOURCE_DATE_EPOCH: (.*?)(?: #.*)?\n", path.read_text())
+                 for path in sorted(workflows.glob("*.yml"))}
+        self.assertEqual({name: dates for name, dates in found.items() if dates},
+                         {"ci.yml": ['"1700000000"', '"1700000000"']})
+        jobs = re.split(r"\n  (?=[a-z0-9-]+:\n)", (workflows / "ci.yml").read_text())
+        self.assertEqual([job.split(":", 1)[0] for job in jobs if "SOURCE_DATE_EPOCH: " in job],
+                         ["systemd-units", "upgrade"])
 
 
 if __name__ == "__main__":

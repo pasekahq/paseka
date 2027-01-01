@@ -20,24 +20,42 @@ use crate::time;
 
 /// The tools paseka itself defines: the engine's built-in tools and the hive's tools. Any other
 /// name leaves as [`OTHER_TOOL`], a tool of an MCP server as [`MCP_TOOL`].
+/// `tests/tools.rs` compares the list with the engine's sources.
 pub const PASEKA_TOOLS: &[&str] = &[
     "archive_read",
     "archive_search",
+    "calendar_add",
+    "calendar_delete",
+    "calendar_events",
+    "core_prompt_propose",
     "forget",
+    "garden_answer",
     "garden_propose",
     "garden_review",
     "garden_search",
+    "mail_draft",
+    "mail_label",
+    "mail_read",
+    "mail_search",
+    "mail_send",
+    "mail_trash",
     "memory",
     "patch",
+    "plugin_disable",
+    "plugin_enable",
+    "plugins_list",
     "react_to_message",
     "read_file",
     "runs",
     "search_files",
+    "secrets_list",
     "session_search",
     "set_model",
     "skills_list",
     "skill_view",
     "terminal",
+    "ummanu",
+    "view_image",
     "web_extract",
     "web_search",
     "write_file",
@@ -445,105 +463,127 @@ pub fn days(date: &str, turns: &[(Turn, Vec<String>)]) -> Vec<c13::Day> {
     }
     by_route
         .into_iter()
-        .map(|(alias, turns)| {
-            let mut tools: BTreeMap<String, (u64, u64)> = BTreeMap::new();
-            let mut models: BTreeMap<(String, String), u64> = BTreeMap::new();
-            let mut errors: BTreeMap<&'static str, u64> = BTreeMap::new();
-            let mut signals: BTreeMap<&'static str, u64> = BTreeMap::new();
-            let mut day = c13::Day {
-                date: date.to_owned(),
-                route: route(Some(alias)),
-                turns: turns.len() as u64,
-                requests: 0,
-                tokens_in: 0,
-                tokens_out: 0,
-                compactions: 0,
-                tool_calls: 0,
-                tool_errors: 0,
-                tools: Vec::new(),
-                models: Vec::new(),
-                errors: Vec::new(),
-                first_visible_ms: percentiles(
-                    turns.iter().filter_map(|t| t.0.first_visible_ms).collect(),
-                ),
-                total_ms: percentiles(turns.iter().filter_map(|t| t.0.total_ms).collect()),
-                slow: 0,
-                cases: Vec::new(),
-            };
-            for (turn, raw) in turns.iter().map(|t| (&t.0, &t.1)) {
-                day.requests += turn.requests;
-                day.tokens_in += turn.tokens_in;
-                day.tokens_out += turn.tokens_out;
-                day.compactions += turn.compactions;
-                for call in &turn.tools {
-                    day.tool_calls += 1;
-                    day.tool_errors += u64::from(call.is_error);
-                    let entry = tools.entry(tool_name(&call.name)).or_default();
-                    entry.0 += 1;
-                    entry.1 += u64::from(call.is_error);
-                }
-                if let (Some(v), Some(m)) =
-                    (token(turn.vendor.as_deref()), token(turn.model.as_deref()))
-                {
-                    *models.entry((v, m)).or_default() += turn.requests;
-                }
-                let mut classes: Vec<&str> =
-                    turn.request_errors.iter().map(String::as_str).collect();
-                if classes.is_empty()
-                    && let Some(e) = turn.error.as_deref()
-                {
-                    classes.push(e);
-                }
-                for class in classes.into_iter().filter_map(error_class) {
-                    *errors.entry(class.as_str()).or_default() += 1;
-                }
-                let mut names = effective(raw, turn.positive);
-                if turn.positive {
-                    names.push("reaction_positive".to_owned());
-                }
-                day.slow += u64::from(names.iter().any(|s| s == "slow"));
-                for name in names.iter().filter_map(|s| signal(s)) {
-                    *signals.entry(name.as_str()).or_default() += 1;
-                }
-            }
-            day.tools = tools
-                .into_iter()
-                .map(|(name, (calls, errors))| c13::ToolCount {
-                    name,
-                    calls,
-                    errors,
-                })
-                .collect();
-            day.models = models
-                .into_iter()
-                .take(32)
-                .map(|((vendor, model), requests)| c13::ModelCount {
-                    vendor,
-                    model,
-                    requests,
-                })
-                .collect();
-            day.errors = errors
-                .into_iter()
-                .filter_map(|(class, count)| {
-                    Some(c13::ErrorCount {
-                        class: error_class(class)?,
-                        count,
-                    })
-                })
-                .collect();
-            day.cases = signals
-                .into_iter()
-                .filter_map(|(name, count)| {
-                    Some(c13::SignalCount {
-                        signal: signal(name)?,
-                        count,
-                    })
-                })
-                .collect();
-            day
-        })
+        .map(|(alias, turns)| day(date, route(Some(alias)), &turns))
         .collect()
+}
+
+/// The C13 day of the `turns` of one UTC `date` on `route`.
+fn day(date: &str, route: c13::RouteAlias, turns: &[&(Turn, Vec<String>)]) -> c13::Day {
+    let mut counts = Counts::default();
+    let mut day = c13::Day {
+        date: date.to_owned(),
+        route,
+        turns: turns.len() as u64,
+        requests: 0,
+        tokens_in: 0,
+        tokens_out: 0,
+        compactions: 0,
+        tool_calls: 0,
+        tool_errors: 0,
+        tools: Vec::new(),
+        models: Vec::new(),
+        errors: Vec::new(),
+        first_visible_ms: percentiles(turns.iter().filter_map(|t| t.0.first_visible_ms).collect()),
+        total_ms: percentiles(turns.iter().filter_map(|t| t.0.total_ms).collect()),
+        slow: 0,
+        cases: Vec::new(),
+    };
+    for (turn, raw) in turns.iter().map(|t| (&t.0, &t.1)) {
+        day.requests += turn.requests;
+        day.tokens_in += turn.tokens_in;
+        day.tokens_out += turn.tokens_out;
+        day.compactions += turn.compactions;
+        day.tool_calls += turn.tools.len() as u64;
+        day.tool_errors += turn.tools.iter().filter(|call| call.is_error).count() as u64;
+        day.slow += u64::from(counts.add(turn, raw));
+    }
+    counts.fill(&mut day);
+    day
+}
+
+/// The named counts of one day, every name projected.
+#[derive(Default)]
+struct Counts {
+    /// The calls of each tool and how many failed.
+    tools: BTreeMap<String, (u64, u64)>,
+    /// The requests of each vendor and model.
+    models: BTreeMap<(String, String), u64>,
+    errors: BTreeMap<&'static str, u64>,
+    signals: BTreeMap<&'static str, u64>,
+}
+
+impl Counts {
+    /// Adds `turn` with its `raw` signals; whether it was slow.
+    fn add(&mut self, turn: &Turn, raw: &[String]) -> bool {
+        for call in &turn.tools {
+            let entry = self.tools.entry(tool_name(&call.name)).or_default();
+            entry.0 += 1;
+            entry.1 += u64::from(call.is_error);
+        }
+        if let (Some(v), Some(m)) = (token(turn.vendor.as_deref()), token(turn.model.as_deref())) {
+            *self.models.entry((v, m)).or_default() += turn.requests;
+        }
+        let mut classes: Vec<&str> = turn.request_errors.iter().map(String::as_str).collect();
+        if classes.is_empty()
+            && let Some(e) = turn.error.as_deref()
+        {
+            classes.push(e);
+        }
+        for class in classes.into_iter().filter_map(error_class) {
+            *self.errors.entry(class.as_str()).or_default() += 1;
+        }
+        let mut names = effective(raw, turn.positive);
+        if turn.positive {
+            names.push("reaction_positive".to_owned());
+        }
+        for name in names.iter().filter_map(|s| signal(s)) {
+            *self.signals.entry(name.as_str()).or_default() += 1;
+        }
+        names.iter().any(|s| s == "slow")
+    }
+
+    /// Moves the counts into the lists of `day`.
+    fn fill(self, day: &mut c13::Day) {
+        day.tools = self
+            .tools
+            .into_iter()
+            .map(|(name, (calls, errors))| c13::ToolCount {
+                name,
+                calls,
+                errors,
+            })
+            .collect();
+        day.models = self
+            .models
+            .into_iter()
+            .take(32)
+            .map(|((vendor, model), requests)| c13::ModelCount {
+                vendor,
+                model,
+                requests,
+            })
+            .collect();
+        day.errors = self
+            .errors
+            .into_iter()
+            .filter_map(|(class, count)| {
+                Some(c13::ErrorCount {
+                    class: error_class(class)?,
+                    count,
+                })
+            })
+            .collect();
+        day.cases = self
+            .signals
+            .into_iter()
+            .filter_map(|(name, count)| {
+                Some(c13::SignalCount {
+                    signal: signal(name)?,
+                    count,
+                })
+            })
+            .collect();
+    }
 }
 
 fn date_or_epoch(date: &str) -> String {
@@ -711,7 +751,7 @@ const KINDS: &[(&str, &[(&str, Field)])] = &[
         &[
             (
                 "trigger",
-                OneOf(&["threshold", "context_too_long", "proactive_prune"]),
+                OneOf(&["threshold", "context_too_long", "proactive_prune", "idle"]),
             ),
             ("ms", Number),
             ("messages_before", Number),

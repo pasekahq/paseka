@@ -3,13 +3,15 @@
 //! visibility rule with its space, source, viewer and membership builders, the garden of the
 //! read leak test over it and the garden of the merge rule with its judge's queue, the entity,
 //! fact and candidate builders and the seedbed record
-//! writer, the night's merge of two entities, the synthetic garden of the decision journal with
+//! writer, the night's merge of two entities, the owner's split of one and its undo, the
+//! identifiers of people as proposed and as stored, the synthetic garden of the decision journal with
 //! its decisions, the garden that keeps an owner with its bulk import through the night's path, the scripted judge and the
 //! one without verdicts that lets every waiting fact in, what C7 `search` and `pointers` answer
 //! the owner or a person, the pages of C7 `people`, `person` and `person_facts`, the summaries
 //! of people due, handed over and shown, the owner's forget and its clearing, every row of a store
-//! as text, and the gardens fed the same records that a rebuild from the archive compares,
-//! with the old one's decisions and their apply.
+//! as text, the counted statements of a fact, the pairs `merge_take` offers and a verdict of the merge judge, and the gardens fed the
+//! same records that a rebuild from the archive compares, with the old one's decisions, their apply
+//! and a second one.
 //! A test file adds its own methods to [`Scratch`] in an `impl Scratch` block of its own.
 
 // Each test crate compiles this module and uses only a subset of it.
@@ -25,8 +27,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use paseka_garden::api::{ApiConfig, Garden, Hybrid, MAX_SEEDBED_BATCH};
+use paseka_garden::api::{ApiConfig, ApiError, Garden, Hybrid, MAX_SEEDBED_BATCH};
 use paseka_garden::dated::parse_day;
+use paseka_garden::decisions::{Decision, DecisionKind};
 use paseka_garden::edge::{Edge, EdgeConfig, Hinted};
 use paseka_garden::embed::HashEmbedder;
 use paseka_garden::judge;
@@ -43,10 +46,12 @@ use paseka_garden::search::{PointerGate, index_missing};
 use paseka_garden::second::Provider;
 use paseka_garden::serve::{Server, Settings};
 use paseka_garden::store::{
-    ForgetRef, Link, LinkReason, MergeOrigin, Merged, Store, starting_domains,
+    ForgetRef, Link, LinkReason, MergeOrigin, MergeVerdict, Merged, Sameness, Store,
+    starting_domains,
 };
 use paseka_garden::wire::c7;
 use paseka_garden::worker::{Clock, Schedule};
+use serde_json::Value;
 
 /// A clock the test sets, shared by every clone (the request path and the worker).
 #[derive(Clone, Default)]
@@ -348,6 +353,12 @@ pub(crate) fn accept(g: &mut Garden, req: &c7::ProposeRequest, now: i64) -> Stri
     outcome.fact_id.clone().unwrap()
 }
 
+/// Accepts `req` at `at` ([`accept`]); the entity its fact is about.
+pub(crate) fn about(g: &mut Garden, req: &c7::ProposeRequest, at: i64) -> String {
+    let id = accept(g, req, at);
+    g.store().fact(&FactId(id)).unwrap().unwrap().entity.0
+}
+
 /// The judge of [`done`].
 pub(crate) const JUDGE: &str = "scripted judge-v1";
 
@@ -580,10 +591,66 @@ pub(crate) fn hits(
         .collect()
 }
 
-/// Proposes `c` at `now`, which repeats a current fact.
+/// Proposes `c` at `now`, which repeats a current fact; an equal candidate proposed before would be
+/// a retried call, which writes nothing.
 pub(crate) fn repeat(g: &mut Garden, c: &c7::ProposeRequest, now: i64) {
     let outcome = &bulk_import(g, std::slice::from_ref(c), now)[0];
     assert_eq!(outcome.status, c7::ProposalStatus::Duplicate, "{outcome:?}");
+}
+
+/// The owner's decision on the waiting `proposal`.
+pub(crate) fn resolved(
+    g: &mut Garden,
+    proposal: &str,
+    action: c7::ResolveAction,
+    entity: Option<&str>,
+    at: i64,
+) -> c7::ProposalStatus {
+    let req = c7::ResolveRequest {
+        proposal_id: proposal.into(),
+        action,
+        replacement: None,
+        entity: entity.map(str::to_owned),
+    };
+    g.garden_resolve(&req, at).unwrap().status
+}
+
+/// Writes `c` at `now` ([`accept`]) and lets it past the night's judge; the fact's id.
+pub(crate) fn let_in(g: &mut Garden, c: &c7::ProposeRequest, now: i64) -> String {
+    let id = accept(g, c, now);
+    settle(&mut g.store_mut(), now);
+    id
+}
+
+/// A candidate about Ada Example that `source` said in `source_ref` ([`cand_from`]).
+pub(crate) fn said_by(source: c7::SourceKind, source_ref: &str, fact: &str) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        source_kind: Some(source),
+        ..cand_from(source_ref, fact)
+    }
+}
+
+/// The statements C7 `search` counts at `now` for the fact that says `text`.
+pub(crate) fn stated(g: &mut Garden, text: &str, now: i64) -> c7::FactStatements {
+    searched(g, None, text, None, Some(true), Some(20), now)
+        .into_iter()
+        .find(|f| f.fact == text)
+        .unwrap()
+        .statements
+        .unwrap()
+}
+
+/// The counts of a fact `first` stated by that kind of source: `owner`, `agents`, `other`,
+/// `unknown`.
+pub(crate) fn by_kind(first: c7::SourceKind, counts: [u64; 4]) -> c7::FactStatements {
+    let [owner, agents, other, unknown] = counts;
+    c7::FactStatements {
+        first: Some(first),
+        owner,
+        agents,
+        other,
+        unknown,
+    }
 }
 
 /// The ids of the facts and records `facts`, in order.
@@ -1130,6 +1197,8 @@ pub(crate) fn candidate(text: &str, source: c7::SourceKind) -> c7::ProposeReques
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
+        takes_back: None,
     }
 }
 
@@ -1151,6 +1220,16 @@ pub(crate) fn cand(entity: &str, fact: &str) -> c7::ProposeRequest {
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
+        takes_back: None,
+    }
+}
+
+/// [`cand`] about Ada Example from `source_ref`.
+pub(crate) fn cand_from(source_ref: &str, fact: &str) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        source_ref: source_ref.into(),
+        ..cand("Ada Example", fact)
     }
 }
 
@@ -1195,20 +1274,87 @@ pub(crate) fn admin_section(source_ref: &str) -> c7::ProposeRequest {
     }
 }
 
-/// Processes the record `r` of `c` through `seedbed_done` at `now` into the one fact
-/// [`ADMIN_FACT`] from the `source_ref` of `c`, and lets it in ([`settle`]).
-pub(crate) fn lift_admin_fact(g: &mut Garden, r: &str, c: &c7::ProposeRequest, now: i64) {
+/// Processes the record `r` through `seedbed_done` at `now` into `candidates`; their outcomes.
+pub(crate) fn process_into(
+    g: &mut Garden,
+    r: &str,
+    candidates: Vec<c7::ProposeRequest>,
+    now: i64,
+) -> Vec<c7::ProposeResponse> {
     let done = c7::SeedbedDoneRequest {
         items: vec![c7::SeedbedDoneItem {
             r#ref: r.into(),
-            candidates: Some(vec![c7::ProposeRequest {
-                source_ref: c.source_ref.clone(),
-                ..cand("Ada", ADMIN_FACT)
-            }]),
+            candidates: Some(candidates),
         }],
     };
-    let items = g.garden_seedbed_done(&done, now).unwrap().items;
-    assert_eq!(items[0].outcomes[0].status, c7::ProposalStatus::Accepted);
+    let answer = g.garden_seedbed_done(&done, now).unwrap();
+    assert!(answer.failed.is_none(), "{:?}", answer.failed);
+    answer.items.into_iter().flat_map(|i| i.outcomes).collect()
+}
+
+/// Writes the record `c` at `now`, processes it into `candidates` ([`process_into`]) and lets them
+/// in ([`settle`]); the record's ref and the ids of the facts.
+pub(crate) fn lifted(
+    g: &mut Garden,
+    c: &c7::ProposeRequest,
+    candidates: Vec<c7::ProposeRequest>,
+    now: i64,
+) -> (String, Vec<String>) {
+    let record = g.garden_propose(c, now).unwrap().proposal_id;
+    let outcomes = process_into(g, &record, candidates, now);
+    settle(&mut g.store_mut(), now);
+    let facts = outcomes.into_iter().map(|o| o.fact_id.unwrap()).collect();
+    (record, facts)
+}
+
+/// The judge's `relation` of the waiting `fact` to its hint `hint` at `now`, which must be applied as
+/// `applied`; the id of the change.
+pub(crate) fn judged(
+    g: &mut Garden,
+    fact: &str,
+    hint: &str,
+    relation: c7::ReconcileRelation,
+    applied: c7::ReconcileApplied,
+    now: i64,
+) -> u64 {
+    taken(g, None, now);
+    let verdicts = vec![verdict(hint, relation, "scripted")];
+    let items = done(g, vec![(fact.into(), verdicts)], now);
+    assert_eq!(items[0].outcomes[0].applied, applied, "{fact} and {hint}");
+    items[0].outcomes[0].change_id.unwrap()
+}
+
+/// The owner's message `msg:11` about Ada Example says `text` at `now`, and the judge finds that it
+/// supersedes the fact `old`; the id of the change.
+pub(crate) fn corrected(g: &mut Garden, old: &str, text: &str, now: i64) -> u64 {
+    let new = accept(g, &cand_from("msg:11", text), now);
+    judged(
+        g,
+        &new,
+        old,
+        c7::ReconcileRelation::Supersedes,
+        c7::ReconcileApplied::Superseded,
+        now,
+    )
+}
+
+/// Whether C7 `search` answers the owner for `q` at `now`, as of `as_of`, with the record `r` as a
+/// passage.
+pub(crate) fn is_passage(g: &mut Garden, r: &str, q: &str, as_of: Option<i64>, now: i64) -> bool {
+    searched(g, None, q, as_of, None, Some(20), now)
+        .iter()
+        .any(|f| f.fact_id.as_deref() == Some(r) && f.passage == Some(true))
+}
+
+/// Processes the record `r` of `c` through `seedbed_done` at `now` into the one fact
+/// [`ADMIN_FACT`] from the `source_ref` of `c`, and lets it in ([`settle`]).
+pub(crate) fn lift_admin_fact(g: &mut Garden, r: &str, c: &c7::ProposeRequest, now: i64) {
+    let fact = c7::ProposeRequest {
+        source_ref: c.source_ref.clone(),
+        ..cand("Ada", ADMIN_FACT)
+    };
+    let outcomes = process_into(g, r, vec![fact], now);
+    assert_eq!(outcomes[0].status, c7::ProposalStatus::Accepted);
     settle(&mut g.store_mut(), now);
 }
 
@@ -1232,6 +1378,121 @@ pub(crate) fn merge(g: &mut Garden, from: &str, into: &str, at: i64) -> i64 {
         .merge_entities(&entity_id(from), &entity_id(into), &night, at)
         .unwrap()
         .id
+}
+
+/// The judge of [`merge_verdict`].
+pub(crate) const MERGE_JUDGE: &str = "scripted merge-v1";
+
+/// The verdict of the night's judge on the pair of `a` and `b` that no merge followed.
+pub(crate) fn merge_verdict(a: &str, b: &str, verdict: Sameness) -> MergeVerdict {
+    MergeVerdict {
+        a: entity_id(a),
+        b: entity_id(b),
+        verdict,
+        reason: Some("scripted reason".into()),
+        judge: MERGE_JUDGE.into(),
+        prompt_version: Some("merge-v1".into()),
+        by: "night".into(),
+        at: T0,
+        merge: None,
+    }
+}
+
+/// The pairs C7 `merge_take` offers at `now`.
+pub(crate) fn merge_take(g: &Garden, now: i64) -> Vec<c7::MergeItem> {
+    g.garden_merge_take(&c7::MergeTakeRequest { limit: None }, now)
+        .unwrap()
+        .items
+}
+
+/// The entities of each pair of `items`.
+pub(crate) fn pair_ids(items: &[c7::MergeItem]) -> Vec<(String, String)> {
+    items
+        .iter()
+        .map(|i| (i.a.entity.clone(), i.b.entity.clone()))
+        .collect()
+}
+
+/// A new entity `name`.
+pub(crate) fn new(name: &str) -> c7::SplitInto {
+    c7::SplitInto {
+        entity: None,
+        name: Some(name.into()),
+        aliases: None,
+    }
+}
+
+/// The owner's order to move `facts` off `entity`.
+pub(crate) fn order(entity: &str, facts: &[&str], into: c7::SplitInto) -> c7::SplitRequest {
+    c7::SplitRequest {
+        entity: entity.into(),
+        facts: facts.iter().map(|f| (*f).to_owned()).collect(),
+        into,
+        asked_by: "owner".into(),
+        reason: Some("two people of one first name".into()),
+    }
+}
+
+/// Reverses the split `split_id` at `at`.
+pub(crate) fn undo(
+    g: &mut Garden,
+    split_id: u64,
+    at: i64,
+) -> Result<c7::SplitUndoResponse, ApiError> {
+    g.garden_split_undo(&c7::SplitUndoRequest { split_id }, at)
+}
+
+/// The current fact of `g` that says `text`.
+pub(crate) fn fact_saying(g: &Garden, text: &str) -> String {
+    g.store()
+        .conn()
+        .query_row(
+            "SELECT id FROM facts WHERE text = ?1 AND superseded_at IS NULL",
+            [text],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// The identifier `value` of `of_type` as a proposal gives it.
+pub(crate) fn identifier(of_type: c7::IdentifierType, value: &str) -> c7::PersonIdentifier {
+    c7::PersonIdentifier {
+        r#type: of_type,
+        value: value.into(),
+    }
+}
+
+/// The Telegram user id `id` as a proposal gives it.
+pub(crate) fn account(id: &str) -> c7::PersonIdentifier {
+    identifier(c7::IdentifierType::TelegramUser, id)
+}
+
+/// An owner's candidate from `msg:<n>` about the person `name` with the `identifiers`.
+pub(crate) fn telling(
+    name: &str,
+    fact: &str,
+    n: usize,
+    identifiers: &[c7::PersonIdentifier],
+) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        identifiers: Some(identifiers.to_vec()),
+        ..cand_of(name, c7::EntityKind::Person, fact, n)
+    }
+}
+
+/// The stored identifiers, each as its entity, type, value and source, in the order written.
+pub(crate) fn identifiers(g: &Garden) -> Vec<String> {
+    g.store()
+        .conn()
+        .prepare(
+            "SELECT entity || ' ' || type || ' ' || value || ' ' || source_ref
+             FROM person_identifiers ORDER BY id",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 /// When the decisions of [`decide`] start; they are a second apart.
@@ -1371,6 +1632,25 @@ pub(crate) fn apply(new: &mut Garden, old: &mut Garden, at: i64) -> Vec<String> 
         .apply_decisions(&mut old.store_mut(), at)
         .unwrap()
         .lines()
+}
+
+/// Applies the journal of `old`, `entries` long, once more at `at` to `rebuilt`, which holds the
+/// effect of each: every one is present and no row changes.
+pub(crate) fn takes_nothing_more(rebuilt: &mut Garden, old: &mut Garden, entries: usize, at: i64) {
+    let rows = all_rows(rebuilt.store());
+    assert_eq!(
+        apply(rebuilt, old, at),
+        [format!("applied 0 present {entries} pending 0 refused 0")]
+    );
+    assert_eq!(all_rows(rebuilt.store()), rows);
+}
+
+/// What each of `decisions` decided, by whom and with which payload.
+pub(crate) fn payloads(decisions: &[Decision]) -> Vec<(DecisionKind, &str, &Value)> {
+    decisions
+        .iter()
+        .map(|d| (d.kind, d.by.as_str(), &d.payload))
+        .collect()
 }
 
 /// When a garden of [`fed`] imports its records, before the decisions of [`DECIDED`].

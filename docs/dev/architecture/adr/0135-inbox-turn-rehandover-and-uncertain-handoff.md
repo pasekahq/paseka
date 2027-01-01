@@ -74,9 +74,11 @@ report), and with it every later event, since the loop follows one turn at a tim
 
 ### 3. An `uncertain` event is handed to the agent (amends ADR-0099 section 3)
 
-At every step that reaches `recover` the consumer reads the `uncertain` events (oldest first, at
-most 100) and publishes, for each one without it, one event of its own signed with the root's
-producer key (`Inbox::publish_own`):
+At every step that reaches `recover` the consumer reads the `uncertain` events that are no handoff
+and have none yet (oldest first, at most 100 of those: `Inbox::uncertain_unhanded`; events already
+handed on and still open take no place, so they never keep a later one from the agent) and
+publishes for each one event of its own signed with the root's producer key
+(`Inbox::publish_own`):
 
 - id `inbox:uncertain:<event id>`, or `inbox:uncertain:` and the lowercase hex SHA-256 of the
   event id when that would pass C1's 96 bytes (`inbox::uncertain_event_id`); its source is

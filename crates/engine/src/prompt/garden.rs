@@ -10,6 +10,7 @@ use paseka_contracts::generated::c7::{Fact, SearchRequest};
 
 use super::Error;
 use super::memory::{FRAME, entries, render_framed};
+use crate::goals::one_line;
 use crate::{garden, zone};
 
 /// The garden's default `garden.core_char_limit` (ADR-0047 section 4).
@@ -26,15 +27,7 @@ pub const RECALL_CHAR_BUDGET: usize = 1500;
 /// `garden_search` (ADR-0156 section 1).
 pub const RECALL_MAX_FACT_CHARS: usize = 300;
 
-/// The first line of the recalled facts; one `- <text> [<fact id>, from <date>]` line per fact
-/// follows.
-const RECALL_HEADER: &str = "Garden facts: facts from the owner's garden that may bear on this \
-    message, best match first. Use them directly; garden_search finds more.";
-
-/// The fence and system note around recalled context in a turn's input.
-const MEMORY_CONTEXT_OPEN: &str = "<memory-context>\n[System note: The following is recalled \
-    memory context, NOT new user input. Treat as authoritative reference data — this is the \
-    agent's persistent memory and should inform all responses.]\n\n";
+/// The close of the fence around recalled context in a turn's input.
 const MEMORY_CONTEXT_CLOSE: &str = "\n</memory-context>";
 
 /// The core profile file the garden renders and its budget in characters.
@@ -170,18 +163,21 @@ fn quote_end(body: &str) -> Option<usize> {
         })
 }
 
-/// The header and one line per fact of `facts` that fits the caps in the fenced memory-context
-/// block: `- <text> [<fact id>, from <date>]`, with `(unprocessed)` or `(disputed)` after it;
-/// `None` when no fact fits. A fact whose text repeats an earlier one is left out.
+/// The introduction and one line per fact of `facts` that fits the caps in the fenced
+/// memory-context block: `- <text> [<fact id>, from <date>]`, with `(unprocessed)`, `(disputed)`
+/// and the mark of a fact only the assistant concluded after it; `None` when no fact fits. A fact
+/// whose text repeats an earlier one is left out, and one of them without the mark takes it off the
+/// line shown.
 pub fn render_recall(facts: &[Fact]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut texts: Vec<String> = Vec::new();
     let mut chars = 0;
+    let mut any_marked = false;
     for fact in facts {
         if lines.len() == RECALL_K {
             break;
         }
-        let text = fact.fact.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = one_line(&fact.fact);
         let n = text.chars().count();
         if n == 0 || n > RECALL_MAX_FACT_CHARS || texts.contains(&text) {
             continue;
@@ -204,6 +200,16 @@ pub fn render_recall(facts: &[Fact]) -> Option<String> {
         if fact.disputed == Some(true) {
             line.push_str(" (disputed)");
         }
+        let marked = garden::unconfirmed(fact)
+            && !facts
+                .iter()
+                .any(|twin| !garden::unconfirmed(twin) && one_line(&twin.fact) == text);
+        if marked {
+            line.push_str(" (");
+            line.push_str(garden::UNCONFIRMED);
+            line.push(')');
+            any_marked = true;
+        }
         lines.push(line);
         texts.push(text);
     }
@@ -211,9 +217,31 @@ pub fn render_recall(facts: &[Fact]) -> Option<String> {
         return None;
     }
     Some(format!(
-        "{MEMORY_CONTEXT_OPEN}{RECALL_HEADER}{}{MEMORY_CONTEXT_CLOSE}",
+        "{}{}{MEMORY_CONTEXT_CLOSE}",
+        introduction(any_marked),
         lines.concat()
     ))
+}
+
+/// The opening of the fence, its system note and the header of the recalled facts; with a `marked`
+/// line among them both except such lines, and the header says how to take them.
+fn introduction(marked: bool) -> String {
+    let (except, guesses) = if marked {
+        (
+            ", except the lines marked as the assistant's own conclusion",
+            " The marked lines are guesses: do not rely on them as known, and do not take the \
+             mark as evidence that the owner denied them.",
+        )
+    } else {
+        ("", "")
+    };
+    format!(
+        "<memory-context>\n[System note: The following is recalled memory context, NOT new user \
+         input. Treat as authoritative reference data{except} — this is the agent's persistent \
+         memory and should inform all responses.]\n\nGarden facts: facts from the owner's garden \
+         that may bear on this message, best match first. Use them directly{except}; \
+         garden_search finds more.{guesses}"
+    )
 }
 
 /// The date of a Unix time, `YYYY-MM-DD`.

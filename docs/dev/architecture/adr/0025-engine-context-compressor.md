@@ -3,7 +3,7 @@
 Status: accepted
 Date: 2026-11-18
 Affects: crates/engine
-Amended by: ADR-0110 (a route without `context_length` takes the default window of the model qb pins to it); the amendment of 2026-12-15 in section 4 (a session over the threshold is compacted while idle in `serve`; a turn compacts between its steps only from the emergency limit).
+Amended by: ADR-0110 (a route without `context_length` takes the default window of the model qb pins to it); the amendment of 2026-12-15 in section 4 (a session over the threshold is compacted while idle in `serve`; a turn compacts between its steps only from the emergency limit), and that of 2026-12-28 there (a detached turn too).
 Amended by: ADR-0168 (the rough token estimate is calibrated on the engine's own requests and
 charges thinking), ADR-0179 (old tail output is replaced by pointers, and the summary's template),
 ADR-0098 (the pruning pass over old tool output before compaction).
@@ -32,20 +32,19 @@ drops that state.
 `crates/engine/src/agent.rs` ports the triggers of a turn:
 
 - Before every step, the prompt tokens of the last step's C8 usage (input plus cache read and
-  write) are compared with the turn's limit between steps (`Compaction::between_steps`): the
-  emergency limit `Window::emergency_tokens`, halfway from the route's threshold to its context
-  length, and the threshold itself once the turn writes a detached turn's background session
-  (section 4). At or above it, and with no cooldown or anti-thrash guard holding, the turn's
+  write) are compared with the turn's limit between steps, the emergency limit
+  `Window::emergency_tokens`, halfway from the route's threshold to its context length, in the
+  chat and in the background alike (section 4). At or above it, and with no cooldown or anti-thrash guard holding, the turn's
   conversation is compacted and the step sends the compacted set. At the start of a turn the
-  last stored step gives the usage, unless the live set ends in a compaction row written after
-  it. Without a reading a rough count of the request is used; right after a compaction none.
+  last stored step gives the usage, unless a compaction was written after it. Without a reading a rough count of the request is used; right after a compaction none.
 - A step answered `context_too_long` compacts the conversation and, when the compaction dropped a
   message or cut 5 % of the rough tokens, waits 2 s and sends the step again under the next
   request id. A second `context_too_long` ends the turn with
   `Context length exceeded: max compression attempts (1) reached.`; a compaction without
   progress ends it with `Context length exceeded (N tokens). Cannot compress further.`
   (`Ended::ContextExhausted`, one stderr line and exit 1 from `ulei-engine run`).
-- Both triggers share one compaction per turn (`MAX_COMPRESSION_ATTEMPTS`). The first step usage
+- Both triggers share one compaction per turn (`MAX_COMPRESSION_ATTEMPTS`). One before a step that
+  its failed summary turn aborted is not counted: the cooldown, from the end of that turn, limits the next. The first step usage
   after a completed compaction whose prompt tokens are above 0 and under the turn's limit between
   steps in the window in use (the configured one, else the 256,000 overflow window) gives the
   turn its compaction back; a rough estimate never does. A retried step's own answer comes before any
@@ -115,16 +114,16 @@ the summary budget, which stays prompt guidance (`Target ~N tokens`) as in the r
 | `_strip_historical_media`, the image branches of the prune, serialize and estimate helpers | image parts replaced or counted | not ported | No engine message carries an image. |
 | `compress` | summary rows flagged with `_compressed_summary` and `_compressed_summary_has_user_turn` | no flags; summaries are recognized by their content and the provenance by the no-user sentinel | C8 stores C4G messages only, as the reference's session store drops the flags. |
 | `_strip_summary_prefix` | also strips `_HISTORICAL_SUMMARY_PREFIXES` | strips the current and the legacy prefix | No journal holds a handoff of an older build. |
-| `_is_synthetic_compression_user_turn` | knows the continuation texts, the step-limit request, the loop's nudges and the todo and background-process markers | knows the continuation texts, the step-limit request, the engine's two nudges and the background-process prefix | The other texts have no engine source. |
+| `_is_synthetic_compression_user_turn` | knows the continuation texts, the step-limit request, the loop's nudges and the todo and background-process markers | knows the continuation texts, the step-limit request, the engine's three nudges and the background-process prefix | The other texts have no engine source. |
 | `compress` phase 4 | appends a compaction note to a system message at index 0 | not reached | The system prompt is stored apart from the live set (ADR-0014), as on the reference's automatic path. |
-| `compress` | the no-op branches return the pruned list and count an ineffective compaction | nothing is stored and the caller gets `Skip`; no counter | A skip changes no message; the anti-thrash guard counts the compactions whose next real prompt stayed over the threshold, as `update_from_response` does. |
+| `compress` | the no-op branches return the pruned list and count an ineffective compaction | the pruned list is kept (`Compression::Pruned`) when pruning freed at least 5 % of the rough tokens, else nothing is stored and the caller gets `Skip`; no counter | The tail always holds the turn's request, so after two compactions of a long turn only its own steps are left: without the pruned list it ran into the window and ended (issue 1193). A skip changes no message; the anti-thrash guard counts the compactions whose next real prompt stayed over the threshold, as `update_from_response` does. |
 | `compress` | feasibility skip after an ineffective compaction (`_FEASIBILITY_SKIP_MIDDLE_FRACTION`) | not ported | It reads the counter above. |
 | `compress` | `_prune_stale_reasoning_replay` | not ported | No C4G block carries replayed reasoning items. |
 | `_generate_summary` | the memory provider section | not ported | The engine has no memory provider; the reference default passes none. |
 | `_record_compression_failure_cooldown`, `get_active_compression_failure_cooldown`, `_persist_ineffective_compression_count`, `_persist_fallback_compression_streak` | the cooldown and the anti-thrash counters persisted in the session store | kept in the `Compressor` of the session; `ulei-engine run` runs one turn per process, so they last one turn | C8 has no column for them. |
 | `conversation_loop.py` context overflow | up to `max_compression_attempts` (3) compactions per turn, shared with the pre-API and post-tool gates and re-armed by `_should_rearm_compression_budget` when the first real prompt count after a completed compaction is under the threshold | one (`MAX_COMPRESSION_ATTEMPTS`), re-armed the same way, and the text names it: `Context length exceeded: max compression attempts (1) reached.` | DoD d1 of the sprint: `context_too_long` compacts once and retries once, a second one ends the turn with one line. |
 | `conversation_loop.py` pre-API gate, post-tool gate, `turn_context.py` prologue preflight | the pre-API and prologue gates compare a rough request estimate, deferred to real usage by `should_defer_preflight_to_real_usage`; the post-tool gate compares `last_prompt_tokens` | one gate before every step on the last step's usage, a rough count of the request only without a reading | DoD d1 of the sprint: the threshold is read from the last step's C8 usage. |
-| `conversation_loop.py` pre-API gate, post-tool gate | a turn compacts before an API call whose prompt reached the threshold | an attached turn compacts between its steps only from the emergency limit; `serve` compacts a session over the threshold while it is idle (section 4) | Owner direction: the owner's answer never waits for a compaction below an emergency. |
+| `conversation_loop.py` pre-API gate, post-tool gate | a turn compacts before an API call whose prompt reached the threshold | a turn compacts between its steps only from the emergency limit; `serve` compacts a session over the threshold while it is idle (section 4) | Owner direction: the owner's answer never waits for a compaction below an emergency. |
 | `get_model_context_length` | an unknown window resolves to `DEFAULT_FALLBACK_CONTEXT` (256,000) and compacts at its threshold | a route without `context_length` runs no compaction before a step; an overflow compaction sizes its tail and summary by 256,000 | C4G routes report no window; a guessed one would compact a small route too late or a large one too early. |
 | `conversation_loop.py` context overflow | `get_context_length_from_provider_error` lowers the window, `parse_available_output_tokens_from_error` and `is_output_cap_error` lower `max_tokens` or fail fast | not ported | `context_too_long` is a C4G class without the provider's text or limits. |
 | `conversation_loop.py`, `conversation_compression.py` | the compression lock and its refunded attempts, `_should_skip_model_call_for_reference_handoff`, the status messages | not ported | One engine process runs one turn of a session; the engine has no status channel. |
@@ -134,7 +133,7 @@ the summary budget, which stays prompt guidance (`Target ~N tokens`) as in the r
 
 In `paseka-engine serve` an owner's answer never waits for a threshold compaction:
 
-- An attached turn compacts between its steps only when the prompt reached the emergency limit,
+- A turn compacts between its steps only when the prompt reached the emergency limit,
   halfway from the threshold to the route's context length: strictly between the two, so a turn
   over the threshold answers without a summary turn and one about to overflow still compacts
   before the vendor refuses it. A `context_too_long` answer compacts and retries as above.
@@ -146,16 +145,20 @@ In `paseka-engine serve` an owner's answer never waits for a threshold compactio
   5 minutes, `auto_1h` 1 hour) less `compress::IDLE_COMPACTION_MARGIN`, 90 s, longer than the
   summary turn of a long session takes, so the summary finishes while the cache still holds the
   session and the owner's next turn starts on the short history; with `off` there is no cache to
-  wait for and the compaction starts as the session goes idle.
+  wait for and the delay is `compress::IDLE_COMPACTION_FLOOR`, 30 s, so that a quick follow-up
+  message does not cancel a summary turn that has just started.
 - A turn that starts in the session meanwhile, an owner turn or an inbox turn alike, fires the
   compaction's interrupt and starts at once on the history as it was: the summary turn is
   cancelled at qb, and the compacted set is stored only under the lanes lock while the lane still
   holds that compaction, so no turn waits for it and two writers never touch one journal session.
   A drain abandons it the same way. One stderr line says whether it was stored, failed or was
   abandoned after its wait.
-- A detached turn keeps compacting its background session between steps from the threshold, as
-  before: no owner waits for its steps, and a background session has no idle lane of its own
-  (ADR-0140, ADR-0149).
+- A detached turn follows the same limit (amendment of 2026-12-28). It used to compact its
+  background session from the threshold, on the ground that no owner waits for its steps. The owner
+  does wait for its answer: a turn of a session already over the threshold paid for a summary turn
+  as soon as it went to the background, in one week 125 of 187 detached turns, 7.6 s at the median.
+  A background session has no idle lane of its own and needs none: it ends with its turn. The price
+  is a longer prompt for the steps between the two limits.
 - `paseka-engine run` has no idle time: its turns compact between steps only from the emergency
   limit, and before the first step of the next turn when the last one ended at or above it.
 
@@ -210,7 +213,8 @@ The sections named below are those of the retired record, so an old reference st
   compacts only after `context_too_long`.
 - Decision 2: `serve` reads the routes once after it binds its socket and writes one stderr line
   with each alias, its window and the source of it. A turn reads them again only when that read
-  failed; each C6 `set_route` replaces them with its own read. `run` reads them only for a route
+  failed; each C6 `set_route` replaces them with its own read, and so does a turn whose answer would
+  be told as a model switch (ADR-0031), before it is told (amended 2026-12-29). `run` reads them only for a route
   without the setting. A failed read never fails a turn: the setting alone decides.
 - Decision 3: the table is the reference's at the pinned version without its nine keys that hold
   capitals, which a match against the lowercase id never reaches. A new model family gets a window

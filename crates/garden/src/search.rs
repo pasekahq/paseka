@@ -778,10 +778,11 @@ impl Basis {
 
 /// The `k` facts nearest to `fact` among those about its entity and the entities that share a
 /// name or an alias with it that hold at (`valid_at`, `known_at`), other than it and other than
-/// those `skip` names, private ones included, best first (ADR-0096 section 1). With a vector of
-/// `model` for `fact` they are ranked by cosine of the stored vectors of `model`, ties by id,
-/// with no threshold and no lexical ranking (a fact without such a vector is not ranked);
-/// otherwise, and always without `model`, by the lexical ranking of its text.
+/// those `skip` names, private ones included, best first (ADR-0096 section 1). For a `fact` that is
+/// not over at `known_at` they include those that begin after `valid_at`, since it may move or
+/// cancel what they say is ahead. With a vector of `model` for `fact` they are ranked by cosine of
+/// the stored vectors of `model`, ties by id, with no threshold and no lexical ranking (a fact
+/// without such a vector is not ranked); otherwise, and always without `model`, by the lexical ranking of its text.
 ///
 /// # Errors
 ///
@@ -796,6 +797,7 @@ pub fn nearest(
     skip: &dyn Fn(&FactId) -> bool,
 ) -> Result<(Vec<FactId>, Basis), SearchError> {
     let entities = siblings(store, &fact.entity)?;
+    let later = fact.valid_to.is_none_or(|end| known_at < end);
     if let Some(model) = model
         && let Some(own) = store.vector_of(&fact.id, model)?
     {
@@ -803,7 +805,7 @@ pub fn nearest(
         let mut holds = false;
         let mut dense: Vec<(FactId, f32)> = Vec::new();
         for e in &entities {
-            store.each_vector_of(e, model, (valid_at, known_at), &mut |id, v| {
+            store.each_vector_of(e, model, (valid_at, known_at), later, &mut |id, v| {
                 let id = FactId(id.to_owned());
                 if id == fact.id {
                     holds = true;
@@ -824,8 +826,9 @@ pub fn nearest(
     let query = clean_query(&bounded_query(&fact.text));
     let mut lexical = Vec::new();
     for e in &entities {
-        let held = store.count_of(e, valid_at, known_at)?;
-        lexical.extend(store.lexical_of(e, &query, held + 1, valid_at, known_at)?);
+        let every = store.current_count(e)? + 1;
+        let hits = store.lexical_of(e, &query, every, valid_at, known_at, later)?;
+        lexical.extend(hits);
     }
     // BM25 statistics are the whole index's, so scores of separate entities compare; the
     // stable sort keeps each entity's own order on a tie.

@@ -1,8 +1,10 @@
 """The exec shim of an isolated head: no_new_privs plus a Landlock ruleset that refuses listing the workspaces root.
 
 `python3 -I isolate.py --root ROOT --own DIR [--workdir DIR] -- ARGV...` sets no_new_privs, restricts itself with a
-ruleset handling LANDLOCK_ACCESS_FS_READ_DIR only and execs ARGV. Listing stays granted beneath every directory but
+ruleset handling LANDLOCK_ACCESS_FS_READ_DIR and execs ARGV. Listing stays granted beneath every directory but
 ROOT and its ancestors: at each level from `/` down to ROOT the siblings present now, then DIR and the workdir.
+From ABI 2 on the ruleset also handles LANDLOCK_ACCESS_FS_REFER and grants it beneath `/`: Landlock refuses to rename or
+link a file into another directory (EXDEV) under every ruleset that does not.
 Stdlib only and run with `-I`: the head's environment reaches ARGV unchanged.
 """
 import ctypes
@@ -18,6 +20,7 @@ SYS_LANDLOCK_RESTRICT_SELF = 446
 LANDLOCK_CREATE_RULESET_VERSION = 1
 LANDLOCK_RULE_PATH_BENEATH = 1
 LANDLOCK_ACCESS_FS_READ_DIR = 1 << 3
+LANDLOCK_ACCESS_FS_REFER = 1 << 13
 PR_SET_NO_NEW_PRIVS = 38
 # The exit status of a head whose isolation could not be set up; nothing of the head ran.
 EXIT_UNISOLATED = 126
@@ -91,19 +94,23 @@ def granted(root, own, workdir=None):
     return out
 
 
-def restrict(dirs):
-    """Set no_new_privs and restrict this thread and its future children to listing only beneath `dirs`."""
+def restrict(dirs, abi):
+    """Set no_new_privs and restrict this thread and its future children to listing only beneath `dirs`, on a kernel
+    with the Landlock ABI version `abi`."""
     libc = _libc()
-    attr = RulesetAttr(LANDLOCK_ACCESS_FS_READ_DIR)
+    rules = [(path, LANDLOCK_ACCESS_FS_READ_DIR) for path in dirs]
+    if abi >= 2:  # The kernel still refuses to move a directory to where it could be listed and was not before.
+        rules.append(('/', LANDLOCK_ACCESS_FS_REFER))
+    attr = RulesetAttr(LANDLOCK_ACCESS_FS_READ_DIR | (LANDLOCK_ACCESS_FS_REFER if abi >= 2 else 0))
     ruleset = _call(libc.syscall, SYS_LANDLOCK_CREATE_RULESET, ctypes.addressof(attr), ctypes.sizeof(attr), 0)
     try:
-        for path in dirs:
+        for path, access in rules:
             try:
                 fd = os.open(path, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             except (FileNotFoundError, NotADirectoryError, PermissionError):
                 continue  # gone, replaced or closed to this process since it was listed: nothing left to grant
             try:
-                rule = PathBeneathAttr(LANDLOCK_ACCESS_FS_READ_DIR, fd)
+                rule = PathBeneathAttr(access, fd)
                 _call(libc.syscall, SYS_LANDLOCK_ADD_RULE, ruleset, LANDLOCK_RULE_PATH_BENEATH,
                       ctypes.addressof(rule), 0)
             finally:
@@ -135,8 +142,8 @@ def parse(args):
 def main(args):
     try:
         a = parse(args)
-        probe()
-        restrict(granted(a['root'], a['own'], a['workdir']))
+        abi = probe()
+        restrict(granted(a['root'], a['own'], a['workdir']), abi)
     except (ValueError, Unavailable, OSError) as e:
         print(f'hive.isolate: the head was not started: {e}', file=sys.stderr)
         return EXIT_UNISOLATED

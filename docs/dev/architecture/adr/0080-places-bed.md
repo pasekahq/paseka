@@ -166,7 +166,8 @@ CREATE TABLE bed_dup_pair (
   `count` and the low end for `range`, so SQL filters on it; `due_at` is `checked_at` plus
   `ttl_days` days, absent for a key without a TTL, so the stale queue is one indexed range.
 - A write of a key moves the row it replaces into `bed_attr_history` with `replaced_at`. An
-  observation older than the current `checked_at` goes into the history only.
+  observation older than the current `checked_at` goes into the history only. Of two sources with
+  one `checked_at` the one written last stands, and the replaced one, written again, changes nothing.
 - A write of a place already in the bed never demotes it: `candidate` leaves its status as it
   is, `active` sets `active`, and only `gone`, from a write or from grooming (section 6), sets
   `gone`; a change sets `status_at`. `source` stays the one of the write that created the row.
@@ -230,8 +231,8 @@ use limit, and a stale status only demotes and marks a place, never hides it.
 checks the whole file first: every line by the format below, then the writes of the whole file
 rehearsed through the same C7 methods on a scratch in-memory garden, so the bed's own rules
 (keys, value forms) check every value. When any line is refused it writes
-nothing and prints one JSON error listing every refused line with its number and rule, in one
-run, with and without `--dry-run`, and exits 1. `--dry-run` otherwise prints the counts of the
+nothing and prints one JSON error listing every refused line with its number and rule, the lines
+under a heading refused for its name (empty or repeated) among them, in one run, with and without `--dry-run`, and exits 1. `--dry-run` otherwise prints the counts of the
 file (places by status, attribute observations, unconfirmed values, verdicts, profile rows)
 without connecting. Otherwise it reads `garden.socket` from `ulei.toml`, sends the places in C7
 `places_write` batches (section 7), one unit of work per batch, each place's verdicts through
@@ -256,7 +257,7 @@ Accepted format, Markdown in UTF-8:
   read as 00:00 UTC. The earliest reading is taken so a value never looks fresher than it was. A
   date after `as_of` is refused.
 - The value `n/a`, the file's mark of an unconfirmed value, writes no row: the key stays unknown
-  and is counted as unconfirmed. Any other line without the bracket, or with a source or a date
+  and is counted as unconfirmed. Its key is checked like any other. Any other line without the bracket, or with a source or a date
   missing, is refused, so every stored value has a non-empty `checked_at` and `source`.
 - A key given twice in one place keeps the line with the later date as the value and the other in
   the history; two lines of one key and one date are refused, as are two verdicts of one
@@ -352,6 +353,12 @@ is served by the garden daemon on its socket like the rest of C7.
    `https://www.google.com/maps/search/?api=1&query=<lat>%2C<lon>` from the location, else the
    same URL with the name and the `address` as the query.
 
+A merge of entities (ADR-0178) moves no row of the bed, so its undo has none to bring back. Since
+2026-12-29 the search answers a place that others were merged into once, under the survivor's id and
+name, from the rows of all of them: of each attribute the value checked last, the latest verdict,
+and the status set last, a `candidate` below any other. A verdict on any of them counts for the
+survivor, and a `source_ref` one of them has is a repeat.
+
 The check "under 100 ms on 1000 places without network and without a model" is a budget of
 `ci/budgets.sh`, `ULEI_GARDEN_MAX_PLACES_SEARCH_P95_US`, default 100000: `ci/garden_run.py` fills
 the release musl daemon with 1000 synthetic places and measures 100 `places_search` calls that mix
@@ -406,9 +413,13 @@ key exist (section 8).
   place's when it equals its name or an alias after the store's normalisation (`name_norm`),
   else has an equal `translit::key`, else a key one edit away when both have five characters or
   more, the edge's rule. In order:
-  1. a place whose current `osm_id` is the write's is the place, whatever its name or distance;
+  1. a place whose current `osm_id` is the write's is the place, whatever its name or distance; for
+     a place merged away the answer is the survivor, while the observations and the status go to
+     the row of the one merged away, so a repeat writes nothing and an undo of the merge has them
+     back;
   2. else, for a write with a `location`, the nearest place within 75 m (the haversine of
-     section 5) of a similar name is the place;
+     section 5) of a similar name is the place, by its own point or that of any place merged into
+     it, whose row then takes the write as in 1;
   3. else, for a write with neither `osm_id` nor `location`, the one place whose name or alias
      is equal is the place, and two or more are refused as `ambiguous_place`; the write names
      one by id;

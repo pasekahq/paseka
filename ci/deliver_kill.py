@@ -27,6 +27,7 @@ from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
+from annotations import annotate
 from engine_idle import (
     quiesce,
     read_turn,
@@ -728,12 +729,6 @@ class Harness:
         for name in ("gateway_cut", "channel_cut"):
             figures[name] = self.counts[name]
         return figures
-
-
-def annotate(level: str, title: str, text: str) -> None:
-    """One GitHub annotation; GitHub keeps it even when the step later times out."""
-    escaped = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    print(f"::{level} title={title}::{escaped}", flush=True)
 
 
 def progress(text: str) -> None:

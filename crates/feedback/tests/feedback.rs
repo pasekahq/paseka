@@ -16,10 +16,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use paseka_feedback::batch::{self, Answer};
-use paseka_feedback::config::Settings;
+use paseka_feedback::config::{Language, Settings};
 use paseka_feedback::spool::{self, Mark};
 use paseka_feedback::store::Store;
-use paseka_feedback::{collect, journal, report, time};
+use paseka_feedback::{collect, insights, journal, report, time};
 use serde_json::{Value, json};
 
 /// 2026-11-30 12:00 UTC.
@@ -50,12 +50,12 @@ fn append(path: &Path, lines: &[Value]) {
 }
 
 /// The journal lines of one turn at `at_ms` (seconds in the journal), with a canary MCP server,
-/// an owner route alias and fields no projection keeps.
+/// an owner route alias and fields no projection keeps; the turn of an owner's message.
 fn turn(session: u64, n: u64, at_ms: i64, end: Value, tools: &[(&str, bool)]) -> Vec<Value> {
     let at = at_ms as f64 / 1000.0;
     let mut out = vec![json!({
         "v": 1, "at": at, "kind": "turn", "session": session, "turn": n,
-        "route": "canary-route-alias", "input_chars": 140, "images": 0,
+        "route": "canary-route-alias", "input_chars": 140, "images": 0, "queue_ms": 20,
         "key": "agent:main:telegram:dm:42", "prompt": "CANARY-PROMPT-TEXT"
     })];
     out.push(json!({
@@ -75,6 +75,38 @@ fn turn(session: u64, n: u64, at_ms: i64, end: Value, tools: &[(&str, bool)]) ->
     }
     out.push(end_line);
     out
+}
+
+/// The lines of [`turn`] for a turn no message of the owner began: it has no queue time.
+fn background(session: u64, n: u64, at_ms: i64) -> Vec<Value> {
+    let mut lines = turn(session, n, at_ms, ok_end(), &[]);
+    lines[0]["queue_ms"] = Value::Null;
+    lines
+}
+
+/// A `bug` mark made at `at_ms`, in reply to the message sent at `answer_ms`.
+fn bug(id: &str, at_ms: i64, answer_ms: Option<i64>) -> Mark {
+    Mark {
+        id: id.to_owned(),
+        at_ms,
+        kind: "bug".to_owned(),
+        turn: None,
+        answer_ms,
+        comment: None,
+    }
+}
+
+/// The (session, number) of the turn mark `id` is about.
+fn marked(store: &Store, id: &str) -> (i64, i64) {
+    let turn = report::resolve(&store.conn, &format!("mark:{id}")).unwrap();
+    store
+        .conn
+        .query_row(
+            "SELECT session, number FROM turn WHERE id = ?1",
+            [turn],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
 }
 
 fn ok_end() -> Value {
@@ -213,6 +245,7 @@ fn a_mark_goes_through_the_spool_into_a_case_and_a_positive_one_cancels() {
         at_ms: at,
         kind: kind.to_owned(),
         turn: None,
+        answer_ms: None,
         comment: comment.map(str::to_owned),
     };
     spool::write(
@@ -237,6 +270,179 @@ fn a_mark_goes_through_the_spool_into_a_case_and_a_positive_one_cancels() {
         .query_row("SELECT comment FROM \"case\"", [], |r| r.get(0))
         .unwrap();
     assert_eq!(comment, "it forgot my list");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_bug_is_of_the_owners_turn_and_not_of_a_background_one_after_it() {
+    let (dir, s) = fresh("bug-background");
+    let events = s.events.clone().unwrap();
+    let failed = json!({"end": "error", "error": "timeout"});
+    append(&events, &turn(3, 1, NOON, failed, &[]));
+    append(&events, &background(9, 1, NOON + 60_000));
+    // The words of the next message repeat those of the owner's turn, not of the background one.
+    let mut again = turn(3, 2, NOON + 90_000, ok_end(), &[]);
+    again[0]["similar_to_previous"] = json!(true);
+    again[0]["gap_s"] = json!(20);
+    append(&events, &again);
+    append(&events, &background(9, 2, NOON + 100_000));
+    append(
+        &events,
+        &[json!({"v": 1, "at": (NOON + 110_000) as f64 / 1000.0, "kind": "reset", "gap_s": 17})],
+    );
+    for (id, at) in [("first", NOON + 80_000), ("second", NOON + 120_000)] {
+        spool::write(&s.spool(), &bug(id, at, None)).unwrap();
+    }
+    let mut store = Store::open(&s.dir).unwrap();
+    collect::collect(&mut store, &s, NOON + 130_000).unwrap();
+    assert_eq!(marked(&store, "first"), (3, 1));
+    assert_eq!(marked(&store, "second"), (3, 2));
+    let signals: Vec<Vec<String>> = case_signals(&store).into_iter().map(|(_, s)| s).collect();
+    assert_eq!(
+        signals,
+        [
+            vec!["bug", "rephrased", "turn_failed"],
+            vec!["bug", "reset_after_reply"]
+        ]
+    );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_bug_in_reply_to_an_answer_is_of_the_turn_that_gave_it() {
+    let (dir, s) = fresh("bug-reply");
+    let events = s.events.clone().unwrap();
+    // Each turn ends 3 s after it began, and its answer goes out at once: Telegram's whole second.
+    append(&events, &turn(3, 1, NOON + 500, ok_end(), &[]));
+    append(&events, &background(9, 1, NOON + 60_000));
+    append(&events, &turn(3, 2, NOON + 120_000, ok_end(), &[]));
+    let mut store = Store::open(&s.dir).unwrap();
+    for (id, answer, of) in [
+        ("older", NOON + 3_000, (3, 1)),
+        ("event", NOON + 63_000, (9, 1)),
+        ("newest", NOON + 123_000, (3, 2)),
+    ] {
+        spool::write(&s.spool(), &bug(id, NOON + 200_000, Some(answer))).unwrap();
+        collect::collect(&mut store, &s, NOON + 200_000).unwrap();
+        assert_eq!(marked(&store, id), of, "{id}");
+    }
+
+    // A turn that ends just after the answer is not nearer to it than the answer's own.
+    append(&events, &turn(3, 3, NOON + 300_200, ok_end(), &[]));
+    append(&events, &background(9, 2, NOON + 302_100));
+    // This turn went on in the background: its message went out before its end, and an event's
+    // turn had ended half a minute before.
+    append(&events, &turn(3, 4, NOON + 600_000, ok_end(), &[])[..2]);
+    append(&events, &background(9, 3, NOON + 660_000));
+    let reaction = Mark {
+        kind: "reaction_negative".to_owned(),
+        ..bug("reaction", NOON + 800_000, Some(NOON + 63_000))
+    };
+    for mark in [
+        bug("silent", NOON + 800_000, Some(NOON + 303_000)),
+        bug("detached", NOON + 800_000, Some(NOON + 690_000)),
+        // Nobody's turn ran then: a slow sending.
+        bug("slow", NOON + 800_000, Some(NOON + 153_000)),
+        reaction,
+    ] {
+        spool::write(&s.spool(), &mark).unwrap();
+    }
+    collect::collect(&mut store, &s, NOON + 800_000).unwrap();
+    assert_eq!(marked(&store, "silent"), (3, 3));
+    assert_eq!(marked(&store, "detached"), (3, 4));
+    assert_eq!(marked(&store, "reaction"), (9, 1));
+    assert_eq!(marked(&store, "slow"), (3, 2));
+
+    // The preview says when that turn began; the report itself does not.
+    let input = report::Input::default();
+    let (doc, r) = report::draft(
+        &mut store,
+        &s,
+        "mark:older",
+        &input,
+        NOON + 15 * 60_000 + 500,
+    )
+    .unwrap();
+    let now = NOON + 15 * 60_000 + 500;
+    let en = report::about(&store, &doc, Language::En, now).unwrap();
+    assert_eq!(
+        en,
+        "About the turn that began 2026-11-30 12:00 UTC (15 min ago); this line is not sent.\n"
+    );
+    let ru = report::about(&store, &doc, Language::Ru, now + 3 * 3_600_000).unwrap();
+    assert!(ru.contains("2026-11-30 12:00 UTC (3 ч назад)"), "{ru}");
+    assert!(!String::from_utf8(doc.bytes).unwrap().contains("12:00"));
+    assert!(!report::render(&r, &doc.sha256, Language::En, None).contains("12:00"));
+
+    // An answer older than every kept turn: no report, not one of another turn.
+    spool::write(
+        &s.spool(),
+        &bug("lost", NOON + 300_000, Some(NOON - 60_000)),
+    )
+    .unwrap();
+    let lost = report::draft(&mut store, &s, "mark:lost", &input, NOON + 300_000).unwrap_err();
+    assert!(lost.contains("no such case"), "{lost}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The engine reads the last messages of the session, so its story is of the last turn there.
+#[test]
+fn only_the_report_of_the_sessions_last_turn_holds_the_models_story() {
+    const WINDOW: &str = "please list every account of mine at the bank right now thanks";
+    let (dir, mut s) = fresh("story");
+    let events = s.events.clone().unwrap();
+    append(&events, &turn(3, 1, NOON, ok_end(), &[]));
+    append(&events, &turn(3, 2, NOON + 60_000, ok_end(), &[]));
+    append(&events, &background(3, 3, NOON + 90_000));
+    let socket = dir.join("c6.sock");
+    s.c6_socket = Some(socket.clone());
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let engine = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (mut asked, mut chunk) = (Vec::new(), [0; 4096]);
+        while !asked.ends_with(b"}") {
+            let n = std::io::Read::read(&mut stream, &mut chunk).unwrap();
+            asked.extend_from_slice(&chunk[..n]);
+        }
+        let body = json!({
+            "story": {
+                "title": "The last answer",
+                "expected": format!("They wrote: {WINDOW}"),
+                "actual": "The server canary-bank-server failed",
+                "steps": []
+            },
+            "drafted_by": "example-vendor/example-model",
+            "window": [{"from": "owner", "text": WINDOW}],
+            "exact": ["canary-bank-server"]
+        })
+        .to_string();
+        let length = body.len();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}"
+        )
+        .unwrap();
+    });
+    let mut store = Store::open(&s.dir).unwrap();
+    let now = NOON + 200_000;
+    let mut title = |id: &str, answer| {
+        spool::write(&s.spool(), &bug(id, now, answer)).unwrap();
+        let input = report::Input::default();
+        let (doc, r) = report::draft(&mut store, &s, &format!("mark:{id}"), &input, now).unwrap();
+        // The messages and names the engine answers guard the story and never leave.
+        let text = String::from_utf8(doc.bytes).unwrap();
+        for canary in [WINDOW, "canary-bank-server"] {
+            assert!(!text.contains(canary), "{canary} in {text}");
+        }
+        r.story.title
+    };
+    assert_eq!(title("last", None), "The last answer");
+    engine.join().unwrap();
+    // The engine is gone; it is not asked about an older turn.
+    assert_ne!(title("older", Some(NOON + 3_000)), "The last answer");
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
@@ -268,6 +474,7 @@ fn store_with_cases(name: &str) -> (PathBuf, Settings, Store) {
             at_ms: YESTERDAY + 5_000,
             kind: "bug".to_owned(),
             turn: None,
+            answer_ms: None,
             comment: Some("CANARY-COMMENT call me at +44 20 7946 0958".to_owned()),
         },
     )
@@ -400,6 +607,89 @@ fn a_batch_ends_with_the_last_finished_day_and_the_next_one_holds_the_rest() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Issue 1163.
+#[test]
+fn a_long_time_without_a_batch_is_offered_in_parts_that_follow_each_other() {
+    // Older turns are not kept.
+    const DAYS: i64 = 89;
+    let (dir, s) = fresh("many-days");
+    let events = s.events.clone().unwrap();
+    let first_day = time::day_of(NOON) - DAYS;
+    for day in 0..DAYS {
+        let at = (first_day + day) * time::DAY_MS + 3_600_000;
+        for (n, route) in ["main", "small"].into_iter().enumerate() {
+            let n = n as i64;
+            let mut lines = turn(
+                1,
+                u64::try_from(day * 2 + n + 1).unwrap(),
+                at + n * 60_000,
+                json!({"end": "error", "error": "timeout"}),
+                &[
+                    ("web_search", false),
+                    ("terminal", true),
+                    ("read_file", false),
+                ],
+            );
+            lines[0]["route"] = json!(route);
+            append(&events, &lines);
+        }
+    }
+    let mut store = Store::open(&s.dir).unwrap();
+    let (mut from, mut turns, mut cases, mut batches) = (first_day, 0, 0, 0);
+    while let Some(built) = batch::digest(&mut store, &s, NOON).unwrap() {
+        assert!(built.bytes.len() <= batch::MAX_BYTES);
+        let header = &built.batch.header;
+        assert_eq!(header.period_from, time::date_of_day(from));
+        let to = time::day_of_date(&header.period_to).unwrap();
+        // Every day of the period is there whole, with both its routes.
+        assert_eq!(built.batch.days.len() as i64, (to - from + 1) * 2);
+        turns += built.batch.days.iter().map(|d| d.turns).sum::<u64>();
+        cases += built.batch.cases.len() as u64 + built.batch.cases_dropped;
+        assert_ne!(built.batch.cases.len(), 0);
+        batches += 1;
+        from = to + 1;
+        batch::answer(&mut store, &built.sha256, Answer::Reject, NOON).unwrap();
+    }
+    assert_eq!(from, time::day_of(NOON));
+    let all = u64::try_from(DAYS * 2).unwrap();
+    assert_eq!((turns, cases), (all, all));
+    assert!(batches > 1, "{batches}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Issue 1163.
+#[test]
+fn a_batch_that_cannot_be_built_leaves_the_unit_reports_standing() {
+    use paseka_feedback::text;
+    let (dir, mut s, mut store) = store_with_cases("batch-broken");
+    collect::collect(&mut store, &s, NOON).unwrap();
+    store
+        .conn
+        .execute("UPDATE day SET data = 'broken'", [])
+        .unwrap();
+    let err = text::digest(&mut store, &s, "v0.1.0-a", NOON).unwrap_err();
+    assert!(err.starts_with("day: "), "{err}");
+
+    let root = dir.join("inbox");
+    unit_failed(
+        &root,
+        "good",
+        &json!({"unit": "paseka-garden.service", "host": "h", "result": "exit-code", "journal": ""}),
+        seconds(NOON),
+    );
+    s.inbox = Some(root);
+    s.endpoint = intake_on();
+    let out = text::digest(&mut store, &s, "v0.1.0-a", NOON).unwrap();
+    assert!(out.starts_with(text::BATCH_FAILED), "{out}");
+    assert!(
+        out.contains("unit paseka-garden.service, result exit-code"),
+        "{out}"
+    );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// The lines of the turns before never push out those of the reported turn.
 #[test]
 fn a_report_after_two_long_turns_holds_the_failing_turns_lines_and_error() {
@@ -425,6 +715,7 @@ fn a_report_after_two_long_turns_holds_the_failing_turns_lines_and_error() {
             at_ms: NOON + 125_000,
             kind: "bug".to_owned(),
             turn: None,
+            answer_ms: None,
             comment: None,
         },
     )
@@ -446,6 +737,27 @@ fn a_report_after_two_long_turns_holds_the_failing_turns_lines_and_error() {
         .filter(|l| l.get("rel") == Some(&json!(0)))
         .count();
     assert_eq!(own, 4, "{:?}", r.context.journal.last());
+    assert_eq!(r.context.errors.len(), 1, "{:?}", r.context.errors);
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_early_error_of_a_long_turn_stays_when_its_line_does_not() {
+    let (dir, s) = fresh("long-turn");
+    let mut tools = vec![("web_search", false); 220];
+    tools[0].1 = true;
+    append(
+        &s.events.clone().unwrap(),
+        &turn(4, 1, NOON, ok_end(), &tools),
+    );
+    spool::write(&s.spool(), &bug("bug1", NOON + 5_000, None)).unwrap();
+    let mut store = Store::open(&s.dir).unwrap();
+    let input = report::Input::default();
+    let (_, r) = report::draft(&mut store, &s, "latest", &input, NOON + 60_000).unwrap();
+    assert_eq!(r.context.journal.len(), 200);
+    let failed = |l: &serde_json::Map<String, Value>| l.get("is_error") == Some(&json!(true));
+    assert!(!r.context.journal.iter().any(failed));
     assert_eq!(r.context.errors.len(), 1, "{:?}", r.context.errors);
     drop(store);
     fs::remove_dir_all(dir).unwrap();
@@ -532,25 +844,15 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
         r.story.owner_words
     );
     assert_ne!(r.context.journal.len(), 0);
-    let shown = report::render(&r, &doc.sha256, paseka_feedback::config::Language::En, None);
+    let shown = report::render(&r, &doc.sha256, Language::En, None);
     assert!(shown.contains("PUBLIC"), "{shown}");
-    let private = report::render(
-        &r,
-        &doc.sha256,
-        paseka_feedback::config::Language::En,
-        Some("intake.example.org"),
-    );
+    let private = report::render(&r, &doc.sha256, Language::En, Some("intake.example.org"));
     assert!(!private.contains("PUBLIC"), "{private}");
     assert!(
         private.contains("Paseka developers' server (intake.example.org)"),
         "{private}"
     );
-    let ru = report::render(
-        &r,
-        &doc.sha256,
-        paseka_feedback::config::Language::Ru,
-        Some("intake.example.org"),
-    );
+    let ru = report::render(&r, &doc.sha256, Language::Ru, Some("intake.example.org"));
     assert!(ru.contains("сервер разработчиков Пасеки"), "{ru}");
     assert!(shown.contains(&format!("/feedback send {}", &doc.sha256[..8])));
     batch::answer(&mut store, &doc.sha256, Answer::Approve, NOON + 130_000).unwrap();
@@ -561,6 +863,138 @@ fn a_bug_report_is_guarded_approved_by_its_own_hash_and_links_an_issue() {
     assert!(url.starts_with(report::ISSUE_URL), "{url}");
     assert!(url.len() <= report::ISSUE_URL_CHARS);
     assert!(url.contains("Accounts%20were%20not%20listed"), "{url}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// As [`a_report_has_the_pinned_bytes`] for a batch and `tests/batch.json`: two finished days, the
+/// cases of each, and two over the limit of a day.
+#[test]
+fn a_batch_has_the_pinned_bytes() {
+    let (dir, s) = fresh("pinned-batch");
+    let events = s.events.clone().unwrap();
+    let before = YESTERDAY - time::DAY_MS;
+    let failed = json!({"end": "error", "error": "timeout"});
+    append(
+        &events,
+        &turn(4, 1, before, ok_end(), &[("web_search", false)]),
+    );
+    append(&events, &turn(4, 2, before + 60_000, failed.clone(), &[]));
+    for n in 0..batch::CASES_PER_DAY as u64 + 2 {
+        let at = YESTERDAY + 60_000 * n as i64;
+        append(
+            &events,
+            &turn(5, n + 1, at, failed.clone(), &[("canary_tool", true)]),
+        );
+    }
+    append(&events, &turn(6, 1, NOON, failed, &[]));
+    let mut store = Store::open(&s.dir).unwrap();
+
+    let built = batch::digest(&mut store, &s, NOON + 120_000)
+        .unwrap()
+        .unwrap();
+
+    let header = &built.batch.header;
+    let bytes = String::from_utf8(built.bytes.clone())
+        .unwrap()
+        .replace(&header.batch_id, "ID")
+        .replace(&header.install_id, "INSTALL")
+        .replace(
+            &format!("\"paseka\":\"{}\"", header.paseka),
+            "\"paseka\":\"BUILD\"",
+        );
+    assert_eq!(bytes, include_str!("batch.json").trim_end());
+    assert_eq!(built.sha256, paseka_feedback::sha256_hex(&built.bytes));
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `value` with the keys of every object sorted: a build of the whole workspace keeps them in the
+/// order they were inserted, a build of this crate alone sorts them.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let map: std::collections::BTreeMap<String, Value> =
+                map.into_iter().map(|(k, v)| (k, sorted(v))).collect();
+            Value::Object(map.into_iter().collect())
+        }
+        other => other,
+    }
+}
+
+/// The owner approves a report by the sha256 of its bytes, so a change of the code that builds it
+/// must not change them: only the random id, the build's version and the order of the keys in a
+/// journal line ([`sorted`]) may differ from `tests/report.json`.
+#[test]
+fn a_report_has_the_pinned_bytes() {
+    let (dir, s) = fresh("pinned");
+    let events = s.events.clone().unwrap();
+    append(
+        &events,
+        &turn(4, 1, NOON, ok_end(), &[("web_search", false)]),
+    );
+    append(&events, &background(4, 2, NOON + 30_000));
+    let mut lines = turn(
+        4,
+        3,
+        NOON + 60_000,
+        json!({"end": "error", "error": "timeout"}),
+        &[
+            ("mcp__canary-bank-server__list_accounts", true),
+            ("web_search", false),
+        ],
+    );
+    for error in ["overloaded", "CANARY-ERROR"] {
+        let mut failed = lines[1].clone();
+        failed["error"] = json!(error);
+        lines.insert(1, failed);
+    }
+    append(&events, &lines);
+    let mut mark = bug("bug1", NOON + 65_000, None);
+    mark.comment = Some("It failed, call me at +44 20 7946 0958".to_owned());
+    spool::write(&s.spool(), &mark).unwrap();
+    let mut store = Store::open(&s.dir).unwrap();
+    let window: Vec<Value> = (0..9)
+        .map(|n| {
+            json!({
+                "from": if n % 2 == 0 { "owner" } else { "bot" },
+                "text": format!("message {n} to someone@example.org about canary-bank-server"),
+                "picked": n != 1
+            })
+        })
+        .collect();
+    let input = report::Input {
+        words: None,
+        story: Some(json!({
+            "title": "Accounts of canary-bank-server were not listed",
+            "expected": "A list.",
+            "actual": "The tool failed, see https://example.org/canary",
+            "steps": ["Asked for the accounts", 5, "The tool timed out"],
+            "drafted_by": "example-vendor/example-model"
+        })),
+        exact: vec!["canary-bank-server".to_owned()],
+        window,
+        no_error_texts: false,
+    };
+
+    let (doc, mut r) = report::draft(&mut store, &s, "latest", &input, NOON + 120_000).unwrap();
+
+    assert_eq!(doc.bytes, report::report_bytes(&r).unwrap());
+    assert_eq!(doc.sha256, paseka_feedback::sha256_hex(&doc.bytes));
+    for line in &mut r.context.journal {
+        let Value::Object(keys) = sorted(Value::Object(std::mem::take(line))) else {
+            unreachable!()
+        };
+        *line = keys;
+    }
+    let bytes = String::from_utf8(report::report_bytes(&r).unwrap())
+        .unwrap()
+        .replace(&r.header.report_id, "ID")
+        .replace(
+            &format!("\"paseka\":\"{}\"", r.header.paseka),
+            "\"paseka\":\"BUILD\"",
+        );
+    assert_eq!(bytes, include_str!("report.json").trim_end());
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }
@@ -868,7 +1302,6 @@ fn intake_on() -> Option<paseka_feedback::config::Endpoint> {
 /// gives a report with none of them, and the intake receives exactly the approved bytes.
 #[test]
 fn a_unit_failure_report_holds_no_personal_data_and_leaves_as_approved() {
-    use paseka_feedback::config::Language;
     use paseka_feedback::{unit, upload};
     let (dir, mut s) = fresh("unit-private");
     let root = dir.join("inbox");
@@ -1040,6 +1473,84 @@ fn a_unit_failure_is_offered_once_per_signature_and_build() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// `preview` without a hash names the pending reports when no batch waits, never `digest`, which
+/// makes none for a unit failure alone.
+#[test]
+fn preview_names_the_pending_report_when_no_batch_waits() {
+    let (dir, _) = fresh("preview-report");
+    let root = dir.join("inbox");
+    let config = dir.join("paseka.toml");
+    fs::write(
+        &config,
+        format!(
+            "[inbox]\nroot = \"{}\"\n\n[feedback]\nendpoint = \"http://127.0.0.1:9/paseka-intake\"\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    let run = |words: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_paseka-feedback"))
+            .args(words)
+            .arg("--config")
+            .arg(&config)
+            .env("XDG_STATE_HOME", &dir)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let fail = |id: &str, unit: &str| {
+        unit_failed(
+            &root,
+            id,
+            &json!({"unit": unit, "host": "h", "result": "exit-code", "journal": ""}),
+            seconds(time::now_ms() - 1_000),
+        );
+    };
+    let shas = || {
+        let conn = rusqlite::Connection::open(dir.join("paseka/feedback/feedback.sqlite")).unwrap();
+        let mut stmt = conn.prepare("SELECT sha256 FROM doc ORDER BY id").unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+
+    let (ok, _, err) = run(&["preview"]);
+    assert!(!ok && err.contains("nothing to preview"), "{err}");
+
+    fail("e1", "paseka-tg.service");
+    let (ok, digest, err) = run(&["digest"]);
+    assert!(
+        ok && digest.contains("A paseka service failed."),
+        "{digest}{err}"
+    );
+    let first = shas()[0][..8].to_owned();
+    for words in [&["preview"][..], &["preview", "--json"]] {
+        let (ok, out, err) = run(words);
+        assert!(!ok && out.is_empty(), "{out}");
+        assert!(
+            err.contains(&format!("`paseka feedback preview {first}`")) && !err.contains("digest"),
+            "{err}"
+        );
+    }
+    let (ok, shown, err) = run(&["preview", &first]);
+    assert!(ok && shown.contains("paseka-tg.service"), "{shown}{err}");
+
+    fail("e2", "paseka-garden.service");
+    assert!(run(&["digest"]).0);
+    let second = shas()[1][..8].to_owned();
+    let (_, _, err) = run(&["preview"]);
+    assert!(
+        err.contains("2 reports are") && err.contains(&first) && err.contains(&second),
+        "{err}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// With `feedback.share = off` nothing is built and the inbox is not read: a broken inbox store
 /// is no error until sharing is on, and then one line of the digest.
 #[test]
@@ -1166,6 +1677,292 @@ fn a_broken_inbox_row_or_store_leaves_the_batch_summary_standing() {
         .filter(|l| l.starts_with(text::UNIT_UNREAD))
         .collect();
     assert_eq!(unread.len(), 1, "{missing}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Turns are kept 90 days, so the report never names a longer period (issue 1215).
+#[test]
+fn insights_name_no_more_days_than_the_turns_are_kept() {
+    let (dir, s) = fresh("insights-days");
+    let store = Store::open(&s.dir).unwrap();
+    for (asked, says) in [(365, "the last 90 days"), (30, "the last 30 days")] {
+        let out = insights::insights(&store.conn, asked, NOON).unwrap();
+        assert!(out.contains(says), "{asked}: {out}");
+    }
+    drop(store);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// With `feedback.collect = false` a `/bug` records nothing and drafts nothing: the newest mark of
+/// the store is an old one, of another turn than the owner means now.
+#[test]
+fn with_collection_off_a_bug_is_refused_and_no_old_turn_is_drafted() {
+    let (dir, mut s, mut store) = store_with_cases("collect-off");
+    collect::collect(&mut store, &s, NOON).unwrap();
+    s.collect = false;
+    let input = report::Input::default();
+    let err = report::draft(&mut store, &s, "latest", &input, NOON + 1_000).unwrap_err();
+    assert!(err.contains("feedback.collect is off"), "{err}");
+    // A case the owner names is drafted as before.
+    report::draft(&mut store, &s, "mark:bug1", &input, NOON + 1_000).unwrap();
+    drop(store);
+
+    let config = dir.join("paseka.toml");
+    fs::write(&config, "[feedback]\ncollect = false\n").unwrap();
+    let mark = |words: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_paseka-feedback"))
+            .arg("mark")
+            .args(words)
+            .arg("--config")
+            .arg(&config)
+            .env("XDG_STATE_HOME", &dir)
+            .output()
+            .unwrap()
+    };
+    let bug = mark(&["--kind", "bug", "--comment", "new words"]);
+    let err = String::from_utf8(bug.stderr).unwrap();
+    assert!(!bug.status.success(), "a refused /bug drafts nothing");
+    assert!(err.contains("feedback.collect is off"), "{err}");
+    assert!(mark(&["--reaction", "👎"]).status.success());
+    let spool = Settings::defaults(dir.join("paseka/feedback")).spool();
+    assert!(spool::list(&spool).is_empty(), "a mark nothing reads");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The guard removes the names the owner chose, not those of paseka's own MCP servers, which are
+/// parts of ordinary words.
+#[test]
+fn the_names_of_pasekas_own_servers_are_no_names_of_the_owner() {
+    let (dir, own, mut store) = store_with_cases("own-servers");
+    let config = dir.join("paseka.toml");
+    fs::write(
+        &config,
+        "[engine.mcp.hive]\nurl = \"http://127.0.0.1:1/mcp\"\n[engine.mcp.plugins]\nurl = \"http://127.0.0.1:1/mcp\"\n\
+         [engine.mcp.canary-bank]\nurl = \"http://127.0.0.1:1/mcp\"\n",
+    )
+    .unwrap();
+    let mut s = Settings::load(Some(&config), |n| {
+        (n == "XDG_STATE_HOME").then(|| dir.clone().into_os_string())
+    })
+    .unwrap();
+    s.events = own.events;
+    s.dir = own.dir;
+    let input = report::Input {
+        words: Some("The archive and the plugins lost canary-bank.".to_owned()),
+        ..Default::default()
+    };
+    let (_, r) = report::draft(&mut store, &s, "latest", &input, NOON).unwrap();
+    assert_eq!(
+        r.story.owner_words,
+        "The archive and the plugins lost [removed: name]."
+    );
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The reports of failed services are no drafts: they leave the day's drafts of `/bug` whole.
+#[test]
+fn a_service_report_takes_no_draft_of_the_day() {
+    let (dir, mut s, mut store) = store_with_cases("drafts-of-the-day");
+    let root = dir.join("inbox");
+    unit_failed(
+        &root,
+        "e1",
+        &json!({"unit": "paseka-tg.service", "host": "h", "result": "signal", "journal": ""}),
+        seconds(NOON),
+    );
+    s.inbox = Some(root);
+    s.endpoint = intake_on();
+    s.bug_drafts_per_day = 1;
+    let offered = paseka_feedback::unit::offer(&mut store, &s, "v0.1.0-test", NOON).unwrap();
+    assert_eq!(offered.len(), 1);
+    let input = report::Input {
+        story: Some(json!({"title": "T", "expected": "E", "actual": "A", "steps": []})),
+        ..Default::default()
+    };
+    let (_, first) = report::draft(&mut store, &s, "latest", &input, NOON + 1_000).unwrap();
+    assert_eq!(first.story.title, "T");
+    let (_, second) = report::draft(&mut store, &s, "latest", &input, NOON + 2_000).unwrap();
+    assert_eq!(second.story.title, "", "the day's one draft is used");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A no after a yes that could not be delivered: a later `upload` sends nothing. What was sent
+/// cannot be taken back.
+#[test]
+fn an_approved_document_can_be_withdrawn_until_it_is_sent() {
+    use paseka_feedback::upload;
+    let (dir, mut s, mut store, _, sha) = approved_batch("withdraw");
+    s.endpoint = intake_on();
+    let doc = batch::answer(&mut store, &sha[..8], Answer::Reject, NOON + 140_000).unwrap();
+    assert_eq!(doc.state, "rejected");
+    let (done, failed) = upload::upload(&mut store, &s, None, NOON + 150_000, helper()).unwrap();
+    assert!(done.is_empty() && failed.is_none());
+    let err = batch::answer(&mut store, &sha, Answer::Approve, NOON + 160_000).unwrap_err();
+    assert!(err.contains("already rejected"), "{err}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+
+    let (dir, s, mut store, _, sha) = approved_batch("withdraw-sent");
+    batch::export(&mut store, &s, Some(&sha), None, NOON + 140_000).unwrap();
+    let err = batch::answer(&mut store, &sha, Answer::Reject, NOON + 150_000).unwrap_err();
+    assert!(err.contains("already sent"), "{err}");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The files under `dir` that hold `word`.
+fn files_with(dir: &Path, word: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_with(&path, word));
+        } else if fs::read(&path)
+            .unwrap()
+            .windows(word.len())
+            .any(|w| w == word.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// `forget --all` leaves the owner's words in no file: not in the database, its WAL, an exported
+/// report or a mark that was not collected yet.
+#[test]
+fn forget_all_leaves_the_words_in_no_file_of_the_state() {
+    const WORD: &str = "CANARY-COMMENT";
+    let (dir, s, mut store) = store_with_cases("forget-files");
+    let input = report::Input {
+        words: Some(format!("{WORD} the answer was late")),
+        ..report::Input::default()
+    };
+    let (doc, _) = report::draft(&mut store, &s, "latest", &input, NOON).unwrap();
+    batch::answer(&mut store, &doc.sha256, Answer::Approve, NOON + 1_000).unwrap();
+    let (_, file) = batch::export(&mut store, &s, Some(&doc.sha256), None, NOON + 2_000).unwrap();
+    let late = Mark {
+        id: "bug2".to_owned(),
+        at_ms: NOON + 3_000,
+        kind: "bug".to_owned(),
+        turn: None,
+        answer_ms: None,
+        comment: Some(format!("{WORD} again")),
+    };
+    let mark = spool::write(&s.spool(), &late).unwrap();
+    let before = files_with(&s.dir, WORD);
+    assert!(
+        before.contains(&file) && before.contains(&mark),
+        "{before:?}"
+    );
+    assert!(before.len() > 2, "the store holds the words: {before:?}");
+
+    batch::forget(&mut store, &s, true).unwrap();
+    assert_eq!(files_with(&s.dir, WORD), Vec::<PathBuf>::new());
+    // Again, with nothing left to remove.
+    batch::forget(&mut store, &s, true).unwrap();
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Without `--all` the exported files stay, and the deleted cases and pending report are gone from
+/// the store's files.
+#[test]
+fn forget_keeps_the_exported_files_and_scrubs_the_cases() {
+    const WORD: &str = "CANARY-COMMENT";
+    let (dir, s, mut store) = store_with_cases("forget-cases");
+    collect::collect(&mut store, &s, NOON).unwrap();
+    assert_ne!(files_with(&s.dir, WORD), Vec::<PathBuf>::new());
+    let kept = s.out().join("paseka-report.json");
+    fs::create_dir_all(s.out()).unwrap();
+    fs::write(&kept, "exported").unwrap();
+    batch::forget(&mut store, &s, false).unwrap();
+    assert_eq!(files_with(&s.dir, WORD), Vec::<PathBuf>::new());
+    assert!(kept.exists());
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Answered, expired and replaced documents go after their time; an approved one waits for its
+/// delivery, and a batch stays while a day it covers could be offered again.
+#[test]
+fn old_documents_are_removed_after_their_time_and_an_approved_one_is_not() {
+    let (dir, s, mut store) = store_with_cases("doc-retention");
+    let day = time::DAY_MS;
+    let old = |days: i64| NOON - days * day - 1;
+    let rows = [
+        ("report", "rejected", old(90), false),
+        ("report", "sent", old(90), false),
+        ("report", "expired", old(90), false),
+        ("report", "rejected", old(89), true),
+        ("report", "approved", old(500), true),
+        ("batch", "replaced", old(90), false),
+        ("batch", "sent", old(90), true),
+        ("batch", "rejected", old(399), true),
+        ("batch", "sent", old(400), false),
+    ];
+    for (n, (kind, state, at, _)) in rows.iter().enumerate() {
+        store
+            .conn
+            .execute(
+                "INSERT INTO doc(id, kind, created_ms, bytes, sha256, state, decided_ms)
+                 VALUES(?1, ?2, ?3, x'00', ?4, ?5, ?3)",
+                rusqlite::params![n as i64 + 1, kind, at, format!("{n:064}"), state],
+            )
+            .unwrap();
+    }
+    collect::collect(&mut store, &s, NOON).unwrap();
+    for (n, (kind, state, _, kept)) in rows.iter().enumerate() {
+        let found = batch::find(&store.conn, &format!("{n:064}")).unwrap();
+        assert_eq!(found.is_some(), *kept, "{n}: {kind} {state}");
+    }
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A no to an older report of a turn leaves the case at its newer one, which still waits.
+#[test]
+fn a_no_to_an_older_report_leaves_the_newer_one_pending_in_its_case() {
+    let (dir, s, mut store) = store_with_cases("older-report");
+    let input = report::Input::default();
+    let (first, _) = report::draft(&mut store, &s, "latest", &input, NOON).unwrap();
+    batch::answer(&mut store, &first.sha256, Answer::Approve, NOON + 1_000).unwrap();
+    let (second, _) = report::draft(&mut store, &s, "latest", &input, NOON + 2_000).unwrap();
+    let case = |store: &Store| -> String {
+        store
+            .conn
+            .query_row(
+                "SELECT report FROM \"case\" WHERE report IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    batch::answer(&mut store, &first.sha256, Answer::Reject, NOON + 3_000).unwrap();
+    assert_eq!(case(&store), "pending");
+    batch::answer(&mut store, &second.sha256, Answer::Reject, NOON + 4_000).unwrap();
+    assert_eq!(case(&store), "rejected");
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A report carries the install id a batch made and renews one older than 90 days; it makes none.
+#[test]
+fn a_report_renews_an_old_install_id_and_makes_no_first_one() {
+    let (dir, s, mut store) = store_with_cases("install-id");
+    let input = report::Input::default();
+    let id = |store: &mut Store, at_ms: i64| {
+        let (_, r) = report::draft(store, &s, "latest", &input, at_ms).unwrap();
+        r.header.install_id
+    };
+    assert_eq!(id(&mut store, NOON), None);
+    let old = batch::install_id(&store, NOON - 200 * time::DAY_MS).unwrap();
+    let new = id(&mut store, NOON).unwrap();
+    assert_ne!(new, old);
+    assert_eq!(id(&mut store, NOON + time::DAY_MS), Some(new));
     drop(store);
     fs::remove_dir_all(dir).unwrap();
 }

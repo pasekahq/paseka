@@ -1,13 +1,13 @@
 //! The R2 backup target set up when /secret saves the Cloudflare token (ADR-0163): the token's id,
-//! the one account it reaches, the bucket `paseka-<host>` and the stash entry
-//! `CLOUDFLARE_R2_BACKUP` that `paseka-backup` reads. Only the token's header carries it; no
-//! outcome or log line holds a value.
+//! the one account it reaches, the bucket the entry names already, else `paseka-<host>`, and the
+//! stash entry `CLOUDFLARE_R2_BACKUP` that `paseka-backup` reads. Only the token's header carries
+//! it; no outcome or log line holds a value.
 
 use std::io::Read as _;
 
 use paseka_contracts::config::Language;
 use paseka_stash::connectors::{self, AccountTokens, Check, TokenOwner};
-use paseka_stash::r2::{COMMENT, ENTRY, Target, bucket_name};
+use paseka_stash::r2::{COMMENT, ENTRY, Target, bucket_name, endpoint, valid_bucket};
 use paseka_stash::{Secret, Store};
 use serde_json::{Value, json};
 
@@ -31,8 +31,8 @@ const RU: &str = include_str!("r2.ru.txt");
 pub(super) enum Outcome {
     /// The bucket exists and the entry holds its keys.
     Ready(String),
-    /// Why there is no entry.
-    NotSetUp(Reason),
+    /// Why the token gave no entry, and the bucket of the entry an earlier setup left, which stays.
+    NotSetUp(Reason, Option<String>),
 }
 
 /// Why a setup failed.
@@ -52,6 +52,10 @@ pub(crate) enum Reason {
     Permission,
     /// The bucket call answered this status.
     Bucket(u16),
+    /// The entry an earlier setup or the owner saved cannot be read, for this reason.
+    Entry(String),
+    /// The entry's bucket, given here, is in another account than the token's.
+    OtherAccount(String),
     /// An answer was not the JSON Cloudflare documents.
     Unreadable,
     /// A call failed before an answer, with the transport error.
@@ -65,9 +69,9 @@ pub(crate) enum Reason {
 impl Outcome {
     /// The one line of the answer and the event in `language`.
     pub(super) fn line(&self, language: Language) -> String {
-        let reason = match self {
+        let (reason, kept) = match self {
             Self::Ready(bucket) => return words(language, "ready").replace("{bucket}", bucket),
-            Self::NotSetUp(reason) => reason,
+            Self::NotSetUp(reason, kept) => (reason, kept),
         };
         let (key, fill) = match reason {
             Reason::Verify(status) => ("verify", status.to_string()),
@@ -77,13 +81,19 @@ impl Outcome {
             Reason::ManyAccounts(names) => ("many_accounts", names.join(", ")),
             Reason::Permission => ("permission", String::new()),
             Reason::Bucket(status) => ("bucket", status.to_string()),
+            Reason::Entry(error) => ("entry", error.clone()),
+            Reason::OtherAccount(bucket) => ("other_account", bucket.clone()),
             Reason::Unreadable => ("unreadable", String::new()),
             Reason::Unreachable(error) => ("unreachable", error.clone()),
             Reason::Hostname => ("hostname", String::new()),
             Reason::Store => ("store", String::new()),
         };
-        words(language, "not_set_up")
-            .replace("{reason}", &words(language, key).replace("{value}", &fill))
+        let line = words(language, "not_set_up")
+            .replace("{reason}", &words(language, key).replace("{value}", &fill));
+        match kept {
+            Some(bucket) => line + &words(language, "kept").replace("{bucket}", bucket),
+            None => line,
+        }
     }
 }
 
@@ -92,57 +102,90 @@ fn words(language: Language, key: &'static str) -> &'static str {
     locale::words(EN, RU, language, key)
 }
 
-/// Sets up the target for `token` and saves it into `store` at unix time `updated`; a failure
-/// removes an entry left from an earlier token, so the entry always derives from the token in the
-/// stash.
+/// Sets up the target for `token` and saves it into `store` at unix time `updated`. The bucket is
+/// the one the entry already names, so a host restored under another hostname stays on it, else
+/// `paseka-<host>`. A failure leaves the entry of an earlier token as it is: its bucket's name is
+/// nowhere else, and `paseka-backup` reports keys that no longer work.
 pub(super) fn set_up(store: &Store, token: &str, updated: u64) -> Outcome {
-    let outcome = match std::fs::read_to_string(HOSTNAME_FILE) {
-        Ok(hostname) => target(token, &bucket_name(&hostname)).and_then(|target| {
-            let secret = Secret {
-                name: ENTRY.to_owned(),
-                comment: COMMENT.to_owned(),
-                value: target.to_json(),
-            };
-            match store.put(&secret, updated) {
-                Ok(_) => Ok(target.bucket),
-                Err(e) => {
-                    eprintln!("paseka-tg: stash: {ENTRY} not stored: {e}");
-                    Err(Reason::Store)
-                }
-            }
-        }),
-        Err(e) => {
-            eprintln!("paseka-tg: r2: {HOSTNAME_FILE}: {e}");
-            Err(Reason::Hostname)
-        }
+    let earlier = match earlier(store) {
+        Ok(earlier) => earlier,
+        Err((reason, bucket)) => return not_set_up(reason, bucket),
     };
-    match outcome {
+    match save(store, token, updated, earlier.as_ref()) {
         Ok(bucket) => {
             eprintln!("paseka-tg: r2: bucket {bucket} ready, {ENTRY} saved");
             Outcome::Ready(bucket)
         }
-        Err(reason) => {
-            eprintln!(
-                "paseka-tg: r2: not set up: {}",
-                Outcome::NotSetUp(reason.clone()).line(Language::En)
-            );
-            if let Err(e) = store.delete(ENTRY) {
-                eprintln!("paseka-tg: stash: {ENTRY} not deleted: {e}");
-            }
-            Outcome::NotSetUp(reason)
-        }
+        Err(reason) => not_set_up(reason, earlier.map(|target| target.bucket)),
     }
 }
 
-/// The token's id, its one account and the bucket `bucket` made or found there. A user's token
-/// verifies at the user path, an account's token at its account's path, and one without a known
-/// prefix at the user path, then, refused there, at the account's (the `cloudflare` connector's
-/// `AccountTokens`).
-fn target(token: &str, bucket: &str) -> Result<Target, Reason> {
+/// The failed setup, logged.
+fn not_set_up(reason: Reason, kept: Option<String>) -> Outcome {
+    let outcome = Outcome::NotSetUp(reason, kept);
+    eprintln!("paseka-tg: r2: {}", outcome.line(Language::En));
+    outcome
+}
+
+/// The target of the entry `store` holds. A value that cannot be read stops the setup, which would
+/// otherwise move the backups to the bucket of the hostname without a word; its bucket comes with
+/// the reason when that field is good.
+fn earlier(store: &Store) -> Result<Option<Target>, (Reason, Option<String>)> {
+    let value = store.get(ENTRY).map_err(|e| {
+        eprintln!("paseka-tg: stash: {ENTRY} not read: {e}");
+        (Reason::Store, None)
+    })?;
+    value
+        .map(|value| {
+            Target::parse(&value).map_err(|e| {
+                let fields: Value = serde_json::from_str(&value).unwrap_or_default();
+                let bucket = fields["bucket"].as_str().filter(|b| valid_bucket(b));
+                (Reason::Entry(e), bucket.map(str::to_owned))
+            })
+        })
+        .transpose()
+}
+
+/// Makes or finds the bucket and saves the entry; its bucket.
+fn save(
+    store: &Store,
+    token: &str,
+    updated: u64,
+    earlier: Option<&Target>,
+) -> Result<String, Reason> {
+    let bucket = match earlier {
+        Some(target) => target.bucket.clone(),
+        None => bucket_name(&std::fs::read_to_string(HOSTNAME_FILE).map_err(|e| {
+            eprintln!("paseka-tg: r2: {HOSTNAME_FILE}: {e}");
+            Reason::Hostname
+        })?),
+    };
+    let target = target(token, &bucket, earlier.map(|t| t.endpoint.as_str()))?;
+    let secret = Secret {
+        name: ENTRY.to_owned(),
+        comment: COMMENT.to_owned(),
+        value: target.to_json(),
+    };
+    store.put(&secret, updated).map_err(|e| {
+        eprintln!("paseka-tg: stash: {ENTRY} not stored: {e}");
+        Reason::Store
+    })?;
+    Ok(bucket)
+}
+
+/// The token's id, its one account and the bucket `bucket` made or found there; with the endpoint
+/// `known` of an earlier entry, only when the account is the one of that endpoint, so that no empty
+/// bucket of the same name is made in another account. A user's token verifies at the user path, an
+/// account's token at its account's path, and one without a known prefix at the user path, then,
+/// refused there, at the account's (the `cloudflare` connector's `AccountTokens`).
+fn target(token: &str, bucket: &str, known: Option<&str>) -> Result<Target, Reason> {
     let (token_id, account) = match verify(token)? {
         (token_id, Some(account)) => (token_id, account),
         (token_id, None) => (token_id, reached_account(token)?),
     };
+    if known.is_some_and(|known| known != endpoint(&account)) {
+        return Err(Reason::OtherAccount(bucket.to_owned()));
+    }
     let path = format!("/client/v4/accounts/{account}/r2/buckets");
     // 409 is R2's BucketConflict: the name exists in this account.
     match call(token, "POST", &path, Some(json!({ "name": bucket })))? {
@@ -278,17 +321,22 @@ mod tests {
     fn every_outcome_has_its_line_in_both_languages() {
         let outcomes = [
             Outcome::Ready("paseka-vm".to_owned()),
-            Outcome::NotSetUp(Reason::Verify(401)),
-            Outcome::NotSetUp(Reason::TokenId),
-            Outcome::NotSetUp(Reason::Accounts(500)),
-            Outcome::NotSetUp(Reason::NoAccount),
-            Outcome::NotSetUp(Reason::ManyAccounts(vec!["a".to_owned(), "b".to_owned()])),
-            Outcome::NotSetUp(Reason::Permission),
-            Outcome::NotSetUp(Reason::Bucket(500)),
-            Outcome::NotSetUp(Reason::Unreadable),
-            Outcome::NotSetUp(Reason::Unreachable("connection failed".to_owned())),
-            Outcome::NotSetUp(Reason::Hostname),
-            Outcome::NotSetUp(Reason::Store),
+            Outcome::NotSetUp(Reason::Verify(401), None),
+            Outcome::NotSetUp(Reason::TokenId, None),
+            Outcome::NotSetUp(Reason::Accounts(500), None),
+            Outcome::NotSetUp(Reason::NoAccount, None),
+            Outcome::NotSetUp(
+                Reason::ManyAccounts(vec!["a".to_owned(), "b".to_owned()]),
+                None,
+            ),
+            Outcome::NotSetUp(Reason::Permission, None),
+            Outcome::NotSetUp(Reason::Bucket(500), None),
+            Outcome::NotSetUp(Reason::Unreadable, None),
+            Outcome::NotSetUp(Reason::Unreachable("connection failed".to_owned()), None),
+            Outcome::NotSetUp(Reason::Hostname, None),
+            Outcome::NotSetUp(Reason::Store, None),
+            Outcome::NotSetUp(Reason::OtherAccount("paseka-vm".to_owned()), None),
+            Outcome::NotSetUp(Reason::Entry("bucket is wrong".to_owned()), None),
         ];
         for outcome in &outcomes {
             let (en, ru) = (outcome.line(Language::En), outcome.line(Language::Ru));
@@ -311,5 +359,17 @@ mod tests {
             "R2 backups not set up: the token reaches several accounts (a, b); limit the token to \
              one account"
         );
+    }
+
+    #[test]
+    fn a_failure_over_an_earlier_entry_names_the_bucket_that_stays() {
+        let failed = Outcome::NotSetUp(Reason::Permission, Some("paseka-old".to_owned()));
+        assert_eq!(
+            failed.line(Language::En),
+            "R2 backups not set up: the token lacks Account -> Workers R2 Storage -> Edit; the \
+             earlier target, bucket paseka-old, stays"
+        );
+        let ru = failed.line(Language::Ru);
+        assert!(ru.contains("paseka-old") && !ru.contains('{'), "{ru}");
     }
 }

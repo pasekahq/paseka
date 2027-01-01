@@ -12,11 +12,13 @@ pub(super) const MEMORY_BOUND: &str =
     "PRAGMA cache_size = -128; PRAGMA mmap_size = 0; PRAGMA temp_store = FILE;";
 
 /// `PRAGMA user_version` of the schema this code creates and reads: `SCHEMA`, `SCHEMA_18`,
-/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, `SCHEMA_24`, then `SCHEMA_25`.
-/// A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
-/// `LINKS_VERSION`, `MARKS_VERSION`, `SAID_AT_VERSION` or `SPLITS_VERSION` is upgraded to it at
-/// open; an older one is refused.
-pub const SCHEMA_VERSION: i64 = 25;
+/// `SCHEMA_19`, `SCHEMA_20`, `SCHEMA_21`, `SCHEMA_22`, `SCHEMA_23`, `SCHEMA_24`, `SCHEMA_25`,
+/// `SCHEMA_26`, `SCHEMA_27`, `SCHEMA_28`, `SCHEMA_29`, `SCHEMA_30`, `SCHEMA_31`, then
+/// `SCHEMA_32`. A store of [`ALPHA9_VERSION`], `MERGE_JOURNAL_VERSION`, `SOURCES_VERSION`, `JOURNAL_VERSION`,
+/// `LINKS_VERSION`, `MARKS_VERSION`, `SAID_AT_VERSION`, `SPLITS_VERSION`, `SUMMARIES_VERSION`,
+/// `CARDS_VERSION`, `HOMES_VERSION`, `IDENTIFIERS_VERSION`, `ANSWERS_VERSION`,
+/// `NOTES_VERSION` or `KINDS_VERSION` is upgraded to it at open; an older one is refused.
+pub const SCHEMA_VERSION: i64 = 32;
 
 /// `PRAGMA user_version` of the stores v0.1.0-alpha.9 writes, whose schema is `SCHEMA`.
 pub const ALPHA9_VERSION: i64 = 17;
@@ -48,6 +50,34 @@ const SAID_AT_VERSION: i64 = 23;
 /// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_24`, which added the
 /// journal of the splits.
 const SPLITS_VERSION: i64 = 24;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_25`, which added the
+/// summaries of people.
+const SUMMARIES_VERSION: i64 = 25;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_26`, which added the check of
+/// whole cards.
+const CARDS_VERSION: i64 = 26;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_27`, which added the
+/// compared places of residence.
+const HOMES_VERSION: i64 = 27;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_28`, which added the
+/// identifiers of people.
+const IDENTIFIERS_VERSION: i64 = 28;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_29`, which added the answers
+/// of who a person is.
+const ANSWERS_VERSION: i64 = 29;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_30`, which added the index by
+/// which a digest item finds its note.
+const NOTES_VERSION: i64 = 30;
+
+/// `PRAGMA user_version` of the stores whose schema ends with `SCHEMA_31`, which added the kinds
+/// of the sources of decided proposals.
+const KINDS_VERSION: i64 = 31;
 
 /// The schema of a store v0.1.0-alpha.9 made, byte for byte its `sqlite_master`, the columns
 /// its migrations added to a table included (after its column list, before its table
@@ -585,12 +615,156 @@ CREATE TABLE IF NOT EXISTS person_summaries (
 ) STRICT;
 ";
 
-/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`], [`SCHEMA_22`],
-/// [`SCHEMA_23`], [`SCHEMA_24`] and [`SCHEMA_25`] in an empty database (`user_version` 0) and adds
-/// the later ones to a store of [`ALPHA9_VERSION`], [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`],
-/// [`JOURNAL_VERSION`], [`LINKS_VERSION`], [`MARKS_VERSION`], [`SAID_AT_VERSION`] or
-/// [`SPLITS_VERSION`], each in one immediate transaction, so a failed change leaves the store as it
-/// was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
+/// What schema 26 adds: the facts the check of whole cards read and the questions it left for the
+/// owner, both empty after an upgrade.
+const SCHEMA_26: &str = r"
+CREATE TABLE IF NOT EXISTS card_checked (
+    fact TEXT PRIMARY KEY REFERENCES facts(id),
+    at INTEGER NOT NULL,
+    judge TEXT NOT NULL
+) STRICT;
+-- `other` is NULL only when the question is whom `fact` is about; `proposal` is the digest item of a
+-- disputed pair. A question also ends when that item closes or a fact is no longer current.
+CREATE TABLE IF NOT EXISTS card_question (
+    id INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES entities(id),
+    fact TEXT NOT NULL REFERENCES facts(id),
+    other TEXT REFERENCES facts(id),
+    relation TEXT NOT NULL CHECK (relation IN ('contradiction', 'other_person')),
+    note TEXT NOT NULL,
+    proposal INTEGER REFERENCES edge_proposal(id),
+    asked_at INTEGER NOT NULL,
+    closed_at INTEGER,
+    answer TEXT,
+    CHECK (closed_at IS NULL OR closed_at >= asked_at),
+    CHECK ((other IS NULL) = (relation = 'other_person')),
+    CHECK ((proposal IS NULL) = (relation = 'other_person'))
+) STRICT;
+";
+
+/// What schema 27 adds: the facts of where a person lives that were compared with the person's other
+/// ones, empty after an upgrade.
+const SCHEMA_27: &str = r"
+CREATE TABLE IF NOT EXISTS home_checked (
+    fact TEXT PRIMARY KEY REFERENCES facts(id),
+    at INTEGER NOT NULL,
+    judge TEXT NOT NULL
+) STRICT;
+";
+
+/// What schema 28 adds: the identifiers of people ([`crate::identifiers`]) and which of them each
+/// split moved, both empty after an upgrade.
+const SCHEMA_28: &str = r"
+-- One row per identifier a person was told to have; `source_ref` is the evidence of the proposal
+-- that told it. A merge leaves it on its entity.
+CREATE TABLE IF NOT EXISTS person_identifiers (
+    id INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES entities(id),
+    type TEXT NOT NULL CHECK (type IN ('telegram_user', 'phone', 'email')),
+    value TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    learned_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS person_identifiers_value ON person_identifiers(type, value);
+CREATE INDEX IF NOT EXISTS person_identifiers_entity ON person_identifiers(entity);
+-- `entity` is the one the identifier was on before the split, which its undo gives it back to.
+CREATE TABLE IF NOT EXISTS split_identifiers (
+    split INTEGER NOT NULL REFERENCES split_journal(id),
+    identifier INTEGER NOT NULL REFERENCES person_identifiers(id),
+    entity TEXT NOT NULL REFERENCES entities(id),
+    PRIMARY KEY (split, identifier)
+) STRICT;
+";
+
+/// What schema 29 adds: the owner's answers of who a person is, empty after an upgrade.
+const SCHEMA_29: &str = r"
+-- One row per answer, with what its undo needs. `entity` is the person asked about, `other` the
+-- second one of a pair or the person of a `person` answer; `retractions` is a JSON array of the rows
+-- of `reconcile_judgement` the merge needed and `payload` what its entry of `decision_journal`
+-- carries.
+CREATE TABLE IF NOT EXISTS who_answers (
+    id INTEGER PRIMARY KEY,
+    entity TEXT NOT NULL REFERENCES entities(id),
+    other TEXT REFERENCES entities(id),
+    answer TEXT NOT NULL CHECK (answer IN ('same', 'different', 'person', 'name', 'unknown')),
+    merge INTEGER REFERENCES merge_journal(id),
+    retractions TEXT NOT NULL,
+    given TEXT,
+    old_name TEXT,
+    old_aliases TEXT,
+    payload TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    undone_at INTEGER,
+    CHECK (undone_at IS NULL OR undone_at >= at),
+    CHECK (other IS NOT NULL OR answer IN ('name', 'unknown')),
+    CHECK ((merge IS NOT NULL) = (answer IN ('same', 'person'))),
+    CHECK ((given IS NOT NULL) = (answer = 'name')),
+    CHECK ((old_name IS NOT NULL) = (answer = 'name')),
+    CHECK ((old_aliases IS NOT NULL) = (answer = 'name'))
+) STRICT;
+CREATE INDEX IF NOT EXISTS who_answers_merge ON who_answers(merge) WHERE merge IS NOT NULL;
+";
+
+/// What schema 30 adds: the index by which a digest item finds the note of its verdict; without it
+/// each contradiction on a person's card scans every verdict.
+const SCHEMA_30: &str = r"
+CREATE INDEX IF NOT EXISTS reconcile_judgement_proposal ON reconcile_judgement(proposal)
+    WHERE proposal IS NOT NULL;
+";
+
+/// The column schema 29 adds to the merge journal: the name of `into_entity` at the merge, for a
+/// row written before the one it has at the upgrade.
+const INTO_NAME: &str = "
+ALTER TABLE merge_journal ADD COLUMN into_name TEXT NOT NULL DEFAULT '';
+UPDATE merge_journal SET into_name = (SELECT name FROM entities WHERE id = into_entity);
+";
+
+/// Finds the column of [`INTO_NAME`], which SQLite cannot add only where it is missing.
+const HAS_INTO_NAME: &str =
+    "SELECT 1 FROM pragma_table_info('merge_journal') WHERE name = 'into_name'";
+
+/// What schema 31 adds: the kind of the source of a decided proposal's statement, whether it takes
+/// something back and whether the owner's decision is a statement of its own for the fact, which
+/// [`crate::statements`] reads. A row decided before has no kind; a fact that waits for the judge
+/// takes the mark of its queued candidate, which serde writes as `"takes_back":true` and no text
+/// in it can form.
+const SCHEMA_31: &str = r#"
+ALTER TABLE edge_proposal ADD COLUMN source_kind TEXT
+    CHECK (source_kind IN ('owner', 'raw', 'internet', 'agent'));
+ALTER TABLE edge_proposal ADD COLUMN takes_back INTEGER NOT NULL DEFAULT 0
+    CHECK (takes_back IN (0, 1));
+ALTER TABLE edge_proposal ADD COLUMN owner_decided INTEGER NOT NULL DEFAULT 0
+    CHECK (owner_decided IN (0, 1));
+CREATE INDEX edge_proposal_decided ON edge_proposal(fact_id) WHERE owner_decided = 1;
+UPDATE edge_proposal SET takes_back = 1 WHERE status = 'accepted' AND id IN (
+    SELECT CAST(substr(fact, 2) AS INTEGER) FROM reconcile_queue
+    WHERE instr(candidate, '"takes_back":true'));
+"#;
+
+/// Finds the columns of [`SCHEMA_31`], which SQLite cannot add only where they are missing.
+const HAS_OWNER_DECIDED: &str =
+    "SELECT 1 FROM pragma_table_info('edge_proposal') WHERE name = 'owner_decided'";
+
+/// What schema 32 adds: whether a change of the judge carries the pin of the retracted fact to the
+/// one that stands, which the undo of the last such change takes back.
+const SCHEMA_32: &str = "
+ALTER TABLE reconcile_judgement ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0
+    CHECK (pinned IN (0, 1));
+";
+
+/// Finds the column of [`SCHEMA_32`], which SQLite cannot add only where it is missing.
+const HAS_CARRIED_PIN: &str =
+    "SELECT 1 FROM pragma_table_info('reconcile_judgement') WHERE name = 'pinned'";
+
+/// Creates [`SCHEMA`], [`SCHEMA_18`], [`SCHEMA_19`], [`SCHEMA_20`], [`SCHEMA_21`],
+/// [`SCHEMA_22`], [`SCHEMA_23`], [`SCHEMA_24`], [`SCHEMA_25`], [`SCHEMA_26`], [`SCHEMA_27`],
+/// [`SCHEMA_28`], [`SCHEMA_29`], [`SCHEMA_30`], [`SCHEMA_31`] and [`SCHEMA_32`] in an
+/// empty database (`user_version` 0) and adds the later ones to a store of [`ALPHA9_VERSION`],
+/// [`MERGE_JOURNAL_VERSION`], [`SOURCES_VERSION`], [`JOURNAL_VERSION`], [`LINKS_VERSION`],
+/// [`MARKS_VERSION`], [`SAID_AT_VERSION`], [`SPLITS_VERSION`], [`SUMMARIES_VERSION`],
+/// [`CARDS_VERSION`], [`HOMES_VERSION`], [`IDENTIFIERS_VERSION`], [`ANSWERS_VERSION`],
+/// [`NOTES_VERSION`] or [`KINDS_VERSION`], each in one immediate transaction, so a failed change leaves the store as
+/// it was; opens a store of [`SCHEMA_VERSION`] as it is and refuses any other.
 pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     if user_version(conn)? == SCHEMA_VERSION {
         return Ok(());
@@ -616,6 +790,13 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
         MARKS_VERSION,
         SAID_AT_VERSION,
         SPLITS_VERSION,
+        SUMMARIES_VERSION,
+        CARDS_VERSION,
+        HOMES_VERSION,
+        IDENTIFIERS_VERSION,
+        ANSWERS_VERSION,
+        NOTES_VERSION,
+        KINDS_VERSION,
     ]
     .contains(&have)
     {
@@ -637,6 +818,20 @@ pub(super) fn create(conn: &mut Connection) -> Result<(), StoreError> {
     }
     tx.execute_batch(SCHEMA_24)?;
     tx.execute_batch(SCHEMA_25)?;
+    tx.execute_batch(SCHEMA_26)?;
+    tx.execute_batch(SCHEMA_27)?;
+    tx.execute_batch(SCHEMA_28)?;
+    tx.execute_batch(SCHEMA_29)?;
+    if !tx.prepare(HAS_INTO_NAME)?.exists([])? {
+        tx.execute_batch(INTO_NAME)?;
+    }
+    tx.execute_batch(SCHEMA_30)?;
+    if !tx.prepare(HAS_OWNER_DECIDED)?.exists([])? {
+        tx.execute_batch(SCHEMA_31)?;
+    }
+    if !tx.prepare(HAS_CARRIED_PIN)?.exists([])? {
+        tx.execute_batch(SCHEMA_32)?;
+    }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     tx.commit()?;
     Ok(())

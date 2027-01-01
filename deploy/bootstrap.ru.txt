@@ -1,3 +1,9 @@
+ask_language=Language / Язык (ru, en)
+ask_token=Токен Telegram-бота от @BotFather
+ask_token_keep=Токен Telegram-бота от @BotFather (Enter оставит текущий)
+ask_owner=Ваш id пользователя Telegram (цифры; отправьте /start боту @userinfobot, он ответит вашим id)
+ask_name=Имя бота
+default_name=Ботик
 ask_provider=Ваша подписка на модели (claude, chatgpt)
 login_paste=qb login {login}: откройте ссылку ниже в браузере на любом устройстве, войдите в аккаунт Claude с подпиской и вставьте сюда code#state, который покажет страница (ввод не отображается); установка ждёт вставки, а пустая строка (просто Enter) пропускает вход, и тогда установка напечатает команду root, которая выполнит вход позже
 login_terms_chatgpt=qb входит как собственный CLI-клиент поставщика (Codex CLI), а условия OpenAI могут не разрешать это другим программам; документированный способ для собственных серверов: Sign in with ChatGPT; входить ли так, решает владелец

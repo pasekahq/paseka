@@ -1,6 +1,6 @@
 //! The nature of an attribute by the words of its name.
 
-use paseka_lasting::{Nature, nature, working_rule};
+use paseka_lasting::{Nature, nature, residence, working_rule};
 
 #[test]
 fn whole_words_in_any_case_tell_a_lasting_attribute_from_a_changing_one() {
@@ -64,5 +64,34 @@ fn a_rule_of_the_assistants_work_is_told_from_what_is_the_persons_own() {
         "",
     ] {
         assert!(!working_rule(own), "{own:?}");
+    }
+}
+
+#[test]
+fn a_place_where_a_person_lives_is_told_from_other_places() {
+    for home in [
+        "home_city",
+        "address",
+        "Home-Address",
+        "country",
+        "country_of_residence",
+        "current_location",
+        "home_district",
+        "residence",
+    ] {
+        assert!(residence(home), "{home:?}");
+    }
+    for other in [
+        "birth_city",
+        "hometown",
+        "legal_address",
+        "registration_city",
+        "residence_permit",
+        "employer_city",
+        "favorite_test_city",
+        "home",
+        "",
+    ] {
+        assert!(!residence(other), "{other:?}");
     }
 }

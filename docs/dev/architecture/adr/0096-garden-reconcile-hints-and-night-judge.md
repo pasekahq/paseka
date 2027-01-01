@@ -54,7 +54,7 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   one of another visibility (ADR-0181 section 6) and a fact written by the owner's `resolve` are
   never queued, so they are in the garden at once.
 - **A restated text is not judged twice.** A version that restates current versions of the same
-  text with another end or pin is queued only when one of those still waits: a judged fact stays
+  text with another end, day or pin is queued only when one of those still waits: a judged fact stays
   in the garden through its new version, and a waiting one goes on waiting through its own.
 - **The day record stands in for its fact.** A seedbed record whose evidence is not a history item
   (`store::HISTORY_REF_PREFIX`) stays findable as the record it was, `unprocessed`, while a fact
@@ -66,7 +66,8 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   the rows a store already holds, so facts queued before a daemon with this rule opened the store
   wait the same way from its first request, with no schema change and no migration.
 - A waiting fact gets its **hints** once (`Edge::hint`, `edge::HINTS` = 5, a named
-  constant): the current facts that hold at the fact's valid time of its entity and of its
+  constant): the current facts that hold now or later, or for a fact that is over those that held at
+  its end (amendment of 2026-12-30), of its entity and of its
   **siblings**, the live entities of any kind that share a normalised name or alias with it
   (`Store::find_entities` on its name and on each alias), other than the fact itself, other than
   facts of its own entity queued after it (they are weighed when they are judged themselves),
@@ -102,8 +103,11 @@ and correct on their own initiative, and an agent may offer it, but no routine m
 - `reconcile_take {after?, limit 1..100}` first hints again the facts whose hints all closed and
   gives lexical hints to the waiting facts due for them (section 1), then returns the hinted
   facts in queue order:
-  `{seq, entity, entity_name, fact: Fact, hints: [Fact], basis, embedder?}`, each `Fact` as
-  `search` returns it with its `fact_id`. A secret pointer is never queued, never a hint.
+  `{seq, entity, entity_name, fact: Fact, hints: [Fact], basis, embedder?, takes_back?}`, each `Fact`
+  as `search` returns it with its `fact_id`. `takes_back` is the mark kept with the fact's
+  statements (C7 0.37.0): the fact says that something held true or said before is not so, was not
+  said or was a guess (ADR-0078 section 3). A candidate proposed without it is unmarked. A secret pointer is never
+  queued, never a hint.
 - `reconcile_done {judge, items: [{fact_id, verdicts: [{hint, relation, note?}]}], stats?}` with
   `relation` one of `duplicate`, `supersedes`, `contradiction`; a hint without a verdict is
   compatible. `judge` names the judge's model (the gateway's model id, else the route) and the
@@ -122,12 +126,20 @@ and correct on their own initiative, and an agent may offer it, but no routine m
     hint's rank, when its source is `raw` or `owner`, its `valid_from` is strictly later than the
     hint's and the hint is open-ended (no `valid_to`): a present-tense note goes stale, and only
     a trusted later dated statement retires it; `internet` and `agent` facts never override a
-    higher-ranked one. When the new fact wins, the hint is retracted in favour of it and stays
+    higher-ranked one. By the amendment of 2026-12-30 it also wins over a hint that was still
+    ahead when it was told. When the new fact wins, the hint is retracted in favour of it and stays
     believed outside its valid interval, as `resolve accept` does; otherwise the verdict is
     applied as a contradiction.
   - **duplicate**: the new fact is retracted in favour of the hint, **the earlier wording is
     kept**, and the hint's `proof_count` rises by one through a `duplicate` proposal row with
-    the new fact's `source_ref`, as for an intake duplicate.
+    the new fact's `source_ref` and kind of source, as for an intake duplicate. The hint's
+    `statements` count the new fact with its own repetitions (ADR-0046 section 5). When either of
+    the two takes something back it is `not_applied`, in the check of a card (ADR-0202) too: a
+    refutation is no proof of what it refutes. It is `not_applied` too, there as here, when the new
+    fact names a day that was still ahead when it was told and the hint names another day: a merge
+    would lose the day of an event that was moved or happens again, so both stay current and the
+    calendar lists both. A new fact that names no day begins when it was told, or on the date it was
+    told; the calendar lists no such day, and the fact is merged.
   - Precedence inside one item: every contradiction is recorded; only without one are the
     supersedes applied; only without either is the first duplicate (by hint rank) applied. A
     verdict that does not apply is recorded `not_applied`, one whose hint or new fact is no
@@ -146,8 +158,10 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   whole entities up to `night.judge_batch` new facts (default 25, 1 to 100), cut earlier at
   `night.max_prompt_tokens`; an entity with more is cut into parts of `judge_batch`. A call is
   one C4G turn on `night.route` with no tools: the system prompt `night/judge.txt` (version
-  `judge-v4`) and JSON lines, per entity one `entity` line, the union of its items' hints once
-  as `earlier` lines and its items as `new` lines with the refs of their own hints. The strict
+  `judge-v5`) and JSON lines, per entity one `entity` line, the union of its items' hints once
+  as `earlier` lines and its items as `new` lines with the refs of their own hints, a fact that
+  takes something back with `takes_back`. For such a fact the prompt calls the hint it takes back
+  `supersedes` and a hint about something else compatible. The strict
   answer names every new fact once with verdicts only for hints that are not compatible
   (unknown keys, refs, hints of another item or relations are malformed). A malformed answer is
   asked once more and then left; an answer that hits `max_tokens` is split in halves down to one
@@ -161,7 +175,8 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   dropped.
 - The run report gains one `judge` line per call (counts only, no fact text) and the totals
   `judged`, `merged`, `superseded`, `contradictions`, `stale`, `judge_failures`,
-  `judge_timeouts`, `judge_usd`; the summary line names `judged`. A gateway timeout ends stage
+  `judge_timeouts`, `judge_usd` and `takes_back_duplicate`, the `duplicate` verdicts not applied on
+  facts that take something back; the summary line names `judged`. A gateway timeout ends stage
   d, is counted, and the run ends `failed` as for the other stages.
 - No hint reaches the agent that proposes a fact in the day; that is a follow-up (section 8).
 
@@ -184,12 +199,15 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   engine exposes it to agents as the tool `garden_review`, registered with `garden_search`.
 - `reconcile_undo {change_id}` (C7) reverses one: a merge writes the retracted new fact back as
   a current copy and withdraws its proof row; a supersede writes the retracted earlier fact back
-  as a current copy and closes the slices the retraction kept; a contradiction withdraws its
-  open digest item. The pair is then **kept** (`reconcile_kept`): it is never offered to the
-  judge again, so it is not re-judged into the same change. Facts stay append-only: the copy is
+  as a current copy and closes the slices the retraction kept, also those cut again or moved
+  since; a contradiction withdraws its open digest item. When an earlier undo already wrote back
+  the whole fact a retracted slice was cut from, no second copy is written and `restored` names
+  the version that stands. The pair is then **kept** (`reconcile_kept`): it is never offered to
+  the judge again, so it is not re-judged into the same change. Facts stay append-only: the copy is
   a new version, `as_of` before the undo answers as before it. An undo of a change already
   undone, or of a contradiction the owner resolved, or of a merge or supersede whose retracted
-  fact was closed again since by something else, is `invalid_request` and changes nothing.
+  fact, or the whole written back for it, was closed again since by something else, is
+  `invalid_request` and changes nothing.
 
 ### 5. Anonymous aggregate counters, local only
 
@@ -270,3 +288,47 @@ and correct on their own initiative, and an agent may offer it, but no routine m
   failed or spent its budget it waits for the next one, and until then only its day record, if it
   has one outside the history, answers for it. With the helper down it also waits up to
   `edge::HINT_WAIT` for its hints. `health.reconcile` counts the facts that wait.
+
+## Amendment of 2026-12-30: facts about a day ahead
+
+Issues #1524 and #1532. The hints were the facts that hold at the new fact's valid time, so a fact
+about a day ahead was never compared with a new one that begins before that day: of a fair moved from
+the 27th to the 20th, or cancelled today, both facts stayed current. Nor was one with an end compared
+with a new one that begins after it: of a fair from the 20th to the 21st, moved to the 27th, both
+stayed too.
+
+- **Hints (section 1).** The hints of a new fact that is not over come from the current facts of its
+  entity and its siblings that hold now or later. The ranking and the limit of `edge::HINTS` are the
+  same. A new fact that is over gets only the facts that held at its end, as before.
+- **Verdict (section 2).** The later `valid_from` wins between facts of one source rank, so a move to
+  an earlier day would have been recorded as a contradiction. A new fact now also wins over a
+  **plan**, when its source ranks no lower and no source has stated the plan again since. A hint is a
+  plan when its statement begins after the new fact does and after the new fact was told. A hint that
+  had begun when the new fact was told keeps the old rule: a fact about the past, told today, retires
+  nothing current.
+- **Parts.** A hint can be a part that an earlier supersede kept: Ada works from Riga since 2020 and
+  from Porto from the 10th to the 20th, so Riga stays until the 10th and from the 20th on. The part
+  from the 20th on is no plan, since the statement began in 2020 (the last item of `Store::lineage`),
+  and the rank order weighs it by that start too. When the new fact is over before such a part
+  begins, a `supersedes` on it is `not_applied`: the part stays, and the verdict does not become a
+  contradiction that would stop the supersede of the part that holds now.
+- **What stays.** A plan never held, so it is retracted whole: no part of it stays believed
+  outside the valid interval of the new fact, also when that one ends before the plan's day, and also
+  when the owner accepts the new fact on a contradiction. The undo writes it back whole. What stays
+  of any other fact is never longer than the fact was: one that is over before the new fact begins
+  stays believed as it was, and of a moved event the calendar leaves that out (ADR-0190).
+
+**What it adds to the judge's work**, counted on the synthetic set of the selection eval with every
+fifth earlier fact beginning a month ahead (`crates/garden/tests/reconcile_eval.rs`, 419 new facts,
+the ranking of the fake embedder), before and with this change. The numbers are the same where every
+fifth one ends a day before the new fact begins, a month ahead:
+
+| earlier facts per person | new facts with a hint | hints |
+|---|---|---|
+| 1 | 335 → 419 | 335 → 419 |
+| up to 4 | 419 → 419 | 1,341 → 1,676 |
+| all, about 30 | 419 → 419 | 2,095 → 2,095 |
+
+So a sparse entity, such as an event, sends more to the judge, and one with many facts nothing more:
+there such a fact takes the place of the last hint. Of the 299 related earlier facts of
+the whole set the hints hold 179, as many as when all of them have begun, and 148 before.

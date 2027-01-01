@@ -44,14 +44,9 @@ const ALLOWED_TEXT: &[(&str, &str)] = &[
 ];
 
 pub fn run(root: &Path) -> Res {
-    let listing = util::output(
-        root,
-        "git",
-        &["ls-files", "--cached", "--others", "--exclude-standard"],
-    )
-    .map_err(|e| vec![e])?;
+    let listing = util::git_files(root, None).map_err(|e| vec![e])?;
     let mut errors = Errors::new();
-    for rel in listing.lines() {
+    for rel in listing.iter().map(String::as_str) {
         if allowed_file(rel) {
             continue;
         }
@@ -145,6 +140,14 @@ mod tests {
                 "deploy/ulei.slice: the path holds the old name `ulei`".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn an_old_name_in_a_file_with_a_name_outside_ascii_fails() {
+        let root = tree("non-ascii", &[("docs/\u{e9}.md", "Install Ulei here.\n")]);
+        let errors = run(&root).unwrap_err();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(errors, ["docs/\u{e9}.md:1: the old name `ulei`"]);
     }
 
     #[test]

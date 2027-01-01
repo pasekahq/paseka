@@ -77,7 +77,7 @@ when `connectors.enabled` lists `gmail`, the calendar tools when it lists `calen
 | `mail_label` | `gmail.labels.list`, `gmail.labels.create` for a new label, `gmail.messages.modify` |
 | `mail_send` | `gmail.messages.send`, gated |
 | `mail_trash` | `gmail.messages.trash`, gated |
-| `calendar_events` | `calendar.events.list` |
+| `calendar_events` | `calendar.events.list`; a plain date is the owner's day in `engine.timezone`, else the host's zone |
 | `calendar_add` | `calendar.events.insert` without attendees and with `sendUpdates=none` |
 | `calendar_delete` | `calendar.events.delete`, gated |
 

@@ -56,9 +56,37 @@ def test_context_and_digest_only_owner_decisions(env):
     result = steward.model_plan(cfg, context, {'cancel': [], 'decisions': []})
     assert steward.digest(result) == ''
     result = steward.model_plan(cfg, context, {'cancel': [], 'decisions': [
-        {'id': cid, 'action': 'оставить', 'reason': 'Нужен ли платный сервис?'}]})
+        {'id': cid, 'action': 'keep', 'reason': 'Нужен ли платный сервис?'}]})
     assert cid in steward.digest(result)
     assert conn.total_changes == before
+
+
+# The last three are the words of the prompt sample before the English ones, which an installation's own copy may keep.
+@pytest.mark.parametrize('said, action', [('cancel', 'cancel'), ('start', 'start'), ('keep', 'keep'),
+                                          ('отменить', 'cancel'), ('запустить', 'start'), ('оставить', 'keep')])
+def test_owner_decision_actions(env, said, action):
+    cfg, conn, _ = env
+    cid = card(conn)
+    context = steward.board(conn, cfg)
+    result = steward.model_plan(cfg, context, {'cancel': [], 'decisions': [
+        {'id': cid, 'action': said, 'reason': 'Pay for it?'}]})
+    assert result['propose'] == [{'id': cid, 'action': action, 'reason': 'Pay for it?'}]
+    assert steward.digest(result) == f'- {cid}: {action} — Pay for it?'
+
+
+@pytest.mark.parametrize('action', ['delete', 'Keep', '', None, ['keep']])
+def test_unknown_owner_decision_action_is_refused(env, action):
+    cfg, conn, _ = env
+    cid = card(conn)
+    with pytest.raises(ValueError, match='invalid decision action'):
+        steward.model_plan(cfg, steward.board(conn, cfg), {'cancel': [], 'decisions': [
+            {'id': cid, 'action': action, 'reason': 'Pay for it?'}]})
+
+
+def test_prompt_sample_asks_for_the_actions_of_the_plan():
+    sample = (Path(steward.__file__).parents[1]/'texts/steward-prompt.txt.sample').read_text()
+    assert 'action = cancel / start / keep.' in sample
+    assert set(steward.ACTIONS.values()) == {'cancel', 'start', 'keep'}
 
 
 def test_cancel_revalidates_plan_inside_transaction(env):
@@ -220,7 +248,7 @@ def test_owner_decision_limit_and_reason_validation(env):
     context = steward.board(conn, cfg)
     with pytest.raises(ValueError, match='more than five'):
         steward.model_plan(cfg, context, {'cancel': [], 'decisions': [
-            {'id': cid, 'action': 'оставить', 'reason': 'Нужно решение о деньгах'} for cid in ids]})
+            {'id': cid, 'action': 'keep', 'reason': 'Нужно решение о деньгах'} for cid in ids]})
     for reason in ('', 'two\nlines', 42):
         with pytest.raises(ValueError, match='reason must'):
             steward.model_plan(cfg, context, {'cancel': [{'id': ids[0], 'reason': reason}], 'decisions': []})

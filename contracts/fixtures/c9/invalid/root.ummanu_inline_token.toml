@@ -1,0 +1,4 @@
+# The token stays in the stash entry `secret` names.
+[ummanu]
+url = "http://127.0.0.1:8078/mcp"
+token = "synthetic-not-a-token"

@@ -11,13 +11,15 @@ mod fake_assistant;
 mod fake_gateway;
 
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use fake_assistant::{BANK_SUBJECT, FakeAssistant, TOKEN};
-use fake_gateway::Scratch;
+use fake_gateway::{Scratch, run, run_under};
 use paseka_engine::journal::Turn;
 use paseka_engine::policy::Origin;
 use paseka_engine::tools::connectors::{self, Broker, Settings};
-use paseka_engine::tools::{Context, Interrupt, Output, Registry};
+use paseka_engine::tools::{Interrupt, Output, Registry};
 use serde_json::{Value, json};
 
 /// The tools of turn `number` of session 7 of `origin`, over `socket`.
@@ -36,19 +38,6 @@ fn tools(socket: &Path, number: u64, origin: Origin) -> Registry {
     )
     .unwrap();
     registry
-}
-
-/// Runs `name` with `input` from `registry`.
-fn run(registry: &Registry, name: &str, input: Value) -> Output {
-    let Value::Object(input) = input else {
-        panic!("not an object")
-    };
-    let interrupt = Interrupt::new();
-    let ctx = Context {
-        cwd: Path::new("/"),
-        interrupt: &interrupt,
-    };
-    registry.execute(name, &input, ctx)
 }
 
 /// The JSON of an output that is not framed.
@@ -260,5 +249,48 @@ fn only_the_enabled_connectors_tools_are_offered_and_only_gated_ones_take_confir
             );
         }
         assert!(!tool.description.is_empty(), "{}", tool.name);
+    }
+}
+
+/// The error of `name` with `input` over a runner that takes the call and never answers, stopped
+/// once the runner has it.
+fn stopped(name: &str, input: Value) -> String {
+    let dir = Scratch::new();
+    let fake = FakeAssistant::start(&dir.0);
+    let _held = fake.hold();
+    let registry = tools(&fake.socket, 3, Origin::TopLevelOwner);
+    let interrupt = Interrupt::new();
+    let begun = Instant::now();
+    let output = thread::scope(|scope| {
+        let call = scope.spawn(|| run_under(&registry, name, input, &interrupt));
+        while fake.calls().is_empty() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        interrupt.interrupt();
+        call.join().unwrap()
+    });
+    assert!(begun.elapsed() < Duration::from_secs(20), "{name}");
+    assert!(output.is_error, "{}", output.content);
+    parsed(&output)["error"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_stop_ends_a_call_at_once_and_only_one_that_changes_something_has_an_unknown_outcome() {
+    let letter = json!({"to": ["ann@example.invalid"], "subject": "Hi", "text": "Hello."});
+    let mut confirmed = letter.clone();
+    confirmed["confirm"] = TOKEN.into();
+    let sent = stopped("mail_send", confirmed);
+    assert!(sent.contains("stopped before"), "{sent}");
+    assert!(sent.contains("The outcome is unknown"), "{sent}");
+    assert!(sent.contains("`in:sent`"), "{sent}");
+    let added = stopped(
+        "calendar_add",
+        json!({"summary": "Tea", "start": "2026-12-30", "end": "2026-12-31"}),
+    );
+    assert!(added.contains("The outcome is unknown"), "{added}");
+    for (name, input) in [("mail_send", letter), ("calendar_events", json!({}))] {
+        let error = stopped(name, input);
+        assert!(error.contains("stopped before"), "{error}");
+        assert!(!error.contains("unknown"), "{name}: {error}");
     }
 }

@@ -9,7 +9,7 @@
 //! - `activity_weight` reads with `data_query`: the day's weight is the day's last record by time.
 //!
 //! A weigh-in is not a kind: it has no day's sum and no place in the week's matrix; its only goal
-//! is the calendar's optional ceiling `weight_goal_kg` (`crate::days`, ADR-0187).
+//! is the calendar's optional range `weight_goal_kg` (`crate::days`, ADR-0187).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -252,7 +252,7 @@ fn when_of(ctx: &Ctx, args: &LogArgs) -> Result<time::When, Fail> {
 /// A weight that is not a body weight in kg, a time in the future, a duplicate within the hour,
 /// the refusal of `data_query`.
 pub fn log(
-    conn: &mut Connection,
+    conn: &Connection,
     ctx: &Ctx,
     host: &mut Calls<'_>,
     args: &LogArgs,
@@ -282,9 +282,8 @@ pub fn log(
             });
         }
     }
-    let id = layer::next_hand(conn)?;
     let mut record = json!({
-        "source_ref": format!("activity:{HAND}:{id}"),
+        "source_ref": layer::new_hand_ref(conn)?,
         "at": time::rfc3339(when.at, ctx.offset),
         "at_local": when.local,
         "day": when.local.get(..10).unwrap_or_default(),
@@ -352,12 +351,12 @@ pub fn correct(ctx: &Ctx, host: &mut Calls<'_>, args: &CorrectArgs) -> Result<Do
     let grams = args.weight_kg.as_ref().map(grams_of).transpose()?;
     let mut change = json!({"type": "weight", "id": id, "reason": reason});
     if let Some(at) = given(args.at.as_ref()) {
-        // A bare `HH:MM` is a time of the weigh-in's own date, not of today.
+        // A bare `HH:MM` is a time of the weigh-in's own logical day, not of today.
         let full = if at.contains([' ', 'T']) {
             at.to_owned()
         } else {
             let w = by_id(host, id)?;
-            format!("{} {at}", w.local_at.get(..10).unwrap_or_default())
+            time::at_on_day(at, &w.day, ctx.day_start)
         };
         let t = time::when(Some(&full), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;
         change["at"] = json!(time::rfc3339(t.at, ctx.offset));

@@ -87,8 +87,9 @@ README's command (job `installed`); besides the tag's push, only the workflows t
 start it at that tag. A plain `v0.M.P` is the stable
 release, a tag with `-` a pre-release of channel nightly (ADR-0153). Workflow `release-gate.yml`
 (each push to `release/*`) installs the previous release clean and upgrades it to the branch's
-build, `paseka doctor` passing after both (`ci/upgrade_run.py --from`, `--install-only`), then
-tags the branch's head as its next candidate `-rc.N`; workflow
+build, `paseka doctor` passing after both (`ci/upgrade_run.py --from`, `--install-only`), and
+starts `ci.yml` at the branch unless it passed on the head's tree already (`ci/release_ci.py`, which
+`release.yml` asks too), then tags the branch's head as its next candidate `-rc.N`; workflow
 `channels.yml` (daily) checks that main's `deploy/bootstrap.sh` installs the release GitHub marks
 latest. Workflows `nightly.yml` (the nightly tag of main's newest green commit), `cut.yml` (the
 Thursday pull request of main into `release/0.M`) and `backport.yml` (label `backport`) automate
@@ -98,7 +99,7 @@ Job `upgrade` installs the released v0.1.0-alpha.9 as its owner does and upgrade
 with this checkout (`ci/upgrade_run.py`, ADR-0173); a known compatibility bug is an entry of its
 `EXPECTED_FAILURES`, never a removed check. Before that it runs the release's engine, hive tools
 server, hive daemon, inbox and `paseka-tg` on fakes and fails when a detached owner turn's answer
-takes 10 s or more to reach the owner (`ci/answer_latency.py`, ADR-0140).
+takes 3 s or more to reach the owner (`ci/answer_latency.py`, ADR-0140).
 Gitleaks scans the history of the commit under check, not the other branches.
 A change under `.github/` also runs workflow `workflow-lint.yml`, the organization's reusable
 zizmor (to code scanning, never failing) and actionlint (failing on an error; per-file ignores of

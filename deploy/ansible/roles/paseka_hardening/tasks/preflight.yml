@@ -114,6 +114,48 @@
       first (usermod -aG sudo {{ _ph_admin }}).
     quiet: true
 
+# The list shows a rule also when the account cannot use it, and a rule for one command only.
+- name: Ask sudo whether the admin account may run a root shell
+  ansible.builtin.command: sudo -n -l -U {{ _ph_admin | quote }} /bin/sh
+  changed_when: false
+  failed_when: false
+  register: _ph_sudo_shell
+
+- name: The admin account may run any command
+  ansible.builtin.assert:
+    that: _ph_sudo_shell.rc == 0
+    fail_msg: >-
+      {{ _ph_admin }} may use sudo only for some commands. With root logins off it would be the
+      only way to administer the host: allow it every command first
+      (usermod -aG sudo {{ _ph_admin }}).
+    quiet: true
+
+- name: Try sudo as the admin account without a password
+  ansible.builtin.command: runuser -u {{ _ph_admin | quote }} -- sudo -n true
+  changed_when: false
+  failed_when: false
+  register: _ph_sudo_nopasswd
+
+- name: Read the state of the admin account's password
+  ansible.builtin.command: passwd -S {{ _ph_admin | quote }}
+  changed_when: false
+  failed_when: false
+  register: _ph_password
+
+# An account Ansible connects as has already become root in this run.
+- name: The admin account can use sudo
+  ansible.builtin.assert:
+    that: >-
+      _ph_connection_user == _ph_admin
+      or _ph_sudo_nopasswd.rc == 0
+      or (_ph_password.stdout.split() + ['', ''])[1] == 'P'
+    fail_msg: >-
+      {{ _ph_admin }} cannot use sudo: sudo asks for a password and the account has none
+      ({{ (_ph_password.stdout ~ ' ' ~ _ph_password.stderr) | trim }}). With root logins off nobody
+      could administer the host: set a password (passwd {{ _ph_admin }}) or allow sudo without one
+      first (README.md, "Run it").
+    quiet: true
+
 - name: AllowUsers holds the admin account
   ansible.builtin.assert:
     that: paseka_hardening_ssh_allow_users | length == 0 or _ph_admin in paseka_hardening_ssh_allow_users

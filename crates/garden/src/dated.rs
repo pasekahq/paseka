@@ -5,13 +5,15 @@
 //! moment the source was observed, so a meeting, a deadline or a party announced before its day
 //! counts and the record of what happened that day does not. A person's `birthday` given as a
 //! date (before the moment it was observed: a birthday without a date starts then) falls on each
-//! of its anniversaries, 29 February on 28 February of a common year. Only
-//! current facts count: never a secret, superseded, expired or merged-away one, nor one waiting
-//! for the night's judge.
+//! of its anniversaries, 29 February on 28 February of a common year; of several the one observed
+//! last counts, since a store written before a corrected birthday replaced the old one whole
+//! holds both. Only current facts count: never a secret, superseded, expired or merged-away one, nor one waiting
+//! for the night's judge, nor what a supersede kept of an event that was moved.
 
 use rusqlite::params;
 
-use crate::model::UnixTime;
+use crate::edge::{EdgeError, stated_at};
+use crate::model::{Fact, FactId, UnixTime};
 use crate::store::{JUDGED, Store, StoreError};
 use crate::wire::c7;
 
@@ -126,7 +128,8 @@ const CURRENT: &str = "f.superseded_at IS NULL AND f.sensitivity <> 'secret'
 
 /// The dated facts of the days `first` to `last` (day counts since 1970-01-01, a range the
 /// caller checked) at `now`: by day, birthdays before events, then by name; each entity's event
-/// once a day, by its earliest fact; at most [`MAX_ITEMS`], the earliest kept.
+/// once a day, by its earliest fact; a person's birthday by the fact observed last; at most
+/// [`MAX_ITEMS`], the earliest kept.
 ///
 /// # Errors
 ///
@@ -136,7 +139,7 @@ pub fn dated(
     first: i64,
     last: i64,
     now: UnixTime,
-) -> Result<c7::DatedResponse, StoreError> {
+) -> Result<c7::DatedResponse, EdgeError> {
     let mut items: Vec<(i64, u8, c7::DatedItem)> = Vec::new();
     let events = rows(
         store,
@@ -152,9 +155,11 @@ pub fn dated(
     let mut seen = std::collections::HashSet::new();
     for row in events {
         let day = row.valid_from.div_euclid(DAY);
-        if !seen.insert((day, row.entity.clone())) {
+        let once = (day, row.entity.clone());
+        if seen.contains(&once) || moved(store, &row.fact)? {
             continue;
         }
+        seen.insert(once);
         items.push((day, 1, item(day, c7::DatedKind::Event, &row, None)));
     }
     let birthdays = rows(
@@ -164,7 +169,7 @@ pub fn dated(
              JOIN entities e ON e.id = f.entity
              WHERE e.kind = 'person' AND f.attribute = 'birthday' AND {CURRENT} AND {JUDGED}
                AND f.valid_from < f.observed_at
-             ORDER BY f.seq"
+             ORDER BY f.observed_at DESC, f.seq DESC"
         ),
         params![now],
     )?;
@@ -199,6 +204,43 @@ pub fn dated(
         items: items.into_iter().map(|(_, _, it)| it).collect(),
         truncated: truncated.then_some(true),
     })
+}
+
+/// Whether the source of `f` named its day ahead of it.
+fn ahead(f: &Fact) -> bool {
+    f.valid_from % DAY == 0 && f.valid_from > f.provenance.observed_at
+}
+
+/// Whether the fact `id` is a part a supersede kept of an event's day ([`Store::supersede_by`])
+/// in favour of a fact that names another day ahead of it: the event was moved, so the old day is
+/// none of its days. A fact that only tells what happened moves nothing, nor does one told once
+/// the day was over, of an event that happens again, or before a source last stated the part.
+fn moved(store: &Store, id: &str) -> Result<bool, EdgeError> {
+    if !id.contains('~') {
+        return Ok(false);
+    }
+    let id = FactId(id.to_owned());
+    let line = store.lineage(&id)?;
+    let Some(day) = line.first().map(|part| part.valid_from) else {
+        return Ok(false);
+    };
+    for (copy, of) in line.iter().zip(line.iter().skip(1)) {
+        // An undo writes its copy later than the supersede, and a merge names the copy itself.
+        let Some(by) = of.superseded_by.as_ref().filter(|by| **by != copy.id) else {
+            continue;
+        };
+        if of.superseded_at != Some(copy.recorded_at) {
+            continue;
+        }
+        let Some(by) = store.fact(by)?.filter(ahead) else {
+            continue;
+        };
+        let told = by.provenance.observed_at;
+        if told < day + DAY && stated_at(store, &id)? <= told {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn item(day: i64, kind: c7::DatedKind, row: &Row, year: Option<i64>) -> c7::DatedItem {

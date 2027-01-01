@@ -14,7 +14,7 @@
                  [--placement board|hidden] [--query TEXT] [--limit N] [--json]
   hive.py board [--json] [--archive [--limit N]]   columns in progress, waiting (with a badge) and done;
                  --archive adds the archived cards, newest first
-  hive.py show CARD [--json] [--prompts]
+  hive.py show CARD [--json [--brief]] [--prompts]   --brief: state, counts and the newest report, not the history
   hive.py inspect CARD [--json] [--no-github]   the card from the inside, read-only: every round's runs, reports,
                  gate and verdict; the live heads' processes, the commands and pull requests they wait on;
                  queue position and slot holders; links; steers with their text; deliveries to the owner inbox;
@@ -36,9 +36,10 @@
                  for the owner's answer while the head goes on, and the question goes to the owner inbox
   hive.py answer CARD TEXT [--by ACTOR]   the owner's answer to the question CARD waits on: a running head gets it as a
                  steer, an ended head as the instructions of the card's next round (a turn card: `answer JOB`)
-  hive.py register-turn --turn TURN --title T --goal G --description D --details X --created-by ACTOR [--json]
-                 register the engine's detached owner turn TURN, already running, as a `turn` card created running
-                 that holds a head slot on the urgent lane; again with the same TURN: only a new title and description
+  hive.py register-turn --turn TURN --title T --goal G --description D --details X --created-by ACTOR [--event ID]
+                 [--json]   register the engine's detached owner turn TURN, already running, as a `turn` card created
+                 running that holds a head slot on the urgent lane; again with the same TURN: only a new title and
+                 description; --event: the turn of inbox event ID, whose card holds no slot and publishes no result
   hive.py turn-ended JOB    the engine's notice that the turn of the turn card whose job is JOB ended: its run is polled
                  at the dispatcher's next pass, and the daemon wakes for it; exit 2 for a job of no turn card,
                  3 when the run already ended; a repeat changes nothing
@@ -52,11 +53,13 @@
   hive.py reminder withdraw CARD --reason TEXT [--by ACTOR]   withdraw a claimed reminder; nothing is sent
   hive.py watchdog          one run of the stall watchdog (its timer's oneshot): sends the overdue alerts, makes an
                  alert of each stall condition past its cooldown, publishes them; prints a JSON summary,
-                 exit 1 after a source named in [watchdog] failed
+                 exit 1 after a source named in [watchdog] failed; first tells the owner of a disk
+                 with less than disk_free_mb left, exit 1 when that is not sent
   hive.py cooldown list [--json]   the active provider (vendor) and executor cooldowns: kind, name, until, failures
                  or reason
   hive.py cooldown clear NAME --reason TEXT [--by ACTOR]   lift the active cooldowns of vendor or executor NAME once
-                 its cause is fixed; journals cooldown_cleared; exit 2 when none is active
+                 its cause is fixed, or settle its refused login (HTTP 401) when the cooldown is over; journals
+                 cooldown_cleared; exit 2 when there is neither
   hive.py assign CARD (EXECUTOR | --none) [--on-unavailable wait|fallback] [--by ACTOR]
                  set or remove the worker executor (a [vendors.*] name) of a created, queued or waiting card
   hive.py tag CARD (TAG | --none) [--by ACTOR]   set or clear the user tag qb binds to a login; not on a final card
@@ -68,7 +71,7 @@
                  restart only if unavailable; `show` prints delivery and the transport method
   hive.py tick              one dispatcher pass (the systemd service runs `daemon`)
   hive.py daemon [--interval 10]   a pass every INTERVAL seconds, or at once after a `turn-ended`
-  hive.py observe           anomalies JSON for the 30-min observer cron (exit 0 always)
+  hive.py observe           anomalies and the last day's head start latency, JSON for the 30-min observer cron (exit 0 always)
   hive.py ladder            the step -> heads table from the config
 """
 import argparse
@@ -82,7 +85,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, wake, watchdog  # noqa: E402
+from hive import api, store, dispatcher, heads, isolate, liveness, delivery, inspect, reminder, start_latency, wake, watchdog  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=1))
 # `create --hold` parks a card with not_before this far ahead, until `release`; the board reads a hold more than
@@ -360,6 +363,7 @@ def main(argv=None):
     sh = sub.add_parser('show')
     sh.add_argument('card')
     sh.add_argument('--json', action='store_true')
+    sh.add_argument('--brief', action='store_true', help='with --json: state, counts and the newest report, not the history')
     sh.add_argument('--prompts', action='store_true')
     ins = sub.add_parser('inspect', help='the card from the inside, read-only')
     ins.add_argument('card')
@@ -401,6 +405,7 @@ def main(argv=None):
     rt.add_argument('--description', required=True)
     rt.add_argument('--details', required=True, help='the owner session and the turn')
     rt.add_argument('--created-by', required=True)
+    rt.add_argument('--event', help='the inbox event whose turn it is: a card with no slot that publishes no result')
     rt.add_argument('--json', action='store_true')
     te = sub.add_parser('turn-ended', help="the engine's notice that a turn card's turn ended: poll its run now")
     te.add_argument('job', help="the turn's id, the run's job")
@@ -496,6 +501,9 @@ def main(argv=None):
         # Read only, before the writer's connect: a long-lived read path writes nothing.
         from hive import reader
         return reader.serve(cfg)
+    disk_errors = watchdog.disk_free(cfg) if a.cmd == 'watchdog' else []
+    for error in disk_errors:
+        print(f'hive: watchdog: {error}', file=sys.stderr)
     # A CLI write waits busy_timeout (30 s) per attempt; ride out a stuck writer before failing.
     try:
         conn = store.connect(cfg['db'], begin_retries=0 if a.cmd in ('daemon', 'tick') else 2)
@@ -642,7 +650,7 @@ def main(argv=None):
         return 0
 
     if a.cmd == 'show':
-        card = api.get(conn, a.card)
+        card = api.brief(conn, a.card) if a.json and a.brief else api.get(conn, a.card)
         if card is None:
             print('no such card', file=sys.stderr)
             return 1
@@ -751,7 +759,7 @@ def main(argv=None):
     if a.cmd == 'register-turn':
         try:
             cid, created = dispatcher.Dispatcher(cfg, conn).register_turn(a.turn, a.title, a.goal, a.description,
-                                                                          a.details, a.created_by)
+                                                                          a.details, a.created_by, a.event)
         except api.CardError as e:
             print(f'hive: turn rejected: {e}', file=sys.stderr)
             return 2
@@ -922,8 +930,9 @@ def main(argv=None):
         except api.CardError as e:
             print(f'hive: {e}', file=sys.stderr)
             return 2
-        kinds = ', '.join(k.split(':', 1)[0] for k in data['keys'])
-        print(f"cooldown of {a.name} cleared ({kinds}, was until {ts(data['until'], tz)}, by {a.by})")
+        was = (f"{', '.join(k.split(':', 1)[0] for k in data['keys'])}, was until {ts(data['until'], tz)}" if data['keys']
+               else 'a refused login')
+        print(f'cooldown of {a.name} cleared ({was}, by {a.by})')
         return 0
 
     if a.cmd == 'watchdog':
@@ -933,7 +942,7 @@ def main(argv=None):
             print(f'hive: watchdog: {error}', file=sys.stderr)
         for skipped in summary['skipped']:
             print(f'hive: watchdog: skipped: {skipped}', file=sys.stderr)
-        return 1 if summary['errors'] else 0
+        return 1 if summary['errors'] or disk_errors else 0
 
     if a.cmd in ('tick', 'daemon') and cfg['head_isolation']['enabled']:
         try:
@@ -957,7 +966,7 @@ def main(argv=None):
                     s = d.tick()
                     # A CLI write holding the lock skipped this pass: a due end notice must not wait an interval.
                     soon = 'skipped' in s and api.turn_end_due(conn)
-                    if s.get('launched') or s.get('advanced') or s.get('published') or s.get('reaped'):
+                    if s.get('launched') or s.get('advanced') or s.get('published') or s.get('reaped') or s.get('errors'):
                         print(json.dumps(s, ensure_ascii=False), flush=True)
                 except Exception as e:  # keep the loop alive; the error is visible in the journal
                     print(f'tick error: {type(e).__name__}: {e}', file=sys.stderr, flush=True)
@@ -965,7 +974,8 @@ def main(argv=None):
 
     if a.cmd == 'observe':
         cards = {s: conn.execute('SELECT count(*) FROM cards WHERE state=?', (s,)).fetchone()[0] for s in store.STATES}
-        print(json.dumps({'counts': cards, 'anomalies': dispatcher.observe(conn, cfg)}, ensure_ascii=False, indent=1))
+        print(json.dumps({'counts': cards, 'start_latency': start_latency.figures(conn, time.time()),
+                          'anomalies': dispatcher.observe(conn, cfg)}, ensure_ascii=False, indent=1))
         return 0
 
     if a.cmd == 'ladder':

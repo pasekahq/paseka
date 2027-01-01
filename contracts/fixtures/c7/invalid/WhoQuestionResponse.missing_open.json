@@ -1,0 +1,14 @@
+{
+  "question": {
+    "kind": "unnamed",
+    "people": [
+      {
+        "entity": "bob-sample",
+        "name": "Bob Sample",
+        "aliases": [],
+        "facts": 0,
+        "known": []
+      }
+    ]
+  }
+}

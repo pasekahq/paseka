@@ -36,7 +36,7 @@ pub use form::{Forms, NewLink, Secret};
 pub use store::{Entry, Store, StoreError};
 
 /// The directory of the stash under the state home (`$XDG_STATE_HOME`, else
-/// `$HOME/.local/state`): beside the attachments of `paseka-tg`, its one writer.
+/// `$HOME/.local/state`): beside the attachments of `paseka-tg`, its main writer.
 pub const STATE_SUBDIR: &str = "paseka/telegram/stash";
 /// Most characters of a name.
 pub const MAX_NAME_CHARS: usize = 64;

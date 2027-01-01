@@ -132,7 +132,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
       # The prebuilt binary, checked against the checksum in the action's manifest; the action's
       # pin fixes the version (cargo-nextest 0.9.152).
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
       # crates/hive-mcp/tests/real_hive.rs runs the hive's CLI with the `python3` on PATH; its
@@ -148,13 +148,26 @@ jobs:
           /usr/bin/python3 -m venv "$RUNNER_TEMP/hive-py-venv"
           "$RUNNER_TEMP/hive-py-venv/bin/pip" install --require-hashes --no-deps -r hive-py/requirements.lock
           echo "$RUNNER_TEMP/hive-py-venv/bin" >> "$GITHUB_PATH"
-      # crates/engine/tests/cli.rs checks under strace that `report export` opens no socket.
-      - run: sudo apt-get install -y --no-install-recommends strace || { sudo apt-get update && sudo apt-get install -y --no-install-recommends strace; }
+      # crates/engine/tests/cli.rs checks under strace that `report export` opens no socket;
+      # crates/engine/tests/tools.rs reads a PDF with the pdftotext of poppler-utils.
+      - run: sudo apt-get install -y --no-install-recommends strace poppler-utils || { sudo apt-get update && sudo apt-get install -y --no-install-recommends strace poppler-utils; }
       # Includes the contract consumer tests (crates/contracts/tests/fixtures.rs) and the
       # xtask unit tests (boundary violations, schema compatibility, ADR parsing). nextest runs
       # each test in a process of its own and the tests of every binary side by side; profile
       # `ci` in .config/nextest.toml (no retries, no fail-fast, slow tests named).
       - run: cargo nextest run --workspace --all-features --locked --profile ci
+      # The runner's zone is UTC, so a test that reads the machine's zone by mistake passes above
+      # (issue #1519). The host reads the file, not TZ. `--workspace` keeps the build above.
+      - name: The plugin host's day on a machine east and west of UTC
+        run: |
+          before=$(readlink /etc/localtime)
+          for zone in Asia/Tokyo America/Los_Angeles; do
+            test -f "/usr/share/zoneinfo/$zone"
+            sudo ln -sfn "/usr/share/zoneinfo/$zone" /etc/localtime
+            cargo nextest run --workspace --all-features --locked --profile ci \
+              -E 'package(paseka-core) & (binary(aim_reminders) | binary(plugins))'
+          done
+          sudo ln -sfn "$before" /etc/localtime
       # nextest runs no doctests; this reuses the build above.
       - run: cargo test --doc --workspace --all-features --locked
       # ADR-0054 section 5: the token figures of the system prompt's core tier as a notice.
@@ -218,7 +231,7 @@ jobs:
           persist-credentials: false
       # The prebuilt binary, checked against the checksum in the action's manifest: the project's own
       # action pulls its base image from Docker Hub in every run, which refuses some of them.
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --log-level warn --all-features check advisories bans licenses sources
@@ -309,9 +322,15 @@ jobs:
       - name: Unit tests of the system units' run of the base revision
         timeout-minutes: 2
         run: python3 -m unittest ci.test_units_run
+      - name: Unit tests of the upgrade gate's checks
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_upgrade_run
       - name: Unit tests of the release pull request's checked head
         timeout-minutes: 2
         run: python3 -m unittest ci.test_checked_head
+      - name: Unit tests of the release branch's required CI run
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_release_ci
       - name: Unit tests of the light local check's plan
         timeout-minutes: 2
         run: python3 -m unittest ci.test_light_check
@@ -324,6 +343,9 @@ jobs:
       - name: Unit tests of the release cycle's version numbers
         timeout-minutes: 2
         run: python3 -m unittest ci.test_release_cycle
+      - name: Unit tests of the nightly's commit
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_nightly_commit
       - name: Unit tests of the release binaries check
         timeout-minutes: 2
         run: python3 -m unittest ci.test_release_bins
@@ -345,6 +367,18 @@ jobs:
       - name: Unit tests of the fuzz finding's issue
         timeout-minutes: 2
         run: python3 -m unittest ci.test_fuzz_finding
+      - name: Unit tests of the cache prune
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_cache_prune
+      - name: Unit tests of the canary's choices
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_canary
+      - name: Unit tests of the ummanu stand's driver
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_ummanu_run ci.test_ummanu_chat ci.test_ummanu_script ci.test_ummanu_qb ci.test_ummanu_workflow
+      - name: What the encoder, canary and ummanu workflows run starts them, and the cached model's sources
+        timeout-minutes: 2
+        run: python3 -m unittest ci.test_path_filters
       - name: Unit tests of the vendored C4G check against the qb pin
         timeout-minutes: 2
         run: python3 ci/test_c4g_pin_check.py
@@ -468,7 +502,8 @@ jobs:
       # changes the paseka-core binaries under measurement. paseka-core builds paseka, paseka-inbox,
       # the connector runner paseka-connectors (ADR-0056 section 8) and the plugins' host paseka-plugins.
       - run: cargo build --release --locked -p paseka-core --target x86_64-unknown-linux-musl
-      # paseka-engine builds paseka-engine and the goals' run paseka-aims (ADR-0189 section 11).
+      # paseka-engine builds paseka-engine, the goals' run paseka-aims (ADR-0189 section 11) and the
+      # connection to ummanu paseka-ummanu (ADR-0204).
       - run: cargo build --release --locked -p paseka-engine --target x86_64-unknown-linux-musl
       # The engine's normal dependency graph holds no TLS crate (ADR-0015 section 2); ring is there
       # for the AES-256-GCM of the owner's stash only (ADR-0128).
@@ -493,6 +528,12 @@ jobs:
       - name: Budgets of paseka, paseka-inbox, paseka-engine, paseka-aims, paseka-tg, paseka-connectors, paseka-plugins, paseka-plugin-nutrition, paseka-plugin-finances, paseka-plugin-activity, paseka-plugin-garmin, paseka-intake, paseka-connector-gmail and paseka-connector-custom
         env:
           PASEKA_BUDGETS_ONLY: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail paseka-connector-custom
+        run: ci/budgets.sh
+      # A step of its own: the one above holds the 10 notices GitHub keeps of a step.
+      - name: Budget of paseka-ummanu
+        if: ${{ !cancelled() }}
+        env:
+          PASEKA_BUDGETS_ONLY: paseka-ummanu
         run: ci/budgets.sh
       # `paseka doctor` on the fakes of ci/status_run.py, a fake Bot API and a fake systemctl:
       # all ok, then route main unavailable (before qb login), then the system engine inactive,
@@ -546,7 +587,7 @@ jobs:
       # The builds above are at the default paths of ci/budgets.sh.
       - name: Budgets of paseka-web, paseka-garden, paseka-garden-embed (both builds), paseka-memory, paseka-hive-mcp, paseka-priv, paseka-backup, paseka-feedback and paseka-api
         env:
-          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail paseka-connector-custom
+          PASEKA_BUDGETS_SKIP: paseka paseka-inbox paseka-engine paseka-aims paseka-tg paseka-connectors paseka-plugins paseka-intake paseka-connector-gmail paseka-connector-custom paseka-ummanu
         run: ci/budgets.sh
 
   # The required check over both parts. Skipped with them on a docs-only pull request, which
@@ -646,7 +687,8 @@ jobs:
   # The eval profile `fast`, informational: garden-eval without an embedder at k 3 and k 10 on the
   # 188 synthetic questions of each language of paseka-evals (no filler) and the turn-context
   # token count, turned into one `fast` report by the runner at the pin of ci/paseka-evals.pin.
-  # The artifact `evals-fast` (report.json, the inputs under raw/) is what release.yml reads.
+  # release.yml reads the artifact `evals-fast` (report.json, the inputs under raw/) and the
+  # artifact `metrics-evals-fast` (records.jsonl, the report's figures as records, ADR-0180).
   evals-fast:
     needs: evals-fast-bin
     if: ${{ !cancelled() && needs.evals-fast-bin.result == 'success' }}
@@ -691,21 +733,46 @@ jobs:
           bin/turn-tokens --inputs crates/engine/tests/fixtures/turn-context --out evals-fast/raw/turn-tokens.json
       # Exit 1 is a failed `gate` entry of the pinned thresholds.toml: the report is written and
       # this job gates nothing, so it is a warning. Exit 2 writes no report.
+      # A dataset's sha256 is that of its gold file's and its corpus files' sums, the recipe of
+      # evals-long in assurance.yml. The records name no commit: release.yml fills in the run's.
       - name: Profile fast
+        env:
+          PIN: ${{ steps.pin.outputs.sha }}
         run: |
+          set -o pipefail
           inputs=()
           for f in evals-fast/raw/synthetic-*.json; do
             name=$(basename "$f" .json)
             inputs+=(--input "${name%.k*}=$f")
           done
+          sums() { # of the files of directory $1 named like $2, in one order whatever the locale
+            (cd "$1" && find . -type f -name "$2" -printf '%P\n' | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum)
+          }
+          datasets=()
+          for lang in ru en; do
+            sha=$({
+              sha256sum < "$RUNNER_TEMP/synth/$lang/gold.jsonl" &&
+                sums "$RUNNER_TEMP/synth/corpus" '*.md'
+            } | sha256sum | cut -c1-64)
+            datasets+=(--dataset "synthetic-$lang=synthetic:$sha")
+          done
+          sha=$(sums crates/engine/tests/fixtures/turn-context '*' | sha256sum | cut -c1-64)
+          datasets+=(--dataset "turns=synthetic:$sha")
+          mkdir -p metrics-evals-fast
           rc=0
-          paseka-evals/paseka-evals profile fast "${inputs[@]}" --input tokens=evals-fast/raw/turn-tokens.json \
-            --thresholds paseka-evals/thresholds.toml --out evals-fast/report.json || rc=$?
+          paseka-evals/paseka-evals profile fast "${inputs[@]}" --input turns=evals-fast/raw/turn-tokens.json \
+            --thresholds paseka-evals/thresholds.toml --out evals-fast/report.json \
+            --records metrics-evals-fast/records.jsonl "${datasets[@]}" --producer-commit "$PIN" \
+            --run-id "evals-fast-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-source "$GITHUB_REPOSITORY $GITHUB_WORKFLOW evals-fast" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            || rc=$?
           case "$rc" in
             0) ;;
             1) echo "::warning title=evals-fast::a gate entry of the pinned thresholds.toml failed; see report.json" ;;
             *) exit "$rc" ;;
           esac
+          paseka-evals/paseka-evals records validate metrics-evals-fast/records.jsonl
       - name: Figures per dataset and per turn
         run: |
           figures=$(python3 -I - evals-fast/report.json <<'PY'
@@ -733,6 +800,12 @@ jobs:
         with:
           name: evals-fast
           path: evals-fast/
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metrics-evals-fast
+          path: metrics-evals-fast/
           retention-days: 90
           if-no-files-found: error
       - name: Unit tests of the release notes' eval metrics, with the pinned paseka-evals runner
@@ -1116,6 +1189,11 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic; }
       - name: Release build with the faster profile
         if: env.FULL_RUN == 'true' && matrix.shard != 'connectors'
+        env:
+          # A constant date for a build that is never shipped (ci/release.sh): with the commit's
+          # time each commit would compile the cached SQLite, ring and aws-lc again. Job `upgrade`
+          # restores this cache, so its date is the same.
+          SOURCE_DATE_EPOCH: "1700000000"
         run: ci/release.sh "$RUNNER_TEMP/release"
       # The holder of the runner's grant with its loopback test switch, for the Gmail and Calendar
       # connectors' keyed runs against a fake Google.
@@ -1167,12 +1245,17 @@ jobs:
             name="${unit##*/}"
             case "$name" in
               # Tenths: measured 5.8 on ubuntu-24.04, systemd 255.4.
-              paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service | paseka-uncertain.service | paseka-hive-watchdog.service | paseka-alert@.service) threshold=58 ;;
+              paseka-inbox.service | paseka-engine.service | paseka-tg.service | paseka-connectors.service) threshold=58 ;;
+              # The same sandbox with InaccessiblePaths= in place of PrivateTmp=, which the
+              # analysis does not count (ADR-0042 section 8): they start with a full /tmp.
+              paseka-uncertain.service | paseka-hive-watchdog.service | paseka-alert@.service) threshold=59 ;;
               # AF_UNIX only.
               paseka-memory.service | paseka-garden.service | paseka-night.service) threshold=55 ;;
               # Measured 5.8 on ubuntu-24.04, systemd 255.4: the sandbox of paseka-tg.service with
               # AF_NETLINK beside its families (ADR-0118 section 12).
-              paseka-backup.service | paseka-backup-replicate.service | paseka-backup-replica-watch.service | paseka-backup-replica-check.service) threshold=59 ;;
+              paseka-backup.service | paseka-backup-replicate.service | paseka-backup-replica-check.service) threshold=59 ;;
+              # As that one, with InaccessiblePaths= in place of PrivateTmp=.
+              paseka-backup-replica-watch.service) threshold=60 ;;
               paseka-hive-mcp.service) threshold=58 ;;
               # The families of paseka-inbox.service and the Landlock calls of the plugins' launcher.
               paseka-plugins.service) threshold=58 ;;
@@ -1208,8 +1291,9 @@ jobs:
           # The system units' failure alert, filled for the runner's account as deploy/install.sh
           # --system fills it: User= of a placeholder would measure it as root. Tenths: a non-root
           # unit with an empty bounding set and the kernel, clock and device protections.
+          # Measured 1.6 on ubuntu-24.04, systemd 255.4.
           name=paseka-system-alert@.service
-          threshold=35
+          threshold=16
           limit="$((threshold / 10)).$((threshold % 10))"
           filled="$(mktemp -d)/$name"
           sed -e "s|<PASEKA_USER>|$(id -un)|g" -e "s|<PASEKA_UID>|$(id -u)|g" -e "s|<PASEKA_HOME>|$HOME|g" \
@@ -1314,7 +1398,7 @@ jobs:
           systemctl --user daemon-reload
       - name: Start test with unprivileged user namespaces allowed
         if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'sandbox' }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           python3 ci/units_run.py sandbox \
             "$(mktemp -d -p "$XDG_RUNTIME_DIR" paseka-units.XXXXXX)" target/debug
@@ -1389,9 +1473,11 @@ jobs:
       # then on a throwaway account the test creates profile minimal with qb, qbd, the gateway and
       # qb login on a pseudo-terminal, paseka doctor, a rerun, qb's config of v0.1.0-alpha.9
       # upgraded around a stopped engine, an edited one kept beside its FILE.new until merged by
-      # hand, and an uninstall keeping the credentials; then --profile system, an idempotent rerun,
-      # an uninstall keeping the account.
-      - name: Bootstrap installer as root, qb and profiles minimal and system
+      # hand, profile full over it with its packages from apt-get and the hive, the move back to
+      # minimal, and an uninstall keeping the credentials; then --profile system, an idempotent
+      # rerun, an uninstall keeping the account; last profile minimal of provider chatgpt on an
+      # account of its own.
+      - name: Bootstrap installer as root, qb and profiles minimal, system and full
         if: ${{ !cancelled() && env.FULL_RUN == 'true' && matrix.shard == 'root' }}
         timeout-minutes: 10
         run: python3 ci/bootstrap_run.py root "$RUNNER_TEMP/release" "$(mktemp -d)" "$RUNNER_TEMP/qb-pin"
@@ -1453,7 +1539,9 @@ jobs:
           "$(mktemp -d -p /var/tmp paseka-kill.XXXXXX)"
           --events 300 --kills 30 --seed "$GITHUB_RUN_ID"
 
-  # Whether the pull request's diff against its base touches the kill test harness.
+  # Whether the pull request's diff against its base touches the kill test harness or the delivery
+  # loop of the core. The engine's side of C6 (crates/engine/src/serve.rs) is left to
+  # `kill-reduced`: it changes too often for a test of 24 minutes.
   kill-scope:
     needs: changes
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.checked != 'true' }}
@@ -1468,14 +1556,15 @@ jobs:
           fetch-depth: 0
       - id: diff
         run: |
-          if git diff --quiet "$BASE_SHA" HEAD -- ci/deliver_kill.py; then
+          if git diff --quiet "$BASE_SHA" HEAD -- ci/deliver_kill.py crates/core/src/deliver.rs \
+            crates/core/src/inbox.rs crates/core/src/inbox/ crates/core/src/c6.rs; then
             echo "touched=false" >> "$GITHUB_OUTPUT"
           else
             echo "touched=true" >> "$GITHUB_OUTPUT"
           fi
 
   # ADR-0037 section 6: the full delivery kill test, on demand and on a pull request that
-  # changes its harness.
+  # changes its harness or the core's delivery loop.
   kill-full:
     needs: kill-scope
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.kill-scope.outputs.touched == 'true') }}
@@ -1544,6 +1633,8 @@ jobs:
       - run: sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3 || { sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools dbus-user-session restic sqlite3; }
       - name: Release build with the faster profile
         id: release
+        env:
+          SOURCE_DATE_EPOCH: "1700000000" # the date of systemd-units, whose cache this job restores
         run: ci/release.sh "$RUNNER_TEMP/release"
       # ADR-0140: the release's paseka-engine, paseka-hive-mcp, hive daemon, paseka-inbox and
       # paseka-tg on a scratch root with a fake gateway and Bot API; fails when a detached owner

@@ -26,8 +26,13 @@ pub enum FailureReply {
     Connection,
     /// Any other provider failure.
     Provider,
-    /// The engine could not take a turn or a command, or lost a turn.
+    /// The engine did not answer for a turn or a command, or lost a turn.
     EngineUnreachable,
+    /// The engine answered a turn or a command with a C6 error, or refused a turn for its full
+    /// queue. After an error the turn may have begun, so the reply does not deny it.
+    EngineRefused,
+    /// The turn is over the size of a C6 request, so nothing was sent to the engine.
+    RequestTooLarge,
     /// The engine was draining, restarting or not up yet and did not take a turn or a command
     /// within the hold of the engine thread (ADR-0033, amendment of 2026-12-06).
     EngineRestarting,
@@ -92,6 +97,16 @@ impl FailureReply {
             (Self::EngineUnreachable, Language::Ru) => russian("engine_unreachable"),
             (Self::EngineUnreachable, Language::En) => {
                 "⚠️ The paseka engine is unreachable. Check on the server: `paseka doctor`"
+            }
+            (Self::EngineRefused, Language::Ru) => russian("engine_refused"),
+            (Self::EngineRefused, Language::En) => {
+                "⚠️ The paseka engine is running, but it reported an error or its queue is full. \
+                 Try again in a moment; if this repeats, check on the server: `paseka doctor`"
+            }
+            (Self::RequestTooLarge, Language::Ru) => russian("request_too_large"),
+            (Self::RequestTooLarge, Language::En) => {
+                "⚠️ This message is too large for the paseka engine, so it was not handed over. \
+                 Send a shorter text, or fewer or smaller files."
             }
             (Self::EngineRestarting, Language::Ru) => RESTARTING_RU.trim_end(),
             (Self::EngineRestarting, Language::En) => {

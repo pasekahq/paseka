@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::{ApiError, as_f64, json_len};
 use crate::dated::clip;
-use crate::judge;
+use crate::judge::OpenConflicts;
 use crate::miss::lower_hex;
 use crate::model::{EntityId, EntityKind, FactId, UnixTime};
 use crate::people::{ENVELOPE, IMPORTANT, MAX_BARE_BYTES, MAX_PAGE_BYTES};
@@ -47,7 +47,7 @@ type Due = (Reverse<(bool, bool, usize)>, EntityId, String);
 
 /// A fact over alias `f` that a summary may rest on at `?1` = `?2`, but for the label of its
 /// attribute, which [`grounds`] checks.
-fn usable() -> String {
+pub(crate) fn usable() -> String {
     format!("f.sensitivity <> 'secret' AND {HOLDS} AND {JUDGED} AND NOT {FORGOTTEN}")
 }
 
@@ -204,11 +204,11 @@ pub(crate) fn take(
         req.skip.as_deref().unwrap_or_default(),
         now,
     )?;
-    let conflicts = judge::any_open_conflict(store)?;
+    let conflicts = OpenConflicts::read(store)?;
     let (total, mut people) = (due.len(), Vec::new());
     let mut room = MAX_PAGE_BYTES - ENVELOPE;
     for (_, id, basis) in due.into_iter().take(limit) {
-        let Some((person, left)) = offer(store, &id, basis, conflicts, room, now)? else {
+        let Some((person, left)) = offer(store, &id, basis, &conflicts, room, now)? else {
             break;
         };
         if !people.is_empty() && (person.aliases_cut || person.facts_cut) {
@@ -229,7 +229,7 @@ fn offer(
     store: &Store,
     id: &EntityId,
     basis: String,
-    conflicts: bool,
+    conflicts: &OpenConflicts,
     mut room: usize,
     now: UnixTime,
 ) -> Result<Option<(c7::SummaryPerson, usize)>, ApiError> {

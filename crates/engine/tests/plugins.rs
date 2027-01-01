@@ -20,13 +20,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use c6_wire::{Engine, OWNER, ended, start, submit};
-use fake_gateway::{
-    FakeGateway, Scratch, call, last_user_texts, request, text_step, tool_step, turns,
-};
+use c6_wire::{Engine, owner_turn, sent, start, tool_names};
+use fake_gateway::{FakeGateway, Scratch, call, last_user_texts, text_step, tool_step, turns};
 use fake_host::FakeHost;
 use fake_mcp::{FakeMcp, Spec};
-use paseka_contracts::generated::c4g::TurnRequest;
 use serde_json::{Value, json};
 
 const CATALOG: &str = "# Plugins you can turn on";
@@ -133,31 +130,6 @@ fn serve(fake: &FakeGateway, dir: &Scratch, host: &Host) -> Engine {
     );
     fs::write(&config, text).unwrap();
     start(&dir.0, &config)
-}
-
-/// The owner's `prompt` on `channel`, run to its end.
-fn owner_turn(engine: &Engine, prompt: &str, channel: &str) {
-    let submitted = submit(
-        &engine.socket,
-        &json!({"session": OWNER, "prompt": prompt, "channel": channel}),
-    );
-    assert!(submitted.accepted);
-    ended(&engine.socket, OWNER, &submitted.turn.unwrap());
-}
-
-/// The `n`-th model request.
-fn sent(fake: &FakeGateway, n: usize) -> TurnRequest {
-    request(&turns(fake)[n])
-}
-
-/// The names of the tools the request offered.
-fn tool_names(request: &TurnRequest) -> Vec<String> {
-    request
-        .tools
-        .iter()
-        .flatten()
-        .map(|t| t.name.clone())
-        .collect()
 }
 
 #[test]

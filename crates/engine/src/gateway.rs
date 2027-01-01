@@ -74,6 +74,20 @@ impl Error {
             Self::Timeout | Self::Rejected { .. } | Self::Malformed(_) | Self::Cancelled => false,
         }
     }
+
+    /// The failure of a call to `peer`, for a [`Client`] of another daemon's socket: [`Error`]
+    /// itself names the gateway.
+    #[must_use]
+    pub fn of(&self, peer: &'static str) -> Of<'_> {
+        Of { peer, error: self }
+    }
+}
+
+/// An [`Error`] whose text names `peer` as the side that failed.
+#[derive(Debug, Clone, Copy)]
+pub struct Of<'a> {
+    peer: &'static str,
+    error: &'a Error,
 }
 
 /// How an answer breaks the wire format.
@@ -121,15 +135,26 @@ impl fmt::Display for Malformed {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) => match e.get_ref().and_then(|e| e.downcast_ref::<AtSocket>()) {
-                Some(at) => write!(f, "gateway socket {at}"),
-                None => write!(f, "gateway socket: {e}"),
+            // Only a turn's stream ends without its terminal event.
+            Self::Cut => f.write_str("turn stream ended without a terminal event"),
+            e => e.of("gateway").fmt(f),
+        }
+    }
+}
+
+impl fmt::Display for Of<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let peer = self.peer;
+        match self.error {
+            Error::Io(e) => match e.get_ref().and_then(|e| e.downcast_ref::<AtSocket>()) {
+                Some(at) => write!(f, "{peer} socket {at}"),
+                None => write!(f, "{peer} socket: {e}"),
             },
-            Self::Timeout => f.write_str("gateway timed out"),
-            Self::Rejected { status, error } => {
+            Error::Timeout => write!(f, "{peer} timed out"),
+            Error::Rejected { status, error } => {
                 write!(
                     f,
-                    "gateway rejected the request: {status} {}",
+                    "{peer} rejected the request: {status} {}",
                     error.class.as_str()
                 )?;
                 match &error.message {
@@ -137,9 +162,9 @@ impl fmt::Display for Error {
                     None => Ok(()),
                 }
             }
-            Self::Malformed(what) => write!(f, "malformed gateway answer: {what}"),
-            Self::Cut => f.write_str("turn stream ended without a terminal event"),
-            Self::Cancelled => f.write_str("turn cancelled"),
+            Error::Malformed(what) => write!(f, "malformed {peer} answer: {what}"),
+            Error::Cut => write!(f, "{peer} closed the connection before its answer ended"),
+            Error::Cancelled => f.write_str("turn cancelled"),
         }
     }
 }

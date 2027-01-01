@@ -12,13 +12,15 @@ use std::fmt;
 use rusqlite::{OptionalExtension, params};
 
 use crate::api::as_f64;
+use crate::identifiers::{self, Identifier};
 use crate::model::{
     Attrs, Entity, EntityId, EntityKind, Fact, FactId, Provenance, Sensitivity, SourceKind, Ttl,
     TtlKind, UnixTime,
 };
 use crate::search::{self, SearchError};
 use crate::store::{
-    LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, link, norm, sqlite_class,
+    COPIED_FROM, LinkReason, PASSAGE_TRIES, Store, StoreError, Writer, both_births, is_birth_date,
+    link, norm, source_kind_str, sqlite_class,
 };
 use crate::translit;
 use crate::wire::c7;
@@ -27,7 +29,8 @@ use crate::wire::c7;
 pub(crate) const MIN_FUZZY_CHARS: usize = 5;
 
 /// [`proof_count`] of the fact `?1`, transitively over merges: a merge's copy is the only
-/// version that replaces one on another entity.
+/// version that replaces one on another entity. The index is named because SQLite prefers the one
+/// on `status` and then reads every duplicate of the garden for each fact.
 const PROOFS: &str = "
 WITH RECURSIVE lineage(id, entity) AS (
     SELECT id, entity FROM facts WHERE id = ?1
@@ -35,26 +38,8 @@ WITH RECURSIVE lineage(id, entity) AS (
     SELECT f.id, f.entity FROM lineage l
     JOIN facts f ON f.superseded_by = l.id AND f.entity <> l.entity
 )
-SELECT 1 + count(*) FROM edge_proposal
+SELECT 1 + count(*) FROM edge_proposal INDEXED BY edge_proposal_duplicates
 WHERE status = 'duplicate' AND fact_id IN (SELECT id FROM lineage)";
-
-/// [`stated_at`] of the fact `?1`. `said` holds it and every version it carries on: the one it is
-/// a copy of, by its id (`Store::supersede_by` and the merges name a copy `<id>~<time>`), and
-/// each one that said the same text and gave way to it.
-const STATED: &str = "
-WITH RECURSIVE said(id) AS (
-    SELECT ?1
-    UNION
-    SELECT f.id FROM said s JOIN facts l ON l.id = s.id
-    JOIN facts f ON f.superseded_by = l.id AND f.text = l.text
-    UNION
-    SELECT rtrim(rtrim(id, '0123456789.-'), '~') FROM said WHERE instr(id, '~')
-)
-SELECT max(at) FROM (
-    SELECT o.observed_at AS at FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
-    UNION ALL
-    SELECT p.said_at FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id
-    WHERE p.status = 'duplicate')";
 
 /// Hints a waiting fact gets: the earlier facts of its entity and of the entities sharing its
 /// name nearest to it, which the night's judge compares it with (ADR-0096 section 1). A budget
@@ -340,6 +325,20 @@ pub fn normalise(text: &str) -> String {
         .to_lowercase()
 }
 
+/// Whether [`normalise`] makes `norm` of `text`. The statements about one person mostly part in
+/// their first words, so the letters are compared first, up to one that differs. (A capital sigma
+/// folds by its place in the word, which a single letter does not tell.)
+fn normalises_to(text: &str, norm: &str) -> bool {
+    let solid = |c: &char| !c.is_whitespace();
+    let mut letters = text.chars().filter(solid).flat_map(char::to_lowercase);
+    let alike = |n| {
+        letters
+            .next()
+            .is_some_and(|t| t == n || (t, n) == ('σ', 'ς'))
+    };
+    norm.chars().filter(solid).all(alike) && normalise(text) == norm
+}
+
 /// The edge over a store. Creates its table on construction.
 pub struct Edge<'a> {
     store: &'a mut Store,
@@ -356,7 +355,7 @@ struct Seed {
 
 /// Why the trial write of [`Edge::linked`] is rolled back.
 enum Trial {
-    /// The duplicate is a proof of the fact it repeats.
+    /// The two have one visibility: no link.
     Proof,
     /// The store or the edge failed.
     Failed(EdgeError),
@@ -380,6 +379,17 @@ pub(crate) enum Named {
     New,
     /// Two or more entities found on the first level that finds any, by id.
     Ambiguous(Vec<Entity>),
+}
+
+impl Named {
+    /// What a name is that `found` bear.
+    fn of(mut found: Vec<Entity>) -> Self {
+        match found.len() {
+            0 => Self::New,
+            1 => Self::Known(found.swap_remove(0)),
+            _ => Self::Ambiguous(found),
+        }
+    }
 }
 
 /// The names and aliases of the live entities of one kind, or of every identity kind
@@ -459,6 +469,16 @@ impl<'a> Names<'a> {
     }
 }
 
+/// An open digest item.
+struct Item {
+    candidate: c7::ProposeRequest,
+    /// The entities an `ambiguous_entity` item's name could name.
+    named: Vec<Entity>,
+    /// The fact already written that a judge called a contradiction of `rival`.
+    written: Option<FactId>,
+    rival: Option<FactId>,
+}
+
 /// What reconciliation found for a candidate that passed the checks.
 enum Verdict {
     Duplicate(FactId),
@@ -483,17 +503,18 @@ impl Span {
 
 /// The parts of `old` outside `span` that stay believed once a restatement over `span`
 /// replaces it: the time before `span` always, the time after it unless the restatement took
-/// its start from `old` (then it only moves the end).
+/// its start from `old` (then it only moves the end). No part is longer than `old` was.
 fn kept_slices(old: &Fact, span: Span, inherited_start: bool) -> Vec<(UnixTime, Option<UnixTime>)> {
     let mut keep = Vec::new();
     if old.valid_from < span.from {
-        keep.push((old.valid_from, Some(span.from)));
+        let end = old.valid_to.map_or(span.from, |t| t.min(span.from));
+        keep.push((old.valid_from, Some(end)));
     }
     if let Some(end) = span.to
         && !inherited_start
         && old.valid_to.is_none_or(|t| t > end)
     {
-        keep.push((end, old.valid_to));
+        keep.push((end.max(old.valid_from), old.valid_to));
     }
     keep
 }
@@ -658,7 +679,31 @@ impl<'a> Edge<'a> {
         })
     }
 
+    /// Decides `candidate` and, once a fact holds what it says, learns who its person is.
     fn intake(
+        &mut self,
+        candidate: &c7::ProposeRequest,
+        now: UnixTime,
+    ) -> Result<Outcome, EdgeError> {
+        let outcome = self.weigh(candidate, now)?;
+        self.learn(candidate, &outcome, now)?;
+        Ok(outcome)
+    }
+
+    /// Hands the identifiers of `c` to the person of the fact `outcome` wrote or repeats.
+    fn learn(
+        &mut self,
+        c: &c7::ProposeRequest,
+        outcome: &Outcome,
+        now: UnixTime,
+    ) -> Result<(), EdgeError> {
+        if let Outcome::Accepted { fact, .. } | Outcome::Duplicate { fact, .. } = outcome {
+            identifiers::learn(self.store, fact, c, now)?;
+        }
+        Ok(())
+    }
+
+    fn weigh(
         &mut self,
         candidate: &c7::ProposeRequest,
         now: UnixTime,
@@ -671,27 +716,24 @@ impl<'a> Edge<'a> {
             Named::New => None,
             Named::Ambiguous(found) => return self.queue_ambiguous(candidate, &found, now),
         };
-        let (verdict, span) = self.reconcile(entity.as_ref(), candidate, now, false)?;
+        let said = self.said(candidate, now);
+        let (verdict, span) = self.reconcile(entity.as_ref(), candidate, said, now, false)?;
         if let Some(reason) = self.preflight(candidate, entity.as_ref(), span, now) {
             return self.reject(reason, now);
+        }
+        if candidate.attribute.is_none()
+            && let Some(outcome) =
+                self.linked_words(entity.as_ref(), candidate, span, &verdict, now)?
+        {
+            return Ok(outcome);
         }
         let low = candidate
             .confidence
             .is_some_and(|c| c < self.config.min_confidence);
         match verdict {
             Verdict::Duplicate(fact) => {
-                if candidate.attribute.is_none()
-                    && let Some(outcome) = self.linked(entity, candidate, span, &fact, now)?
-                {
-                    return Ok(outcome);
-                }
-                // The source is kept so that confirmations of a fact can be counted later.
                 let id = self.record("duplicate", None, None, None, now)?;
-                self.repeat(row_id(&id), &fact, Some(self.said(candidate, now)), now)?;
-                self.store.conn().execute(
-                    "UPDATE edge_proposal SET source_ref = ?2 WHERE id = ?1",
-                    params![row_id(&id), candidate.source_ref],
-                )?;
+                self.repeat(row_id(&id), &fact, candidate, Some(said), now)?;
                 Ok(Outcome::Duplicate { proposal: id, fact })
             }
             Verdict::Conflict(old, _) => {
@@ -710,7 +752,7 @@ impl<'a> Edge<'a> {
                 let unjudged = restated.is_empty() || self.any_waits(&restated)?;
                 let id = self.record("pending", None, None, None, now)?;
                 let outcome =
-                    self.decide(row_id(&id), &id, entity, candidate, span, &restated, now)?;
+                    self.decide(&id, entity, candidate, Some(said), span, &restated, now)?;
                 if let Outcome::Accepted { fact, .. } = &outcome
                     && candidate.attribute.is_none()
                     && candidate.secret_ref.is_none()
@@ -742,10 +784,44 @@ impl<'a> Edge<'a> {
         Ok(false)
     }
 
-    /// Writes `c`, a duplicate of the current fact `of` without an attribute, as a fact of its
+    /// Writes `c`, without an attribute, linked to a current fact in the same words that differs in
+    /// visibility ([`Edge::linked`]): the one it repeats, or one that names another day, which it
+    /// would else be weighed against as an update. `None` when there is none.
+    fn linked_words(
+        &mut self,
+        entity: Option<&Entity>,
+        c: &c7::ProposeRequest,
+        span: Span,
+        verdict: &Verdict,
+        now: UnixTime,
+    ) -> Result<Option<Outcome>, EdgeError> {
+        let told = c.observed_at.map_or(now, secs);
+        let mut same = Vec::new();
+        match verdict {
+            Verdict::Duplicate(f) => same.push(f.clone()),
+            Verdict::Accept(restated) | Verdict::Conflict(_, restated) => {
+                for f in restated {
+                    if f.valid_from <= span.from
+                        && f.valid_to == span.to
+                        && crate::judge::other_day(self.store, span.from, told, f)?
+                    {
+                        same.push(f.id.clone());
+                    }
+                }
+            }
+        }
+        for of in &same {
+            if let Some(outcome) = self.linked(entity.cloned(), c, span, of, now)? {
+                return Ok(Some(outcome));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Writes `c`, in the words of the current fact `of` and without an attribute, as a fact of its
     /// own with its own sources, linked to `of`, when the two differ in visibility
     /// ([`Store::same_visibility`], ADR-0181 section 6); otherwise, or when the store refuses
-    /// the write, writes nothing and answers `None`, and `c` is a proof of `of`.
+    /// the write, writes nothing and answers `None`.
     fn linked(
         &mut self,
         entity: Option<Entity>,
@@ -762,7 +838,8 @@ impl<'a> Edge<'a> {
                 seed,
             };
             let id = edge.record("pending", None, None, None, now)?;
-            let outcome = edge.decide(row_id(&id), &id, entity, c, span, &[], now)?;
+            let said = Some(edge.said(c, now));
+            let outcome = edge.decide(&id, entity, c, said, span, &[], now)?;
             let Outcome::Accepted { fact, .. } = &outcome else {
                 return Err(Trial::Proof);
             };
@@ -963,11 +1040,12 @@ impl<'a> Edge<'a> {
         if fact.superseded_at.is_some() {
             return Ok(Found::Superseded);
         }
+        // A fact about a day ahead may move an event that is over by then, so it is compared with
+        // what holds now or later.
         let at = match fact.valid_to {
             Some(end) if end <= now => end - 1,
             _ => now,
-        }
-        .max(fact.valid_from);
+        };
         let mut skipped: HashSet<String> = conn
             .prepare(
                 "SELECT q.fact FROM reconcile_queue q JOIN facts f ON f.id = q.fact
@@ -1003,7 +1081,7 @@ impl<'a> Edge<'a> {
         found: &[Entity],
         now: UnixTime,
     ) -> Result<Outcome, EdgeError> {
-        let (_, span) = self.reconcile(None, c, now, false)?;
+        let (_, span) = self.reconcile(None, c, self.said(c, now), now, false)?;
         if let Some(reason) = self.preflight(c, found.first(), span, now) {
             return self.reject(reason, now);
         }
@@ -1032,8 +1110,11 @@ impl<'a> Edge<'a> {
     /// `reject` drops it, `replace` writes `replacement` instead. On an item of a fact already
     /// written and judged a contradiction (ADR-0096) `reject` retracts that fact in favour of its rival,
     /// `accept` the rival in favour of it outside its interval, and `replace` retracts it in
-    /// favour of the replacement. A replacement passes the same refusal checks as a proposal; a
-    /// refused one leaves the item open. Like a propose, it commits whole or not at all.
+    /// favour of the replacement. An accepted candidate without `valid_from` starts when it was
+    /// said, not at the decision. A replacement passes the same refusal checks as a proposal; a
+    /// refused one leaves the item open. The owner's decision is one more statement of theirs for the
+    /// fact it writes, repeats or keeps, unless its replacement is of the kind `owner`: then the
+    /// replacement is that statement. Like a propose, it commits whole or not at all.
     ///
     /// # Errors
     ///
@@ -1063,34 +1144,13 @@ impl<'a> Edge<'a> {
         entity: Option<&str>,
         now: UnixTime,
     ) -> Result<Outcome, EdgeError> {
-        let not_open = || EdgeError::NotOpen(proposal_id.to_owned());
-        let corrupt = || EdgeError::Corrupt(proposal_id.to_owned());
         let id = row_id(proposal_id);
-        let (queued, named, written, rival) = self
-            .store
-            .conn()
-            .query_row(
-                "SELECT candidate, entity_candidates, fact_id, conflicts_with FROM edge_proposal
-                 WHERE id = ?1 AND status = 'queued'",
-                params![id],
-                |r| {
-                    Ok((
-                        r.get::<_, Option<String>>(0)?,
-                        r.get::<_, Option<String>>(1)?,
-                        r.get::<_, Option<String>>(2)?.map(FactId),
-                        r.get::<_, Option<String>>(3)?.map(FactId),
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or_else(not_open)?;
-        let queued = queued
-            .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
-            .ok_or_else(corrupt)?;
-        let named = match named {
-            Some(ids) => named_entities(self.store, &ids, proposal_id)?,
-            None => Vec::new(),
-        };
+        let Item {
+            candidate: queued,
+            named,
+            written,
+            rival,
+        } = self.open_item(proposal_id)?;
         let picked = match (action, entity) {
             (c7::ResolveAction::Accept, Some(e)) => Some(
                 named
@@ -1104,11 +1164,11 @@ impl<'a> Edge<'a> {
             }
             (_, None) => None,
         };
-        if let Some(written) = &written
-            && let Some(outcome) =
-                self.settle_written(id, action, written, &rival.ok_or_else(corrupt)?, now)?
-        {
-            return Ok(outcome);
+        if let Some(written) = &written {
+            let rival = rival.ok_or_else(|| EdgeError::Corrupt(proposal_id.to_owned()))?;
+            if let Some(outcome) = self.settle_written(id, action, written, &rival, now)? {
+                return Ok(outcome);
+            }
         }
         let chosen = match action {
             c7::ResolveAction::Reject => {
@@ -1134,14 +1194,20 @@ impl<'a> Edge<'a> {
                 }
             },
         };
-        let (verdict, span) = self.reconcile(entity.as_ref(), &chosen, now, true)?;
+        // A replacement is a statement of its own, made now.
+        let said = match action {
+            c7::ResolveAction::Replace => self.said(&chosen, now),
+            _ => self.said(&chosen, self.queued_said(id)?),
+        };
+        let (verdict, span) = self.reconcile(entity.as_ref(), &chosen, said, now, true)?;
         if let Some(reason) = self.preflight(&chosen, entity.as_ref(), span, now) {
             return Err(EdgeError::ReplacementRefused(reason));
         }
+        // The row of an accepted item holds when its candidate was said.
+        let said = (action == c7::ResolveAction::Replace).then_some(said);
         let outcome = match verdict {
             Verdict::Duplicate(fact) => {
-                let said = (action == c7::ResolveAction::Replace).then(|| self.said(&chosen, now));
-                self.repeat(id, &fact, said, now)?;
+                self.repeat(id, &fact, &chosen, said, now)?;
                 Outcome::Duplicate {
                     proposal: proposal_id.to_owned(),
                     fact,
@@ -1149,16 +1215,83 @@ impl<'a> Edge<'a> {
             }
             // The owner decided: a conflict is what they chose to override.
             Verdict::Accept(restated) | Verdict::Conflict(_, restated) => {
-                self.decide(id, proposal_id, entity, &chosen, span, &restated, now)?
+                self.decide(proposal_id, entity, &chosen, said, span, &restated, now)?
             }
         };
-        if let (Some(written), Outcome::Accepted { fact, .. } | Outcome::Duplicate { fact, .. }) =
-            (&written, &outcome)
-            && fact != written
-        {
-            self.retract(written, fact, false, now)?;
+        if let Outcome::Accepted { fact, .. } | Outcome::Duplicate { fact, .. } = &outcome {
+            // The owner's own replacement is the statement of this act already.
+            if action == c7::ResolveAction::Accept || source_kind(&chosen) != SourceKind::Owner {
+                self.owner_decided(id)?;
+            }
+            if let Some(written) = written.filter(|w| w != fact) {
+                self.retract(&written, fact, false, now)?;
+            }
         }
+        self.learn(&chosen, &outcome, now)?;
         Ok(outcome)
+    }
+
+    /// What the open digest item `proposal_id` holds.
+    fn open_item(&self, proposal_id: &str) -> Result<Item, EdgeError> {
+        let corrupt = || EdgeError::Corrupt(proposal_id.to_owned());
+        let (candidate, named, written, rival) = self
+            .store
+            .conn()
+            .query_row(
+                "SELECT candidate, entity_candidates, fact_id, conflicts_with FROM edge_proposal
+                 WHERE id = ?1 AND status = 'queued'",
+                params![row_id(proposal_id)],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?.map(FactId),
+                        r.get::<_, Option<String>>(3)?.map(FactId),
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| EdgeError::NotOpen(proposal_id.to_owned()))?;
+        let candidate = candidate
+            .and_then(|c| serde_json::from_slice::<c7::ProposeRequest>(c.as_bytes()).ok())
+            .ok_or_else(corrupt)?;
+        let named = match named {
+            Some(ids) => named_entities(self.store, &ids, proposal_id)?,
+            None => Vec::new(),
+        };
+        Ok(Item {
+            candidate,
+            named,
+            written,
+            rival,
+        })
+    }
+
+    /// Keeps with the decided row `id` that the owner's decision is a statement of theirs for its fact
+    /// ([`crate::statements`]).
+    fn owner_decided(&self, id: i64) -> Result<(), EdgeError> {
+        self.store.conn().execute(
+            "UPDATE edge_proposal SET owner_decided = 1 WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Whether a birth date of a source of `rank` observed at `observed` wins over the birth date
+    /// `old`, which ranks as the owner's once their decision wrote it or let it stand.
+    fn corrects_birth(&self, old: &Fact, rank: u8, observed: UnixTime) -> Result<bool, EdgeError> {
+        let accepted: bool = self.store.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM edge_proposal INDEXED BY edge_proposal_decided
+             WHERE owner_decided = 1 AND fact_id = ?1)",
+            [&old.id.0],
+            |r| r.get(0),
+        )?;
+        let old_rank = source_rank(if accepted {
+            SourceKind::Owner
+        } else {
+            old.provenance.kind
+        });
+        Ok(rank > old_rank || (rank == old_rank && observed >= old.provenance.observed_at))
     }
 
     /// The part of the owner's decision on item `id`, a contradiction between the written fact
@@ -1176,8 +1309,23 @@ impl<'a> Edge<'a> {
         match action {
             c7::ResolveAction::Reject => self.retract(written, rival, false, now)?,
             c7::ResolveAction::Accept => {
-                self.retract(rival, written, true, now)?;
+                let current = |store: &Store, id| -> Result<bool, StoreError> {
+                    let fact = store.fact(id)?;
+                    Ok(fact.is_some_and(|f| f.superseded_at.is_none()))
+                };
+                // The pin of a fact closed since is not the owner's word any more.
+                let both = current(self.store, rival)? && current(self.store, written)?;
+                // As when the judge retracts it: nothing a plan still ahead says ever held.
+                let plan = match (self.store.fact(written)?, self.store.fact(rival)?) {
+                    (Some(new), Some(old)) => crate::judge::ahead(self.store, &new, &old)?,
+                    _ => false,
+                };
+                self.retract(rival, written, !plan, now)?;
+                if both && self.carry_pin(rival, written)? {
+                    crate::judge::keep_pin(self.store, written)?;
+                }
                 self.close(id, "accepted", None, Some(written), now)?;
+                self.owner_decided(id)?;
                 return Ok(Some(Outcome::Accepted {
                     proposal: proposal_name(id),
                     fact: written.clone(),
@@ -1189,7 +1337,7 @@ impl<'a> Edge<'a> {
     }
 
     /// Retracts `old`, while it is current, at `now` in favour of `by`; with `keep_outside` it
-    /// stays believed outside the valid interval of `by`.
+    /// stays believed outside the valid interval of `by`, unless both are birth dates.
     pub(crate) fn retract(
         &mut self,
         old: &FactId,
@@ -1201,7 +1349,7 @@ impl<'a> Edge<'a> {
             return Ok(());
         };
         let keep = match self.store.fact(by)? {
-            Some(by) if keep_outside => kept_slices(
+            Some(by) if keep_outside && !both_births(&old, &by) => kept_slices(
                 &old,
                 Span {
                     from: by.valid_from,
@@ -1213,6 +1361,24 @@ impl<'a> Edge<'a> {
         };
         self.store.supersede_by(&old.id, now, by, &keep)?;
         Ok(())
+    }
+
+    /// Pins `to`, which stands for the retracted `from`, as first pinned when `from` was (ADR-0047
+    /// section 3a); whether the pin of `to` is a carried one, also from an earlier change. A secret
+    /// pointer takes none, and a pin of its own stays its own.
+    pub(crate) fn carry_pin(&mut self, from: &FactId, to: &FactId) -> Result<bool, EdgeError> {
+        let Some(at) = self.store.pinned_at(from)? else {
+            return Ok(false);
+        };
+        if self.store.pinned_at(to)?.is_some() {
+            return Ok(crate::judge::pin_is_carried(self.store, to)?);
+        }
+        let secret = |f: &Fact| matches!(f.sensitivity, Sensitivity::Secret { .. });
+        let takes = self.store.fact(to)?.is_some_and(|f| !secret(&f));
+        if takes {
+            self.store.pin(to, at)?;
+        }
+        Ok(takes)
     }
 
     /// Refusal checks that need no history: the reason to refuse `c`, if any.
@@ -1235,12 +1401,14 @@ impl<'a> Edge<'a> {
     }
 
     /// The entity `c` names: the store's owner ([`Store::owner`]) when one of its names is
-    /// alike ([`names_alike`]) whatever the kind, else by id (a merged one stands for its
-    /// survivor), else, unless the candidate's kind is one a name does not identify
-    /// ([`EntityKind::is_identity`]), the entities of its kind (of every identity kind without
+    /// alike ([`names_alike`]) whatever the kind, else the live people who hold a Telegram id it
+    /// lists ([`identifiers::holders`]), else by id (a merged one stands for its survivor; with
+    /// identifiers only by [`identifiers::by_id`]), else, unless the candidate's kind is one a
+    /// name does not identify ([`EntityKind::is_identity`]), the entities of its kind (of every identity kind without
     /// one) found on the first of these levels that finds any: an equal name or alias, an equal
     /// transliteration ([`translit::key`]), a transliteration one edit apart
-    /// ([`MIN_FUZZY_CHARS`]). A candidate without an entity names none and is [`Named::New`].
+    /// ([`MIN_FUZZY_CHARS`]). A person who holds only other Telegram ids than those `c` lists is
+    /// not found by name. A candidate without an entity names none and is [`Named::New`].
     pub(crate) fn name(&self, c: &c7::ProposeRequest) -> Result<Named, EdgeError> {
         let Some(name) = c.entity.as_deref() else {
             return Ok(Named::New);
@@ -1250,7 +1418,17 @@ impl<'a> Edge<'a> {
         {
             return Ok(Named::Known(owner));
         }
-        if let Some(e) = self.store.survivor(&EntityId(name.to_owned()))? {
+        let given = identifiers::listed(c).map_err(|why| StoreError::Invalid(why.to_owned()))?;
+        let holders = identifiers::holders(self.store, &given)?;
+        if !holders.is_empty() {
+            return Ok(Named::of(holders));
+        }
+        let by_id = if given.is_empty() {
+            self.store.survivor(&EntityId(name.to_owned()))?
+        } else {
+            identifiers::by_id(self.store, name)?
+        };
+        if let Some(e) = by_id {
             return Ok(Named::Known(e));
         }
         let kind = c.kind.map(entity_kind);
@@ -1262,11 +1440,16 @@ impl<'a> Edge<'a> {
         if found.is_empty() {
             found = names.near(name)?;
         }
-        Ok(match found.len() {
-            0 => Named::New,
-            1 => Named::Known(found.swap_remove(0)),
-            _ => Named::Ambiguous(found),
-        })
+        if given.iter().any(Identifier::is_account) {
+            let mut free = Vec::with_capacity(found.len());
+            for e in found {
+                if !identifiers::has_account(self.store.conn(), &e.id)? {
+                    free.push(e);
+                }
+            }
+            found = free;
+        }
+        Ok(Named::of(found))
     }
 
     /// When `c` was said: its `observed_at`, else the time its seedbed record was written, else
@@ -1278,46 +1461,70 @@ impl<'a> Edge<'a> {
             .unwrap_or(now)
     }
 
+    /// When the statement of proposal row `id` was said: the time the row holds, else the time its
+    /// seedbed record was written, else when it was queued.
+    fn queued_said(&self, id: i64) -> Result<UnixTime, EdgeError> {
+        Ok(self.store.conn().query_row(
+            "SELECT coalesce(said_at, (SELECT s.written_at FROM seedbed s WHERE s.seq = seed),
+                             created_at)
+             FROM edge_proposal WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Places `c` on the valid-time axis and weighs it against every version the garden holds
     /// now that it would overlap: versions of the same single-valued attribute (the ones the
     /// store closes) and earlier statements of the same text. It ends no later than the next
     /// version of its attribute begins, unless it is the owner's with an end of its own. The
     /// candidate loses to a version of a higher-ranked source, and to one of an equal source that
-    /// starts later; without `owner_decided` the first loss is the conflict.
-    /// Without `valid_from` it starts at `observed_at`, else the record's `written_at`, else `now`.
+    /// starts later; without `owner_decided` the first loss is the conflict. Of two birth dates
+    /// both are never right: whichever day is the earlier, the candidate loses to one of an equal
+    /// source that was observed later, and to one the owner accepted unless it is the owner's. One
+    /// that would lose to the same day repeats it, and a birth date has no end.
+    /// Without `valid_from` it starts at `said`, when it was said ([`Edge::said`]).
     fn reconcile(
         &self,
         entity: Option<&Entity>,
         c: &c7::ProposeRequest,
+        said: UnixTime,
         now: UnixTime,
         owner_decided: bool,
     ) -> Result<(Verdict, Span), EdgeError> {
-        let said = self.said(c, now);
+        let observed = c.observed_at.map_or(now, secs);
+        let is_born = |from| is_birth_date(c.attribute.as_deref(), from, observed);
         let given = Span {
             from: c.valid_from.map_or(said, secs),
-            to: c.valid_to.map(secs),
+            to: c
+                .valid_to
+                .filter(|_| !c.valid_from.is_some_and(|from| is_born(secs(from))))
+                .map(secs),
         };
         let Some(entity) = entity else {
             return Ok((Verdict::Accept(Vec::new()), given));
         };
-        let known: Vec<Fact> = self
-            .store
-            .history(&entity.id)?
-            .into_iter()
-            .filter(|f| f.superseded_at.is_none() && f.recorded_at <= now)
-            .collect();
         let norm = normalise(&c.fact);
-        let same_text = |f: &Fact| normalise(&f.text) == norm;
+        let known = self
+            .store
+            .current_like(&entity.id, c.attribute.as_deref(), now, |text| {
+                normalises_to(text, &norm)
+            })?;
+        let same_text = |f: &Fact| normalises_to(&f.text, &norm);
         let same_attribute = |f: &Fact| c.attribute.is_some() && f.attribute == c.attribute;
         // A restatement without its own start continues the statement it repeats: the one
-        // valid when it was said, else the latest one that starts before the restated end.
+        // valid when it was said, else the latest one that starts before the restated end. What the
+        // owner decides also repeats the one valid at the decision, though it was said later.
+        let valid_at = |f: &Fact, at: UnixTime| {
+            Span {
+                from: at,
+                to: Some(at + 1),
+            }
+            .overlaps(f)
+        };
         let repeats = |f: &&Fact| {
             same_text(f)
-                && (Span {
-                    from: said,
-                    to: Some(said + 1),
-                }
-                .overlaps(f)
+                && (valid_at(f, said)
+                    || (owner_decided && valid_at(f, now))
                     || given.to.is_some_and(|t| f.valid_from < t))
         };
         let from = c
@@ -1326,9 +1533,17 @@ impl<'a> Edge<'a> {
             .or_else(|| known.iter().filter(repeats).map(|f| f.valid_from).max())
             .unwrap_or(said);
         let rank = source_rank(source_kind(c));
+        let born = is_born(from);
+        let corrects = |f: &Fact| {
+            born && is_birth_date(
+                f.attribute.as_deref(),
+                f.valid_from,
+                f.provenance.observed_at,
+            )
+        };
         let later = known
             .iter()
-            .filter(|f| same_attribute(f) && f.valid_from > from)
+            .filter(|f| same_attribute(f) && f.valid_from > from && !corrects(f))
             .map(|f| f.valid_from)
             .min();
         // Old material fills in history, it does not replace the present. Only the owner's own
@@ -1340,10 +1555,11 @@ impl<'a> Edge<'a> {
             end => end.or(later),
         };
         let span = Span { from, to };
-        if let Some(f) = known
+        let same = known
             .iter()
-            .find(|f| same_text(f) && f.valid_from <= span.from && f.valid_to == span.to)
-        {
+            .filter(|f| !corrects(f) || f.valid_from == span.from)
+            .filter(|f| same_text(f) && f.valid_from <= span.from && f.valid_to == span.to);
+        if let Some(f) = self.repeated(same, span.from, observed)? {
             let pinned = self.store.pinned_at(&f.id)?.is_some();
             if c.pin.is_none_or(|pin| pin == pinned) {
                 return Ok((Verdict::Duplicate(f.id.clone()), span));
@@ -1351,12 +1567,25 @@ impl<'a> Edge<'a> {
         }
         let rivals: Vec<&Fact> = known
             .iter()
-            .filter(|f| span.overlaps(f) && (same_text(f) || same_attribute(f)))
+            .filter(|f| corrects(f) || (span.overlaps(f) && (same_text(f) || same_attribute(f))))
             .collect();
-        let loss = rivals.iter().find(|old| {
-            let old_rank = source_rank(old.provenance.kind);
-            !(rank > old_rank || (rank == old_rank && span.from >= old.valid_from))
-        });
+        let mut loss = None;
+        for old in &rivals {
+            let wins = if corrects(old) {
+                self.corrects_birth(old, rank, observed)?
+            } else {
+                let old_rank = source_rank(old.provenance.kind);
+                rank > old_rank || (rank == old_rank && span.from >= old.valid_from)
+            };
+            if wins {
+                continue;
+            }
+            if corrects(old) && old.valid_from == span.from && !owner_decided {
+                return Ok((Verdict::Duplicate(old.id.clone()), span));
+            }
+            loss = Some(old);
+            break;
+        }
         let restated: Vec<Fact> = rivals
             .iter()
             .filter(|f| same_text(f))
@@ -1368,25 +1597,45 @@ impl<'a> Edge<'a> {
         })
     }
 
-    /// Writes `c` for proposal row `id` and records the outcome; a write the store refuses is
-    /// an `invalid` rejection that keeps nothing of the write.
+    /// The first of `same` that a new fact in the same words repeats, when that one holds from `from`
+    /// and was told at `told`. An event told again for another day is no repetition, since its day
+    /// would be lost, unless what an earlier supersede kept of the first begins on that day.
+    fn repeated<'f>(
+        &self,
+        same: impl Iterator<Item = &'f Fact>,
+        from: UnixTime,
+        told: UnixTime,
+    ) -> Result<Option<&'f Fact>, StoreError> {
+        for f in same {
+            if f.valid_from == from || !crate::judge::other_day(self.store, from, told, f)? {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Writes `c`, said at `said`, else at the time its row holds, for the proposal `name` and records
+    /// the outcome; a write the store refuses is an `invalid` rejection that keeps nothing of the
+    /// write.
     #[allow(clippy::too_many_arguments)]
     fn decide(
         &mut self,
-        id: i64,
         name: &str,
         entity: Option<Entity>,
         c: &c7::ProposeRequest,
+        said: Option<UnixTime>,
         span: Span,
         restated: &[Fact],
         now: UnixTime,
     ) -> Result<Outcome, EdgeError> {
+        let id = row_id(name);
         let written = self
             .store
             .atomically(|store| write(store, entity, c, span, restated, id, now));
         match written {
             Ok(fact) => {
                 self.close(id, "accepted", None, Some(&fact), now)?;
+                self.state(id, c, said)?;
                 Ok(Outcome::Accepted {
                     proposal: name.to_owned(),
                     fact,
@@ -1516,18 +1765,43 @@ impl<'a> Edge<'a> {
         Ok(())
     }
 
-    /// Marks row `id` a duplicate of `fact` said at `said`, else at the time the row holds.
+    /// Marks row `id` a duplicate of `fact` by the statement `c` ([`Edge::state`]). One that asks
+    /// for the pin the fact has makes it the owner's own.
     fn repeat(
         &mut self,
         id: i64,
         fact: &FactId,
+        c: &c7::ProposeRequest,
         said: Option<UnixTime>,
         now: UnixTime,
     ) -> Result<(), EdgeError> {
         self.close(id, "duplicate", None, Some(fact), now)?;
+        if c.pin == Some(true) {
+            crate::judge::keep_pin(self.store, fact)?;
+        }
+        self.state(id, c, said)
+    }
+
+    /// Keeps with row `id` the statement `c`, said at `said`, else at the time the row holds: its
+    /// source, the kind of it and whether it takes something back. The source tells whose
+    /// identifiers the fact keeps ([`identifiers::follow_split`]).
+    fn state(
+        &self,
+        id: i64,
+        c: &c7::ProposeRequest,
+        said: Option<UnixTime>,
+    ) -> Result<(), EdgeError> {
         self.store.conn().execute(
-            "UPDATE edge_proposal SET said_at = coalesce(?2, said_at) WHERE id = ?1",
-            params![id, said],
+            "UPDATE edge_proposal SET said_at = coalesce(?2, said_at), source_ref = ?3,
+                 source_kind = ?4, takes_back = ?5
+             WHERE id = ?1",
+            params![
+                id,
+                said,
+                c.source_ref,
+                source_kind_str(source_kind(c)),
+                c.takes_back == Some(true)
+            ],
         )?;
         Ok(())
     }
@@ -1584,6 +1858,10 @@ fn named_entities(
     Ok(out)
 }
 
+/// The note of the first verdict behind the proposal `?1` that has one, by the index of schema 30.
+const NOTE: &str = "SELECT note FROM reconcile_judgement WHERE proposal = ?1 AND note IS NOT NULL
+    ORDER BY id LIMIT 1";
+
 /// The digest item of the proposal row `id`; none when it is not open.
 ///
 /// # Errors
@@ -1639,12 +1917,7 @@ pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestIte
     };
     let note: Option<String> = store
         .conn()
-        .query_row(
-            "SELECT note FROM reconcile_judgement WHERE proposal = ?1 AND note IS NOT NULL
-             ORDER BY id LIMIT 1",
-            [id],
-            |r| r.get(0),
-        )
+        .query_row(NOTE, [id], |r| r.get(0))
         .optional()?;
     Ok(Some(c7::DigestItem {
         proposal_id: pid,
@@ -1658,6 +1931,22 @@ pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestIte
     }))
 }
 
+/// SQL that starts a query with `said(id)`: the fact `?1` and every version it carries on, which are
+/// the one it is a copy of and each version `f` that gave way to a carried one `l` where `gave_way`
+/// holds.
+pub(crate) fn carried(gave_way: &str) -> String {
+    format!(
+        "WITH RECURSIVE said(id) AS (
+            SELECT ?1
+            UNION
+            SELECT f.id FROM said s JOIN facts l ON l.id = s.id
+            JOIN facts f ON f.superseded_by = l.id AND ({gave_way})
+            UNION
+            SELECT {COPIED_FROM} FROM said WHERE instr(id, '~')
+         )"
+    )
+}
+
 /// When a source last said what the fact `id` says: the newest `observed_at` of its sources and
 /// `said_at` of its duplicates, those of the versions it carries on included.
 ///
@@ -1665,7 +1954,31 @@ pub(crate) fn digest_item(store: &Store, id: i64) -> Result<Option<c7::DigestIte
 ///
 /// SQLite errors, one for an unknown fact among them.
 pub fn stated_at(store: &Store, id: &FactId) -> Result<UnixTime, EdgeError> {
-    Ok(store.conn().query_row(STATED, [&id.0], |r| r.get(0))?)
+    Ok(stated_between(store, id)?.1)
+}
+
+/// When a source first and last said what the fact `id` says, over the statements of
+/// [`stated_at`].
+///
+/// # Errors
+///
+/// Those of [`stated_at`].
+pub(crate) fn stated_between(
+    store: &Store,
+    id: &FactId,
+) -> Result<(UnixTime, UnixTime), EdgeError> {
+    let sql = format!(
+        "{}
+         SELECT min(at), max(at) FROM (
+            SELECT o.observed_at AS at FROM said s CROSS JOIN fact_sources o ON o.fact = s.id
+            UNION ALL
+            SELECT p.said_at FROM said s CROSS JOIN edge_proposal p ON p.fact_id = s.id
+            WHERE p.status = 'duplicate')",
+        carried("f.text = l.text")
+    );
+    Ok(store
+        .conn()
+        .query_row(&sql, [&id.0], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 /// Writes `c` over `span` as a new current fact for proposal `pid`; the `restated` versions
@@ -1708,7 +2021,9 @@ fn create_entity(store: &mut Store, c: &c7::ProposeRequest) -> Result<EntityId, 
         return Err(StoreError::Invalid("a candidate without an entity names none".into()).into());
     };
     let id = free_id(store, name)?;
-    Ok(store.upsert_entity(&new_entity(c, name, id))?)
+    // `Edge::name` found nobody this can be, a namesake with another Telegram id included.
+    store.upsert_entity_unresolved(&new_entity(c, name, id.clone()))?;
+    Ok(id)
 }
 
 /// The slug of `name`, with `-2`, `-3`, ... appended until no stored entity has it.
@@ -1790,12 +2105,12 @@ pub(crate) fn seed_ref(seq: i64) -> String {
     format!("seed:{seq}")
 }
 
-fn proposal_name(id: i64) -> String {
+pub(crate) fn proposal_name(id: i64) -> String {
     format!("p{id}")
 }
 
 /// Row id of a name made by [`proposal_name`]; 0 (no row) for anything else.
-fn row_id(name: &str) -> i64 {
+pub(crate) fn row_id(name: &str) -> i64 {
     name.strip_prefix('p')
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
@@ -1874,6 +2189,7 @@ fn refusal(c: &c7::ProposeRequest) -> Option<Rejection> {
         || c.attribute.as_deref().is_some_and(blank)
         || bad_interval
         || bad_ref
+        || identifiers::listed(c).is_err()
     {
         return Some(Rejection::Invalid);
     }
@@ -1948,6 +2264,28 @@ mod tests {
     fn normalisation() {
         assert_eq!(normalise("  Likes   Tea. "), "likes tea");
         assert_eq!(normalise("likes tea"), normalise("LIKES TEA!"));
+        let texts = [
+            "",
+            ".",
+            "Likes tea",
+            " likes\u{a0}TEA . ",
+            "like steal",
+            "likestea",
+            "Likes tea, too.",
+            "Likes",
+            "ΟΔΟΣ",
+            "οδος",
+            "οδοσ",
+            "ΟΔΟΣ ΑΣ",
+            "İstanbul",
+            "i̇stanbul",
+            "istanbul",
+            "ΑΒΓ!",
+            "αβγ",
+        ];
+        for (a, b) in texts.iter().flat_map(|a| texts.map(|b| (a, normalise(b)))) {
+            assert_eq!(normalises_to(a, &b), normalise(a) == b, "{a:?} {b:?}");
+        }
     }
 
     #[test]
@@ -1989,6 +2327,21 @@ mod tests {
             plan.contains("USING INDEX facts_superseded_by (superseded_by=?)")
                 || plan.contains("USING COVERING INDEX facts_superseded_by (superseded_by=?)"),
             "plan does not use facts_superseded_by: {plan}"
+        );
+    }
+
+    /// `digest_item` runs `NOTE` for every contradiction of a person's card, so on a store with
+    /// thousands of verdicts a scan of the table takes seconds (issue 1427).
+    #[test]
+    fn the_note_of_a_digest_item_is_found_by_an_index() {
+        let store = Store::open_in_memory().unwrap();
+        let plan: String = store
+            .conn()
+            .query_row(&format!("EXPLAIN QUERY PLAN {NOTE}"), [1], |r| r.get(3))
+            .unwrap();
+        assert!(
+            plan.contains("USING INDEX reconcile_judgement_proposal (proposal=?)"),
+            "plan does not use reconcile_judgement_proposal: {plan}"
         );
     }
 }

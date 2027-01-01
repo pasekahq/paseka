@@ -243,8 +243,9 @@ def test_cron_instance_and_cursor_roll_back_together(env, monkeypatch):
         return original(conn, card, state, **fields)
 
     monkeypatch.setattr(store, 'cas_card', crash)
-    with pytest.raises(RuntimeError):
-        d.advance_series(stamp('2026-11-09T06:00:00Z'))
+    assert d.advance_series(stamp('2026-11-09T06:00:00Z')) == 0
+    assert [e['data']['error'] for e in api.get(conn, sid)['events'] if e['kind'] == 'card_error'] == [
+        'RuntimeError: synthetic crash before cursor commit']
     assert api.get(conn, sid)['instances'] == []
     assert api.get(conn, sid)['series_next'] == 1
     monkeypatch.setattr(store, 'cas_card', original)

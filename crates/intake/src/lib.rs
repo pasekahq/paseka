@@ -10,7 +10,6 @@
     clippy::cast_sign_loss,
     clippy::missing_errors_doc,
     clippy::type_complexity,
-    clippy::too_many_lines,
     clippy::needless_pass_by_value,
     reason = "sizes and times are small non-negative numbers; every error is one line"
 )]

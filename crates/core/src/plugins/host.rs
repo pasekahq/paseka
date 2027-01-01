@@ -7,12 +7,14 @@
 //! (`waiting`), the connectors' live state (`connectors`, ADR-0159 section 6), the core data
 //! types from their writers to their readers (`data`, ADR-0160, ADR-0167), the removal of a
 //! package with its types (`remove`, ADR-0167 section 9), the plugins' days of the
-//! dashboard's calendar (`days`, ADR-0187), and the client ops of the core's goals (`aim_ops`,
-//! ADR-0189 section 3).
+//! dashboard's calendar (`days`, ADR-0187), the bounds of the logical day in the owner's zone
+//! (`clock`), the owner's plans for a coming day (`plan`, ADR-0203),
+//! and the client ops of the core's goals (`aim_ops`, ADR-0189 section 3).
 
 pub mod aim_agent;
 pub mod aim_feed;
 pub mod aim_ops;
+mod clock;
 pub mod connectors;
 pub mod core_settings;
 pub mod data;
@@ -23,10 +25,11 @@ pub mod important;
 pub mod jobs;
 pub mod lone;
 pub mod notify;
+pub mod plan;
 pub mod remove;
 pub mod waiting;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -46,9 +49,10 @@ use super::Settings;
 use super::aims::{self, Aims};
 use super::layer::{Layer, is_date};
 use super::manifest::{self, Package, text_in};
-use super::registry::{Emitted, Registry};
+use super::registry::{self, Emitted, Registry, SeriesRow};
+use super::requests;
 use super::run::{self, DEADLINE, Program, refusal, refused_call};
-use super::series::{self, Wanted};
+use super::series::{self, Failure, HiveCli, Wanted};
 use paseka_civil::{Zone, civil_from_days};
 
 /// The `core_state` key of the last logical day whose end the host handled.
@@ -115,6 +119,10 @@ pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
         return true;
     }
     let number = |v: &str| v.trim().parse::<f64>().is_ok_and(f64::is_finite);
+    let reversed = |lo: &str, hi: &str| {
+        let bound = |v: &str| v.trim().parse::<f64>();
+        matches!((bound(lo), bound(hi)), (Ok(lo), Ok(hi)) if lo > hi)
+    };
     match ty {
         SettingType::Int => value.parse::<i64>().is_ok(),
         SettingType::Decimal => number(value),
@@ -129,6 +137,7 @@ pub fn valid_setting(ty: SettingType, options: &[String], value: &str) -> bool {
             (lo.is_empty() || number(lo))
                 && (hi.is_empty() || number(hi))
                 && !(lo.is_empty() && hi.is_empty())
+                && !reversed(lo, hi)
         }),
         SettingType::Text => value.chars().count() <= TEXT_MAX && !value.contains(['\n', '\r']),
         SettingType::TextLong => value.chars().count() <= TEXT_LONG_MAX,
@@ -140,6 +149,11 @@ pub fn setting_line(key: &str, ty: SettingType) -> String {
     match ty {
         SettingType::Text => format!("{key} must be one line of at most {TEXT_MAX} characters"),
         SettingType::TextLong => format!("{key} must be at most {TEXT_LONG_MAX} characters"),
+        SettingType::Range => {
+            format!(
+                "{key} must be a range value: min-max with min not above max, or min- or -max for one bound"
+            )
+        }
         _ => format!("{key} must be a {} value", ty.as_str()),
     }
 }
@@ -203,6 +217,7 @@ impl Host {
             .create(&settings.state)
             .map_err(|e| format!("{}: {e}", settings.state.display()))?;
         let registry = Registry::open(&settings.state.join("host.sqlite"))?;
+        let notices = notify::Limits::load(&registry, now())?;
         let layer = Layer::open(&settings.state.join("data.sqlite"), settings.day_start)
             .map_err(|e| e.to_string())?;
         let aims = Aims::open(&settings.state.join("aims.sqlite"), aims::JOURNAL_LIMIT)
@@ -227,7 +242,7 @@ impl Host {
             wake: (Mutex::new(false), Condvar::new()),
             waiting: waiting::Cache::default(),
             consents: connectors::Consents::default(),
-            notices: notify::Limits::default(),
+            notices,
         })
     }
 
@@ -239,20 +254,6 @@ impl Host {
     /// The host's settings.
     pub fn settings(&self) -> &Settings {
         &self.settings
-    }
-
-    /// The logical day of Unix time `t`: the local date of `t - engine.day_start`.
-    pub fn day_of(&self, t: i64) -> String {
-        let local = t + self.zone.offset_at(t) - i64::from(self.settings.day_start) * 60;
-        date_of_days(local.div_euclid(86_400))
-    }
-
-    /// The first Unix time after `t` at which the logical day changes.
-    pub fn next_boundary(&self, t: i64) -> i64 {
-        let offset = self.zone.offset_at(t);
-        let start = i64::from(self.settings.day_start) * 60;
-        let local = t + offset - start;
-        (local.div_euclid(86_400) + 1) * 86_400 - offset + start
     }
 
     /// The context of a request at `now` in `lang`.
@@ -593,7 +594,16 @@ impl Host {
         };
         let response = {
             let mut relay = |call: &Call| self.relay(package, face, call, lang, deadline);
+            // Named only when slow, from the lock on: the run others of this plugin wait for.
+            let running = requests::other(&format!(
+                "{name}'s program ({})",
+                tool.unwrap_or(op.as_str())
+            ));
             let response = run::run(&program, &request, deadline, &mut relay);
+            running.end(match &response {
+                Ok(_) => "ended",
+                Err(refusal) => refusal.code.as_str(),
+            });
             drop(broker);
             drop(held);
             response?
@@ -839,7 +849,8 @@ impl Host {
         }
     }
 
-    /// Runs the deliveries due at `now`; answers how many succeeded.
+    /// Runs the deliveries due at `now`; answers how many succeeded. One that fails and is tried
+    /// again later holds back the later ones of its lane, so none overtakes it.
     pub fn deliver_due(&self, now: i64) -> usize {
         let due = match lock(&self.registry).due(now) {
             Ok(due) => due,
@@ -849,7 +860,12 @@ impl Host {
             }
         };
         let mut done = 0;
+        let mut waiting = HashSet::new();
         for d in due {
+            let lane = d.lane();
+            if lane.as_ref().is_some_and(|lane| waiting.contains(lane)) {
+                continue;
+            }
             let payload = serde_json::from_slice::<Map<String, Value>>(d.payload.as_bytes())
                 .unwrap_or_default();
             let event = Event {
@@ -871,7 +887,8 @@ impl Host {
             };
             let registry = lock(&self.registry);
             let next = match &outcome {
-                Err(_) if now - d.at < DELIVERY_LIFETIME => {
+                // One held back for that long by an earlier delivery still gets a retry.
+                Err(_) if now - d.at < DELIVERY_LIFETIME || d.attempts == 0 => {
                     let shift = u32::try_from(d.attempts.clamp(0, 6)).unwrap_or(6);
                     Some(now + (60_i64 << shift).min(MAX_BACKOFF))
                 }
@@ -899,8 +916,13 @@ impl Host {
             } else {
                 done += 1;
             }
-            if let Err(e) = registry.delivered(d.outbox_id, &d.listener, next) {
+            let recorded = registry.delivered(d.outbox_id, &d.listener, next);
+            if let Err(e) = &recorded {
                 eprintln!("paseka-plugins: {e}");
+            }
+            // One that could not be marked done is sent again too.
+            if next.is_some() || recorded.is_err() {
+                waiting.extend(lane);
             }
         }
         done
@@ -917,7 +939,7 @@ impl Host {
     /// # Errors
     /// A registry error.
     pub fn close_days(&self, now: i64) -> Result<(), String> {
-        let ended = self.day_of(self.next_boundary(now) - 86_400 - 1);
+        let ended = self.day_before_that_of(now);
         let last = lock(&self.registry).state(LAST_CLOSED)?;
         if last.is_some_and(|last| last.as_str() >= ended.as_str()) {
             return Ok(());
@@ -975,7 +997,8 @@ impl Host {
     ///
     /// # Errors
     /// `unknown_plugin` for a missing package, `invalid` with its line for one that fails to load;
-    /// also when its uses close a cycle or its migration or seed failed. The plugin then stays as
+    /// also when its uses close a cycle, a schedule's cron line cannot be one or its migration or
+    /// seed failed. The plugin then stays as
     /// it was.
     pub fn enable(&self, name: &str, lang: &str) -> Result<PluginEntry, Refusal> {
         let package = self.load(name, RefusalCode::Invalid)?;
@@ -985,6 +1008,10 @@ impl Host {
         let sha = package.sha256().map_err(internal)?;
         let before = lock(&self.registry).plugin(name).map_err(internal)?;
         let was_on = before.as_ref().is_some_and(|row| row.enabled);
+        if !was_on {
+            manifest::check_crons(&package.manifest)
+                .map_err(|e| refusal(RefusalCode::Invalid, e))?;
+        }
         let version = &package.manifest.version;
         if before.is_none() {
             lock(&self.registry)
@@ -1039,6 +1066,8 @@ impl Host {
             self.audit(name, &format!("package changed to {version} {sha}"));
         }
         if !was_on {
+            // Only now does the refresher ask it; a list asked since the migration lacks it.
+            self.waiting_changed();
             self.audit(name, &format!("enabled {version} {sha}"));
             self.replay_for(&package, lang);
         }
@@ -1154,50 +1183,124 @@ impl Host {
 
     /// Brings the hive series in line with [`Host::wanted_series`]: stops each series whose
     /// schedule is off or changed, then makes each one missing; answers how many changed. Without
-    /// `hive_mcp` it does nothing.
+    /// `hive_mcp` it does nothing. One series that fails holds up no other, but a CLI that does not
+    /// end in time ends the pass.
     ///
     /// # Errors
-    /// The hive's CLI or the registry failed; what was done before stays recorded, and the next
-    /// call goes on from there.
+    /// The hive's CLI or the registry failed, a line of each; what was done stays recorded, and
+    /// the next call goes on from there.
     pub fn sync_series(&self) -> Result<usize, String> {
         let Some(cli) = self.settings.hive.as_ref() else {
             return Ok(0);
         };
         let wanted = self.wanted_series();
         let mut changed = 0;
-        let rows = lock(&self.registry).series()?;
-        for row in rows {
-            let keep = wanted.iter().any(|w| {
-                w.plugin == row.plugin && w.schedule == row.schedule && w.cron == row.cron
-            });
-            if keep {
-                continue;
+        let mut failed = Vec::new();
+        // Whether the pass goes on after the outcome of `schedule` of `plugin`.
+        let mut note = |plugin: &str, schedule: &str, done: Result<(), Failure>| match done {
+            Ok(()) => {
+                changed += 1;
+                true
             }
-            series::stop(cli, &row.card)?;
-            lock(&self.registry).drop_series(&row.plugin, &row.schedule)?;
-            self.audit(
-                &row.plugin,
-                &format!("schedule {} stopped: series {}", row.schedule, row.card),
-            );
-            changed += 1;
+            Err(e) => {
+                failed.push(format!("{plugin} {schedule}: {e}"));
+                !matches!(e, Failure::Late(_))
+            }
+        };
+        let same =
+            |w: &Wanted, row: &SeriesRow| w.plugin == row.plugin && w.schedule == row.schedule;
+        let mut on = true;
+        let rows = lock(&self.registry).series()?;
+        for row in &rows {
+            let keep = wanted.iter().any(|w| same(w, row) && w.cron == row.cron);
+            if on && !keep {
+                on = note(&row.plugin, &row.schedule, self.stop_series(cli, row));
+            }
         }
         let rows = lock(&self.registry).series()?;
-        for w in wanted {
-            if rows
-                .iter()
-                .any(|r| r.plugin == w.plugin && r.schedule == w.schedule)
-            {
-                continue;
+        for w in &wanted {
+            let key = match rows.iter().find(|row| same(w, row)) {
+                None => series::key(w, now()),
+                // Asked for before without an answer: the same key finds the card if it was made.
+                Some(row) if row.cron == w.cron => match row.making() {
+                    Some(key) => key.to_owned(),
+                    None => continue,
+                },
+                // The old one could not be stopped yet.
+                Some(_) => continue,
+            };
+            if on {
+                let made = self.make_series(cli, w, &key).map(|_| ());
+                on = note(&w.plugin, &w.schedule, made);
             }
-            let card = series::create(cli, &w, self.settings.timezone.as_deref(), now())?;
-            lock(&self.registry).set_series(&w.plugin, &w.schedule, &w.cron, &card)?;
-            self.audit(
-                &w.plugin,
-                &format!("schedule {} at {:?}: series {card}", w.schedule, w.cron),
-            );
-            changed += 1;
         }
-        Ok(changed)
+        if failed.is_empty() {
+            Ok(changed)
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
+    /// Makes the series of `wanted` under `key`, which is recorded before the hive is asked, so
+    /// that a lost answer leaves no series the host does not know; answers its card.
+    fn make_series(&self, cli: &HiveCli, wanted: &Wanted, key: &str) -> Result<String, Failure> {
+        let (plugin, schedule, cron) = (&wanted.plugin, &wanted.schedule, &wanted.cron);
+        let record = |card: &str| {
+            let registry = lock(&self.registry);
+            registry
+                .set_series(plugin, schedule, cron, card)
+                .map_err(Failure::Failed)
+        };
+        record(&registry::making(key))?;
+        match series::create(cli, wanted, self.settings.timezone.as_deref(), key) {
+            Ok(card) => {
+                record(&card)?;
+                self.audit(
+                    plugin,
+                    &format!("schedule {schedule} at {cron:?}: series {card}"),
+                );
+                Ok(card)
+            }
+            Err(e) => {
+                if matches!(e, Failure::Refused(_)) {
+                    let registry = lock(&self.registry);
+                    registry
+                        .drop_series(plugin, schedule)
+                        .map_err(Failure::Failed)?;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Stops the series of `row` and forgets it. One whose card is not known is asked for once
+    /// more under its key, which answers the card if the hive has it.
+    fn stop_series(&self, cli: &HiveCli, row: &SeriesRow) -> Result<(), Failure> {
+        let card = if let Some(key) = row.making() {
+            let wanted = Wanted {
+                plugin: row.plugin.clone(),
+                schedule: row.schedule.clone(),
+                cron: row.cron.clone(),
+                title: format!("{}: {}", row.plugin, row.schedule),
+                text: row.schedule.clone(),
+                tool: None,
+            };
+            match self.make_series(cli, &wanted, key) {
+                Err(Failure::Refused(_)) => return Ok(()),
+                made => made?,
+            }
+        } else {
+            row.card.clone()
+        };
+        series::stop(cli, &card)?;
+        lock(&self.registry)
+            .drop_series(&row.plugin, &row.schedule)
+            .map_err(Failure::Failed)?;
+        self.audit(
+            &row.plugin,
+            &format!("schedule {} stopped: series {card}", row.schedule),
+        );
+        Ok(())
     }
 
     fn skills_target(&self, name: &str) -> Option<PathBuf> {
@@ -1474,6 +1577,8 @@ mod tests {
         assert!(valid_setting(SettingType::Range, &none, "1800-2200"));
         assert!(valid_setting(SettingType::Range, &none, "-2200"));
         assert!(!valid_setting(SettingType::Range, &none, "-"));
+        assert!(valid_setting(SettingType::Range, &none, "9-9"));
+        assert!(!valid_setting(SettingType::Range, &none, "9-7.5"));
         assert!(valid_setting(SettingType::Time, &none, "21:30"));
         assert!(!valid_setting(SettingType::Time, &none, "24:00"));
         assert!(valid_setting(SettingType::Bool, &none, "true"));
@@ -1508,6 +1613,10 @@ mod tests {
         assert_eq!(
             setting_line("reply_prompt", SettingType::TextLong),
             "reply_prompt must be at most 4000 characters"
+        );
+        assert_eq!(
+            setting_line("energy", SettingType::Range),
+            "energy must be a range value: min-max with min not above max, or min- or -max for one bound"
         );
     }
 

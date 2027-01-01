@@ -5,8 +5,8 @@ name: Encoder
 # `paseka-garden-embed convert` to the content digest every measurement of ADR-0087 used, and the
 # reference pack (golden dumps, probe inputs and vectors, synthetic texts, token order, parity
 # cases) from this repository's release asset, both checked by SHA-256 (ci/encoder_model.py).
-# Then on x86_64, native aarch64 and (main and dispatch only) Apple silicon: the golden int8
-# test, tokenizer parity, and every kernel's probe vectors byte for byte against the reference.
+# Then on x86_64, native aarch64 and (main and dispatch only) Apple silicon: the golden fp32 and
+# int8 tests, tokenizer parity, and every kernel's probe vectors byte for byte against the reference.
 # Job `model` also builds the release asset of the garden's model (ci/encoder_asset.py, ADR-0171).
 # Light enough for pull requests into main that touch the engine or the garden; not a required
 # check (path-filtered).
@@ -19,6 +19,8 @@ on:
       - "crates/garden/**"
       - "crates/garden-embed/**"
       - "ci/encoder_*.py"
+      - "ci/encoder-ref/**"
+      - "ci/requirements-encoder-ref.txt"
       - ".github/workflows/encoder.yml"
       - "Cargo.lock"
   # Pull requests into main only: a stack of drafts runs it once, on the PR that targets main.
@@ -29,6 +31,8 @@ on:
       - "crates/garden/**"
       - "crates/garden-embed/**"
       - "ci/encoder_*.py"
+      - "ci/encoder-ref/**"
+      - "ci/requirements-encoder-ref.txt"
       - ".github/workflows/encoder.yml"
       - "Cargo.lock"
   workflow_dispatch:
@@ -59,7 +63,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: encoder-e5
-          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/bert/convert.rs', 'crates/infer/src/weights/file.rs', 'crates/infer/src/text/convert.rs') }}
+          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/**', 'crates/garden-embed/src/**') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -119,6 +123,7 @@ jobs:
       CARGO_PROFILE_DEV_OPT_LEVEL: "3"
       PASEKA_INFER_INT8_FILE: ${{ github.workspace }}/encoder-e5/model/model.paseka-infer
       PASEKA_INFER_GOLDEN_DIR: ${{ github.workspace }}/encoder-e5/ref/golden/e5
+      PASEKA_INFER_MODEL_DIR: ${{ github.workspace }}/encoder-e5/checkpoint
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,10 +149,14 @@ jobs:
               sysctl hw.optional.arm.FEAT_DotProd hw.optional.arm.FEAT_I8MM 2>/dev/null || true
             fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      # Includes kernels::fuzz (every kernel against portable) and, with the two variables
-      # above, tests/golden_int8.rs: pooled cosine against PyTorch fp32 >= 0.999 on every case,
+      # tests/golden.rs needs the fp32 checkpoint, which the model job does not keep (470 MB).
+      - name: The fp32 checkpoint
+        run: python3 ci/encoder_model.py checkpoint e5 encoder-e5/checkpoint
+      # Includes kernels::fuzz (every kernel against portable) and, with the three variables
+      # above, tests/golden.rs: the fp32 pass against PyTorch layer by layer, and
+      # tests/golden_int8.rs: pooled cosine against PyTorch fp32 >= 0.999 on every case,
       # the tokenizer's ids equal to the reference's, every kernel's vectors bit for bit.
-      - name: paseka-infer tests with the golden int8 test
+      - name: paseka-infer tests with the golden tests
         run: cargo test --locked -p paseka-infer --all-features -- --nocapture
       - name: Tokenizer parity on the reference cases
         env:

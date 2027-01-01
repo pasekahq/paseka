@@ -1,0 +1,15 @@
+{
+  "outcomes": [
+    {
+      "fact": "f7",
+      "other": "f9",
+      "applied": "superseded",
+      "change_id": 4
+    },
+    {
+      "fact": "f9",
+      "applied": "not_applied",
+      "question_id": 2
+    }
+  ]
+}

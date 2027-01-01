@@ -1,0 +1,22 @@
+{
+  "question": {
+    "kind": "pair",
+    "people": [
+      {
+        "entity": "bob-sample",
+        "name": "Bob Sample",
+        "aliases": [],
+        "facts": 9,
+        "known": []
+      },
+      {
+        "entity": "bob-sample-2",
+        "name": "Bob Sample",
+        "aliases": [],
+        "facts": 1,
+        "known": []
+      }
+    ]
+  },
+  "open": 1
+}

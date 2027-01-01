@@ -204,6 +204,10 @@ fn agents_has_three_columns_and_plugins_a_tile_with_todays_number_each() {
 /// A model switch answered late does not draw over another page, a failed "Sign out" keeps the page and says so, and an
 /// unsaved edit of a prompt outlives the answer to a proposal.
 /// Each page marks its sub-tab, and the prompts stand behind the warning.
+/// A failed save puts every control of General back to the stored value, the ends of the quiet window can swap places,
+/// and the shipped plugins' source types and units have a text in both languages.
+/// The language is offered by its own name; a change of it changes the page's title and skip link, and the search finds
+/// it by either name.
 #[test]
 fn a_change_on_each_page_of_settings_sends_its_request() {
     node("settings_node.mjs");
@@ -216,4 +220,20 @@ fn a_change_on_each_page_of_settings_sends_its_request() {
 #[test]
 fn today_shows_the_days_meetings_and_tells_a_failure_from_a_free_day() {
     node("meetings_node.mjs");
+}
+
+/// A page left open past the end of the logical day: when it comes back to the front, Today shows the new day with its
+/// tiles, goals' marks and meetings, and a plugin's page and its form go on with the new day, the next plugin's page
+/// too; a day the owner picked stays, and on the same day nothing is drawn again.
+#[test]
+fn a_page_left_open_past_midnight_goes_on_with_the_new_day() {
+    node("midnight_node.mjs");
+}
+
+/// What a redraw leaves alone: a plugin list that answers late does not draw the present page again; a saved form keeps
+/// the other forms and its "Recorded.", sends one call for two submits and has the data drawn again; an opened column
+/// of the board stays open; an older answer of a catalogue does not replace a newer search.
+#[test]
+fn a_redraw_keeps_typed_text_an_opened_list_and_the_latest_search() {
+    node("redraws_node.mjs");
 }

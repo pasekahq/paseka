@@ -554,7 +554,8 @@ fn day_records<'c>(
 
 /// `finances_evening`: the evening summary's line of the day `finances_day` reads, one `notify`
 /// event: the expenses and the income when any, each in the main currency with what lacked a
-/// rate, and the count of open questions when any. It writes nothing.
+/// rate, and the count of open questions when any. Its `no_records` names the expenses when none is
+/// logged: their zero is then no sum. It writes nothing.
 ///
 /// # Errors
 /// A malformed day, a store error.
@@ -574,9 +575,18 @@ pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fai
         let questions = ctx.word("evening.open_questions", "open questions");
         let _ = write!(line, ", {questions}: {open}");
     }
+    let mut event = notify(&line);
+    let unlogged: &[&str] = if d.sums.expenses.is_empty() {
+        &[expenses_word(ctx)]
+    } else {
+        &[]
+    };
+    event
+        .payload
+        .insert("no_records".to_owned(), json!(unlogged));
     Ok(Done {
         result: json!({}),
-        events: vec![notify(&line)],
+        events: vec![event],
     })
 }
 

@@ -14,7 +14,7 @@ use paseka_garden::edge::{Edge, EdgeConfig, EdgeError, HINT_WAIT, Hinted, Outcom
 use paseka_garden::judge;
 use paseka_garden::model::{EntityId, EntityKind, FactId, Sensitivity, SourceKind};
 use paseka_garden::search::Basis;
-use paseka_garden::store::{MergeOrigin, OWNER, Store};
+use paseka_garden::store::{ForgetRef, MergeOrigin, OWNER, Store};
 use paseka_garden::wire::c7;
 use support::{
     OWNER_ALIASES, OWNER_NAME, Scratch, address, bulk_import, cand, cand_of, entity, fact,
@@ -531,6 +531,95 @@ fn resolve_accept_writes_the_candidate_and_closes_the_conflict() {
     ));
     assert_eq!(current(&store, 1000), ["Ada lives at 7 Sample Lane."]);
     assert_eq!(store.fact(&old).unwrap().unwrap().superseded_at, Some(900));
+}
+
+/// Ada's address without a date, unsure enough to wait for the owner.
+fn unsure_address(fact: &str) -> c7::ProposeRequest {
+    c7::ProposeRequest {
+        valid_from: None,
+        confidence: Some(0.1),
+        ..address(fact, c7::SourceKind::Owner, 0.0)
+    }
+}
+
+/// Where Ada lives as known at 2000: each version's text, start and end.
+fn homes(store: &Store) -> Vec<(String, i64, Option<i64>)> {
+    let mut v: Vec<_> = store
+        .history(&EntityId("ada-example".into()))
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.superseded_at.is_none())
+        .map(|f| (f.text, f.valid_from, f.valid_to))
+        .collect();
+    v.sort_by_key(|(_, from, _)| *from);
+    v
+}
+
+#[test]
+fn an_accepted_item_starts_when_it_was_said_and_not_at_the_decision() {
+    let (first, second) = ("Ada lives at 3 Old Road.", "Ada lives at 7 Sample Lane.");
+    let moved = [
+        (first.to_owned(), 100, Some(500)),
+        (second.to_owned(), 500, None),
+    ];
+    let new_home = c7::ProposeRequest {
+        valid_from: None,
+        ..address(second, c7::SourceKind::Owner, 0.0)
+    };
+
+    // Said at 100, decided at 1000. An item queued before `said_at` existed has only its row.
+    for old_row in [false, true] {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        let (pid, ..) = queued(&edge.propose(&unsure_address(first), 100).unwrap());
+        accepted(&edge.propose(&new_home, 500).unwrap());
+        if old_row {
+            clear_said_at(&store);
+        }
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        let accept = c7::ResolveAction::Accept;
+        accepted(&edge.resolve(&pid, accept, None, None, 1000).unwrap());
+        assert_eq!(homes(&store), moved, "old_row: {old_row}");
+    }
+
+    // An item the night queued at 300 from the record of 100.
+    let mut store = Store::open_in_memory().unwrap();
+    let seq = seed_record(&mut store, &unsure_address(first), 100);
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    edge.process_seed(seq, None, 300).unwrap();
+    accepted(&edge.propose(&new_home, 500).unwrap());
+    let pid = edge.digest(10).unwrap()[0].proposal_id.clone();
+    clear_said_at(&store);
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let accept = c7::ResolveAction::Accept;
+    accepted(&edge.resolve(&pid, accept, None, None, 1000).unwrap());
+    assert_eq!(homes(&store), moved);
+}
+
+/// Leaves every proposal as a garden before schema 23 wrote it.
+fn clear_said_at(store: &Store) {
+    store
+        .conn()
+        .execute("UPDATE edge_proposal SET said_at = NULL", [])
+        .unwrap();
+}
+
+#[test]
+fn an_undated_replacement_starts_at_the_decision() {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut edge = Edge::new(&mut store, EdgeConfig::default());
+    let item = unsure_address("Ada lives at 3 Old Road.");
+    let (pid, ..) = queued(&edge.propose(&item, 100).unwrap());
+    let fix = c7::ProposeRequest {
+        valid_from: None,
+        ..address("Ada lives at 8 Sample Lane.", c7::SourceKind::Owner, 0.0)
+    };
+    let replace = c7::ResolveAction::Replace;
+    accepted(&edge.resolve(&pid, replace, Some(&fix), None, 1000).unwrap());
+    assert_eq!(
+        homes(&store),
+        [("Ada lives at 8 Sample Lane.".to_owned(), 1000, None)]
+    );
 }
 
 #[test]
@@ -1396,6 +1485,44 @@ fn facts_queued_later_and_closed_ones_are_no_hints() {
     assert_eq!(state_of(&store, &earlier[0]), None);
 }
 
+/// A fact that begins later is a hint of a new one that still holds, also of one that ends before
+/// it, and of none that is over.
+#[test]
+fn a_fact_that_begins_later_is_a_hint_unless_the_new_one_is_over() {
+    for (until, model) in [
+        (None, Some("m")),
+        (None, None),
+        (Some(60.0), Some("m")),
+        (Some(60.0), None),
+        (Some(30.0), Some("m")),
+        (Some(30.0), None),
+    ] {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        let planned = c7::ProposeRequest {
+            valid_from: Some(100.0),
+            ..cand("Ada Example", "Ada moves to Porto.")
+        };
+        let planned = accepted(&edge.propose(&planned, 10).unwrap());
+        let new = c7::ProposeRequest {
+            valid_from: Some(20.0),
+            valid_to: until,
+            ..cand("Ada Example", "Ada moves to Lisbon.")
+        };
+        let new = accepted(&edge.propose(&new, 20).unwrap());
+        for id in [&planned, &new] {
+            store.put_vector(id, "m", &unit(0.0), 30).unwrap();
+        }
+        let mut edge = Edge::new(&mut store, EdgeConfig::default());
+        let want = match (until, model) {
+            (Some(30.0), _) => Hinted::Alone,
+            (_, Some(_)) => Hinted::Hints(vec![planned], Basis::Dense),
+            (_, None) => Hinted::Hints(vec![planned], Basis::Lexical),
+        };
+        assert_eq!(edge.hint(&new, model, 40).unwrap(), want, "until {until:?}");
+    }
+}
+
 /// Without a vector of the model (or without a model) the hints are the entity's lexical
 /// ranking, recorded with basis `lexical`; a fact alone in its entity leaves the queue without
 /// hints and is counted.
@@ -1955,4 +2082,48 @@ fn without_an_owner_a_name_resolves_per_kind_and_every_fact_waits() {
     assert_eq!(entities, ["ada-example", "ada-example-2", "ada"]);
     assert_eq!(g.store().owner().unwrap(), None);
     assert_eq!(judge::stats(g.store()).unwrap().waiting, 3);
+}
+
+#[test]
+fn a_forget_of_a_record_queues_the_fact_its_entity_merge_moved() {
+    let mut store = Store::open_in_memory().unwrap();
+    let said = observed(cand("Ada Example", "Ada sings in a choir."), 100);
+    let seq = seed_record(&mut store, &said, 300);
+    let answers = Edge::new(&mut store, EdgeConfig::default())
+        .process_seed(seq, None, 400)
+        .unwrap();
+    let id = FactId(answers[0].fact_id.clone().unwrap());
+    let ada = store.fact(&id).unwrap().unwrap().entity;
+    let other = Edge::new(&mut store, EdgeConfig::default())
+        .propose(&cand("Bo Sample", "Bo rows boats."), 450)
+        .unwrap();
+    let bo = store.fact(&accepted(&other)).unwrap().unwrap().entity;
+    store
+        .merge_entities(&ada, &bo, &MergeOrigin::new("owner"), 500)
+        .unwrap();
+    let changed = store
+        .forget(&[ForgetRef::Seed(seq)], "The owner asked.", "s-forget", 600)
+        .unwrap();
+    assert_eq!(
+        changed[0].queue, 1,
+        "the fact the merge moved is queued by its record"
+    );
+    let moved = store.forget_queue().unwrap()[0].fact.clone();
+    let found = |store: &Store| {
+        store
+            .lexical_of(&bo, "choir", 10, 800, 800, false)
+            .unwrap()
+            .iter()
+            .any(|(id, _)| *id == moved)
+    };
+    assert!(
+        found(&store),
+        "the moved fact is searchable before the night"
+    );
+    let row = store.forget_queue().unwrap()[0].id;
+    store.clear_forgotten(row, 700).unwrap();
+    assert!(
+        !found(&store),
+        "the night clears the moved fact from search"
+    );
 }

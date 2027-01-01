@@ -17,7 +17,10 @@ name: Release gate
 # reaches a paid API. CI of ci.yml runs on the pull requests into the release branch, with the
 # clean install of their build (job systemd-units, shard root) and the upgrade from the
 # compatibility baseline v0.1.0-alpha.9 (job upgrade).
-# - `candidate` (a push only, after both jobs passed): tags the branch's head as its next release
+# - `ci` (a push only): CI (ci.yml) passed on the tree of the branch's head, not only on each pull
+#   request before its merge. The cut's merge has the tree of main's commit, which passed on its
+#   push; for any other head it starts ci.yml at the branch and waits for it (ci/release_ci.py).
+# - `candidate` (a push only, after the three jobs passed): tags the branch's head as its next release
 #   candidate v0.M.P-rc.N (ci/release_cycle.py candidate) unless a tag v* names it already (so
 #   the push that creates the branch at a tag, made by cut.yml, tags nothing) or the branch moved
 #   on. The tag is made with a token of the org's GitHub App paseka-bot (variable
@@ -27,7 +30,7 @@ name: Release gate
 #   starts release.yml, which publishes it as a pre-release for the canary (ADR-0153, amendment of
 #   2026-12-08, automation). A failed token or ref call fails the run with the `gh api` commands
 #   that make the tag by hand (ci/release_cycle.py ref-failure). A newer push cancels this run, so
-#   only the newest head of the branch becomes a candidate.
+#   only the newest head of the branch becomes a candidate; a run by hand cancels no run of a push.
 on:
   push:
     branches: ["release/**"]
@@ -46,7 +49,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -144,8 +147,26 @@ jobs:
         if: failure()
         run: sudo journalctl --no-pager -o short-precise _UID="$(id -u pasekaup)" | tail -n 400 || true
 
+  ci:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read # check out the head and its parents
+      actions: write # find the runs of ci.yml on them, start one
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: CI passed on the head's tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: python3 -I ci/release_ci.py "$GITHUB_SHA" --start "$BRANCH"
+
   candidate:
-    needs: [upgrade, install]
+    needs: [ci, upgrade, install]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -181,7 +202,7 @@ jobs:
       - id: app
         name: Token of the paseka-bot App
         if: steps.plan.outputs.tag != ''
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.PASEKA_BOT_CLIENT_ID }}
           private-key: ${{ secrets.PASEKA_BOT_PRIVATE_KEY }}

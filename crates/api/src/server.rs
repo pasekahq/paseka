@@ -4,6 +4,7 @@
 //! through the engine's C6 socket, and the people, those of goals and summaries among them,
 //! through the garden's C7 socket.
 
+use std::fmt::Write as _;
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
@@ -22,7 +23,7 @@ use serde_json::{Value, json};
 
 use crate::assets;
 use crate::board::{self, Board};
-use crate::config::Settings;
+use crate::config::{Settings, without_default_port};
 use crate::engine::{self, Engine};
 use crate::goals;
 use crate::gzip;
@@ -52,6 +53,9 @@ pub const KEEP_ALIVE_MAX: usize = 100;
 pub const KEEP_ALIVE_BELOW: usize = MAX_CONNECTIONS - 2;
 /// The most tool calls of one `POST /api/plugins/<p>/calls`.
 pub const MAX_CALLS: usize = 32;
+/// The longest the calls of one batch take together, below the 45 s after which the client gives an
+/// answer up (`ANSWER_MS` of `app.js`).
+pub const BATCH_DEADLINE: Duration = Duration::from_secs(40);
 /// The `Cache-Control` of a file named with this build's version: kept a year, never revalidated.
 pub const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 /// The `Content-Security-Policy` of every answer: the client's own files only.
@@ -70,8 +74,55 @@ pub struct Server {
     board: Option<Box<dyn Board>>,
     engine: Option<Box<dyn Engine>>,
     host_name: Option<String>,
+    batch_deadline: Duration,
     connections: AtomicUsize,
     meeting_reads: AtomicUsize,
+}
+
+/// A read made beside others on a thread of its own, or at its join where the system gives no
+/// thread: `Scope::spawn` would panic then, which ends the daemon (`panic = "abort"`).
+struct Beside<'scope, 'read, T, F> {
+    thread: Option<thread::ScopedJoinHandle<'scope, T>>,
+    read: &'read F,
+}
+
+impl<'scope, 'read: 'scope, T, F> Beside<'scope, 'read, T, F>
+where
+    T: Send + 'scope,
+    F: Fn() -> T + Sync,
+{
+    fn start(
+        scope: &'scope thread::Scope<'scope, '_>,
+        thread: thread::Builder,
+        read: &'read F,
+    ) -> Self {
+        Self {
+            thread: thread.spawn_scoped(scope, read).ok(),
+            read,
+        }
+    }
+
+    fn join(self) -> thread::Result<T> {
+        match self.thread {
+            Some(thread) => thread.join(),
+            None => Ok((self.read)()),
+        }
+    }
+}
+
+/// `run` of each of `items` in order with the time it may take, zero when none is left: together
+/// at most `total`, one at most `each`.
+fn in_turn<T, R>(
+    items: &[T],
+    total: Duration,
+    each: Duration,
+    mut run: impl FnMut(&T, Duration) -> R,
+) -> Vec<R> {
+    let started = Instant::now();
+    items
+        .iter()
+        .map(|item| run(item, total.saturating_sub(started.elapsed()).min(each)))
+        .collect()
 }
 
 impl Server {
@@ -101,6 +152,7 @@ impl Server {
             settings,
             host,
             clock,
+            batch_deadline: BATCH_DEADLINE,
             connections: AtomicUsize::new(0),
             meeting_reads: AtomicUsize::new(0),
         }
@@ -117,6 +169,13 @@ impl Server {
     #[must_use]
     pub fn with_engine(mut self, engine: Option<Box<dyn Engine>>) -> Self {
         self.engine = engine;
+        self
+    }
+
+    /// This server with `limit` for the calls of one batch instead of [`BATCH_DEADLINE`].
+    #[must_use]
+    pub fn with_batch_deadline(mut self, limit: Duration) -> Self {
+        self.batch_deadline = limit;
         self
     }
 
@@ -636,7 +695,7 @@ impl Server {
         let host = host.trim().to_ascii_lowercase();
         let listen = self.settings.listen;
         host == listen.to_string()
-            || host == self.settings.url_authority()
+            || without_default_port(self.settings.secure(), &host) == self.settings.url_authority()
             || (listen.ip().is_loopback() && host == format!("localhost:{}", listen.port()))
     }
 
@@ -824,7 +883,9 @@ impl Server {
     /// Several `client` tool calls of one plugin in one request, in order, each as its own
     /// `POST /api/plugins/<p>/call/<tool>` would answer it: `{"results": [{"status", "body"}]}`.
     /// The calls are passed to the host one by one and unchanged: no argument is substituted and
-    /// no answer kept (a view's identical calls are merged by the client).
+    /// no answer kept (a view's identical calls are merged by the client). Together they take at
+    /// most [`BATCH_DEADLINE`]; a call left without time is `unavailable` and not passed on, since the
+    /// host runs one call of a plugin at a time and would only queue it behind the slow one.
     fn calls(&self, plugin: &str, body: Option<&Value>, lang: &str) -> Response {
         let Some(calls) = body
             .and_then(|b| b.get("calls"))
@@ -837,18 +898,25 @@ impl Server {
                 "the body must be {\"calls\": [{\"tool\": NAME, \"args\": {...}}, ...]}, 1 to 32 calls",
             );
         };
-        let mut results = Vec::with_capacity(calls.len());
-        for call in calls {
+        let results = in_turn(calls, self.batch_deadline, host::DEADLINE, |call, limit| {
             let tool = call["tool"].as_str().filter(|t| tool_name(t));
             let answer = match (tool, &call["args"]) {
-                (Some(tool), args @ Value::Object(_)) => self.ask(
-                    "call",
-                    &[
-                        ("plugin", json!(plugin)),
-                        ("tool", json!(tool)),
-                        ("args", args.clone()),
-                        ("lang", json!(lang)),
-                    ],
+                (Some(_), Value::Object(_)) if limit.is_zero() => refusal(
+                    503,
+                    "unavailable",
+                    "the plugin host answered the calls before this one too slowly",
+                ),
+                (Some(tool), args @ Value::Object(_)) => answered(
+                    host::request(
+                        "call",
+                        &[
+                            ("plugin", json!(plugin)),
+                            ("tool", json!(tool)),
+                            ("args", args.clone()),
+                            ("lang", json!(lang)),
+                        ],
+                    )
+                    .and_then(|request| self.host.ask_within(&request, limit)),
                 ),
                 _ => refusal(
                     400,
@@ -857,8 +925,8 @@ impl Server {
                 ),
             };
             let body = serde_json::from_slice::<Value>(&answer.body).unwrap_or(Value::Null);
-            results.push(json!({"status": answer.status, "body": body}));
-        }
+            json!({"status": answer.status, "body": body})
+        });
         Response::json(200, &json!({ "results": results }))
     }
 
@@ -910,12 +978,15 @@ impl Server {
     fn home(&self, lang: &str) -> Value {
         // The host's waiting questions and goals, the board's snapshot and the engine's proposals
         // do not depend on each other: asked at once, Home waits for the slowest, not for their sum.
+        let read_proposals = || self.prompt_proposals();
+        let read_snapshot = || self.board.as_deref().map(Board::snapshot);
+        let read_goals =
+            || host::request("aims_today", &[]).and_then(|request| self.host.ask(&request));
         let (waiting, goals, (snapshot, proposals)) = thread::scope(|scope| {
-            let proposals = scope.spawn(|| self.prompt_proposals());
-            let snapshot = scope.spawn(|| self.board.as_deref().map(Board::snapshot));
-            let goals = scope.spawn(|| {
-                host::request("aims_today", &[]).and_then(|request| self.host.ask(&request))
-            });
+            let thread = thread::Builder::new;
+            let proposals = Beside::start(scope, thread(), &read_proposals);
+            let snapshot = Beside::start(scope, thread(), &read_snapshot);
+            let goals = Beside::start(scope, thread(), &read_goals);
             let waiting = host::request("waiting", &[("lang", json!(lang))])
                 .and_then(|request| self.host.ask(&request));
             let snapshot = snapshot
@@ -1151,30 +1222,32 @@ fn refusal(status: u16, code: &str, message: &str) -> Response {
 /// The query parameter of a callback that came through [`bounce`] once.
 const BOUNCED: &str = "paseka_bounced";
 
-/// A page that loads the callback of the connector `name` again from this origin with the
-/// request's query and [`BOUNCED`]; a query outside the characters a consent page sends gets the
-/// `session` outcome instead.
+/// The query parameters of a consent page's redirect that [`Server::consent_callback`] reads.
+const CALLBACK_PARAMS: [&str; 3] = ["state", "code", "error"];
+
+/// A page that loads the callback of the connector `name` again from this origin with
+/// [`BOUNCED`] and the [`CALLBACK_PARAMS`] of the request; what else a consent page sends, such as
+/// `scope` and `iss`, is left out. One of the three with a character outside those of a
+/// percent-encoded value gets the `session` outcome instead.
 fn bounce(request: &Request, name: &str) -> Response {
-    let safe = request.query.bytes().all(|b| {
-        b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'%' | b'&' | b'=' | b'+' | b'.' | b'_' | b'~' | b'-' | b'/'
-            )
-    });
-    if !safe {
-        return consent_outcome(name, Some("session"));
+    let mut query = String::new();
+    for param in CALLBACK_PARAMS {
+        let Some(value) = request.param(param) else {
+            continue;
+        };
+        let safe = value.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'%' | b'=' | b'+' | b'.' | b'_' | b'~' | b'-' | b'/')
+        });
+        if !safe {
+            return consent_outcome(name, Some("session"));
+        }
+        let _ = write!(query, "{param}={value}&amp;");
     }
-    let separator = if request.query.is_empty() {
-        ""
-    } else {
-        "&amp;"
-    };
     let page = format!(
         "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" \
-         content=\"0;url={}?{}{separator}{BOUNCED}=1\"><title>paseka</title>",
+         content=\"0;url={}?{query}{BOUNCED}=1\"><title>paseka</title>",
         request.path,
-        request.query.replace('&', "&amp;"),
     );
     Response {
         status: 200,
@@ -1480,6 +1553,42 @@ pub fn core_prompt_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two of three calls hang (issue 1211): the batch keeps its deadline and the answer before
+    /// them, and the call after them is left without time.
+    #[test]
+    fn slow_calls_end_a_batch_at_its_deadline() {
+        let ms = Duration::from_millis;
+        let limits = in_turn(
+            &[false, true, true, false],
+            ms(80),
+            ms(50),
+            |hangs, limit| {
+                if *hangs {
+                    thread::sleep(limit);
+                }
+                limit
+            },
+        );
+        assert_eq!(limits[..2], [ms(50), ms(50)]);
+        assert!(limits[2] <= ms(30), "{limits:?}");
+        assert_eq!(limits[3], Duration::ZERO);
+    }
+
+    /// A stack larger than the address space, for which the system gives no thread.
+    #[test]
+    fn a_read_without_a_thread_is_made_at_its_join() {
+        let here = thread::current().id();
+        let read = || thread::current().id();
+        thread::scope(|scope| {
+            let beside = Beside::start(scope, thread::Builder::new(), &read);
+            assert_ne!(beside.join().unwrap(), here);
+            let refused = thread::Builder::new().stack_size(1 << 60);
+            let beside = Beside::start(scope, refused, &read);
+            assert!(beside.thread.is_none());
+            assert_eq!(beside.join().unwrap(), here);
+        });
+    }
 
     #[test]
     fn names() {

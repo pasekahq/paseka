@@ -48,7 +48,7 @@ FACTS = [
 QUERY = "ssarb nretnal"
 QUIET_SECONDS = 3.0
 DENSE_TIMEOUT = 30.0
-SOURCE_REF = "synthetic onnx material"
+SOURCE_REF = "notes/onnx.md"
 
 
 def varint(n: int) -> bytes:

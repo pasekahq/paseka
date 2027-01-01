@@ -15,8 +15,9 @@
 
 use std::fmt;
 use std::fs;
+use std::io;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use paseka_toml_subset::{Entry, Value};
 
@@ -29,6 +30,8 @@ pub const DEFAULT_MAX_OUTPUT: usize = 256 * 1024;
 const MAX_TIMEOUT_S: u64 = 3600;
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 const MAX_ID: usize = 64;
+/// Symbolic links on the way to a program, the kernel's own limit.
+const MAX_LINKS: usize = 40;
 
 /// One allowed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,10 +130,11 @@ impl fmt::Display for Error {
     }
 }
 
-/// Reads `path` after [`check_owner`] with `owner` and parses it.
+/// Reads `path` after [`check_owner`] with `owner`, parses it and checks each command's program
+/// with [`check_program`].
 ///
 /// # Errors
-/// The first owner, read or syntax fault.
+/// The first owner, read or syntax fault, or the first program others can replace.
 pub fn load(path: &Path, owner: u32) -> Result<Policy, Error> {
     let shown = path.display();
     let dir = path
@@ -143,7 +147,12 @@ pub fn load(path: &Path, owner: u32) -> Result<Policy, Error> {
     check_owner(&Stat::of(&file_meta), &Stat::of(&dir_meta), owner)
         .map_err(|why| Error(format!("policy {shown}: {why}")))?;
     let text = fs::read_to_string(path).map_err(|e| Error(format!("policy {shown}: {e}")))?;
-    parse(&text).map_err(|(line, why)| Error(format!("policy {shown} line {line}: {why}")))
+    let policy =
+        parse(&text).map_err(|(line, why)| Error(format!("policy {shown} line {line}: {why}")))?;
+    for Command { id, argv, .. } in &policy.commands {
+        check_command(argv, owner).map_err(|why| Error(format!("policy {shown}: {id}: {why}")))?;
+    }
+    Ok(policy)
 }
 
 /// What [`check_owner`] looks at of a file or directory.
@@ -187,14 +196,131 @@ pub fn check_owner(file: &Stat, dir: &Stat, owner: u32) -> Result<(), String> {
         if st.uid != owner {
             return Err(format!("{what} is owned by uid {}, not {owner}", st.uid));
         }
-        if st.mode & 0o022 != 0 {
-            return Err(format!(
-                "{what} is writable by group or others (mode {:04o})",
-                st.mode & 0o7777
-            ));
-        }
+        closed(what, st)?;
     }
     Ok(())
+}
+
+/// Refuses `what` when group or others can write it.
+fn closed(what: &str, st: &Stat) -> Result<(), String> {
+    if st.mode & 0o022 == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "{what} is writable by group or others (mode {:04o})",
+        st.mode & 0o7777
+    ))
+}
+
+/// What one component of a program's path is, itself and not what a link leads to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Component {
+    /// A symbolic link of this uid to this target.
+    Link(u32, PathBuf),
+    /// Anything else.
+    Other(Stat),
+}
+
+fn look(path: &Path) -> io::Result<Component> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_symlink() {
+        return Ok(Component::Link(meta.uid(), fs::read_link(path)?));
+    }
+    Ok(Component::Other(Stat::of(&meta)))
+}
+
+/// [`check_program`] of `argv[0]` on the host's own files.
+///
+/// # Errors
+/// The program with the component at fault and why.
+pub fn check_command(argv: &[String], owner: u32) -> Result<(), String> {
+    let program = argv.first().map_or("", String::as_str);
+    check_program(Path::new(program), owner, &look)
+        .map_err(|why| format!("argv[0] {program:?}: {why}"))
+}
+
+/// Whether only root and `owner` (the daemon's own euid, root in the unit) can change what running
+/// `program` starts. Every directory on the way to it, every symbolic link followed there and the
+/// file itself, all read by `look`, must be theirs, and no directory and not the file writable by
+/// group or others; while that holds, nobody else can change it later. A path that does not exist
+/// passes when that holds as far as it exists: only they can create the rest, and until then the
+/// command answers `exec_failed`. What they put there may be another account's, so the check runs
+/// at the start of the daemon and again before each run.
+///
+/// # Errors
+/// The first component at fault and why.
+pub fn check_program(
+    program: &Path,
+    owner: u32,
+    look: &dyn Fn(&Path) -> io::Result<Component>,
+) -> Result<(), String> {
+    // What is left of the path, the next component last.
+    let mut left: Vec<PathBuf> = Vec::new();
+    let push = |left: &mut Vec<PathBuf>, path: &Path| {
+        left.extend(
+            path.components()
+                .rev()
+                .map(|c| PathBuf::from(c.as_os_str())),
+        );
+    };
+    push(&mut left, program);
+    // Resolved so far, without a link in it.
+    let mut at = PathBuf::from("/");
+    let mut links = 0;
+    let mut regular = false;
+    while let Some(next) = left.pop() {
+        if next == Path::new("..") {
+            at.pop();
+            continue;
+        }
+        // The root component replaces the path, any other is added to it.
+        let path = at.join(&next);
+        let shown = path.display();
+        let found = match look(&path) {
+            Ok(found) => found,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // Once it exists, `..` would lead on to a place this walk has not seen.
+                return if left.iter().any(|c| c == Path::new("..")) {
+                    Err(format!("{shown} does not exist"))
+                } else {
+                    Ok(())
+                };
+            }
+            Err(e) => return Err(format!("{shown}: {e}")),
+        };
+        let uid = match &found {
+            Component::Link(uid, _) => *uid,
+            Component::Other(st) => st.uid,
+        };
+        if uid != 0 && uid != owner {
+            return Err(format!("{shown} is owned by uid {uid}, not root"));
+        }
+        match found {
+            Component::Link(_, target) => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(format!("{shown}: too many symbolic links"));
+                }
+                push(&mut left, &target);
+            }
+            Component::Other(st) => {
+                closed(&shown.to_string(), &st)?;
+                if !st.dir && !left.is_empty() {
+                    return Err(format!("{shown} is not a directory"));
+                }
+                if st.regular && st.mode & 0o111 == 0 {
+                    return Err(format!("{shown} is not executable"));
+                }
+                regular = st.regular;
+                at = path;
+            }
+        }
+    }
+    if regular {
+        Ok(())
+    } else {
+        Err(format!("{} is not a regular file", at.display()))
+    }
 }
 
 /// Parses and checks the policy text; the error is the line number and why.
@@ -360,6 +486,152 @@ stdout = "caller"
 
     fn err(text: &str) -> String {
         parse(text).expect_err("refused").1
+    }
+
+    /// A path, with `f` before it for a file, its uid, its mode and a link's target, else empty.
+    type Part = (&'static str, u32, u32, &'static str);
+
+    /// Checks `program` for the daemon of uid 0 in a tree of `parts`.
+    fn program(program: &str, parts: &[Part]) -> Result<(), String> {
+        program_of(0, program, parts)
+    }
+
+    fn program_of(owner: u32, program: &str, parts: &[Part]) -> Result<(), String> {
+        let look = |path: &Path| {
+            let part = parts
+                .iter()
+                .find(|p| Path::new(p.0.trim_start_matches('f')) == path);
+            let &(name, uid, mode, target) =
+                part.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            if !target.is_empty() {
+                return Ok(Component::Link(uid, target.into()));
+            }
+            let regular = name.starts_with('f');
+            Ok(Component::Other(Stat {
+                uid,
+                mode,
+                regular,
+                dir: !regular,
+            }))
+        };
+        check_program(Path::new(program), owner, &look)
+    }
+
+    #[test]
+    fn a_program_only_root_can_replace_passes_through_its_links() {
+        let parts = [
+            ("/", 0, 0o755, ""),
+            ("/bin", 0, 0o777, "usr/bin"),
+            ("/usr", 0, 0o755, ""),
+            ("/usr/bin", 0, 0o755, ""),
+            ("f/usr/bin/tool", 0, 0o755, ""),
+            ("/usr/bin/other", 0, 0o777, "../bin/./tool"),
+            ("/usr/bin/far", 0, 0o777, "/bin/other"),
+        ];
+        for path in ["/usr/bin/tool", "/bin/tool", "/bin/other", "/bin/far"] {
+            assert_eq!(program(path, &parts), Ok(()), "{path}");
+        }
+        // Nothing there yet, and only root can put it there.
+        assert_eq!(program("/usr/bin/later", &parts), Ok(()));
+        assert_eq!(program("/opt/tool/run", &parts), Ok(()));
+        // Where this one leads is known only once the missing directory is there.
+        assert_eq!(
+            program("/opt/tool/../../usr/bin/tool", &parts),
+            Err("/opt does not exist".to_owned())
+        );
+        // A daemon that is not root's trusts its own files too, and nobody else's.
+        let own = [("/", 0, 0o755, ""), ("f/tool", 1000, 0o755, "")];
+        assert_eq!(program_of(1000, "/tool", &own), Ok(()));
+        assert!(program_of(1001, "/tool", &own).is_err());
+    }
+
+    #[test]
+    fn a_program_another_account_can_replace_is_refused_with_the_component() {
+        let cases: [(&[Part], &str); 7] = [
+            (
+                &[("f/opt/tool", 1000, 0o755, "")],
+                "/opt/tool is owned by uid 1000, not root",
+            ),
+            (
+                &[("f/opt/tool", 0, 0o775, "")],
+                "/opt/tool is writable by group or others (mode 0775)",
+            ),
+            (
+                &[("/opt/tool", 1000, 0o777, "/usr/tool")],
+                "/opt/tool is owned by uid 1000, not root",
+            ),
+            // The link is root's, what it leads through is not.
+            (
+                &[
+                    ("/opt/tool", 0, 0o777, "/srv/me/tool"),
+                    ("/srv", 0, 0o755, ""),
+                    ("/srv/me", 1000, 0o755, ""),
+                ],
+                "/srv/me is owned by uid 1000, not root",
+            ),
+            // Neither the path as written nor the final one names the directory of the second link.
+            (
+                &[
+                    ("/opt/tool", 0, 0o777, "/srv/link"),
+                    ("/srv", 0, 0o777, ""),
+                    ("/srv/link", 0, 0o777, "/opt/real"),
+                    ("f/opt/real", 0, 0o755, ""),
+                ],
+                "/srv is writable by group or others (mode 0777)",
+            ),
+            // Not there, but another account can put it there.
+            (
+                &[
+                    ("/opt/tool", 0, 0o777, "/srv/tool"),
+                    ("/srv", 0, 0o1777, ""),
+                ],
+                "/srv is writable by group or others (mode 1777)",
+            ),
+            (
+                &[("/opt/tool", 0, 0o777, "tool")],
+                "/opt/tool: too many symbolic links",
+            ),
+        ];
+        for (parts, why) in cases {
+            let mut all = vec![("/", 0, 0o755, ""), ("/opt", 0, 0o755, "")];
+            all.extend(parts);
+            assert_eq!(program("/opt/tool", &all), Err(why.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_link_is_seen_itself_and_not_as_what_it_leads_to() {
+        let dir = std::env::temp_dir().join(format!("paseka-priv-look-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("directory");
+        let link = dir.join("link");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink("some/where", &link).expect("symlink");
+        let uid = fs::symlink_metadata(&link).expect("link").uid();
+        let found = look(&link).expect("looks");
+        assert_eq!(found, Component::Link(uid, "some/where".into()));
+        let Component::Other(st) = look(&dir).expect("looks") else {
+            panic!("a directory is no link");
+        };
+        assert!(st.dir && !st.regular);
+        fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn a_program_is_an_executable_regular_file() {
+        let parts = [
+            ("/", 0, 0o755, ""),
+            ("/etc", 0, 0o755, ""),
+            ("f/etc/hosts", 0, 0o644, ""),
+            ("f/etc/run", 0, 0o755, ""),
+        ];
+        for (path, why) in [
+            ("/etc", "/etc is not a regular file"),
+            ("/etc/..", "/ is not a regular file"),
+            ("/etc/hosts", "/etc/hosts is not executable"),
+            ("/etc/run/x", "/etc/run is not a directory"),
+        ] {
+            assert_eq!(program(path, &parts), Err(why.to_owned()));
+        }
     }
 
     fn with_cmd(body: &str) -> String {

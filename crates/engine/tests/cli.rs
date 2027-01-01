@@ -45,6 +45,14 @@ const LATER_TOOLS: [&str; 8] = [
     "core_prompt_propose",
 ];
 
+/// The garden's tools of the core profile, after the others.
+const GARDEN_CORE_TOOLS: [&str; 4] = [
+    "garden_search",
+    "garden_review",
+    "garden_answer",
+    "garden_propose",
+];
+
 /// [`LATER_TOOLS`] of a turn with the garden and without the archive: `forget` and
 /// `archive_search` after `session_search`, no `archive_read`.
 const GARDEN_LATER_TOOLS: [&str; 10] = [
@@ -902,6 +910,53 @@ fn the_hardline_floor_blocks_terminal_under_the_plain_config() {
 }
 
 #[test]
+fn a_walk_of_the_whole_home_is_refused_with_a_hint_and_a_marked_one_and_a_folder_s_run() {
+    let dir = Scratch::new();
+    let home = dir.0.join("home");
+    let ran = dir.0.join("ran");
+    fs::create_dir_all(home.join("project")).unwrap();
+    for (i, (walk, refused)) in [
+        ("find ~ -name x", true),
+        ("find ~/project -name x", false),
+        ("find ~ -name x # whole-tree", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let command = format!("touch {}\n{walk}", ran.display());
+        let fake = FakeGateway::start(vec![
+            tool_step(vec![call("c1", "terminal", json!({"command": command}))]),
+            text_step("seen"),
+        ]);
+        let text = config_text(
+            fake.socket(),
+            &dir.0.join(format!("journal-{i}.sqlite3")),
+            &dir.0,
+        );
+        let out = engine(&dir.0)
+            .args(run_args("chat", "format"))
+            .env("PASEKA_CONFIG", write_config(&dir.0, &text))
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+        let sent: Value = serde_json::from_slice(&turns(&fake)[1]).unwrap();
+        let result = sent["messages"][2]["content"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert_eq!(!ran.exists(), refused, "{walk}: {result}");
+        assert_eq!(
+            result.contains("denied by policy wide-walk")
+                && result.contains("Give it the folder where the thing must be"),
+            refused,
+            "{walk}: {result}"
+        );
+        let _ = fs::remove_file(&ran);
+    }
+}
+
+#[test]
 fn a_malformed_grep_runs_with_a_warning_line_and_block_mode_refuses_it() {
     let dir = Scratch::new();
     fs::write(dir.0.join("app.py"), "@route.get('/api/items')\n").unwrap();
@@ -1556,10 +1611,7 @@ fn the_garden_core_profile_ends_every_prompt_as_it_stands_and_an_owner_turn_carr
 
     let tools = tool_names(&fake);
     assert_eq!(tools[5..15], GARDEN_LATER_TOOLS);
-    assert_eq!(
-        tools[15..],
-        ["garden_search", "garden_review", "garden_propose"]
-    );
+    assert_eq!(tools[15..], GARDEN_CORE_TOOLS);
 }
 
 /// A garden answering every `search` with one fact about Anna.

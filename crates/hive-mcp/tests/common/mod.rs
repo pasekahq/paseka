@@ -128,6 +128,16 @@ impl Running {
         headers: &[(&str, &str)],
         body: &str,
     ) -> (u16, String, String) {
+        let mut stream = self.write(method, headers, body);
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (status, head.to_owned(), body.to_owned())
+    }
+
+    /// Sends a raw request; its connection, the answer unread.
+    fn write(&self, method: &str, headers: &[(&str, &str)], body: &str) -> TcpStream {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         let mut request = format!("{method} /mcp HTTP/1.1\r\n");
         for (name, value) in headers {
@@ -139,11 +149,21 @@ impl Running {
             body.len()
         );
         stream.write_all(request.as_bytes()).unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-        (status, head.to_owned(), body.to_owned())
+        stream
+    }
+
+    /// Sends `tools/call` of `name` with `arguments`; its connection, the answer unread.
+    pub(crate) fn send(&self, session: &str, name: &str, arguments: &Value) -> TcpStream {
+        let host = format!("127.0.0.1:{}", self.port);
+        let auth = format!("Bearer {TOKEN}");
+        let headers = [
+            ("Host", host.as_str()),
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+            ("Mcp-Session-Id", session),
+        ];
+        let call = json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": name, "arguments": arguments}});
+        self.write("POST", &headers, &call.to_string())
     }
 
     /// A POST of `message` with the bearer token, the host and `session` if any.

@@ -196,7 +196,10 @@ impl Link {
         deadline: Option<Instant>,
         interrupt: &Interrupt,
     ) -> Result<(Session, Vec<Value>), String> {
-        let session = self.session().open(deadline, interrupt)?;
+        let session = self
+            .session()
+            .open(deadline, interrupt)
+            .map_err(|f| f.to_string())?;
         let listed = if session.advertises("tools") {
             session
                 .list("tools/list", "tools", deadline, Some(interrupt))
@@ -238,7 +241,7 @@ impl Link {
     pub(crate) fn close(&self) {
         let session = self.lock().session.take();
         if let Some(session) = session {
-            session.close();
+            session.close(None, None);
         }
     }
 
@@ -382,7 +385,7 @@ impl Link {
             state.session.take()
         };
         if let Some(stale) = stale {
-            stale.close();
+            stale.close(None, None);
         }
         self.drive(self.clock.now() + RECONNECT_WAIT, interrupt)
     }

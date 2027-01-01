@@ -40,6 +40,21 @@ pub fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String, String
     String::from_utf8(out.stdout).map_err(|e| format!("{program}: non-UTF-8 output: {e}"))
 }
 
+/// The paths of the files git tracks in `root` or would add, those under `path` alone when given.
+/// NUL-separated, as git otherwise quotes and escapes a path that is not ASCII.
+pub fn git_files(root: &Path, path: Option<&str>) -> Result<Vec<String>, String> {
+    let mut args = vec![
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    args.extend(path);
+    let listing = output(root, "git", &args)?;
+    Ok(listing.split_terminator('\0').map(str::to_owned).collect())
+}
+
 /// Contents of `path` at git revision `rev`, or `None` if it does not exist there.
 pub fn git_show(root: &Path, rev: &str, path: &str) -> Option<String> {
     output(root, "git", &["show", &format!("{rev}:{path}")]).ok()

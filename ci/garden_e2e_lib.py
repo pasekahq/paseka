@@ -228,6 +228,35 @@ class Daemon:
             time.sleep(0.2)
         return None
 
+    def wait_helper_back(self, killed: int, timeout: float) -> float | None:
+        """Seconds until another helper process than ``killed`` runs and `health` says dense is
+        ready, None on timeout. `health` alone still says ``ready`` until the daemon notices the
+        kill."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                if self.helper_pid() not in (None, killed) and self.health().get("dense") == "ready":
+                    return time.time() - t0
+            except (Failure, OSError):
+                pass
+            time.sleep(0.2)
+        return None
+
+    def wait_corrupted(self, timeout: float) -> float | None:
+        """Seconds until `health` says dense is down for a corrupted model file and the content
+        check found it so, None on timeout. A helper that only fell leaves dense down as well."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                h = self.health()
+                if (h.get("dense") == "down" and "model file corrupted" in (h.get("dense_error") or "")
+                        and (h.get("model_check") or {}).get("result") == "corrupted"):
+                    return time.time() - t0
+            except (Failure, OSError):
+                pass
+            time.sleep(0.2)
+        return None
+
 
 def children(pid: int) -> list[int]:
     out = []
@@ -370,7 +399,7 @@ def dot(a: list[float], b: list[float]) -> float:
 # ----------------------------------------------------------------------------- C7 load
 
 
-def propose(sock: str, entity: str, text: str, source_ref: str = "synthetic e2e material") -> dict:
+def propose(sock: str, entity: str, text: str, source_ref: str = "notes/e2e.md") -> dict:
     return call(sock, "propose", {"fact": text, "entity": entity, "kind": "person",
                                   "source_kind": "owner", "source_ref": source_ref})[0]
 

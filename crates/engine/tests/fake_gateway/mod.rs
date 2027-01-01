@@ -1,7 +1,8 @@
 //! A scripted C4G gateway on a Unix socket for the engine's tests. Each turn is answered by the
 //! next [`Answer`] of the script; routes and cancel are served; every request is recorded byte
 //! for byte. A responder answers any other target, so the fake also stands in for a C7 garden.
-//! Builders of script events, a scratch directory and a sleeper that only records come with it.
+//! Builders of script events, a scratch directory, a sleeper that only records, the run of one tool
+//! of a registry and readers of its result come with it.
 //! A test crate uses it with `mod fake_gateway;`.
 
 #![allow(dead_code, reason = "each test crate uses its own part of the fake")]
@@ -19,12 +20,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c4g::{
-    Block, CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType, Role,
-    RouteInfo, RoutesAnswer, StopReason, StreamEvent, Thinking, ToolCall, TurnRequest, Usage,
+    Block, BlockType, CancelAnswer, CancelRequest, Error as GatewayError, ErrorClass, EventType,
+    Role, RouteInfo, RoutesAnswer, StopReason, StreamEvent, Thinking, ToolCall, TurnRequest, Usage,
 };
 use paseka_engine::agent::{Sleeper, ThreadSleeper};
 use paseka_engine::skills::Skills;
-use paseka_engine::tools::Interrupt;
+use paseka_engine::tools::{Context, Interrupt, Output, Registry};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 use serde_json::{Value, json};
 
@@ -34,6 +35,9 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// The liveness ceiling of every wait of a test on the engine or the fake: each wait ends on an
 /// event, and one past this bound fails the test by the name of what it waited for.
 pub(crate) const LIVENESS: Duration = Duration::from_secs(60);
+
+/// How often [`until`] asks again.
+const PROBE_POLL: Duration = Duration::from_millis(5);
 
 /// How often a held cancel request looks whether its client closed it.
 const CLOSE_POLL: Duration = Duration::from_millis(10);
@@ -76,12 +80,17 @@ impl Request {
         line.rsplit_once(' ')
             .map_or(String::new(), |(t, _)| t.to_owned())
     }
+
+    fn is_cancel(&self) -> bool {
+        self.target() == "POST /v1/model/cancel"
+    }
 }
 
 struct Shared {
     script: Mutex<VecDeque<Answer>>,
     routes: RoutesAnswer,
     requests: Mutex<Vec<Request>>,
+    arrived: Condvar,
     hanging: Mutex<HashSet<String>>,
     hung: Condvar,
     /// Running turns a cancel request named; a [`Answer::Hang`] turn among them ends.
@@ -107,6 +116,13 @@ struct Shared {
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
+impl Shared {
+    fn record(&self, request: Request) {
+        self.requests.lock().expect("requests").push(request);
+        self.arrived.notify_all();
+    }
+}
+
 /// The running fake; dropping it stops every connection and removes its directory.
 pub(crate) struct FakeGateway {
     dir: PathBuf,
@@ -130,6 +146,7 @@ impl FakeGateway {
             script: Mutex::new(script.into()),
             routes,
             requests: Mutex::new(Vec::new()),
+            arrived: Condvar::new(),
             hanging: Mutex::new(HashSet::new()),
             hung: Condvar::new(),
             cancelled: Mutex::new(HashSet::new()),
@@ -166,6 +183,22 @@ impl FakeGateway {
     /// Every request received so far, in arrival order.
     pub(crate) fn requests(&self) -> Vec<Request> {
         self.shared.requests.lock().expect("requests").clone()
+    }
+
+    /// Blocks until a cancel request has arrived, failing past [`LIVENESS`].
+    pub(crate) fn wait_cancel(&self) {
+        let none = |requests: &mut Vec<Request>| !requests.iter().any(Request::is_cancel);
+        let requests = self.shared.requests.lock().expect("requests");
+        let (requests, waited) = self
+            .shared
+            .arrived
+            .wait_timeout_while(requests, LIVENESS, none)
+            .expect("requests");
+        drop(requests);
+        assert!(
+            !waited.timed_out(),
+            "no cancel request within the liveness ceiling {LIVENESS:?}"
+        );
     }
 
     /// Lets one [`Answer::Held`] turn, waiting or later, answer.
@@ -337,7 +370,7 @@ fn serve(mut stream: UnixStream, shared: &Shared) {
     if request.target() == "POST /v1/model/turn" {
         let bytes = shared.early.lock().expect("early").pop_front();
         if let Some(bytes) = bytes {
-            shared.requests.lock().expect("requests").push(request);
+            shared.record(request);
             let _ = stream.write_all(&bytes);
             return;
         }
@@ -346,11 +379,7 @@ fn serve(mut stream: UnixStream, shared: &Shared) {
         return;
     }
     request.body = body;
-    shared
-        .requests
-        .lock()
-        .expect("requests")
-        .push(request.clone());
+    shared.record(request.clone());
     let target = request.target();
     let raw = {
         let mut raw = shared.raw.lock().expect("raw");
@@ -887,7 +916,7 @@ pub(crate) fn untagged_bodies(bodies: &[Vec<u8>]) -> Vec<String> {
 pub(crate) fn cancels(fake: &FakeGateway) -> Vec<String> {
     fake.requests()
         .into_iter()
-        .filter(|r| r.target() == "POST /v1/model/cancel")
+        .filter(Request::is_cancel)
         .map(|r| {
             serde_json::from_slice::<CancelRequest>(&r.body)
                 .expect("cancel request")
@@ -912,18 +941,30 @@ pub(crate) fn dead(pid: &str) -> bool {
     }
 }
 
-/// The pid a shell wrote with a trailing newline into the file at `path`, waiting at most 10 s.
-pub(crate) fn pid_file(path: &Path) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+/// The first value `probe` gives, for a state that no event of the engine or the fake announces,
+/// such as a file a shell writes or an answer of `is_idle`, and for a turn's end where the read of
+/// `turn_events` that announces it would change what the test checks; past [`LIVENESS`] it fails
+/// the test by the name `what`.
+pub(crate) fn until<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + LIVENESS;
     loop {
-        if let Ok(text) = fs::read_to_string(path)
-            && text.ends_with('\n')
-        {
-            return text.trim().to_owned();
+        if let Some(value) = probe() {
+            return value;
         }
-        assert!(Instant::now() < deadline, "no pid in {}", path.display());
-        thread::sleep(Duration::from_millis(5));
+        assert!(
+            Instant::now() < deadline,
+            "not within the liveness ceiling {LIVENESS:?}: {what}"
+        );
+        thread::sleep(PROBE_POLL);
     }
+}
+
+/// The pid a shell wrote with a trailing newline into the file at `path`.
+pub(crate) fn pid_file(path: &Path) -> String {
+    until(&format!("a pid in {}", path.display()), || {
+        let text = fs::read_to_string(path).ok()?;
+        text.ends_with('\n').then(|| text.trim().to_owned())
+    })
 }
 
 /// Bodies of the recorded turn requests, in order.
@@ -953,6 +994,51 @@ pub(crate) fn last_user_texts(fake: &FakeGateway, n: usize) -> Vec<String> {
 /// The route alias of each recorded turn request, in order.
 pub(crate) fn routes(fake: &FakeGateway) -> Vec<String> {
     turns(fake).iter().map(|b| request(b).route).collect()
+}
+
+/// The last tool result `request` carries: the result of the one call of the step before it.
+pub(crate) fn last_result(request: &TurnRequest) -> String {
+    request
+        .messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter(|b| b.r#type == BlockType::ToolResult)
+        .filter_map(|b| b.content.clone())
+        .collect::<Vec<_>>()
+        .pop()
+        .unwrap_or_else(|| panic!("no tool result in the request"))
+}
+
+/// Runs `name` with the object `input` from `registry`.
+pub(crate) fn run(registry: &Registry, name: &str, input: Value) -> Output {
+    run_under(registry, name, input, &Interrupt::new())
+}
+
+/// [`run`] until `interrupt` fires.
+pub(crate) fn run_under(
+    registry: &Registry,
+    name: &str,
+    input: Value,
+    interrupt: &Interrupt,
+) -> Output {
+    let Value::Object(input) = input else {
+        panic!("the input must be an object")
+    };
+    let cwd = Path::new("/");
+    registry.execute(name, &input, Context { cwd, interrupt })
+}
+
+/// The text of the error `out`, which is not framed.
+#[track_caller]
+pub(crate) fn error(out: &Output) -> String {
+    assert!(out.is_error, "{}", out.content);
+    let body: Value = serde_json::from_str(&out.content).expect("the error as JSON");
+    body["error"].as_str().expect("its text").to_owned()
+}
+
+/// The JSON inside the untrusted-data frame of the output `out` of tool `tool`.
+pub(crate) fn json_of(tool: &str, out: &Output) -> Value {
+    serde_json::from_str(unframed(tool, &out.content)).expect("the output as JSON")
 }
 
 /// `content` without the untrusted-data frame of tool `tool` and the notice that opens it.

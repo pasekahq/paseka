@@ -443,26 +443,35 @@ impl Inbox {
         let mut rows = query.query([limit])?;
         let mut events = Vec::new();
         while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let packet: Vec<u8> = row.get(1)?;
-            let outcome: Option<String> = row.get(3)?;
-            let packet: Value = serde_json::from_slice(&packet).map_err(|_| Error::StoredPacket)?;
-            let kind =
-                serde_json::from_value(packet["kind"].clone()).map_err(|_| Error::StoredPacket)?;
-            let reason = outcome
-                .and_then(|outcome| serde_json::from_value(Value::from(outcome)).ok())
-                .ok_or(Error::StoredPacket)?;
-            let source = id
-                .split_once(':')
-                .map_or(id.as_str(), |(head, _)| head)
-                .to_owned();
-            events.push(UncertainEvent {
-                source,
-                kind,
-                time: row.get(2)?,
-                reason,
-                id,
-            });
+            events.push(uncertain_event(row)?);
+        }
+        Ok(events)
+    }
+
+    /// At most `limit` events with status `uncertain` still to be handed to the agent, in the
+    /// order of [`Inbox::uncertain`]: neither a handoff nor an event whose handoff
+    /// [`uncertain_event_id`] the store holds, so those already handed on take no place.
+    ///
+    /// # Errors
+    /// As [`Inbox::uncertain`].
+    pub fn uncertain_unhanded(&self, limit: usize) -> Result<Vec<UncertainEvent>, Error> {
+        // SQL leaves out the handoffs whose id is the prefix and the event's id; the ones of a
+        // long id, a SHA-256, are looked up below.
+        let mut query = self.conn.prepare(
+            "SELECT id, packet, created, outcome FROM events AS event \
+             WHERE status = 'uncertain' AND substr(id, 1, length(?1)) <> ?1 \
+             AND NOT EXISTS (SELECT 1 FROM events WHERE id = ?1 || event.id) \
+             ORDER BY created, id",
+        )?;
+        let mut handed = self.conn.prepare("SELECT 1 FROM events WHERE id = ?1")?;
+        let mut rows = query.query([UNCERTAIN_EVENT_PREFIX])?;
+        let mut events = Vec::new();
+        while events.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            if !handed.exists([uncertain_event_id(&row.get::<_, String>(0)?)])? {
+                events.push(uncertain_event(row)?);
+            }
         }
         Ok(events)
     }
@@ -511,6 +520,18 @@ impl Inbox {
             [now],
             |r| r.get(0),
         )?)
+    }
+
+    /// The `processing` events, oldest first: those an earlier consumer started and did not settle.
+    ///
+    /// # Errors
+    /// [`Error::Sqlite`].
+    pub fn processing(&self) -> Result<Vec<EventRow>, Error> {
+        let mut query = self.conn.prepare(&format!(
+            "SELECT {ROW_COLUMNS} FROM events WHERE status='processing' ORDER BY created,id"
+        ))?;
+        let rows = query.query_map([], event_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The nearest time after `now` at which [`Inbox::recover`] or [`Inbox::claim`] may find
@@ -723,8 +744,9 @@ fn signed_packet(root: &Path, mut packet: Map<String, Value>) -> Result<Value, E
 
 /// Publishes one C1 event of `kind` with `id` and `payload` to the inbox at `socket`, signed with
 /// the producer key of `root` (the root and the key only read), its `source_ts` the time of the
-/// call; the publisher of the plugin host's events and of `unit_failed`. An id the inbox already
-/// holds (a retry after a lost answer, or the same id with other content) counts as published.
+/// call; the publisher of the plugin host's events, of `unit_failed` and of a sprint's events. An
+/// id the inbox already holds (a retry after a lost answer, or the same id with other content)
+/// counts as published.
 ///
 /// # Errors
 /// One line: the key cannot be read, or the inbox cannot be reached or answers another status.
@@ -792,6 +814,29 @@ pub fn valid_note(note: &str) -> bool {
     !note.trim().is_empty()
         && !note.chars().any(char::is_control)
         && note.chars().count() <= MAX_NOTE_CHARS
+}
+
+/// The event of a row `id, packet, created, outcome` with status `uncertain`.
+fn uncertain_event(row: &rusqlite::Row<'_>) -> Result<UncertainEvent, Error> {
+    let id: String = row.get(0)?;
+    let packet: Vec<u8> = row.get(1)?;
+    let outcome: Option<String> = row.get(3)?;
+    let packet: Value = serde_json::from_slice(&packet).map_err(|_| Error::StoredPacket)?;
+    let kind = serde_json::from_value(packet["kind"].clone()).map_err(|_| Error::StoredPacket)?;
+    let reason = outcome
+        .and_then(|outcome| serde_json::from_value(Value::from(outcome)).ok())
+        .ok_or(Error::StoredPacket)?;
+    let source = id
+        .split_once(':')
+        .map_or(id.as_str(), |(head, _)| head)
+        .to_owned();
+    Ok(UncertainEvent {
+        source,
+        kind,
+        time: row.get(2)?,
+        reason,
+        id,
+    })
 }
 
 /// The id of the event that hands the `uncertain` event `id` to the agent:

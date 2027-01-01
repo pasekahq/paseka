@@ -582,6 +582,68 @@ fn an_alias_and_a_contradiction_that_do_not_fit_are_left_out_and_the_others_stay
     assert_eq!(shown.attributes[0].fact.fact, "Ada lives in Sampleton.");
 }
 
+/// The owner's card of issue 1427: 1,500 open contradictions among 25,000 verdicts. The oldest that
+/// fit are on the card with their notes, and the rest are left out under the flag, unread: the last
+/// one holds no candidate, which a read of it would refuse.
+#[test]
+fn a_card_with_more_contradictions_than_fit_holds_the_oldest_and_says_it_is_cut() {
+    let mut g = lexical_garden(&[("p-ada", "Ada")], &[fact("f-a", "p-ada", "Ada.", T0, T0)]);
+    let owner = c7::SourceKind::Owner;
+    let filler = "-".repeat(400);
+    accept(
+        &mut g,
+        &says("Ada", "city", "Ada lives in Sampleton.", owner),
+        T0,
+    );
+    let far = says(
+        "Ada",
+        "city",
+        &format!("Ada lives far {filler}."),
+        c7::SourceKind::Agent,
+    );
+    dispute(&mut g, &far, T0 + 1);
+    let conn = g.store().conn();
+    conn.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1499)
+         INSERT INTO edge_proposal (status, reason, candidate, conflicts_with, created_at)
+         SELECT status, reason, candidate, conflicts_with, created_at + i
+         FROM n, (SELECT * FROM edge_proposal WHERE status = 'queued');
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 23500)
+         INSERT INTO reconcile_judgement (fact, hint, entity, relation, applied, judge, basis, at)
+         SELECT 'f-a', 'f-a', 'p-ada', 'duplicate', 'not_applied', 'night', 'lexical', 0 FROM n;
+         INSERT INTO reconcile_judgement
+             (fact, hint, entity, relation, applied, note, judge, basis, at, proposal)
+         SELECT 'f-a', 'f-a', 'p-ada', 'contradiction', 'contradiction', 'note ' || id, 'night',
+                'lexical', 0, id
+         FROM edge_proposal WHERE status = 'queued';
+         UPDATE edge_proposal SET candidate = '' WHERE id = (SELECT max(id) FROM edge_proposal);",
+    )
+    .unwrap();
+    let open: Vec<i64> = conn
+        .prepare("SELECT id FROM edge_proposal WHERE status = 'queued' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(open.len(), 1_500);
+
+    let shown = card(&g, "p-ada", T0 + 9_000);
+    let notes: Vec<String> = shown
+        .contradictions
+        .iter()
+        .map(|c| c.note.clone().unwrap())
+        .collect();
+    assert!((100..1_500).contains(&notes.len()), "{}", notes.len());
+    let oldest: Vec<String> = open[..notes.len()]
+        .iter()
+        .map(|id| format!("note {id}"))
+        .collect();
+    assert_eq!(notes, oldest);
+    assert!(shown.contradictions_cut && !shown.attributes_cut);
+    assert_eq!(shown.attributes.len(), 1);
+}
+
 #[test]
 fn a_person_with_thousands_of_long_facts_is_cut_on_the_card_and_walked_whole() {
     let mut store = Store::open_in_memory().unwrap();

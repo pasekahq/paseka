@@ -19,25 +19,29 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use paseka_civil::{self as civil, ZONEINFO_DIRS, Zone};
-use paseka_contracts::generated::c4g::{CacheMode, Message, Role, RoutesAnswer};
+use paseka_contracts::generated::c4g::{BlockType, CacheMode, Role, RoutesAnswer};
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, DEFAULT_MAX_STEPS, Ended, Outcome, Template,
     ThreadSleeper, text, text_message,
 };
-use paseka_engine::compress::{self, Compaction, Compression, Compressor, Superseded, Window};
+use paseka_engine::compress::{
+    self, Compaction, Compression, Compressor, IDLE_TRIGGER, IdleCompacted, Summary, Superseded,
+    Window,
+};
 use paseka_engine::config::{self, Config};
 use paseka_engine::gateway::{self, Client};
 use paseka_engine::jobs::{DEFAULT_OWNER_CALL_BUDGET, Jobs, OwnerBudget};
 use paseka_engine::journal::{self, Home, Journal, Writer, unix_now};
 use paseka_engine::mcp::{self, Server};
+use paseka_engine::own_words::{self, OwnWords};
 use paseka_engine::owner_turn::{self, TurnRun};
 use paseka_engine::policy::{
     Chain, Classifier, DEFAULT_TIMEOUT, GuardrailConfig, Hardline, INSTRUCTION_FIELDS, NOTE_FIELDS,
     NoAskGuard, Origin, OwnerUrgent, Policy, Sender, StateDbGuard, TextTemplate, ToolGuardrails,
-    TurnReminder,
+    TurnReminder, TurnResult, WideWalk,
 };
 use paseka_engine::prompt::core::Core;
 use paseka_engine::prompt::garden::{self as garden_prompt, CoreProfile, DEFAULT_CORE_CHAR_LIMIT};
@@ -56,7 +60,7 @@ use paseka_engine::wire::c6::{ProviderSignals, TurnOutcome};
 use paseka_engine::wire::c8::Session;
 use paseka_engine::{
     day_meetings, day_summary, events, executor, garden, goals, hive, night, provider_signals,
-    window,
+    ummanu, window,
 };
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
@@ -100,6 +104,10 @@ struct Run {
     /// Where `react_to_message` records the turn's reactions; none outside `serve`, which has
     /// no channel to hand them to.
     reactions: Option<Reactions>,
+    /// The owner's own words of the turn (C6 `own_words`).
+    own_words: Option<String>,
+    /// Where they are kept for the tool `ummanu`; nothing is kept outside `serve`.
+    kept_words: OwnWords,
     /// Unix milliseconds when the channel got the owner's message (C6 `received_at`).
     received_at: Option<u64>,
     /// Speech to text of its voice note, in milliseconds (C6 `stt_ms`).
@@ -264,7 +272,7 @@ fn interrupt_on_signals(interrupt: &Interrupt) -> io::Result<()> {
 
 /// A command with the config path it names.
 enum Command {
-    Run(Run, Option<PathBuf>),
+    Run(Box<Run>, Option<PathBuf>),
     Serve(Option<PathBuf>),
     Night(night::Options, Option<PathBuf>),
     MergePass(night::Pass, Option<PathBuf>),
@@ -340,11 +348,13 @@ fn parse(args: Vec<OsString>) -> Option<Command> {
         sender: if event { Sender::Event } else { Sender::Owner },
         message_id: None,
         reactions: None,
+        own_words: None,
+        kept_words: OwnWords::default(),
         received_at: None,
         stt_ms: None,
         background: None,
     };
-    Some(Command::Run(run, config.map(PathBuf::from)))
+    Some(Command::Run(Box::new(run), config.map(PathBuf::from)))
 }
 
 /// `turn [--config PATH] VERB JOB [--json]`; `None` is a usage error. Any verb parses: the
@@ -398,6 +408,7 @@ fn parse_night(args: &[OsString]) -> Option<Command> {
             night::Stage::History,
             night::Stage::Judge,
             night::Stage::Merge,
+            night::Stage::Cards,
             night::Stage::PersonSummaries,
             night::Stage::DaySummary,
         ]
@@ -543,7 +554,7 @@ fn previous_day_summary(config: &Config) -> String {
         Err(e) => return format!("day summary skipped: {e}"),
     };
     let day = match summary_clock(config) {
-        Ok((zone, day_start)) => day_summary::previous_day(&zone, day_start, journal::unix_now()),
+        Ok((zone, day_start)) => day_summary::previous_day(&zone, day_start, unix_now()),
         Err(e) => return format!("day summary skipped: {e}"),
     };
     match day_summary::ask_engine(&socket, &day) {
@@ -573,7 +584,7 @@ fn night_model(settings: &night::Settings, socket: &Path) -> night::extract::Gat
         settings.route.clone(),
         settings.max_tokens,
         settings.timeout,
-        format!("{}-{}", journal::unix_now(), std::process::id()),
+        format!("{}-{}", unix_now(), std::process::id()),
     )
 }
 
@@ -645,8 +656,9 @@ fn serve(path: Option<&Path>) -> (u8, String) {
             .text(night::ROUTE, &env)?
             .unwrap_or_else(|| night::DEFAULT_ROUTE.to_owned());
         let db = config.path(config::JOURNAL, &env)?;
-        // Each turn reads the core again; a fault found here refuses the start, not every turn.
+        // Each turn reads these again; a fault found here refuses the start, not every turn.
         Core::from_settings(&config, &env)?;
+        ummanu::Settings::read(&config, &env)?;
         let budget = config.timeout(config::OWNER_CALL_BUDGET, &env, DEFAULT_OWNER_CALL_BUDGET)?;
         let detaching = serve::detaching(&config, &env)?;
         let language = config.language()?;
@@ -683,18 +695,23 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         Ok(journal) => journal,
         Err(e) => return fail(&e),
     };
-    let lost = match serve::lose_detached(&journal.0, language) {
+    // Both before the sweeps below, which end what a running engine on the journal still does.
+    let _held = match serve::hold_journal(&db) {
+        Ok(held) => held,
+        Err(e) => return fail(&format!("{}: {e}", db.display())),
+    };
+    let uid = rustix::process::geteuid().as_raw();
+    let listener = match serve::bind(&socket, uid) {
+        Ok(listener) => listener,
+        Err(e) => return fail(&format!("{}: {e}", socket.display())),
+    };
+    let mut lost = match serve::lose_detached(&journal.0, language) {
         Ok(lost) => lost,
         Err(e) => return fail(&e),
     };
     let jobs = match inbox.map(|inbox| Jobs::start(&db, inbox)).transpose() {
         Ok(jobs) => jobs,
         Err(e) => return fail(&e),
-    };
-    let uid = rustix::process::geteuid().as_raw();
-    let listener = match serve::bind(&socket, uid) {
-        Ok(listener) => listener,
-        Err(e) => return fail(&format!("{}: {e}", socket.display())),
     };
     let pins = windows(&config, &[&route, &compression, &night]);
     let summaries = day_summaries(&config);
@@ -706,12 +723,25 @@ fn serve(path: Option<&Path>) -> (u8, String) {
         jobs: jobs.clone(),
         pins,
         summaries,
+        kept_words: OwnWords::default(),
     });
-    serve::tell_lost(Arc::clone(&turns), lost);
     let writer = journal.0.clone();
-    let server = serve::Server::new(journal, turns, (owner, route), uid, READ_TIMEOUT)
-        .with_jobs(jobs)
-        .with_detach(detaching);
+    let server = serve::Server::new(
+        journal,
+        Arc::clone(&turns),
+        (owner, route),
+        uid,
+        READ_TIMEOUT,
+    )
+    .with_jobs(jobs)
+    .with_detach(detaching);
+    // Before the first request, so that `status` never answers for such an event as unknown.
+    let resumed = match server.resume_events() {
+        Ok(resumed) => resumed,
+        Err(e) => return fail(&e),
+    };
+    lost.retain(|turn| !resumed.contains(turn));
+    serve::tell_lost(turns, lost);
     // Before the ready line, so that a caller that saw it may stop the engine with a signal.
     if let Err(e) = stop_on_signals(server.stopper(), writer) {
         return fail(&format!("signal handler: {e}"));
@@ -801,7 +831,8 @@ fn windows(config: &Config, configured: &[&str]) -> Pins {
 /// The turns of `serve` on the route their session stores, else the default route, under the
 /// settings read at start; a top-level owner turn's calls run under `budget`, offloaded into
 /// `jobs` when there are jobs; a detached turn's card is registered on the MCP server `hive`; the
-/// day summaries are written by `summaries`, or refused for the reason it holds.
+/// day summaries are written by `summaries`, or refused for the reason it holds; the owner's own
+/// words of the last turns are kept in `kept_words`.
 struct Turns {
     config: Config,
     route: String,
@@ -810,6 +841,7 @@ struct Turns {
     jobs: Option<Jobs>,
     pins: Pins,
     summaries: Result<day_summary::Summaries, String>,
+    kept_words: OwnWords,
 }
 
 impl Turns {
@@ -843,6 +875,8 @@ impl Runner for Turns {
             sender: input.sender,
             message_id: submitted.message_id,
             reactions: Some(Reactions::default()),
+            own_words: submitted.own_words.clone(),
+            kept_words: self.kept_words.clone(),
             received_at: submitted.received_at,
             stt_ms: submitted.stt_ms,
             background: input.background,
@@ -904,7 +938,7 @@ impl Runner for Turns {
         &self,
         session: u64,
         interrupt: &Interrupt,
-    ) -> Result<Option<Vec<Message>>, String> {
+    ) -> Result<Option<IdleCompacted>, String> {
         idle_compaction(
             &self.config,
             (self.route.as_str(), self.cache, &self.pins),
@@ -1101,7 +1135,8 @@ fn turn(
 /// the journal; the turn with its provider signals against the routes of `pins`, or an exit code
 /// and one stderr line for a failure before or after the loop. Every request of the turn, its
 /// compactions and its classifier calls carry `cache`; a top-level owner turn's tool calls run
-/// under `owner` and its journal home is seated in `detach`; the route's window comes from `pins`.
+/// under `owner`, its journal home and that of an inbox event's turn are seated in `detach`; the
+/// route's window comes from `pins`.
 #[allow(
     clippy::too_many_lines,
     reason = "one turn from its settings to its journal line, in order"
@@ -1146,6 +1181,11 @@ fn journaled(
         .map_or(&[][..], Detach::background);
     let language = config.language().map_err(|e| fail(&e))?;
     let context = with_background(context, background, language);
+    if stores.ummanu.is_some()
+        && let Some(message) = own_message(run, origin)
+    {
+        run.kept_words.keep(message);
+    }
     let superseded = Superseded::default();
     let (Route::Given(configured) | Route::Stored(configured)) = &run.route;
     owner_turn::journal_tools(
@@ -1161,6 +1201,7 @@ fn journaled(
             origin,
             message_id: run.message_id,
             reactions: run.reactions.as_ref(),
+            own_words: &run.kept_words,
         },
         seeds,
     )
@@ -1209,8 +1250,9 @@ fn journaled(
     .map_err(|e| fail(&e))?;
     let input = [text_message(Role::User, &journaled_prompt(run))];
     history.extend_from_slice(&input);
+    let event = run.sender == Sender::Event;
     let _seated = detach
-        .filter(|_| origin == Origin::TopLevelOwner)
+        .filter(|_| origin == Origin::TopLevelOwner || event)
         .map(|detach| detach.seat(home.clone(), input.to_vec()));
 
     let first_visible = std::cell::Cell::new(None::<f64>);
@@ -1232,12 +1274,20 @@ fn journaled(
     };
     let sessions = connect_mcp(&servers, &mut tools, interrupt);
     if let Some(detach) = detach {
-        let card = Arc::clone(detach.card());
-        tools.wrap(&mcp::prefixed_tool_name(hive::SERVER, hive::ASK), |inner| {
-            Box::new(hive::OwnCardAsk { inner, card })
-        });
+        for name in [hive::ASK, hive::REMINDER] {
+            let card = Arc::clone(detach.card());
+            tools.wrap(&mcp::prefixed_tool_name(hive::SERVER, name), |inner| {
+                if event {
+                    Box::new(hive::Foreground { inner, card })
+                } else if name == hive::ASK {
+                    Box::new(hive::OwnCardAsk { inner, card })
+                } else {
+                    inner
+                }
+            });
+        }
     }
-    let client = Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
+    let client = Client::new(&socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
     let template = Template {
         route: route.clone(),
         system: Some(system),
@@ -1251,7 +1301,7 @@ fn journaled(
         tools: &tools,
         chain: &mut chain,
         cwd: &cwd,
-        template: &template,
+        template,
         batch_timeout,
         owner_budget: owner.filter(|_| origin == Origin::TopLevelOwner),
         empty_guard,
@@ -1260,10 +1310,9 @@ fn journaled(
             compressor: &mut compressor,
             window,
             clock: &unix_now,
-            detached: detach.map(Detach::detached),
         }),
         context: context.as_deref(),
-        images: paseka_engine::images::blocks(&run.images),
+        images: paseka_engine::images::blocks(&run.images, 0),
         interim: Some(&mut seen as &mut dyn FnMut(&str)),
         trace: trace.as_ref(),
         steers: detach.map(Detach::steers),
@@ -1295,11 +1344,7 @@ fn journaled(
     let full = window
         .filter(|window| attached && compressor.reached(window.threshold_tokens))
         .map(|_| session.id);
-    let signals = provider_signals::of(
-        &outcome,
-        route,
-        pins.lock().unwrap_or_else(PoisonError::into_inner).as_ref(),
-    );
+    let signals = signals(&outcome, route, &socket, pins);
     Ok(Ran {
         outcome,
         full,
@@ -1307,17 +1352,18 @@ fn journaled(
     })
 }
 
-/// The compacted live set of journal session `session` under the settings of `config`, when the
+/// The compaction of journal session `session` under the settings of `config`, when the
 /// last step's prompt it stores reached the compaction threshold of the route the session runs
 /// on (its own, else the journal's default, else `configured`); the summary turn carries `cache`
 /// and stops at `interrupt`, and the route's window comes from `pins`. None when nothing is
 /// due, the route has no window, the compaction was skipped or the interrupt fired.
+#[cold]
 fn idle_compaction(
     config: &Config,
     (configured, cache, pins): (&str, Option<CacheMode>, &Pins),
     session: u64,
     interrupt: &Interrupt,
-) -> Result<Option<Vec<Message>>, Box<dyn std::error::Error>> {
+) -> Result<Option<IdleCompacted>, Box<dyn std::error::Error>> {
     let socket = config.path(config::QB_SOCKET, &env)?;
     let db = config.path(config::JOURNAL, &env)?;
     let journal = Journal::open_read_only(&db)?;
@@ -1346,16 +1392,37 @@ fn idle_compaction(
     };
     let mut compressor = compressor.with_journal(db, Superseded::default());
     let live = journal.messages(session)?;
+    let mut last = journal.next_turn(session)?;
+    last.number -= 1;
     drop(journal);
-    match compressor.compress(&live, window, unix_now(), interrupt) {
-        Some(Compression::Compacted { messages, .. }) => Ok(Some(messages)),
-        Some(Compression::Aborted { reason }) => Err(format!(
-            "the summary turn failed: {}",
-            reason.as_deref().unwrap_or("cooling down after a failure")
-        )
-        .into()),
-        Some(Compression::Skipped(_)) | None => Ok(None),
-    }
+    let (trace, started, before) = (trace_of(config, last), trace::now(), live.len());
+    let why = |reason: Option<String>| {
+        reason.unwrap_or_else(|| "cooling down after a failure".to_owned())
+    };
+    let (messages, fallback) = match compressor.compress(&live, window, unix_now(), interrupt) {
+        Some(Compression::Compacted { messages, summary }) => {
+            let fallback = match summary {
+                Summary::Model => None,
+                Summary::Fallback { reason } => Some(why(reason)),
+            };
+            (messages, fallback)
+        }
+        Some(Compression::Pruned { messages }) => (messages, None),
+        Some(Compression::Aborted { reason }) => {
+            if let Some(trace) = trace {
+                trace.compaction(IDLE_TRIGGER, started, (before, before), false, &[]);
+            }
+            return Err(format!("the summary turn failed: {}", why(reason)).into());
+        }
+        Some(Compression::Skipped(_)) | None => return Ok(None),
+    };
+    Ok(Some(IdleCompacted {
+        messages,
+        fallback,
+        trace,
+        started,
+        before,
+    }))
 }
 
 /// The plugin host the agent turns plugins on and off through (ADR-0129, amendment of
@@ -1501,8 +1568,8 @@ fn with_background(
 }
 
 /// Removes the goal marker from every assistant text of `outcome`, keeping the first marked line
-/// of a turn with an offer (`offered`) and dropping every other one (ADR-0143 section 5);
-/// whether a goal line was kept.
+/// the owner gets in a turn with an offer (`offered`) and dropping every other one (ADR-0143
+/// section 5); whether a goal line was kept.
 fn strip_goal_marker(outcome: &mut Outcome, offered: bool) -> bool {
     let mut nudge = goals::Nudge::new(offered);
     strip_messages(&mut outcome.messages, &mut nudge);
@@ -1512,12 +1579,28 @@ fn strip_goal_marker(outcome: &mut Outcome, offered: bool) -> bool {
     nudge.used()
 }
 
-/// The texts of the assistant messages of `messages` through `nudge`, in order.
+/// The texts of the assistant messages of `messages` through `nudge`, in order. A message without
+/// a tool call that is not the last was held back, by a stop policy or for a steer: the owner never
+/// got it, so its marked lines are dropped and count nothing.
 fn strip_messages(
     messages: &mut [paseka_contracts::generated::c4g::Message],
     nudge: &mut goals::Nudge,
 ) {
-    for message in messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+    let last = messages.len().saturating_sub(1);
+    let mut unseen = goals::Nudge::new(false);
+    for (n, message) in messages.iter_mut().enumerate() {
+        if message.role != Role::Assistant {
+            continue;
+        }
+        let interim = message
+            .content
+            .iter()
+            .any(|b| b.r#type == BlockType::ToolUse);
+        let nudge = if interim || n == last {
+            &mut *nudge
+        } else {
+            &mut unseen
+        };
         for block in &mut message.content {
             if let Some(text) = block.text.as_mut()
                 && text.contains(goals::MARKER)
@@ -1675,6 +1758,23 @@ fn context_length(
     Ok(window::resolve(config, &env, route, pins.as_ref())?.map(|(tokens, _)| tokens))
 }
 
+/// The provider signals of `outcome`, run on `route`, against the routes `pins` holds. Before a
+/// model switch is told they are read again from the gateway at `socket`: a route may have got
+/// another model since. A failed read leaves them as they are.
+fn signals(outcome: &Outcome, route: &str, socket: &Path, pins: &Pins) -> Option<ProviderSignals> {
+    let of = |routes: Option<&RoutesAnswer>| provider_signals::of(outcome, route, routes);
+    let known = of(pins.lock().unwrap_or_else(PoisonError::into_inner).as_ref());
+    if known.as_ref().is_none_or(|s| s.model_switch.is_none()) {
+        return known;
+    }
+    let Ok(routes) = gateway_routes(socket) else {
+        return known;
+    };
+    let fresh = of(Some(&routes));
+    *pins.lock().unwrap_or_else(PoisonError::into_inner) = Some(routes);
+    fresh
+}
+
 /// The routes the gateway at `socket` lists.
 fn gateway_routes(socket: &Path) -> Result<RoutesAnswer, gateway::Error> {
     Client::new(socket, CONNECT_TIMEOUT, CONNECT_TIMEOUT).routes()
@@ -1729,7 +1829,9 @@ fn policies(
     }
     policies.push(Box::new(hardline));
     policies.push(Box::new(guard));
+    policies.push(Box::new(WideWalk::new(env("HOME").map(PathBuf::from))));
     policies.push(Box::new(OwnerUrgent::default()));
+    policies.push(Box::new(TurnResult::default()));
     let reminder = config::TURN_REMINDER_FILE;
     if let Some(text) = config.file_text(reminder, &env)? {
         policies.push(Box::new(TurnReminder::new(text)));
@@ -1809,6 +1911,20 @@ fn journaled_prompt(run: &Run) -> String {
     }
 }
 
+/// What the owner wrote for the top-level owner turn `run`; none without own words or when the
+/// channel names no message or time, as for a run again of a detached turn.
+fn own_message(run: &Run, origin: Origin) -> Option<own_words::Message> {
+    if origin != Origin::TopLevelOwner {
+        return None;
+    }
+    Some(own_words::Message {
+        session: run.session.clone(),
+        id: run.message_id?,
+        at: i64::try_from(run.received_at? / 1_000).ok()?,
+        words: run.own_words.clone()?,
+    })
+}
+
 /// The process's writer of the journal `db` (made here for `run`, ADR-0108), a read-only
 /// connection for the turn's reads, and the session `run` runs in with its default route
 /// ([`session_of`]).
@@ -1854,8 +1970,9 @@ fn route_of<'a>(run: &'a Run, session: &'a Session, default: &'a String) -> &'a 
     }
 }
 
-/// The ephemeral context of `run`: the caller's, then in an owner turn the recall of the
-/// garden of `garden` for its prompt, the text of its facts (ADR-0156), joined by a blank line.
+/// The ephemeral context of `run`: the caller's, then in an owner turn outside the sessions of
+/// ummanu's sprints the recall of the garden of `garden` for its prompt, the text of its facts
+/// (ADR-0156), joined by a blank line.
 /// A failed or late recall is one stderr line and no facts, and the turn goes on. The trace's
 /// `garden` probe keeps its key `pointers` for the number of recalled facts. With `engine.trace_file` or
 /// `engine.events_file` set, also the trace of the turn `next` on `route`, its `turn` line
@@ -1872,7 +1989,7 @@ fn turn_context(
 ) -> (Option<String>, Option<Trace>) {
     let mut probe = None;
     let recalled = garden
-        .filter(|_| run.sender == Sender::Owner)
+        .filter(|_| run.sender == Sender::Owner && !ummanu::is_sprint_session(&run.session))
         .and_then(|garden| {
             let start = trace::now();
             let found = garden_prompt::recall(garden, &run.prompt);
@@ -2000,8 +2117,9 @@ fn connect_mcp(servers: &[Server], tools: &mut Registry, interrupt: &Interrupt) 
 
 /// The stored system prompt of `session`, or one built now with the core's texts in force in the
 /// prompts store beside the journal `db`, with the plugins' `catalog` in place of the one it has
-/// (kept when `None`) and the core profile block of the garden's file `config` names, read now,
-/// in place of the one it has; stored with the session when it changed.
+/// (kept when `None`), the guidance on sending files when the stored one lacks it, and the core
+/// profile block of the garden's file `config` names, read now, in place of the one it has; stored
+/// with the session when it changed.
 fn system_prompt(
     writer: &Writer,
     session: &Session,
@@ -2013,6 +2131,9 @@ fn system_prompt(
     let core = core_block(config)?;
     let stored = prompt::restore(session.system_prompt.as_deref(), has_history, cwd);
     let base = match stored {
+        Some(stored) if prompt::lacks_files_block(stored) => {
+            prompt::with_files_block(stored, &core_in_force(brain, (config, db))?)
+        }
         Some(stored) => stored.to_owned(),
         None => build_prompt(brain, zone, cwd, (config, db))?,
     };
@@ -2042,20 +2163,25 @@ fn build_prompt(
     (config, db): (&Config, &Path),
 ) -> Result<String, Box<dyn std::error::Error>> {
     let host = Host::detect(env("HOME"), cwd.to_owned())?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_secs()
-        .cast_signed();
+    let brain = Brain {
+        core: core_in_force(brain, (config, db))?,
+        ..brain.clone()
+    };
+    Ok(prompt::build(&brain, &host, zone, unix_now())?)
+}
+
+/// The core of `brain` with its texts in force in the prompts store beside the journal `db`, as
+/// [`build_prompt`] takes them.
+fn core_in_force(
+    brain: &Brain,
+    (config, db): (&Config, &Path),
+) -> Result<Core, Box<dyn std::error::Error>> {
     let seeds = Seed::of(Core::seeds(config, &env)?);
-    let (core, failed) = prompt_store::in_force(db, &seeds, &brain.core, now);
+    let (core, failed) = prompt_store::in_force(db, &seeds, &brain.core, unix_now());
     if let Some(e) = failed {
         eprintln!("paseka-engine: {e}; the prompt has the seed texts");
     }
-    let brain = Brain {
-        core,
-        ..brain.clone()
-    };
-    Ok(prompt::build(&brain, &host, zone, now)?)
+    Ok(core)
 }
 
 /// The zone named `timezone`, else the host's from [`LOCALTIME`], else UTC when that file is
@@ -2141,6 +2267,7 @@ mod tests {
                 night::Stage::History,
                 night::Stage::Judge,
                 night::Stage::Merge,
+                night::Stage::Cards,
                 night::Stage::PersonSummaries,
                 night::Stage::DaySummary,
             ]
@@ -2148,6 +2275,7 @@ mod tests {
         assert_eq!(stages(&["--stage", "e"]), [night::Stage::Merge]);
         assert_eq!(stages(&["--stage", "f"]), [night::Stage::DaySummary]);
         assert_eq!(stages(&["--stage", "g"]), [night::Stage::PersonSummaries]);
+        assert_eq!(stages(&["--stage", "h"]), [night::Stage::Cards]);
         assert_eq!(
             stages(&["--dry-run", "--stage", "d,e"]),
             [night::Stage::Judge, night::Stage::Merge]

@@ -1,6 +1,9 @@
 //! The connector registry (ADR-0159 section 6): each external service the owner reaches with a
 //! credential from this stash, the secret names that hold it, the hosts it may reach, the
-//! capabilities it gives and the one cheap call that tells whether the credential works.
+//! capabilities it gives and the one cheap call that tells whether the credential works; and the
+//! same call for a connector that a plugin's package declares (ADR-0177 section 5).
+
+use serde_json::{Value, json};
 
 /// What a connector gives (ADR-0159 section 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,6 +614,65 @@ pub const CONNECTORS: &[Connector] = &[
     },
 ];
 
+/// The header check of a connector that a plugin's package declares (ADR-0177 section 5), as
+/// `paseka-tg connector-check` reads it on stdin: a [`Header`] with its host and its secret's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderCall {
+    /// The stash name of the secret it sends.
+    pub secret: String,
+    /// The host, without the HTTPS port.
+    pub host: String,
+    /// What the call is, in the owner's words.
+    pub what: String,
+    /// The HTTP method.
+    pub method: String,
+    /// The path and query.
+    pub path: String,
+    /// The header that carries the secret.
+    pub header: String,
+    /// The text before the secret in that header.
+    pub prefix: String,
+    /// The JSON body, sent as `application/json`; empty for none.
+    pub body: String,
+    /// The `Accept` header.
+    pub accept: String,
+}
+
+impl HeaderCall {
+    /// The JSON object of [`HeaderCall::parse`].
+    pub fn to_json(&self) -> String {
+        json!({
+            "secret": self.secret,
+            "host": self.host,
+            "what": self.what,
+            "method": self.method,
+            "path": self.path,
+            "header": self.header,
+            "prefix": self.prefix,
+            "body": self.body,
+            "accept": self.accept,
+        })
+        .to_string()
+    }
+
+    /// The call of `text`, none when it is not the object of [`HeaderCall::to_json`].
+    pub fn parse(text: &str) -> Option<Self> {
+        let json: Value = serde_json::from_slice(text.as_bytes()).ok()?;
+        let field = |key: &str| json[key].as_str().map(str::to_owned);
+        Some(Self {
+            secret: field("secret")?,
+            host: field("host")?,
+            what: field("what")?,
+            method: field("method")?,
+            path: field("path")?,
+            header: field("header")?,
+            prefix: field("prefix")?,
+            body: field("body")?,
+            accept: field("accept")?,
+        })
+    }
+}
+
 /// The connector named `name`.
 pub fn find(name: &str) -> Option<&'static Connector> {
     CONNECTORS.iter().find(|c| c.name == name)
@@ -687,6 +749,25 @@ mod tests {
         assert_eq!(oauth.title(&mailbox, "ru"), "Yaschik");
         assert_eq!(oauth.title(&mail, "en"), "Mail");
         assert_eq!(oauth.title(&service("maps", "Maps"), "ru"), "Maps");
+    }
+
+    #[test]
+    fn a_package_call_is_read_back_whole_and_nothing_less_is_read() {
+        let call = HeaderCall {
+            secret: "NOTES_KEY".to_owned(),
+            host: "api.notes.example.invalid".to_owned(),
+            what: "the \"signed-in\" user".to_owned(),
+            method: "POST".to_owned(),
+            path: "/v1/me?all=1".to_owned(),
+            header: "Authorization".to_owned(),
+            prefix: "Bearer ".to_owned(),
+            body: "{\"a\": 1}".to_owned(),
+            accept: "*/*".to_owned(),
+        };
+        let text = call.to_json();
+        assert_eq!(HeaderCall::parse(&text), Some(call));
+        assert_eq!(HeaderCall::parse(&text.replace("\"path\"", "\"x\"")), None);
+        assert_eq!(HeaderCall::parse("NOTES_KEY"), None);
     }
 
     #[test]

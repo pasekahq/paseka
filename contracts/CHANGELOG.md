@@ -6,9 +6,153 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C6 0.28.0
+- `SubmitTurnRequest` gains the optional `own_words` (additive): the words the owner typed or said in the messages of
+  the turn, apart from the quotes, forwarded messages, notes and file contents `prompt` also holds; 1 to 20,000
+  characters. Fixtures `SubmitTurnRequest.own_words` and `SubmitTurnRequest.empty_own_words`.
+
+## C1 1.13.0
+- `Kind` gains `sprint_question` and `sprint_state` (additive, ADR-0204 section 6): a question of ummanu's board
+  that only the owner can settle, and the end or the stall of a sprint. The core's `paseka-inbox sprint-event`
+  publishes both, signed with the producer key of `inbox.root`; id `core:<kind>:<SHA-256>` of the card and its
+  handover event, or of the sprint, its status and `since`. Payloads are JSON objects with `source` `ummanu` and the
+  fields the description of `Kind` lists. The core gives each a policy of its own: a question is asked now and never
+  answered for the owner; a `stopped` or `stalled` sprint is told, a `closed` one only to an owner who asked for it or
+  waits for it. Fixtures `Kind.sprint_question`, `Kind.sprint_state`, `root.sprint_question` and `root.sprint_state`.
+
+## C9 0.41.0
+- New section `[ummanu]` (additive, ADR-0204): `url`, the loopback `http://` address of ummanu's MCP server for
+  external product owners, which turns the integration on, and `secret`, the name of the stash entry with its token,
+  `UMMANU_TOKEN` when absent. No key holds the token. Fixtures `root.ummanu`, `root.ummanu_minimal`,
+  `root.ummanu_inline_token` and `root.ummanu_wrong_kind`.
+
+## C7 0.38.4
+- Description of `ReconcileApplied`: a `duplicate` of a fact that names a day still ahead and one that names
+  another is `not_applied` (ADR-0096). Description only: no field, value or method changes.
+
+## C7 0.38.3
+- Descriptions of the contract and of `ReconcileDoneRequest`: on a judge's `supersedes` a fact told later also replaces
+  one that was still ahead when it was told (ADR-0096). Description only: no field, value or method changes.
+
+## C7 0.38.2
+- Description of `DatedItem`: the old day of an event that was moved is not listed (ADR-0190). Description only: no
+  field, value or method changes.
+
+## C7 0.38.1
+- Descriptions of `SearchResponse.lexical_only` and `PointersResponse.lexical_only`: an answer is also lexical only
+  when the embedder helper refused the one query, not only while the dense side is down. Description only: no field,
+  value or method changes.
+
+## C7 0.38.0
+- `Fact` gains the optional `statements` (additive, ADR-0046): who stated a written fact, a new `FactStatements` with
+  the kind of its `first` source and the observations of the `owner`, of `agents`, of `other` sources and of `unknown`
+  ones, kept without a kind. A record and a passage carry none. `proof_count` does not change. Fixtures
+  `SearchResponse.statements` and `FactStatements.negative_agents`.
+
+## C7 0.37.0
+- `ProposeRequest` and `ReconcileItem` gain the optional `takes_back` (additive, ADR-0096): the fact says that
+  something held true or said before is not so, was not said or was a guess. The garden keeps the mark while the fact
+  waits for the judge and hands it out with the item, and a `duplicate` verdict on such a fact is `not_applied`.
+  Fixtures `ProposeRequest.takes_back`, `ReconcileItem.takes_back` and `ProposeRequest.takes_back_string`.
+
+## C12 1.5.0
+- A plugin's evening line names what was not logged (additive, ADR-0203). `NotifyPayload` gains the optional
+  `no_records`: the names of the numbers of `text` that no record stands behind, empty when every number has one,
+  absent when the plugin does not tell the two apart. The host puts it into the plugin's block of the evening
+  summary the assistant writes itself, and ignores it in any other `notify`. A plugin that sends it declares
+  `contract = "1.5.0"`. Fixtures `NotifyPayload.no_records`, `NotifyPayload.every_number_logged` and
+  `NotifyPayload.no_records_text`.
+
+## C1 1.12.1
+- Description of `Kind` `evening_summary`: the payload of the summary the assistant writes itself, chosen by the
+  core setting `summary_style` (ADR-0203). Description only: the kinds and the packet do not change.
+
+## C6 0.27.0
+- `SessionStatus` gains the optional `background_events` (additive, ADR-0140 section 12): the inbox events of the
+  session whose turn went to the background and whose result is not told yet, each a new `BackgroundEvent` with its
+  `event_id` and `turn`. Such a turn reads `running` until the session's own turn told its result. Fixtures
+  `SessionStatus.background_events`, `SessionStatus.background_event_without_turn` and
+  `BackgroundEvent.extra_card`.
+
+## C2 0.15.0
+- `HiveRegisterTurnInput` gains the optional `event_id` (additive, ADR-0140 section 12): the card of the turn of an
+  inbox event holds no head slot, is not owner-visible and publishes no end. Fixtures
+  `HiveRegisterTurnInput.event` and `HiveRegisterTurnInput.bad_event_id`.
+
+## C4 0.4.3
+- Transcribed again at the qb release pin pasekahq/quota-balancer@30ddb5d (qb 0.7.1). The types and
+  descriptions are the same; only the commit named changes. C4G 1.5.0 is the same bytes.
+
 ## C4 0.4.2
 - Transcribed again at the qb release pin pasekahq/quota-balancer@541e0e6 (qb 0.7.0). The types and
   descriptions are the same; only the commit named changes. C4G 1.5.0 is the same bytes.
+
+## C10 0.8.1
+- The descriptions of `forest_put` and `forest_forget` follow ADR-0079 section 2: a record replaces every current
+  record of its source that shares an entry, whatever its `session`, a live forget mark also passes from the last
+  record of an entry when that one is superseded already, and an `undo` reaches every part of a record split since.
+  No field, value or method changes.
+
+## C7 0.36.0
+- New method `person_identifier` (additive, ADR-0178 section 11): writes the `telegram_user` of a person the garden
+  knows, who holds none, when a current fact of theirs has the given `source_ref`; `PersonIdentifierStatus` says
+  `written`, `has_account`, `other_holder` or `no_fact`. `PersonRef`, the person of a `people_named` answer, gains the
+  optional `has_account`. New definitions `PersonIdentifierRequest`, `PersonIdentifierStatus` and
+  `PersonIdentifierResponse`; the descriptions of `ErrorCode` name its refusals. Fixtures
+  `PersonIdentifierRequest.chat`, `PersonIdentifierResponse.written`, `PersonIdentifierRequest.missing_source_ref`,
+  `PersonIdentifierRequest.extra_view`, `PersonIdentifierResponse.unknown_status` and `PeopleNamedResponse.accounts`.
+
+## C7 0.35.0
+- `MergeSignal` gains `shared_identifier` (additive, ADR-0178 section 11): two people with a phone or an email in
+  common, whom `merge_take` offers before every other new pair. Two people who each have a Telegram account are
+  offered, also as a refused pair, only with one in common; `merges_refused` leaves the others out. A `pair` of
+  `who_question` may also be two such people of one whole name, without a `reason`. The descriptions say so.
+  Fixtures `MergeTakeResponse.shared_identifier` and `WhoQuestionResponse.accounts`.
+
+## C11 0.7.0
+- `BrokerCallError` gains `outcome_unknown` (additive, ADR-0191 section 3): a request other than `GET` and
+  `HEAD` was sent and no whole answer came, so it may have been done. It was `source_unavailable` before. A
+  source connector's run makes only reads and never gets it. Fixture `BrokerCallReply.outcome_unknown`.
+
+## C7 0.34.0
+- New methods `who_question`, `who_answer` and `who_undo` (additive, ADR-0202 section 4): the owner is asked who a
+  person is, one question at a time with the biggest card first, about two people the merge judge could not settle or
+  one without a name; the answer is applied at once and can be reversed. New definitions `WhoQuestionRequest`,
+  `WhoQuestionKind`, `WhoFact`, `WhoPerson`, `WhoQuestion`, `WhoQuestionResponse`, `WhoAnswerKind`, `WhoAnswerRequest`,
+  `WhoAnswerResponse`, `WhoUndoRequest` and `WhoUndoResponse`. `merge_done` answers `stale` for a pair the owner keeps
+  apart; the descriptions of `MergeOutcome`, `MergeChange.by` and `ErrorCode` say so. Fixtures of the same names.
+
+## C7 0.33.0
+- `ProposeRequest` gains the optional `identifiers` (additive, ADR-0178 section 11, ADR-0046 section 2): up to 20
+  `PersonIdentifier`s, each an `IdentifierType` (`telegram_user`, `phone`, `email`) with its value, of the person
+  the fact is about. A `telegram_user` finds its person whatever name the candidate uses. A list on a candidate
+  about no person or about the owner, or a value that does not fit its type, is `invalid_request`. Fixtures
+  `ProposeRequest.identifiers`, `ProposeRequest.identifier_type_unknown` and `PersonIdentifier.missing_value`.
+
+## C7 0.32.0
+- `merge_take` offers a pair again when its newest verdict is `same` without a merge, after the pairs without a
+  verdict: `MergeSignal` gains `judged_same`, the only signal of such a pair (additive, ADR-0178). `Health` gains the
+  optional `merges_refused`, how many of these pairs stand now. `merge_done` settles clashing facts until the pair
+  merges, so `refused` names another reason. Fixtures `MergeTakeResponse.refused` and `Health.merges_refused`.
+
+## C7 0.31.0
+- `PersonCard` and `CardDoneRequest` gain the optional `homes` (additive, ADR-0202 section 5): the ids of the
+  facts that each tell where a person lives now, offered until they were compared with each other, also when an
+  earlier check has read them all. Fixtures `CardTakeResponse.homes` and `CardDoneRequest.homes`.
+
+## C9 0.40.0
+- `[night]` gains the optional string `assistant_entity` (additive, ADR-0078 section 2): the id or
+  the name of the garden's entity that takes the rules of the assistant's own work, `Paseka
+  assistant` when absent. Fixture `root.night_full`.
+
+## C7 0.30.0
+- New methods `card_take`, `card_done`, `card_question` and `card_answer` (additive, ADR-0202): the night
+  reads a person's card as a whole, the garden applies what it found by the rules of `reconcile_done`, and
+  what stays unsettled about the owner and close people is asked one question at a time. New definitions
+  `CardTakeRequest`, `CardTakeResponse`, `PersonCard`, `CardFact`, `CardRelation`, `CardFinding`,
+  `CardDoneRequest`, `CardDoneResponse`, `CardOutcome`, `CardQuestionRequest`, `CardQuestionResponse`,
+  `CardQuestion`, `CardAnswerKind`, `CardAnswerRequest` and `CardAnswerResponse`; the descriptions of
+  `Error` name their refusals. No existing definition changes. Fixtures of the same names.
 
 ## C2 0.14.0
 - `CardStatus` (`hive_list`, `hive_show`) and `HiveInspectOutput` gain the optional `working`, whether a head of the

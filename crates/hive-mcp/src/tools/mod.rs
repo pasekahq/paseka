@@ -475,7 +475,7 @@ mod tests {
         );
         assert_eq!(
             args_of("hive_show", &json!({"card_id": "h_0123abcd"}), false),
-            ["show", "--json", "--", "h_0123abcd"]
+            ["show", "--json", "--brief", "--", "h_0123abcd"]
         );
         assert_eq!(
             args_of("hive_list", &json!({"state": "queued"}), false),
@@ -1046,6 +1046,20 @@ mod tests {
         assert_eq!(
             refused("hive_register_turn", &with_turn("description", json!(" "))),
             "description is required"
+        );
+        assert_eq!(
+            args_of(
+                "hive_register_turn",
+                &with_turn("event_id", json!("hive:h_0123abcd:done")),
+                true
+            )
+            .last()
+            .unwrap(),
+            "--event=hive:h_0123abcd:done"
+        );
+        assert!(
+            refused("hive_register_turn", &with_turn("event_id", json!("a b")))
+                .contains("event_id")
         );
         assert!(
             refused("hive_register_turn", &with_turn("executor", json!("dots")))

@@ -12,6 +12,7 @@ use crate::api::{ApiError, as_f64, json_len};
 use crate::dated::clip;
 use crate::decisions::{self, DecisionKind, important_payload};
 use crate::edge::Names;
+use crate::identifiers;
 use crate::model::{Entity, EntityId, EntityKind, UnixTime};
 use crate::store::{self, HOLDS, JUDGED, Store, StoreError, norm};
 use crate::summary;
@@ -35,6 +36,15 @@ pub(crate) const ENVELOPE: usize = 64;
 /// The live entities that carry a mark, their own or one of an entity merged into them.
 pub(crate) const IMPORTANT: &str = "SELECT coalesce(g.merged_into, g.id) FROM important_people m
     JOIN entities g ON g.id = m.entity";
+/// The people close to the owner: the marked ones of [`IMPORTANT`] and, since an owner may have
+/// marked nobody, the twenty with the most current facts, each with fifty at least. The owner is
+/// left out by the id the store keeps for them, `owner`.
+pub(crate) const CLOSE: &str = "SELECT coalesce(g.merged_into, g.id) FROM important_people m
+    JOIN entities g ON g.id = m.entity
+    UNION SELECT id FROM (SELECT p.id FROM entities p JOIN facts k ON k.entity = p.id
+        WHERE p.kind = 'person' AND p.merged_into IS NULL AND p.id <> 'owner'
+          AND k.superseded_at IS NULL
+        GROUP BY p.id HAVING count(*) >= 50 ORDER BY count(*) DESC, p.id LIMIT 20)";
 
 /// The order of the people: SQLite sorts the missing `last_at` of a person without facts last.
 const ORDER: &str = "important DESC, facts DESC, last_at DESC, name, id";
@@ -147,6 +157,7 @@ pub(crate) fn named(store: &Store, names: &[String]) -> Result<c7::PeopleNamedRe
                     entity: one.id.0.clone(),
                     name: one.name.clone(),
                     owner: one.id.0 == store::OWNER,
+                    has_account: Some(identifiers::has_account(store.conn(), &one.id)?),
                 };
                 (c7::NameStatus::Known, Some(person))
             }

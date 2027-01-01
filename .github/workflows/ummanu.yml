@@ -1,0 +1,203 @@
+name: Ummanu
+
+# A real ummanu at the commit of ci/ummanu.pin on the runner, and sprints through it from opening to
+# close over the MCP server Paseka uses (ci/ummanu_run.py). Job `sprint`: one by calls of the script,
+# one from the owner's chat through this checkout's engine, inbox and Telegram front
+# (ci/ummanu_chat.py), then one message through qb at the pin to a fake vendor (ci/ummanu_qb.py). No
+# model call and no secret: the script writes as the sprints' observer and stands for the model, and
+# every token and password is made in the run. Job `real-model`, by hand on `main` only: the sprint
+# from the chat with Claude behind qb, on the token of the environment the owner approves.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/ummanu.yml"
+      - "ci/ummanu.pin"
+      - "ci/ummanu_chat.py"
+      - "ci/ummanu_inside.py"
+      - "ci/ummanu_qb.py"
+      - "ci/ummanu_run.py"
+      - "ci/ummanu_script.py"
+      - "ci/answer_latency.py"
+      - "ci/engine_idle.py"
+      - "ci/paseka_evals_pin_check.py"
+      - "ci/stash_seal.py"
+      - "ci/upgrade_run.py"
+      - "crates/core/src/plugins/core_skills/ummanu-sprints/SKILL.md"
+      - "crates/core/src/prompt.rs"
+      - "crates/engine/src/ummanu*.rs"
+      - "crates/engine/src/tools/ummanu.rs"
+      - "crates/engine/src/bin/paseka-ummanu.rs"
+      - "deploy/qb/*.toml.in"
+      - "ecosystem.lock"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/ummanu.yml"
+      - "ci/ummanu.pin"
+      - "ci/ummanu_chat.py"
+      - "ci/ummanu_inside.py"
+      - "ci/ummanu_qb.py"
+      - "ci/ummanu_run.py"
+      - "ci/ummanu_script.py"
+      - "ci/answer_latency.py"
+      - "ci/engine_idle.py"
+      - "ci/paseka_evals_pin_check.py"
+      - "ci/stash_seal.py"
+      - "ci/upgrade_run.py"
+      - "crates/core/src/plugins/core_skills/ummanu-sprints/SKILL.md"
+      - "crates/core/src/prompt.rs"
+      - "crates/engine/src/ummanu*.rs"
+      - "crates/engine/src/tools/ummanu.rs"
+      - "crates/engine/src/bin/paseka-ummanu.rs"
+      - "deploy/qb/*.toml.in"
+      - "ecosystem.lock"
+  workflow_dispatch:
+    inputs:
+      real_model:
+        description: Run only the sprint from the chat, with Claude on the owner's subscription (main only, the owner approves)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  sprint:
+    if: ${{ !inputs.real_model }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    # Of the job, not of the workflow: a push to main would cancel the run with the real model.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        name: The pins of ummanu and qb
+        run: |
+          sha=$(python3 ci/ummanu_run.py --pin)
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import tomllib
+          with open("ecosystem.lock", "rb") as f:
+              qb = tomllib.load(f)["products"]["qb"]
+          print(f"qb_artifact={qb['artifact']}")
+          print(f"qb_sha256={qb['sha256']}")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/ummanu
+          ref: ${{ steps.pin.outputs.sha }}
+          path: ummanu-checkout
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ummanu # of both jobs: by default the key names the job
+          save-if: ${{ github.ref == 'refs/heads/main' }} # PRs restore main's cache
+      - name: Download qb's release binary at the pin
+        env:
+          QB_ARTIFACT: ${{ steps.pin.outputs.qb_artifact }}
+          QB_SHA256: ${{ steps.pin.outputs.qb_sha256 }}
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/qb" "$QB_ARTIFACT"
+          echo "$QB_SHA256  $RUNNER_TEMP/qb" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/qb"
+      - name: The engine, the inbox, the Telegram front and paseka-ummanu of this checkout
+        timeout-minutes: 12
+        run: >-
+          cargo build --locked -p paseka-engine -p paseka-core -p paseka-channels
+          --bin paseka-engine --bin paseka-ummanu --bin paseka-inbox --bin paseka-tg
+      # The sandbox of qb's gateway connects to no other port, on loopback neither.
+      - name: Let the fake vendor listen on port 443
+        run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
+      - name: Two sprints through the real ummanu and one message through qb
+        timeout-minutes: 14
+        run: >-
+          python3 ci/ummanu_run.py ummanu-checkout target/debug/paseka-ummanu "$RUNNER_TEMP/qb"
+          "$RUNNER_TEMP/stand" "$RUNNER_TEMP/ummanu-stand"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ummanu-stand
+          path: ${{ runner.temp }}/ummanu-stand/
+          retention-days: 30
+
+  real-model:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.real_model && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    environment: ummanu-live
+    timeout-minutes: 45
+    concurrency:
+      group: ummanu-real-model
+      cancel-in-progress: false
+      queue: max # without it a newer run cancels the one that waits
+    steps:
+      # The repository has no secret of this name: GitHub would fall back to it without the environment's.
+      - name: The environment has the token
+        env:
+          HAS_TOKEN: ${{ secrets.UMMANU_LIVE_CLAUDE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != true ]; then
+            echo "::error::the environment of this job has no secret with the Claude token"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pin
+        name: The pins of ummanu and qb
+        run: |
+          sha=$(python3 ci/ummanu_run.py --pin)
+          echo "sha=$sha" | tee -a "$GITHUB_OUTPUT"
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import tomllib
+          with open("ecosystem.lock", "rb") as f:
+              qb = tomllib.load(f)["products"]["qb"]
+          print(f"qb_artifact={qb['artifact']}")
+          print(f"qb_sha256={qb['sha256']}")
+          EOF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: pasekahq/ummanu
+          ref: ${{ steps.pin.outputs.sha }}
+          path: ummanu-checkout
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ummanu
+          save-if: false # the job sprint of main keeps the cache
+      - name: Download qb's release binary at the pin
+        env:
+          QB_ARTIFACT: ${{ steps.pin.outputs.qb_artifact }}
+          QB_SHA256: ${{ steps.pin.outputs.qb_sha256 }}
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/qb" "$QB_ARTIFACT"
+          echo "$QB_SHA256  $RUNNER_TEMP/qb" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/qb"
+      - name: The engine, the inbox, the Telegram front and paseka-ummanu of this checkout
+        timeout-minutes: 12
+        run: >-
+          cargo build --locked -p paseka-engine -p paseka-core -p paseka-channels
+          --bin paseka-engine --bin paseka-ummanu --bin paseka-inbox --bin paseka-tg
+      # The driver ends itself before this limit, so that its teardown publishes the records.
+      - name: The sprint from the owner's chat with the real model
+        timeout-minutes: 27
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.UMMANU_LIVE_CLAUDE_TOKEN }}
+        run: >-
+          python3 ci/ummanu_run.py --real-model ummanu-checkout target/debug/paseka-ummanu "$RUNNER_TEMP/qb"
+          "$RUNNER_TEMP/stand" "$RUNNER_TEMP/ummanu-stand"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ummanu-real-model
+          path: ${{ runner.temp }}/ummanu-stand/
+          retention-days: 30

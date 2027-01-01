@@ -86,7 +86,10 @@ last alert.
 | `escalation_unread` | an escalation that `escalations_command` lists unread is `escalation_age_s` old | `escalations_command` (none), `escalation_age_s` (1800) | `escalation_unread:<id>` | 86400 s |
 | `bridge_token_refused` | a line of the unit `bridge_unit`'s journal within `bridge_window_s` matches `bridge_pattern` | `bridge_unit` (none), `bridge_pattern` (`token refresh refused`), `bridge_window_s` (600), `journal_command` (`journalctl --user`) | `bridge_token_refused` | 3600 s |
 | `model_changed` (2026-12-27) | the newest run of a model family of the ladder that has an answer was answered by another version than the last one told; the first version seen is only noted. No stall: the notice says from which version to which | | `model_changed:<vendor>:<family>` | 21600 s |
-| `wait_nudge_repeat` | a running card has `nudge_repeats` or more `wait_nudge` events in a row on one pid; one or two, or nudges alternating between pids, are no streak | `nudge_repeats` (3) | `wait_nudge_repeat:<card>:<pid>` | none: once per card and pid |
+| `vendor_auth` (row added 2026-12-30) | the newest decisive run of a login, a vendor's own or a via card's, was refused with HTTP 401; a later run that exited 0 or a `cooldown clear` of that name ends it | | `vendor_auth:<vendor>` or `vendor_auth:<vendor>-via-<via>` | 3600 s |
+| `wait_on_finished` (row added 2026-12-30) | a head's command has waited `finished_wait_s` on a pull request or workflow run finished for as long, and names none that is pending or could not be looked up | `finished_wait_s` (600), `gh_command` (`gh`) | `wait_on_finished:<card>:pr:<n>` or `:run:<id>` | 3600 s |
+| `wait_nudge_repeat` | a running card has `nudge_repeats` or more `wait_nudge` events in a row on one pid; one or two, or nudges alternating between pids, are no streak; the command still runs, so nudges of a turn, which name no pid, and of a command that ended are none either (2026-12-30) | `nudge_repeats` (3) | `wait_nudge_repeat:<card>:<pid>` | none: once per card and pid |
+| `disk_free` (row added 2026-12-30) | the file system of `/`, `/var`, the home or the store's directory has less than `disk_free_mb` MiB left; no alert record, see the amendment below | `disk_free_mb` (2048, above `[resources] min_free_mb`, below which no head starts) | the file system | 21600 s |
 
 The outside sources are commands the config names, so no host, unit or path is in code:
 
@@ -112,7 +115,8 @@ only writes the mark. No table is added.
 
 The text is a fixed English template per condition filled from the facts: counts, minutes, ids,
 pids and provider names. No model output, card title, command line, journal line or escalation
-text enters it.
+text enters it. Two conditions quote one, redacted and cut: `vendor_auth` the failure and `wait_on_finished` the waiting
+command.
 
 ### 6. The fallback without the dispatcher
 
@@ -174,3 +178,25 @@ after the steps of `docs/dev/runbooks/mvp-pilot-cutover.md` part 7.
   them keeps those two off.
 - The new kinds reach the secretary only after the switch to the `ulei` adapter; before it, the
   owner still gets every reminder and alert from the fallback.
+
+## Amendment of 2026-12-30: a disk that fills up is told without the store
+
+Issue #1510. On a full disk neither the store nor the owner inbox takes a write, so an alert record
+(section 5) could never tell of it. `disk_free` is therefore checked before the run opens the store,
+and its text goes to the owner at once through `paseka-tg notify`, one message for all file systems
+that are low. The time of the last notice is the age of a mark per file system in the unit's runtime
+directory (`RuntimeDirectory=paseka-hive-watchdog`, kept between runs), a tmpfs. A notice that fails
+ends the run with exit 1, so the unit's `OnFailure=` alert starts; the other conditions are still
+checked. The secretary gets no event.
+
+The next run tries a failed notice again, without a limit only when nothing went out: `paseka-tg
+notify` refused it, or its first message failed other than by a response timeout. Any other failure
+may have reached an owner (one of two owners has blocked the bot, or Telegram's answer was lost), so
+such a notice is sent 3 times at most, then again only after the cooldown. The mark counts the tries
+and is written before the send; when it cannot be written, nothing is sent, and one that is empty or
+damaged counts no try. This send gets at least 120 s, whatever `[reminders] notify_timeout_s` says:
+`paseka-tg notify` takes about 106 s to report that no connection was made, and a killed one may have
+sent something.
+
+The unit hides `/tmp` and `/var/tmp` (ADR-0042 section 8), so the check cannot see one that is a file
+system of its own.

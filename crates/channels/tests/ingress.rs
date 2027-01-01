@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,12 @@ impl FakeFiles {
             ),
         ] {
             m.insert(id.to_owned(), (path.to_owned(), data.to_vec()));
+        }
+        for (id, path, len) in [
+            ("doc-long", "documents/file_10.txt", 100 * 1024),
+            ("doc-over", "documents/file_11.txt", 100 * 1024 + 1),
+        ] {
+            m.insert(id.to_owned(), (path.to_owned(), vec![b'a'; len]));
         }
         Self(m)
     }
@@ -144,6 +151,10 @@ impl MessageTexts for FakeTexts {
             _ => None,
         }
     }
+
+    fn sent_ms(&self, _chat_id: i64, message_id: i64) -> Option<i64> {
+        (message_id == 9011).then_some(1_789_999_999_500)
+    }
 }
 
 struct Inbox(PathBuf);
@@ -173,6 +184,8 @@ struct Setup {
     zone: Zone,
     max_file_bytes: u64,
     language: Language,
+    /// The clock [`SlowFiles`] move on, instead of files that take no time.
+    slow: Option<Arc<AtomicU32>>,
 }
 
 impl Default for Setup {
@@ -182,6 +195,7 @@ impl Default for Setup {
             zone: Zone::utc(),
             max_file_bytes: 2 * 1024 * 1024,
             language: Language::Ru,
+            slow: None,
         }
     }
 }
@@ -211,7 +225,10 @@ impl H {
             language: setup.language,
         };
         let ports = Ports {
-            files: Box::new(FakeFiles::standard()),
+            files: match setup.slow {
+                Some(clock) => Box::new(SlowFiles(FakeFiles::standard(), clock)),
+                None => Box::new(FakeFiles::standard()) as Box<dyn FileSource>,
+            },
             stt: match setup.stt {
                 Stt::Says(t) => Some(Box::new(FakeStt(Some(t))) as Box<dyn Transcriber>),
                 Stt::Sequence(t) => {
@@ -521,6 +538,37 @@ fn an_edited_photo_is_dropped_without_a_download() {
     assert!(!h.inbox.0.exists());
 }
 
+#[test]
+fn an_edit_counts_from_its_own_time() {
+    let mut h = H::new();
+    assert_eq!(
+        h.only_turn(&text_update(22, 32, "text")).date,
+        1_790_000_000
+    );
+    assert_eq!(h.only_turn(&fixture("edited_text")).date, 1_790_000_100);
+}
+
+#[test]
+fn a_live_location_that_moves_starts_one_turn() {
+    let mut h = H::new();
+    let mut raw = fixture_json("location");
+    raw["message"]["location"]["live_period"] = json!(900);
+    assert_eq!(
+        h.only_turn(&Update::from_value(raw.clone()).expect("update"))
+            .kind,
+        MessageKind::Location
+    );
+    let mut message = raw["message"].take();
+    for n in 1..4 {
+        message["edit_date"] = json!(1_790_000_000 + n * 60);
+        message["location"]["latitude"] = json!(35.0 + f64::from(n) / 100.0);
+        let update = json!({"update_id": 18 + n, "edited_message": message.clone()});
+        empty(&h.send(&Update::from_value(update).expect("update"), ms(0)));
+    }
+    empty(&h.drain());
+    assert_eq!(h.ingress.stats().unhandled, 3);
+}
+
 // --- Allowlist ------------------------------------------------------------------------------
 
 #[test]
@@ -565,6 +613,61 @@ fn messages_within_two_seconds_become_one_turn() {
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].text, "первое\n\nвторое");
     assert_eq!(turns[0].message_id, Some(2));
+}
+
+/// The files of [`FakeFiles`], each download of which takes five seconds of a clock that counts
+/// milliseconds.
+struct SlowFiles(FakeFiles, Arc<AtomicU32>);
+
+impl FileSource for SlowFiles {
+    fn locate(&self, file_id: &str) -> io::Result<RemoteFile> {
+        self.0.locate(file_id)
+    }
+
+    fn download(&self, file: &RemoteFile, max_bytes: u64, out: &mut dyn Write) -> io::Result<u64> {
+        self.1.fetch_add(5_000, Ordering::Relaxed);
+        self.0.download(file, max_bytes, out)
+    }
+}
+
+#[test]
+fn a_slow_download_parts_no_file_from_its_comment_or_the_files_before_it() {
+    let document = |id: i64| {
+        with_message(
+            "document_pdf",
+            id,
+            json!({"message_id": id, "caption": null}),
+        )
+    };
+    let photo = |id: i64| {
+        let patch = json!({"message_id": id, "media_group_id": "album-1", "caption": null});
+        with_message("photo", id, patch)
+    };
+    let comment = |id: i64| text_update(id, id, "это к файлам");
+    // A file and its comment; more files than the seven seconds a turn collects for take to
+    // download; an album. What comes while a file downloads is taken right after it.
+    for updates in [
+        vec![document(1), comment(2)],
+        vec![document(1), document(2), document(3), comment(4)],
+        vec![photo(1), photo(2), photo(3), comment(4)],
+        vec![comment(1), document(2), document(3)],
+    ] {
+        let passed = Arc::new(AtomicU32::new(0));
+        let mut h = H::with(Setup {
+            slow: Some(Arc::clone(&passed)),
+            ..Setup::default()
+        });
+        let t0 = h.t0;
+        let clock = || t0 + ms(u64::from(passed.load(Ordering::Relaxed)));
+        for update in &updates {
+            empty(&h.ingress.accept_by(update, &clock));
+            empty(&h.ingress.poll(clock()));
+        }
+        let turns = h.drain();
+        assert_eq!(turns.len(), 1, "{turns:?}");
+        assert_eq!(turns[0].attachments.len(), updates.len() - 1);
+        assert!(turns[0].text.contains("это к файлам"), "{turns:?}");
+    }
 }
 
 #[test]
@@ -617,6 +720,165 @@ fn forward_and_own_question_are_told_apart() {
     );
 }
 
+/// The owner's message `n` with `text`, a reply to message `to` whose text is `quoted`.
+fn reply_update(n: i64, text: &str, to: i64, quoted: &str) -> Update {
+    let mut message = fixture_json("text")["message"].take();
+    message["message_id"] = json!(n);
+    message["text"] = json!(text);
+    message["reply_to_message"] = json!({
+        "message_id": to, "date": 1_789_000_000, "chat": {"id": 1001, "type": "private"},
+        "from": {"id": 7, "is_bot": true, "first_name": "Bot"}, "text": quoted,
+    });
+    Update::from_value(json!({"update_id": n, "message": message})).expect("update")
+}
+
+/// The turns of `updates`, each sent at its time in milliseconds, in the order they go out.
+fn turns_of(h: &mut H, updates: &[(u64, &Update)]) -> Vec<Turn> {
+    let mut out = Vec::new();
+    for (at, update) in updates {
+        out.extend(h.poll(ms(*at)));
+        out.extend(h.send(update, ms(*at)));
+    }
+    let mut turns: Vec<Turn> = out
+        .into_iter()
+        .map(|out| match out {
+            Output::Turn(turn) => turn,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    turns.extend(h.drain());
+    turns
+}
+
+#[test]
+fn replies_to_two_messages_are_two_turns_each_with_its_quote() {
+    let first = reply_update(1, "yes", 50, "Water the plants?");
+    let second = reply_update(2, "no", 51, "Mow the lawn?");
+    // Within the text batch, and after it within the quiet window of the turn.
+    for gap in [100, 1000] {
+        let turns = turns_of(&mut H::new(), &[(0, &first), (gap, &second)]);
+        let texts: Vec<String> = turns.into_iter().map(|t| t.text).collect();
+        assert_eq!(
+            texts,
+            [
+                "[Replying to: \"Water the plants?\"]\n\nyes",
+                "[Replying to: \"Mow the lawn?\"]\n\nno"
+            ],
+            "{gap} ms"
+        );
+    }
+}
+
+#[test]
+fn replies_apart_keep_the_order_they_were_sent_in_whatever_each_carries() {
+    let quoted = |to: i64, text: &str| {
+        json!({"message_id": to, "date": 1_789_000_000, "text": text,
+               "chat": {"id": 1001, "type": "private"}})
+    };
+    let to_plants = |base: &str, album: Value| {
+        with_message(
+            base,
+            1,
+            json!({"message_id": 1, "caption": "first", "media_group_id": album,
+                   "reply_to_message": quoted(50, "Water the plants?")}),
+        )
+    };
+    let second = reply_update(2, "second", 51, "Mow the lawn?");
+    let document = with_message(
+        "document_text",
+        2,
+        json!({"message_id": 2, "caption": "second",
+               "reply_to_message": quoted(51, "Mow the lawn?")}),
+    );
+    let text = reply_update(1, "first", 50, "Water the plants?");
+    for (first, second) in [
+        (&to_plants("photo", Value::Null), &second),
+        (&to_plants("photo", json!("album")), &second),
+        (&text, &document),
+    ] {
+        let turns = turns_of(&mut H::new(), &[(0, first), (100, second)]);
+        let seen: Vec<(Option<i64>, bool, bool)> = turns
+            .iter()
+            .map(|t| {
+                let has = |part: &str| t.text.contains(part);
+                (
+                    t.message_id,
+                    has("plants?") && has("first"),
+                    has("lawn?") && has("second"),
+                )
+            })
+            .collect();
+        assert_eq!(seen, [(Some(1), true, false), (Some(2), false, true)]);
+    }
+}
+
+#[test]
+fn what_is_sent_around_another_reply_stays_on_its_side_of_it() {
+    let yes = reply_update(1, "yes", 50, "Water the plants?");
+    let photo = with_message("photo", 2, json!({"message_id": 2, "caption": "this one"}));
+    let no = reply_update(3, "no", 51, "Mow the lawn?");
+    let never = reply_update(4, "never", 51, "Mow the lawn?");
+    let mut h = H::new();
+    let turns = turns_of(
+        &mut h,
+        &[(0, &yes), (1000, &photo), (1500, &no), (1550, &never)],
+    );
+    let [first, second] = &turns[..] else {
+        panic!("{turns:?}")
+    };
+    assert!(
+        first
+            .text
+            .starts_with("[Replying to: \"Water the plants?\"]\n\nyes\n\nthis one"),
+        "{}",
+        first.text
+    );
+    assert_eq!(second.text, "[Replying to: \"Mow the lawn?\"]\n\nno\nnever");
+
+    // Words after a photo that is still open do not get ahead of it into the turn before.
+    let mut raw = fixture_json("photo");
+    raw["message"]["message_id"] = json!(2);
+    raw["message"]["caption"] = json!("the lawn");
+    raw["message"]["reply_to_message"] = json!({"message_id": 51, "date": 1_789_000_000,
+        "chat": {"id": 1001, "type": "private"}, "text": "Mow the lawn?"});
+    let photo = Update::from_value(raw).expect("update");
+    let words = text_update(3, 3, "like this");
+    let mut h = H::new();
+    let turns = turns_of(&mut h, &[(0, &yes), (1000, &photo), (1100, &words)]);
+    let [first, second] = &turns[..] else {
+        panic!("{turns:?}")
+    };
+    assert_eq!(first.text, "[Replying to: \"Water the plants?\"]\n\nyes");
+    assert!(
+        second.text.starts_with("[Replying to: \"Mow the lawn?\"]")
+            && second.text.contains("the lawn")
+            && second.text.contains("like this"),
+        "{}",
+        second.text
+    );
+}
+
+#[test]
+fn a_reply_and_the_words_after_or_before_it_stay_one_turn_with_the_quote() {
+    let reply = reply_update(1, "yes", 50, "Water the plants?");
+    let same = reply_update(2, "both", 50, "Water the plants?");
+    let plain = text_update(3, 3, "please");
+    for (first, second, text) in [
+        (&reply, &same, "yes\nboth"),
+        (&reply, &plain, "yes\nplease"),
+        (&plain, &reply, "please\nyes"),
+    ] {
+        let mut h = H::new();
+        empty(&h.send(first, ms(0)));
+        empty(&h.send(second, ms(100)));
+        let texts: Vec<String> = h.drain().into_iter().map(|t| t.text).collect();
+        assert_eq!(
+            texts,
+            [format!("[Replying to: \"Water the plants?\"]\n\n{text}")]
+        );
+    }
+}
+
 #[test]
 fn a_command_sends_the_pending_turn_first_and_is_not_coalesced() {
     let mut h = H::new();
@@ -627,6 +889,68 @@ fn a_command_sends_the_pending_turn_first_and_is_not_coalesced() {
         matches!(&out[..], [Output::Turn(t), Output::Command { command: Command::Stop, message_id: 2, .. }] if t.text == "сделай отчёт")
     );
     assert_eq!(h.ingress.next_deadline(), None);
+}
+
+#[test]
+fn a_command_at_the_same_instant_comes_after_the_message_sent_before_it() {
+    let album = |update_id: i64, id: i64| {
+        let patch = json!({"message_id": id, "media_group_id": "album-1", "caption": null});
+        with_message("photo", update_id, patch)
+    };
+    let photo = |update_id| with_message("photo", update_id, json!({"caption": null}));
+    let long = "я".repeat(4000);
+    let cases = [
+        (vec![text_update(1, 1, "A")], vec![0]),
+        (vec![text_update(1, 1, &long)], vec![0]),
+        (vec![photo(1)], vec![1]),
+        (vec![album(1, 39), album(2, 40)], vec![2]),
+        // Audio shares no turn with a photo; the photo came first and leaves first.
+        (vec![photo(1), fixture("audio")], vec![1, 1]),
+    ];
+    for (before, attachments) in cases {
+        for command in ["/new", "/stop", "/secrets", "/dashboard", "/some_skill"] {
+            let mut h = H::new();
+            let mut out = Vec::new();
+            for update in &before {
+                out.extend(h.send(update, ms(0)));
+            }
+            out.extend(h.send(&text_update(90, 90, command), ms(0)));
+            let last = out.pop().expect("the command");
+            match last {
+                Output::Turn(t) => assert_eq!(t.text, command),
+                Output::Command { message_id, .. }
+                | Output::Stash { message_id, .. }
+                | Output::Dashboard { message_id, .. } => assert_eq!(message_id, 90),
+                other => panic!("{other:?}"),
+            }
+            let turns: Vec<usize> = out
+                .iter()
+                .map(|o| match o {
+                    Output::Turn(t) => t.attachments.len(),
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            assert_eq!(turns, attachments, "{command}: {out:?}");
+            assert_eq!(h.ingress.next_deadline(), None);
+        }
+    }
+}
+
+#[test]
+fn a_command_sends_open_batches_in_one_turn_in_their_order() {
+    let mut h = H::new();
+    h.send(
+        &with_message("photo", 1, json!({"caption": "первое"})),
+        ms(0),
+    );
+    h.send(&text_update(2, 2, "второе"), ms(0));
+    let out = h.send(&text_update(3, 3, "/new"), ms(0));
+    let [Output::Turn(turn), Output::Command { .. }] = &out[..] else {
+        panic!("{out:?}");
+    };
+    let (first, second) = (turn.text.find("первое"), turn.text.find("второе"));
+    assert!(first.is_some() && first < second, "{}", turn.text);
+    assert_eq!(turn.attachments.len(), 1);
 }
 
 #[test]
@@ -811,6 +1135,53 @@ fn audio_video_and_documents_get_the_reference_notes() {
             "[The user sent a text document: 'notes.txt'. Its content has been included below. The file is also \
              saved at: {}]\n\n[Content of notes.txt]:\nhello world",
             txt.attachments[0].path.display()
+        )
+    );
+}
+
+/// The text document `file_id` named `name`, message `n` of an album.
+fn album_text(n: i64, file_id: &str, name: &str) -> Update {
+    with_message(
+        "document_text",
+        n,
+        json!({"message_id": n, "media_group_id": "files", "document": {
+            "file_id": file_id, "file_name": name, "mime_type": "text/plain", "file_size": 100}}),
+    )
+}
+
+#[test]
+fn an_album_of_long_text_files_stays_under_the_engines_limit_and_names_the_rest_by_path() {
+    let mut h = H::new();
+    for n in 1..=6 {
+        let update = album_text(n, "doc-long", &format!("part{n}.txt"));
+        empty(&h.send(&update, ms(0)));
+    }
+    let turns = h.drain();
+    assert_eq!(turns.len(), 1);
+    let text = &turns[0].text;
+    assert_eq!(turns[0].attachments.len(), 6);
+    assert_eq!(text.matches("[Content of part").count(), 3);
+    assert_eq!(text.matches("Its content is not included here").count(), 3);
+    assert_eq!(text.matches("has been included below").count(), 3);
+    assert!(serde_json::to_string(text).expect("json").len() < 400 * 1024);
+    for a in &turns[0].attachments {
+        assert!(text.contains(&a.path.display().to_string()));
+    }
+    // The next turn has the whole room again.
+    let next = h.only_turn(&album_text(7, "doc-long", "part7.txt"));
+    assert_eq!(next.text.matches("[Content of part7.txt]").count(), 1);
+}
+
+#[test]
+fn a_text_file_over_a_hundred_kib_is_not_said_to_be_included() {
+    let turn = H::new().only_turn(&album_text(1, "doc-over", "long.txt"));
+    assert_eq!(
+        turn.text,
+        format!(
+            "[The user sent a text document: 'long.txt'. Its content is not included here. It is \
+             saved at: {}. Read it there before answering, instead of asking the user to paste the \
+             contents.]\n\n",
+            turn.attachments[0].path.display()
         )
     );
 }
@@ -1129,6 +1500,236 @@ fn a_mixed_batch_puts_each_transcript_under_its_own_chunk() {
     assert_eq!(turns[0].transcripts, ["their voice", "my voice"]);
 }
 
+// --- The owner's own words ------------------------------------------------------------------
+
+/// `base` with `patch`, forwarded from Test Person.
+fn forwarded(base: &str, update_id: i64, mut patch: Value) -> Update {
+    patch["forward_origin"] = fixture_json("forward_user")["message"]["forward_origin"].clone();
+    with_message(base, update_id, patch)
+}
+
+/// The own words of the one turn of `updates`, each sent at its time in milliseconds.
+fn own_words_of(h: &mut H, updates: &[(u64, &Update)]) -> Option<String> {
+    let mut turns = turns_of(h, updates);
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    turns.remove(0).own_words
+}
+
+#[test]
+fn typed_words_are_own_words_as_the_owner_typed_them() {
+    let emoji = json!({
+        "text": "@test_bot, ok \u{1f600}",
+        "entities": [{"type": "custom_emoji", "offset": 14, "length": 2, "custom_emoji_id": "53"}],
+    });
+    let turn = H::new().only_turn(&with_message("text", 1, emoji));
+    assert_eq!(
+        turn.text,
+        "ok <tg-emoji emoji-id=\"53\">\u{1f600}</tg-emoji>"
+    );
+    assert_eq!(turn.own_words.as_deref(), Some("@test_bot, ok \u{1f600}"));
+
+    let out = H::new().send(&text_update(1, 1, "/digest today"), ms(0));
+    let [Output::Turn(turn)] = &out[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(turn.own_words.as_deref(), Some("/digest today"));
+
+    let rich = json!({"text": null, "rich_message": {"blocks": [
+        {"type": "heading", "text": "Plan"},
+        {"type": "photo"},
+        {"type": "list", "items": [
+            {"has_checkbox": true, "blocks": [{"type": "paragraph", "text": "buy bread"}]}]},
+    ]}});
+    let turn = H::new().only_turn(&with_message("text", 1, rich));
+    assert_eq!(turn.text, "Plan\n[photo]\n[ ] buy bread");
+    assert_eq!(turn.own_words.as_deref(), Some("Plan\nbuy bread"));
+}
+
+#[test]
+fn the_quote_of_a_reply_is_not_in_the_own_words() {
+    let reply = reply_update(1, "yes", 50, "Water the plants?");
+    let words = own_words_of(&mut H::new(), &[(0, &reply)]);
+    assert_eq!(words.as_deref(), Some("yes"));
+
+    let part = json!({
+        "text": "that one", "quote": {"text": "the lawn", "position": 4},
+        "reply_to_message": {"message_id": 51, "date": 1_789_000_000, "text": "Mow the lawn?",
+                             "chat": {"id": 1001, "type": "private"}},
+    });
+    let turn = H::new().only_turn(&with_message("text", 1, part));
+    assert_eq!(turn.text, "[Replying to: \"the lawn\"]\n\nthat one");
+    assert_eq!(turn.own_words.as_deref(), Some("that one"));
+}
+
+#[test]
+fn nothing_the_owner_only_passed_on_is_in_the_own_words() {
+    let origin = fixture_json("forward_user")["message"]["forward_origin"].clone();
+    let command = json!([{"type": "bot_command", "offset": 0, "length": 7}]);
+    let bot = json!({"id": 9, "is_bot": true, "first_name": "B"});
+    for (name, base, patch) in [
+        (
+            "text",
+            "text",
+            json!({"text": "theirs", "forward_origin": origin}),
+        ),
+        (
+            "caption",
+            "photo",
+            json!({"caption": "theirs", "forward_origin": origin}),
+        ),
+        (
+            "voice",
+            "voice",
+            json!({"caption": "theirs", "forward_origin": origin}),
+        ),
+        (
+            "command",
+            "text",
+            json!({"text": "/theirs", "entities": command, "forward_origin": origin}),
+        ),
+        (
+            "legacy forward",
+            "text",
+            json!({"text": "theirs", "forward_date": 1_789_000_000}),
+        ),
+        (
+            "origin of an unknown kind",
+            "text",
+            json!({"text": "theirs", "forward_origin": {"type": "new"}}),
+        ),
+        (
+            "inline bot",
+            "text",
+            json!({"text": "theirs", "via_bot": bot}),
+        ),
+    ] {
+        let update = with_message(base, 1, patch);
+        assert_eq!(own_words_of(&mut H::new(), &[(0, &update)]), None, "{name}");
+    }
+}
+
+#[test]
+fn a_turn_with_forwarded_and_own_messages_has_the_own_words_of_the_own_ones() {
+    let theirs = forwarded("text", 1, json!({"message_id": 1, "text": "theirs"}));
+    let mine = text_update(2, 2, "what do you think?");
+    let more = text_update(3, 3, "be brief");
+    // Within the text batch, and after it within the quiet window of the turn.
+    for gap in [100, 500] {
+        for order in [
+            [&theirs, &mine, &more],
+            [&mine, &theirs, &more],
+            [&mine, &more, &theirs],
+        ] {
+            let updates = [(0, order[0]), (gap, order[1]), (2 * gap, order[2])];
+            assert_eq!(
+                own_words_of(&mut H::new(), &updates).as_deref(),
+                Some("what do you think?\nbe brief"),
+                "{gap} ms, {order:?}"
+            );
+        }
+    }
+
+    let theirs = forwarded("photo", 1, json!({"message_id": 1, "caption": "theirs"}));
+    let mine = with_message("photo", 2, json!({"message_id": 2, "caption": "mine"}));
+    for (first, second) in [(&theirs, &mine), (&mine, &theirs)] {
+        let words = own_words_of(&mut H::new(), &[(0, first), (100, second)]);
+        assert_eq!(words.as_deref(), Some("mine"));
+    }
+}
+
+#[test]
+fn an_own_voice_note_gives_its_transcript_and_a_forwarded_or_quoted_one_does_not() {
+    let says = |transcripts: &'static [&'static str]| {
+        H::with(Setup {
+            stt: Stt::Sequence(transcripts),
+            ..Setup::default()
+        })
+    };
+    let own = with_message(
+        "voice",
+        2,
+        json!({"message_id": 2, "caption": "from the car"}),
+    );
+    assert_eq!(
+        own_words_of(&mut says(&["buy milk"]), &[(0, &own)]).as_deref(),
+        Some("buy milk\nfrom the car")
+    );
+
+    let first = text_update(1, 1, "what is this?");
+    let theirs = forwarded("voice", 3, json!({"message_id": 3}));
+    let mixed = [(0, &first), (300, &theirs), (600, &own)];
+    assert_eq!(
+        own_words_of(&mut says(&["their voice", "my voice"]), &mixed).as_deref(),
+        Some("what is this?\nmy voice\nfrom the car")
+    );
+
+    let quoting = with_message(
+        "text",
+        2,
+        json!({"message_id": 2, "text": "and that?",
+               "reply_to_message": fixture_json("voice")["message"].clone()}),
+    );
+    let turns = turns_of(
+        &mut says(&["quoted voice"]),
+        &[(0, &first), (100, &quoting)],
+    );
+    let [turn] = &turns[..] else {
+        panic!("{turns:?}")
+    };
+    assert_eq!(turn.transcripts, ["quoted voice"]);
+    assert_eq!(turn.own_words.as_deref(), Some("what is this?\nand that?"));
+
+    let mut unheard = H::with(Setup {
+        stt: Stt::Fails,
+        ..Setup::default()
+    });
+    let voice = fixture("voice");
+    assert_eq!(own_words_of(&mut unheard, &[(0, &voice)]), None);
+}
+
+#[test]
+fn captions_are_own_words_and_the_files_under_them_are_not() {
+    let photo = |n: i64| {
+        let patch = json!({"message_id": n, "media_group_id": "album", "caption": "look"});
+        with_message("photo", n, patch)
+    };
+    let (first, second) = (photo(1), photo(2));
+    let words = own_words_of(&mut H::new(), &[(0, &first), (100, &second)]);
+    assert_eq!(words.as_deref(), Some("look\nlook"));
+
+    let captioned = with_message("document_text", 1, json!({"caption": "sum it up"}));
+    let turn = H::new().only_turn(&captioned);
+    assert!(turn.text.contains("hello world"), "{}", turn.text);
+    assert_eq!(turn.own_words.as_deref(), Some("sum it up"));
+
+    for bare in ["document_text", "sticker", "location"] {
+        let words = own_words_of(&mut H::new(), &[(0, &fixture(bare))]);
+        assert_eq!(words, None, "{bare}");
+    }
+}
+
+#[test]
+fn own_words_over_twenty_thousand_characters_are_left_out_whole() {
+    for (count, kept) in [(20_000, true), (20_001, false)] {
+        let long = "\u{e9}".repeat(count);
+        let turn = H::new().only_turn(&text_update(1, 1, &long));
+        assert_eq!(turn.text, long);
+        assert_eq!(turn.own_words, kept.then_some(long), "{count}");
+    }
+}
+
+#[test]
+fn an_internal_turn_has_no_own_words() {
+    let mut h = H::new();
+    empty(&h.send(&fixture("reaction"), ms(0)));
+    let turns = h.drain();
+    let [turn] = &turns[..] else {
+        panic!("{turns:?}")
+    };
+    assert!(turn.internal);
+    assert_eq!(turn.own_words, None);
+}
+
 // --- Reactions ------------------------------------------------------------------------------
 
 #[test]
@@ -1174,6 +1775,7 @@ fn an_owner_reaction_on_the_bots_message_is_a_feedback_mark_and_still_wakes() {
             request: FeedbackRequest::Reaction {
                 emoji: "👎".to_owned(),
                 at_ms: 1_790_000_000_000,
+                answer_ms: Some(1_789_999_999_500),
             },
         }]
     );
@@ -1182,6 +1784,36 @@ fn an_owner_reaction_on_the_bots_message_is_a_feedback_mark_and_still_wakes() {
         matches!(&woke[..], [Output::Turn(t)] if t.internal),
         "{woke:?}"
     );
+}
+
+#[test]
+fn a_bug_in_reply_to_the_bots_message_names_when_that_was_sent() {
+    let bug = |change: &dyn Fn(&mut Value)| {
+        let mut update = fixture_json("reply_text");
+        update["message"]["text"] = json!("/bug it forgot my list");
+        update["message"]["entities"] = json!([{"type": "bot_command", "offset": 0, "length": 4}]);
+        update["message"]["reply_to_message"]["date"] = json!(1_789_999_000);
+        change(&mut update["message"]);
+        let mut h = H::new();
+        let out = h.send(&Update::from_value(update).expect("update"), ms(0));
+        let [
+            Output::Feedback {
+                request: FeedbackRequest::Bug { words, answer_ms },
+                ..
+            },
+        ] = &out[..]
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(words.as_deref(), Some("it forgot my list"));
+        *answer_ms
+    };
+    assert_eq!(bug(&|_| ()), Some(1_789_999_000_000));
+    // The owner's own message, one Telegram no longer shows, and no reply at all.
+    let own = bug(&|m| m["reply_to_message"]["from"]["is_bot"] = json!(false));
+    assert_eq!(own, None);
+    assert_eq!(bug(&|m| m["reply_to_message"]["date"] = json!(0)), None);
+    assert_eq!(bug(&|m| m["reply_to_message"] = Value::Null), None);
 }
 
 #[test]
@@ -1368,6 +2000,66 @@ fn other_slash_commands_go_to_the_engine_as_a_turn() {
     assert!(
         matches!(&out[..], [Output::Turn(t)] if t.text == "/digest today" && t.kind == MessageKind::Command)
     );
+}
+
+#[test]
+fn a_slash_command_for_the_engine_carries_the_file_it_replies_to() {
+    let command = |text: &str| {
+        let mut raw = fixture_json("text");
+        let len = text.len();
+        raw["message"]["text"] = json!(text);
+        raw["message"]["entities"] = json!([{"type": "bot_command", "offset": 0, "length": len}]);
+        raw["message"]["reply_to_message"] = fixture_json("document_text")["message"].clone();
+        Update::from_value(raw).expect("update")
+    };
+    let mut h = H::new();
+    let out = h.send(&command("/translate"), ms(0));
+    let [Output::Turn(turn)] = &out[..] else {
+        panic!("{out:?}")
+    };
+    let path = turn.attachments[0].path.display().to_string();
+    assert!(
+        turn.text.ends_with(&format!(
+            "/translate\n\n[Replied-to document 'notes.txt' saved at: {path}]"
+        )),
+        "{}",
+        turn.text
+    );
+    assert!(
+        turn.text.contains("Its content is not included here"),
+        "{}",
+        turn.text
+    );
+
+    // A command `paseka-tg` answers itself downloads nothing.
+    let mut h = H::new();
+    let out = h.send(&command("/status"), ms(0));
+    assert!(matches!(&out[..], [Output::Command { .. }]), "{out:?}");
+    assert!(!h.inbox.0.exists());
+}
+
+#[test]
+fn a_file_is_said_to_be_included_exactly_when_its_content_is() {
+    let json = with_message(
+        "document_text",
+        1,
+        json!({"document": {"file_id": "doc-txt", "file_name": "a.json",
+                            "mime_type": "application/json", "file_size": 11}}),
+    );
+    let text = H::new().only_turn(&json).text;
+    assert!(
+        text.contains("has been included below") && text.contains("hello world"),
+        "{text}"
+    );
+
+    let mut raw = fixture_json("text");
+    raw["message"]["reply_to_message"] = fixture_json("document_text")["message"].clone();
+    raw["message"]["reply_to_message"]["document"]["file_name"] = json!("page.html");
+    raw["message"]["reply_to_message"]["document"]["mime_type"] = json!("application/octet-stream");
+    let text = H::new()
+        .only_turn(&Update::from_value(raw).expect("update"))
+        .text;
+    assert!(text.contains("Its content is not included here"), "{text}");
 }
 
 /// Sends `text` from the owner and serves every output against a fresh `FakeEngine`: the

@@ -800,3 +800,35 @@ fn with_lanes_a_crash_while_a_query_is_in_flight_too_is_not_charged_to_the_passa
     let passage = helper.embed_passages(&["a text"]);
     assert!(matches!(passage, Err(EmbedError::Run(_))), "{passage:?}");
 }
+
+/// With lanes, a query that misses its deadline makes the daemon kill the helper under a passage
+/// in flight: that SIGKILL is the daemon's own, neither the passage's failure nor a kill from
+/// outside, which would put the passage off.
+#[test]
+fn with_lanes_the_daemons_own_kill_for_a_late_query_is_not_charged_to_the_passage() {
+    let dir = ModelDir::new();
+    scripted::set_lanes_identity(&dir.0);
+    let path = scripted::script(&dir.0, "stalled", scripted::SWALLOW);
+    let helper = Arc::new(
+        scripted::start(&path, Duration::from_millis(200))
+            .unwrap()
+            .with_passage_deadline(Duration::from_secs(300)),
+    );
+    let h = Arc::clone(&helper);
+    let passage = scripted::call(move || h.embed_passages_traced(&["innocent fact"]));
+    let since = Instant::now();
+    while scripted::log(&dir.0, "stalled").is_empty() {
+        assert!(
+            since.elapsed() < Duration::from_secs(3),
+            "the passage is sent"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let query = helper.embed_query("a query never answered");
+    assert!(query.is_err(), "{query:?}");
+    let passage = passage.answer("the passage, its deadline 300 s");
+    assert!(
+        matches!(passage, Err((EmbedError::Down(_), false))),
+        "{passage:?}"
+    );
+}

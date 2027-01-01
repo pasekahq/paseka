@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::compress::Superseded;
 use crate::config::{self, Config};
 use crate::mcp::Server;
+use crate::own_words::OwnWords;
 use crate::policy::Origin;
 use crate::prompt::core::{Core, Offered};
 use crate::prompt::store::{self, Seed};
@@ -17,11 +18,11 @@ use crate::tools::connectors::{self, ASSISTANT_SOCKET, Broker};
 use crate::tools::redact::Redactor;
 use crate::tools::web::{DEFAULT_EXTRACT_CHAR_LIMIT, EXA_CALL_TIMEOUT, Web, clamp_char_limit};
 use crate::tools::{
-    ArchiveRead, ArchiveSearch, Budget, CorePromptPropose, DuplicateTool, Forget, GardenPropose,
-    GardenReview, GardenSearch, Memory, ReactToMessage, Reactions, Registry, ServiceUnit,
-    SessionSearch, SetModel, Stash, StashList,
+    ArchiveRead, ArchiveSearch, Budget, CorePromptPropose, DuplicateTool, Forget, GardenAnswer,
+    GardenPropose, GardenReview, GardenSearch, Memory, ReactToMessage, Reactions, Registry,
+    ServiceUnit, SessionSearch, SetModel, Stash, StashList, Ummanu,
 };
-use crate::{aim_run, archive, garden, gateway, journal};
+use crate::{aim_run, archive, garden, gateway, journal, ummanu};
 
 /// The prompt files, char limits, skills and core, and the time zone of the prompt when one is set.
 ///
@@ -92,7 +93,7 @@ pub fn tools(
 /// The directory of the owner's secrets (ADR-0128): `stash.dir`, which must be UTF-8 since the
 /// web helper's request carries it, else the one `paseka-tg` writes under `XDG_STATE_HOME` or
 /// `HOME`; `None` without any of them.
-fn stash_dir(
+pub(crate) fn stash_dir(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<PathBuf>, config::Error> {
@@ -131,8 +132,9 @@ fn web(
     }))
 }
 
-/// The garden and the archive the memory tools call, each `None` when its socket is unset, and
-/// the connectors runner's assistant socket the mail and calendar tools call (ADR-0194).
+/// The garden and the archive the memory tools call, each `None` when its socket is unset, the
+/// connectors runner's assistant socket the mail and calendar tools call (ADR-0194) and the
+/// ummanu installation the tool `ummanu` calls (ADR-0204).
 pub struct Stores {
     /// The garden of `garden.socket`.
     pub garden: Option<garden::Client>,
@@ -141,12 +143,14 @@ pub struct Stores {
     /// The mail and calendar tools, none without `connectors.run_dir` or without `gmail` or
     /// `calendar` in `connectors.enabled`.
     pub connectors: Option<connectors::Settings>,
+    /// The connection to ummanu, none without `ummanu.url`.
+    pub ummanu: Option<ummanu::Settings>,
 }
 
-/// The garden, the archive and the connectors runner the config names.
+/// The garden, the archive, the connectors runner and the ummanu installation the config names.
 ///
 /// # Errors
-/// A socket or deadline setting that cannot be used.
+/// A socket, deadline or `ummanu` setting that cannot be used.
 pub fn stores(
     config: &Config,
     env: &dyn Fn(&str) -> Option<OsString>,
@@ -155,6 +159,7 @@ pub fn stores(
         garden: garden(config, env)?,
         archive: archive(config, env)?,
         connectors: connector_tools(config, env)?,
+        ummanu: ummanu::Settings::read(config, env)?,
     })
 }
 
@@ -226,6 +231,8 @@ pub struct TurnRun<'a> {
     pub message_id: Option<u64>,
     /// Where `react_to_message` records the turn's reactions; `None` offers no such tool.
     pub reactions: Option<&'a Reactions>,
+    /// The owner's messages the tool `ummanu` may quote, the one of the turn among them.
+    pub own_words: &'a OwnWords,
 }
 
 /// Registers `session_search` over the journal file `db` for the turn of `run`, reaching the live
@@ -233,10 +240,11 @@ pub struct TurnRun<'a> {
 /// over it and `stores` when the garden or the archive is configured and `archive_read` when the
 /// archive is, then `set_model` over `gateway`, then `core_prompt_propose` over the prompts store
 /// beside `db` with the core's `seeds`, then `react_to_message` when the run records reactions,
-/// then `garden_search`, `garden_review` and `garden_propose` when the garden is configured,
-/// then the mail and calendar tools of the connectors runner's assistant socket. A
-/// tool is offered only with a store it serves beyond the journal, which `session_search` covers,
-/// so the model never meets a tool that can only answer that its store is not configured.
+/// then `garden_search`, `garden_review`, `garden_answer` and `garden_propose` when the garden is configured,
+/// then the mail and calendar tools of the connectors runner's assistant socket, then `ummanu`
+/// when `ummanu.url` is set. A tool is offered only with a store it serves beyond the journal,
+/// which `session_search` covers, so the model never meets a tool that can only answer that its
+/// store is not configured.
 ///
 /// # Errors
 /// A tool registered twice.
@@ -250,7 +258,7 @@ pub fn journal_tools(
 ) -> Result<(), DuplicateTool> {
     let (turn, origin) = (run.turn, run.origin);
     tools.register(Box::new(
-        SessionSearch::new(db.to_path_buf(), turn.session).superseding(superseded.clone()),
+        SessionSearch::new(db.to_path_buf(), turn).superseding(superseded.clone()),
     ))?;
     if stores.garden.is_some() || stores.archive.is_some() {
         tools.register(Box::new(Forget::new(
@@ -262,7 +270,7 @@ pub fn journal_tools(
         )))?;
         tools.register(Box::new(ArchiveSearch::new(
             db.to_path_buf(),
-            turn.session,
+            turn,
             stores.garden.clone(),
             stores.archive.clone(),
         )))?;
@@ -287,11 +295,16 @@ pub fn journal_tools(
     if let Some(garden) = stores.garden {
         tools.register(Box::new(GardenSearch::new(garden.clone())))?;
         tools.register(Box::new(GardenReview::new(garden.clone())))?;
+        tools.register(Box::new(GardenAnswer::new(garden.clone(), origin)))?;
         tools.register(Box::new(GardenPropose::new(garden, origin)))?;
     }
     if let Some(settings) = stores.connectors {
         let broker = Broker::new(settings.socket.clone(), turn, origin);
         connectors::register(tools, &settings, &broker)?;
+    }
+    if let Some(settings) = stores.ummanu {
+        let quotable = run.own_words.quotable(run.key);
+        tools.register(Box::new(Ummanu::new(settings, turn, origin, quotable)))?;
     }
     Ok(())
 }

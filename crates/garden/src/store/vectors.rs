@@ -5,19 +5,19 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::rows::{HOLDS, JUDGED, VISIBLE, decode_vector, decode_vector_into, encode_vector};
+use super::rows::{JUDGED, VISIBLE, decode_vector, decode_vector_into, encode_vector};
 use super::unit::Unit;
 use super::visibility::Over;
 use super::{Store, StoreError, invalid};
 use crate::model::{EntityId, FactId, Times, UnixTime, Viewer};
 
 /// The query of [`Store::each_vector_where`] with `?1` = `valid_at`, `?2` = `known_at`, `?3` =
-/// `include_private`, `?4` = the model, `?5` = the entity and the view's `facts` predicate at
-/// `?6`. Over one entity it starts from that entity's facts (index `facts_entity`) and joins their
-/// vectors: the form `?5 IS NULL OR f.entity = ?5` leaves SQLite no index but the model's, so each
-/// call read every vector of the model, and a hint over the thousands of entities that share a
-/// name held the store's write lock for most of a minute.
-fn vectors_sql(one_entity: bool, facts: &str) -> String {
+/// `include_private`, `?4` = the model, `?5` = the entity, the predicate `holds` and the
+/// view's `facts` predicate at `?6`. Over one entity it starts from that entity's facts (index
+/// `facts_entity`) and joins their vectors: the form `?5 IS NULL OR f.entity = ?5` leaves SQLite no
+/// index but the model's, so each call read every vector of the model, and a hint over the
+/// thousands of entities that share a name held the store's write lock for most of a minute.
+fn vectors_sql(one_entity: bool, holds: &str, facts: &str) -> String {
     let (from, entity) = if one_entity {
         (
             "facts f CROSS JOIN fact_vectors v ON v.fact = f.seq",
@@ -31,7 +31,7 @@ fn vectors_sql(one_entity: bool, facts: &str) -> String {
     };
     format!(
         "SELECT f.id, v.v FROM {from}
-         WHERE v.model = ?4 AND {HOLDS} AND {VISIBLE} AND {entity} AND {facts}
+         WHERE v.model = ?4 AND {holds} AND {VISIBLE} AND {entity} AND {facts}
          ORDER BY f.seq"
     )
 }
@@ -205,7 +205,7 @@ impl Store {
         known_at: UnixTime,
     ) -> Result<Vec<(FactId, Vec<f32>)>, StoreError> {
         let mut all = Vec::new();
-        self.each_vector_of(e, model, (valid_at, known_at), &mut |id, v| {
+        self.each_vector_of(e, model, (valid_at, known_at), false, &mut |id, v| {
             all.push((FactId(id.to_owned()), v.to_vec()));
             Ok(())
         })?;
@@ -213,7 +213,7 @@ impl Store {
     }
 
     /// Hands `each` the vectors of [`Store::vectors_of`] at `times`, valid and known, one after the other, only the
-    /// one it reads in memory.
+    /// one it reads in memory; with `later` those of the facts that begin after `valid_at` too.
     ///
     /// # Errors
     ///
@@ -223,9 +223,10 @@ impl Store {
         e: &EntityId,
         model: &str,
         times: (UnixTime, UnixTime),
+        later: bool,
         each: &mut EachVector<'_>,
     ) -> Result<(), StoreError> {
-        self.each_vector_where(model, times, &Over::Entity(e), each)
+        self.each_vector_where(model, times, &Over::Entity { id: e, later }, each)
     }
 
     fn each_vector_where(
@@ -236,7 +237,7 @@ impl Store {
         each: &mut EachVector<'_>,
     ) -> Result<(), StoreError> {
         let (include_private, entity, view) = over.split(6);
-        let sql = vectors_sql(entity.is_some(), &view.facts);
+        let sql = vectors_sql(entity.is_some(), over.holds(), &view.facts);
         let mut st = self.conn.prepare(&sql)?;
         let mut rows = st.query(params![
             valid_at,
@@ -609,19 +610,21 @@ mod tests {
     fn vectors_of_one_entity_reads_by_the_entity_index() {
         let store = Store::open_in_memory().unwrap();
         let entity = EntityId("e".into());
-        let over = Over::Entity(&entity);
-        let (_, id, every) = over.split(6);
-        let one = plan(&store, &vectors_sql(true, &every.facts), id);
-        assert!(
-            one.iter().any(|d| d.contains("facts_entity")),
-            "a scan of every vector of the model: {one:?}"
-        );
+        for later in [false, true] {
+            let over = Over::Entity { id: &entity, later };
+            let (_, id, every) = over.split(6);
+            let one = plan(&store, &vectors_sql(true, over.holds(), &every.facts), id);
+            assert!(
+                one.iter().any(|d| d.contains("facts_entity")),
+                "a scan of every vector of the model: {one:?}"
+            );
+        }
         let over = Over::All {
             viewer: &Viewer::Owner,
             private: true,
         };
         let (_, id, owner) = over.split(6);
-        let all = plan(&store, &vectors_sql(false, &owner.facts), id);
+        let all = plan(&store, &vectors_sql(false, over.holds(), &owner.facts), id);
         assert!(!all.iter().any(|d| d.contains("facts_entity")), "{all:?}");
     }
 }

@@ -1,7 +1,8 @@
 //! The repository `r2` from the stash entry `CLOUDFLARE_R2_BACKUP` (ADR-0163) against a scratch
 //! stash and the fake restic of `tests/common`: `plan` lists it as a copy of the first repository,
 //! `backup` probes, initialises and copies to it with its S3 keys only in the environment of its
-//! own commands, a malformed entry fails it alone, and without the entry nothing changes.
+//! own commands, a malformed entry fails it alone, without the entry nothing changes, and
+//! `r2-bucket` puts another bucket into the entry.
 
 mod common;
 
@@ -231,5 +232,80 @@ fn a_malformed_entry_is_one_failure_line_and_the_other_repositories_still_run() 
             on(&near, forget_args("paseka", &[])),
             on(&near, check_args()),
         ]
+    );
+}
+
+/// The `repository r2` line of `plan`.
+fn planned(root: &Root) -> Option<String> {
+    let lines = stdout(&root.run(&["plan"]));
+    lines.into_iter().find(|l| l.starts_with("repository r2 "))
+}
+
+#[test]
+fn r2_bucket_names_the_bucket_the_plan_shows_and_keeps_the_endpoint_and_the_keys() {
+    let root = Root::new();
+    configure(&root);
+    root.put_secret("CLOUDFLARE_R2_BACKUP", &entry());
+
+    let out = root.run(&["r2-bucket", "paseka-old-host"]);
+
+    assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
+    let lines = stdout(&out);
+    assert_eq!(
+        lines[0],
+        "r2-bucket: CLOUDFLARE_R2_BACKUP: bucket paseka-example -> paseka-old-host"
+    );
+    assert!(lines[1].contains("must be stopped first"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains(S3_SECRET)), "{lines:?}");
+    assert_eq!(
+        planned(&root),
+        Some(format!(
+            "repository r2 s3:{ENDPOINT}/paseka-old-host (copy from near) (from the stash entry \
+             CLOUDFLARE_R2_BACKUP)"
+        ))
+    );
+    let value = root.stash().get("CLOUDFLARE_R2_BACKUP").unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&value).unwrap(),
+        serde_json::json!({
+            "endpoint": ENDPOINT,
+            "bucket": "paseka-old-host",
+            "access_key_id": KEY_ID,
+            "secret_access_key": S3_SECRET,
+        })
+    );
+}
+
+#[test]
+fn r2_bucket_refuses_a_bad_name_and_a_stash_without_the_entry_and_changes_nothing() {
+    let root = Root::new();
+    configure(&root);
+    let refused = |args: &[&str], reason: &str| {
+        let out = root.run(args);
+        assert_eq!(
+            (out.status.code(), stderr(&out)),
+            (Some(1), format!("paseka-backup: r2-bucket: {reason}\n"))
+        );
+        assert_eq!(stdout(&out), Vec::<String>::new());
+    };
+    refused(
+        &["r2-bucket", "paseka-old"],
+        "the stash holds no CLOUDFLARE_R2_BACKUP; save the token with /secret \
+         CLOUDFLARE_API_TOKEN first",
+    );
+    root.put_secret("CLOUDFLARE_R2_BACKUP", &entry());
+    for name in ["Paseka-Old", "paseka_old", "ab", "--help"] {
+        refused(
+            &["r2-bucket", name],
+            &format!("{name}: a bucket must be 3 to 63 of a-z, 0-9 and -, with no - at either end"),
+        );
+    }
+    let kept = root.stash().get("CLOUDFLARE_R2_BACKUP").unwrap();
+    assert_eq!(kept, Some(entry()));
+
+    root.put_secret("CLOUDFLARE_R2_BACKUP", "not json");
+    refused(
+        &["r2-bucket", "paseka-old"],
+        "stash entry CLOUDFLARE_R2_BACKUP: the value is not a JSON object",
     );
 }

@@ -15,10 +15,11 @@ mod fake_gateway;
 use std::fs;
 use std::path::Path;
 
-use c6_wire::{Engine, OWNER, ended, start, submit};
+use c6_wire::{Engine, OWNER, ended, submit, tool_names};
 use fake_assistant::FakeAssistant;
-use fake_gateway::{Answer, FakeGateway, Scratch, call, request, text_step, tool_step, turns};
-use paseka_contracts::generated::c4g::{BlockType, TurnRequest};
+use fake_gateway::{
+    Answer, FakeGateway, Scratch, call, last_result, request, text_step, tool_step, turns,
+};
 use serde_json::{Value, json};
 
 /// The cases of the set.
@@ -51,37 +52,11 @@ fn script(turns: &[Value]) -> Vec<Answer> {
 /// `serve` against `fake` in `dir` with `main_channel = "telegram"` and the connectors runner's
 /// sockets in `dir/run`, Gmail and Calendar enabled.
 fn serve(fake: &FakeGateway, dir: &Scratch) -> Engine {
-    let config = c6_wire::config(&dir.0, fake.socket(), &dir.path("c6.sock"));
-    let text = format!(
-        "{}main_channel = \"telegram\"\n\n[connectors]\nrun_dir = \"{}\"\nenabled = \"gmail, calendar\"\n",
-        fs::read_to_string(&config).unwrap(),
+    let connectors = format!(
+        "\n[connectors]\nrun_dir = \"{}\"\nenabled = \"gmail, calendar\"\n",
         dir.path("run").display()
     );
-    fs::write(&config, text).unwrap();
-    start(&dir.0, &config)
-}
-
-/// The names of the tools `request` offered.
-fn offered(request: &TurnRequest) -> Vec<String> {
-    request
-        .tools
-        .iter()
-        .flatten()
-        .map(|t| t.name.clone())
-        .collect()
-}
-
-/// The last tool result `request` carries: the result of the one call of the step before it.
-fn last_result(request: &TurnRequest) -> String {
-    request
-        .messages
-        .iter()
-        .flat_map(|m| &m.content)
-        .filter(|b| b.r#type == BlockType::ToolResult)
-        .filter_map(|b| b.content.clone())
-        .collect::<Vec<_>>()
-        .pop()
-        .unwrap_or_else(|| panic!("no tool result in the request"))
+    c6_wire::serve(fake, dir, &connectors)
 }
 
 /// The strings of the array `value`.
@@ -121,7 +96,7 @@ fn the_mail_cases_offer_the_tools_gate_the_send_and_find_the_letter() {
             );
 
             let first = request(&sent[asked]);
-            let names = offered(&first);
+            let names = tool_names(&first);
             for tool in strings(&turn["offered"]) {
                 assert!(
                     names.iter().any(|n| n == tool),

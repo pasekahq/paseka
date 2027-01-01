@@ -140,7 +140,7 @@ def main():
 (1/3)
 -----8<----- chunk 2/3 markdownv2
 ```python
-value_63 = compute(data[63], flag=True)  # step 63 \`tick\`
+    value_63 = compute(data[63], flag=True)  # step 63 \`tick\`
     value_64 = compute(data[64], flag=True)  # step 64 \`tick\`
     value_65 = compute(data[65], flag=True)  # step 65 \`tick\`
     value_66 = compute(data[66], flag=True)  # step 66 \`tick\`
@@ -206,7 +206,7 @@ value_63 = compute(data[63], flag=True)  # step 63 \`tick\`
 \(2/3\)
 -----8<----- chunk 2/3 plain
 ```python
-value_63 = compute(data[63], flag=True)  # step 63 `tick`
+    value_63 = compute(data[63], flag=True)  # step 63 `tick`
     value_64 = compute(data[64], flag=True)  # step 64 `tick`
     value_65 = compute(data[65], flag=True)  # step 65 `tick`
     value_66 = compute(data[66], flag=True)  # step 66 `tick`
@@ -272,7 +272,7 @@ value_63 = compute(data[63], flag=True)  # step 63 `tick`
 (2/3)
 -----8<----- chunk 3/3 markdownv2
 ```python
-value_125 = compute(data[125], flag=True)  # step 125 \`tick\`
+    value_125 = compute(data[125], flag=True)  # step 125 \`tick\`
     value_126 = compute(data[126], flag=True)  # step 126 \`tick\`
     value_127 = compute(data[127], flag=True)  # step 127 \`tick\`
     value_128 = compute(data[128], flag=True)  # step 128 \`tick\`
@@ -313,7 +313,7 @@ value_125 = compute(data[125], flag=True)  # step 125 \`tick\`
 Готово \(см\. выше\)\. \(3/3\)
 -----8<----- chunk 3/3 plain
 ```python
-value_125 = compute(data[125], flag=True)  # step 125 `tick`
+    value_125 = compute(data[125], flag=True)  # step 125 `tick`
     value_126 = compute(data[126], flag=True)  # step 126 `tick`
     value_127 = compute(data[127], flag=True)  # step 127 `tick`
     value_128 = compute(data[128], flag=True)  # step 128 `tick`

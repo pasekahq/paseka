@@ -17,9 +17,10 @@ use rustix::fs::{FlockOperation, flock};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Context, MEMORY, Output, Tool, bound, create_exclusive, failure, file_name, json_array,
-    json_ascii, json_object, json_str, object_schema, os_error_text, py_str, py_strip,
-    python_os_error, random_hex, realpath, sanitize_tool_error, thousands, truthy, type_name,
+    Context, MEMORY, Output, Tool, bound, choice_arg, failure, file_name, json_array, json_ascii,
+    json_object, json_str, object_schema, os_error_text, publish, py_str, py_strip,
+    python_os_error, random_hex, realpath, sanitize_tool_error, text_arg, thousands, truthy,
+    type_name,
 };
 use crate::prompt::Brain;
 use crate::prompt::memory::{ENTRY_DELIMITER, Target, char_count, entries, parse, raw, usage_pct};
@@ -387,15 +388,9 @@ impl Tool for Memory {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["add", "replace", "remove"]},
-                "content": {
-                    "type": "string",
-                    "description": "Entry content for add/replace. Alias: 'new_text'."
-                },
-                "new_text": {"type": "string", "description": "Alias for 'content' in a batch op."},
-                "old_text": {
-                    "type": "string",
-                    "description": "Substring identifying the entry for replace/remove."
-                }
+                "content": text_arg("Entry content for add/replace. Alias: 'new_text'."),
+                "new_text": text_arg("Alias for 'content' in a batch op."),
+                "old_text": text_arg("Substring identifying the entry for replace/remove.")
             },
             "required": ["action"]
         });
@@ -404,36 +399,31 @@ impl Tool for Memory {
             description: DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "action": {
-                        "type": "string",
-                        "enum": ["add", "replace", "remove"],
-                        "description": "The action to perform (single-op shape). Omit when \
-                                        using 'operations'."
-                    },
-                    "target": {
-                        "type": "string",
-                        "enum": ["memory", "user"],
-                        "description": "Which memory store: 'memory' for personal notes, 'user' \
-                                        for user profile."
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "The entry content. Required for 'add' and 'replace' \
-                                        (single-op shape). Alias: 'new_text' is also accepted \
-                                        (mirrors old_text)."
-                    },
-                    "old_text": {
-                        "type": "string",
-                        "description": "REQUIRED for 'replace' and 'remove' (single-op shape): a \
-                                        short unique substring identifying the existing entry \
-                                        to modify. Omit only for 'add'."
-                    },
-                    "new_text": {
-                        "type": "string",
-                        "description": "Alias for 'content' (single-op shape). Provided so the \
-                                        replace/remove old_text/new_text pairing works; if both \
-                                        are set, 'content' wins."
-                    },
+                    "action": choice_arg(
+                        &["add", "replace", "remove"],
+                        "The action to perform (single-op shape). Omit when \
+                         using 'operations'."
+                    ),
+                    "target": choice_arg(
+                        &["memory", "user"],
+                        "Which memory store: 'memory' for personal notes, 'user' \
+                         for user profile."
+                    ),
+                    "content": text_arg(
+                        "The entry content. Required for 'add' and 'replace' \
+                         (single-op shape). Alias: 'new_text' is also accepted \
+                         (mirrors old_text)."
+                    ),
+                    "old_text": text_arg(
+                        "REQUIRED for 'replace' and 'remove' (single-op shape): a \
+                         short unique substring identifying the existing entry \
+                         to modify. Omit only for 'add'."
+                    ),
+                    "new_text": text_arg(
+                        "Alias for 'content' (single-op shape). Provided so the \
+                         replace/remove old_text/new_text pairing works; if both \
+                         are set, 'content' wins."
+                    ),
                     "operations": {
                         "type": "array",
                         "description": "Batch shape: a list of operations applied atomically in \
@@ -716,15 +706,7 @@ fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
     let dir = real.parent().unwrap_or(Path::new(""));
     fs::create_dir_all(dir)?;
     let temp = dir.join(format!(".mem_{}.tmp", random_hex(4)?));
-    let written = create_exclusive(&temp, 0o600).and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&temp, &real)
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written
+    publish((&temp, &real), text, (0o600, None), true)
 }
 
 #[cfg(test)]

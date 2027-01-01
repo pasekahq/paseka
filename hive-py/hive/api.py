@@ -4,6 +4,7 @@
 terminal state. A future fast lane (retrieval cards) reuses both: create + wait(5s),
 otherwise the result arrives later as an event.
 """
+import itertools
 import json
 import math
 import re
@@ -13,7 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import liveness, store
+from . import liveness, start_latency, store
 from .classification import CLASSES, source_class
 
 KINDS = {'task': 'task', 'epic': 'epic', 'recurring': 'recurring'}   # kind -> lane. Only 'task' launches heads.
@@ -139,11 +140,14 @@ def validate_assignment(assignee, on_unavailable, executors):
 
 def call_executor(cfg, name, *args, stdin_text=None):
     """Run one call of external executor `name`'s client command with `args` and `stdin_text` on its stdin (none when
-    None), within its call_timeout_s; the answer is the caller's to read."""
-    ec = cfg['executors'][name]
+    None), within its call_timeout_s; the answer is the caller's to read, bytes that are not UTF-8 replaced. An executor
+    the config does not name is an OSError, as a client that cannot start."""
+    ec = cfg.get('executors', {}).get(name)
+    if ec is None:
+        raise FileNotFoundError(f'{name} is not configured')
     feed = {'stdin': subprocess.DEVNULL} if stdin_text is None else {'input': stdin_text}
     return subprocess.run(list(ec['command']) + list(args), capture_output=True, text=True,
-                          timeout=ec['call_timeout_s'], **feed)
+                          errors='replace', timeout=ec['call_timeout_s'], **feed)
 
 
 def validate_external(cfg, executor, kind, assignee, model, effort, panel, task_type):
@@ -248,6 +252,12 @@ def owner_card(card):
     return card['card_class'] == 'owner_task'
 
 
+def event_turn(card):
+    """The card of the turn of an inbox event (ADR-0140 section 12): the engine's own session tells its result, so the
+    hive publishes no end of it, and it holds no head slot, so it neither stops nor delays another card."""
+    return card['card_class'] == TURN and not card['owner_visible']
+
+
 ADMISSION_CLASSES = ('urgent', 'owner', 'followup', 'priority', 'background')
 # The urgent lane's headroom: urgent-lane head runs may raise the task lane's one count of head runs, ordinary runs
 # included, to concurrency plus this; an ordinary start stops at concurrency.
@@ -257,9 +267,11 @@ OVERLOAD_REQUEUED = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id 
     AND json_extract(e.data, '$.run')=r.id)"""
 # SQL: the card of alias c is final (store.is_final).
 CARD_FINAL = f"(c.state IN ({', '.join(repr(s) for s in store.TERMINAL)}) AND c.wait_reason IS NULL)"
-# SQL: the run of alias r of card alias c holds a head slot: a head's, or the engine run of a turn card that is not
-# final; never a script's. A final card's turn run holds none while its stop is pending (Dispatcher.reap_external).
-HEAD_SLOT = f"(r.vendor IS NOT c.executor OR (c.card_class='turn' AND NOT {CARD_FINAL})) AND c.script IS NULL"
+# SQL: the run of alias r of card alias c holds a head slot: a head's, or the engine run of an owner's turn card that is
+# not final; never a script's nor an inbox event's turn (event_turn). A final card's turn run holds none while its stop
+# is pending (Dispatcher.reap_external).
+HEAD_SLOT = (f"(r.vendor IS NOT c.executor OR (c.card_class='turn' AND c.owner_visible=1 AND NOT {CARD_FINAL})) "
+             'AND c.script IS NULL')
 # The engine client's stderr when its engine holds no turn of the job: `<method>: 404 not_found: <message>` (C6),
 # exit 1. The turn is over: an ended turn the engine dropped, or one lost with its restart.
 TURN_GONE = ' 404 not_found: '
@@ -275,15 +287,15 @@ URGENT_RUN = """EXISTS (SELECT 1 FROM events e WHERE e.card_id=r.card_id AND e.k
 
 def admission_class(card, cfg):
     """The card's admission class; the dispatcher launches classes in ADMISSION_CLASSES order in every pool. An owner
-    card created urgent is `urgent` at any step while queued or in review, as is a turn card and a card of an urgent
-    source."""
+    card created urgent is `urgent` at any step while queued or in review, as is an owner's turn card and a card of an
+    urgent source; an inbox event's turn card is `background`."""
     adm = cfg['admission']
     def sourced(sources):
         return card['source'] in sources or any(card['source'] == s + ':conditional' for s in sources)
     if owner_card(card) and card['urgent'] and card['state'] in ('queued', 'review'):
         return 'urgent'
     if card['card_class'] == TURN:
-        return 'urgent'
+        return 'background' if event_turn(card) else 'urgent'
     if sourced(adm['urgent_sources']):
         return 'urgent'
     if owner_card(card):
@@ -563,17 +575,22 @@ def turn_body(description, details):
     return f'{description.strip()}\n\n{details.strip()}'
 
 
-def turn_fields(turn, title, goal, description, details, created_by):
-    """The validated fields of the `turn` card of the detached owner turn `turn`: the owner's words verbatim as its
+EVENT_ID = re.compile(r'[a-zA-Z0-9:_-]{1,96}')
+
+
+def turn_fields(turn, title, goal, description, details, created_by, event=None):
+    """The validated fields of the `turn` card of the detached turn `turn`: the owner's words verbatim as its
     goal, its description and the details naming the owner session and the turn as its body, idempotent by the turn;
-    owner-visible, no judge, no reviewer."""
+    owner-visible unless it is the turn of inbox event `event` (event_turn), no judge, no reviewer."""
+    if event is not None and not EVENT_ID.fullmatch(event):
+        raise CardError('event must be an inbox event id: 1 to 96 of a-z A-Z 0-9 : _ -')
     if not isinstance(turn, str) or not TURN_ID.fullmatch(turn):
         raise CardError('turn must be a turn id: 1 to 128 of a-z A-Z 0-9 : . _ -')
     for name, text in (('title', title), ('goal', goal), ('description', description), ('details', details),
                        ('created_by', created_by)):
         if not (text or '').strip():
             raise CardError(f'{name} is required')
-    return dict(card_class=TURN, owner_visible=1, kind='task', lane=KINDS['task'], title=title.strip(), goal=goal,
+    return dict(card_class=TURN, owner_visible=int(event is None), kind='task', lane=KINDS['task'], title=title.strip(), goal=goal,
                 acceptance='true', acceptance_kind='command', judge_criteria=None, deny_tools='[]',
                 body=turn_body(description, details), step=1, review=0, task_type='general', source=f'turn:{turn}',
                 created_by=created_by.strip(), idem_key=f'turn:{turn}', priority=100, not_before=None, assignee=None,
@@ -709,6 +726,17 @@ def card_row(conn, card_id):
     return row
 
 
+def waits_for(conn, card_id, other_id):
+    """Whether `card_id` is `other_id` or waits for it, directly or through other cards: a card waits for its blockers,
+    an epic for its required children."""
+    return conn.execute("""WITH RECURSIVE upstream(id) AS (
+                             SELECT ? UNION
+                             SELECT CASE l.kind WHEN 'blocked_by' THEN l.target_id ELSE l.card_id END
+                             FROM upstream u JOIN links l ON (l.card_id=u.id AND l.kind='blocked_by')
+                                                          OR (l.target_id=u.id AND l.kind='parent' AND l.optional=0))
+                           SELECT 1 FROM upstream WHERE id=?""", (card_id, other_id)).fetchone() is not None
+
+
 def link_blocker(conn, card, blocker_id, actor, now):
     """Inside a tx. Store `card` blocked_by `blocker_id`; False when the link already exists.
     Rejects an unlinkable card state, an unknown blocker, a self link and a link that closes a cycle."""
@@ -722,11 +750,7 @@ def link_blocker(conn, card, blocker_id, actor, now):
     if conn.execute("SELECT 1 FROM links WHERE card_id=? AND kind='blocked_by' AND target_id=?",
                     (card['id'], blocker_id)).fetchone():
         return False
-    cycle = conn.execute("""WITH RECURSIVE upstream(id) AS (
-                              SELECT ? UNION SELECT l.target_id FROM links l JOIN upstream u ON l.card_id=u.id
-                              WHERE l.kind='blocked_by')
-                            SELECT 1 FROM upstream WHERE id=?""", (blocker_id, card['id'])).fetchone()
-    if cycle:
+    if waits_for(conn, blocker_id, card['id']):
         raise CardError(f"card {blocker_id} already depends on {card['id']}; the link would close a cycle")
     conn.execute("INSERT INTO links(card_id,kind,target_id,created_at) VALUES(?,'blocked_by',?,?)",
                  (card['id'], blocker_id, now))
@@ -735,15 +759,16 @@ def link_blocker(conn, card, blocker_id, actor, now):
 
 
 def wait_for_blockers(conn, card, actor):
-    """Inside a tx. Park a created or queued card in blocked while any of its blockers is not done."""
+    """Inside a tx. Park a created or queued card in blocked while any of its blockers is not done; whether it did."""
     if card['state'] not in ('created', 'queued'):
-        return
+        return False
     pending = [b['id'] for b in store.blockers(conn, card['id']) if b['state'] not in ('done', 'cancelled')]
     if not pending:
-        return
+        return False
     if not store.cas_card(conn, card, 'blocked', wait_reason=WAIT_DEPENDENCY, executor_wait=None):
         raise CardError(f"card {card['id']} changed concurrently")
     store.event(conn, card['id'], 'dependency_wait', {'blockers': pending}, actor=actor)
+    return True
 
 
 def add_blocker(conn, card_id, blocker_id, actor='secretary'):
@@ -796,6 +821,8 @@ def link_parent(conn, card, epic_id, optional, actor, now):
                             SELECT 1 FROM ancestors WHERE id=?""", (epic_id, card['id'])).fetchone()
     if cycle:
         raise CardError(f"epic {epic_id} already descends from {card['id']}; the link would close a cycle")
+    if not optional and waits_for(conn, card['id'], epic_id):
+        raise CardError(f"card {card['id']} already depends on epic {epic_id}; the link would close a cycle")
     data = {'child': card['id'], 'epic': epic_id, 'optional': bool(optional)}
     if current is None:
         conn.execute("INSERT INTO links(card_id,kind,target_id,created_at,optional) VALUES(?,'parent',?,?,?)",
@@ -1203,6 +1230,34 @@ def head_works(conn, card, alive):
     return any(alive(run) for run in runs)
 
 
+def run_open(conn, card):
+    """Whether a run of the card holds its slot or its result still waits for the dispatcher: a claimed one, one whose
+    process is gone before the hive recorded its end, or a recorded end not handled yet."""
+    ended = ','.join('?' * len(store.FINISHED_RUN))
+    return conn.execute(f"SELECT 1 FROM runs WHERE card_id=? AND (status IN ('starting','running') "
+                        f'OR (handled=0 AND status IN ({ended})))', (card['id'], *store.FINISHED_RUN)).fetchone() is not None
+
+
+def brief(conn, card_id, alive=liveness.alive, cgroup_root=liveness.CGROUP_ROOT):
+    """The card as the MCP tool `hive_show` reads it, a few KiB plus its result and one report however long its history
+    is: the card's state, `counts` of its rows by table, and in `runs` its newest run with a report. None for no card."""
+    c = conn.execute('SELECT * FROM cards WHERE id=?', (card_id,)).fetchone()
+    if c is None:
+        return None
+    out = {k: c[k] for k in ('id', 'title', 'kind', 'state', 'round', 'wait_reason', 'block_reason', 'result',
+                             'created_at', 'updated_at', 'finished_at')}
+    out.update(two_facts(conn, c, alive, cgroup_root))
+    out['counts'] = {t: conn.execute(f'SELECT count(*) FROM {t} WHERE card_id=?', (card_id,)).fetchone()[0]
+                     for t in ('runs', 'gates', 'events')}
+    out['counts']['instances'] = conn.execute("SELECT count(*) FROM links WHERE target_id=? AND kind='series'",
+                                              (card_id,)).fetchone()[0]
+    reported = (dict(r) for r in conn.execute(
+        """SELECT id, round, role, vendor, status, outcome, started_at, ended_at, report FROM runs
+           WHERE card_id=? AND report IS NOT NULL ORDER BY id DESC""", (card_id,)) if r['report'].strip())
+    out['runs'] = list(itertools.islice(reported, 1))
+    return out
+
+
 def two_facts(conn, card, alive, cgroup_root):
     """`working` and `owner_question` of a card for `list` and `show`: independent, so both can hold. `working` is None
     on a host whose user manager cannot be read."""
@@ -1226,12 +1281,17 @@ def placement(conn, card, now, alive):
             return waiting('external', 'executor', card['executor'])
         if card['retry_at'] is not None and card['retry_at'] > now:
             return waiting('external', 'retry', until=card['retry_at'])
+        if run_open(conn, card):
+            return 'in_progress', None
         return waiting('slot', 'queue')
     if state == 'check':
         if conn.execute('SELECT 1 FROM gate_jobs WHERE card_id=?', (card['id'],)).fetchone():
             return 'in_progress', None
         if card['retry_at'] is not None and card['retry_at'] > now:
             return waiting('external', 'retry', f"tag {card['tag']}" if card['tag'] is not None else None, until=card['retry_at'])
+        # A passed gate leaves only the judge, also between the gate's claim and the judge's.
+        if conn.execute('SELECT 1 FROM gates WHERE card_id=? AND round=? AND passed=1', (card['id'], card['round'])).fetchone():
+            return 'in_progress', None
         return waiting('slot', 'queue')
     if state == 'done':
         return ('done' if finish_time(card) >= now - DONE_WINDOW_S else None), None
@@ -1267,7 +1327,8 @@ def placement(conn, card, now, alive):
 # by state; the latest of them is its `waiting_since`. Kinds written next to each state change in api.py and
 # dispatcher.py. A running, review or check card waits when it is not in progress: its kinds are those that start or
 # end its claim, run or gate job, so the latest marks when it last stopped being in progress. Notes written while the
-# card stays where it is (steer, tagged, assigned, executor_wait, budget_wait, panel_wait, launch_error, ...) do not count.
+# card stays where it is (steer, tagged, assigned, executor_wait, budget_wait, panel_wait, launch_error,
+# card_error, ...) do not count.
 WAITING_SINCE_EVENTS = {
     'created': ('created', 'dependency_cleared'),
     'queued': ('queued', 'retry', 'deferred', 'dispute_resolved', 'owner_answered', 'assignee_provider_wait',
@@ -1294,11 +1355,53 @@ def waiting_since(conn, card, now):
     """When a card in the 'waiting' column entered the state it waits in: the latest of its WAITING_SINCE_EVENTS,
     else its updated_at; never after `now` nor before its created_at. One read of the card's events by events_card."""
     key = (card['state'], card['wait_reason']) if card['state'] == 'blocked' else card['state']
-    kinds = WAITING_SINCE_EVENTS[key]
-    row = conn.execute(f"SELECT at FROM events WHERE card_id=? AND kind IN ({','.join('?' * len(kinds))}) "
-                       'ORDER BY id DESC LIMIT 1', (card['id'], *kinds)).fetchone()
-    since = row['at'] if row is not None else card['updated_at']
+    event = last_event(conn, card, WAITING_SINCE_EVENTS[key])
+    since = event['at'] if event is not None else card['updated_at']
     return max(card['created_at'], min(since, now))
+
+
+# The events since which a queued card could start: those that queued it, but its creation (or its last blocker's end)
+# in place of the dispatcher's `queued`, which only the next tick writes, and a hold or backoff lifted by hand.
+STARTABLE_SINCE_EVENTS = (*WAITING_SINCE_EVENTS['created'], *(k for k in WAITING_SINCE_EVENTS['queued'] if k != 'queued'),
+                          'released', 'retry_now')
+
+
+def startable_since(conn, card, now, round_no, member=None):
+    """Since when a card about to be claimed at `now` could have started this head: when it entered its state
+    (STARTABLE_SINCE_EVENTS for a queued one), or the end of its hold or of its round's backoff if that is later. The
+    hold of a launch that raised (Dispatcher.card_error) is part of the wait. On a running panel card, `member` waits
+    from its own last attempt's end, the synthesis from the last report, any other member as long as the round's first."""
+    if card['state'] == 'running':
+        since = panel_since(conn, card, round_no, member)
+    else:
+        kinds = STARTABLE_SINCE_EVENTS if card['state'] == 'queued' else WAITING_SINCE_EVENTS[card['state']]
+        event = last_event(conn, card, kinds)
+        since = event['at'] if event is not None else card['updated_at']
+    # The card's own retry_at may be cleared by another member's claim or moved by card_error, and a later `retry` without
+    # a backoff leaves an earlier one in force.
+    backoff = conn.execute("""SELECT max(json_extract(data, '$.retry_at')) FROM events WHERE card_id=? AND kind='retry'
+                              AND id>(SELECT coalesce(max(id), 0) FROM events WHERE card_id=? AND kind='retry_now')""",
+                           (card['id'], card['id'])).fetchone()[0]
+    return max(card['created_at'], min(max(since, card['not_before'] or 0, backoff or 0), now))
+
+
+def panel_since(conn, card, round_no, member):
+    """`startable_since` of a head of a panel round that already has a run."""
+    ran = conn.execute('SELECT id, member, ended_at FROM runs WHERE card_id=? AND round=? AND member IS NOT NULL',
+                       (card['id'], round_no)).fetchall()
+    ended = [r for r in ran if r['ended_at'] is not None]
+    before = [r for r in ended if r['member'] == member] or (ended if member == store.SYNTHESIS else [])
+    if before:
+        return max(r['ended_at'] for r in before)
+    first = conn.execute(f"SELECT min(waited_from) FROM head_starts WHERE run_id IN ({','.join('?' * len(ran))})",
+                         [r['id'] for r in ran]).fetchone()[0]
+    return card['updated_at'] if first is None else first
+
+
+def last_event(conn, card, kinds):
+    """The card's latest event of `kinds`, None without one."""
+    return conn.execute(f"SELECT at FROM events WHERE card_id=? AND kind IN ({','.join('?' * len(kinds))}) "
+                        'ORDER BY id DESC LIMIT 1', (card['id'], *kinds)).fetchone()
 
 
 def finish_time(card):
@@ -1312,14 +1415,17 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
     `archive_limit` newest archived cards. Every entry says whether a head works on it (`working`) and what it asks the
     owner (`owner_question`), two facts that do not exclude each other.
     `alive(run, cgroup_root)` is the process probe of active runs. 'series' lists the open series off the board
-    (board_series)."""
+    (board_series), 'start_latency' the last day's head starts (start_latency.figures)."""
     columns = {name: [] for name in BOARD_COLUMNS}
     archive = []
     for card in conn.execute(BOARD_CARDS).fetchall():
-        column, wait = placement(conn, card, now, lambda run: alive(run, cgroup_root))
+        def probe(run):
+            return alive(run, cgroup_root)
+        column, wait = placement(conn, card, now, probe)
         entry = {k: card[k] for k in BOARD_FIELDS}
         entry['finished_at'] = finish_time(card) if column in ('done', None) else None
-        entry['working'] = column == 'in_progress' and card['state'] != 'check'  # check: a gate or judge, no head
+        # In progress without a head: a gate or judge, or a head that exited and whose end is not handled yet.
+        entry['working'] = column == 'in_progress' and head_works(conn, card, probe)
         entry['owner_question'] = owner_question(conn, card)
         if wait is not None:
             entry.update(wait, waiting_since=waiting_since(conn, card, now))
@@ -1328,7 +1434,7 @@ def board(conn, now, archive_limit=0, alive=liveness.alive, cgroup_root=liveness
     columns['done'].sort(key=lambda e: e['finished_at'], reverse=True)
     archive.sort(key=lambda e: e['finished_at'], reverse=True)
     return {'now': now, 'done_window_s': DONE_WINDOW_S, 'columns': columns, 'archive': archive[:archive_limit],
-            'series': board_series(conn)}
+            'series': board_series(conn), 'start_latency': start_latency.figures(conn, now)}
 
 
 def wait(conn, card_id, timeout, poll=0.25):

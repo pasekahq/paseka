@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use paseka_contracts::generated::c8::Mark;
-use rusqlite::{Connection, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{Error, Journal, Turn, exists};
 
@@ -148,6 +148,44 @@ pub(super) fn sign(conn: &Connection, start: Turn, turn: Turn, prompt: i64) -> R
     conn.execute(
         "UPDATE marks SET lifted_provenance=?2 WHERE lifted_provenance=?1",
         [&made, &signed],
+    )?;
+    Ok(())
+}
+
+/// Copies the live marks of a detached turn's request, which its parent session holds, to the copy
+/// of it that background session `session` has just got as its `count` messages from `first` on: a
+/// message forgotten while the turn ran stays forgotten, also when the turn runs again with it. To
+/// run before [`sign`], so that a mark of the same turn is signed on both.
+pub(super) fn follow(
+    conn: &Connection,
+    session: u64,
+    first: i64,
+    count: usize,
+) -> Result<(), Error> {
+    let request: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT m.session, min(m.seq) FROM detached d JOIN sessions s ON s.id = d.session \
+             JOIN messages m ON m.session = s.parent AND m.turn = d.parent_turn \
+             AND m.origin = 'turn' WHERE d.session = ?1 GROUP BY m.session",
+            [session.cast_signed()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((parent, seq)) = request else {
+        return Ok(());
+    };
+    conn.execute(
+        "INSERT INTO marks (n, at, reason, provenance) \
+         SELECT c.n, k.at, k.reason, k.provenance FROM messages p \
+         JOIN marks k ON k.n = p.n AND k.lifted_at IS NULL \
+         JOIN messages c ON c.n = ?3 + p.seq - ?2 AND c.message = p.message \
+         WHERE p.session = ?1 AND p.seq >= ?2 AND p.seq < ?2 + ?4",
+        params![
+            parent,
+            seq,
+            first,
+            i64::try_from(count).unwrap_or(i64::MAX - seq)
+        ],
     )?;
     Ok(())
 }

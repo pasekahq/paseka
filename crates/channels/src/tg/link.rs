@@ -202,7 +202,6 @@ impl Link {
             outbox: outbox.clone(),
             zone,
             language,
-            engine_failed: FailureReply::EngineUnreachable.text(language),
             restarting: FailureReply::EngineRestarting.text(language),
             echo_transcripts,
             hold,
@@ -334,6 +333,7 @@ fn system_event(chat_id: i64, text: String) -> Turn {
         date: 0,
         kind: MessageKind::Text,
         text,
+        own_words: None,
         context: None,
         attachments: Vec::new(),
         transcripts: Vec::new(),
@@ -348,7 +348,6 @@ struct Worker {
     outbox: Outbox,
     zone: Zone,
     language: Language,
-    engine_failed: &'static str,
     restarting: &'static str,
     echo_transcripts: bool,
     hold: Hold,
@@ -574,7 +573,7 @@ impl Worker {
                     &self.outbox,
                     turn.chat_id,
                     turn.message_id,
-                    self.engine_failed,
+                    not_taken(failure.as_ref()).text(self.language),
                 );
                 return Ok(());
             }
@@ -588,7 +587,7 @@ impl Worker {
                 &self.outbox,
                 turn.chat_id,
                 turn.message_id,
-                self.engine_failed,
+                FailureReply::EngineUnreachable.text(self.language),
             );
         }
         Ok(())
@@ -609,15 +608,25 @@ impl Worker {
             (Ok(text), None | Some(c6::Error::Remote { .. })) => text,
             (Ok(_), Some(e)) => {
                 failed(chat_id, &e.to_string(), failure.as_ref());
-                self.engine_failed.to_owned()
+                not_taken(failure.as_ref()).text(self.language).to_owned()
             }
             (Err(e), _) => {
                 failed(chat_id, &e.message, failure.as_ref());
-                self.engine_failed.to_owned()
+                not_taken(failure.as_ref()).text(self.language).to_owned()
             }
         };
         deliver(&self.outbox, chat_id, Some(message_id), text);
         Ok(())
+    }
+}
+
+/// The reply to a turn or a command the engine did not take, by the `failure` of its call; without
+/// one the engine answered and refused, as it does with a full queue.
+fn not_taken(failure: Option<&c6::Error>) -> FailureReply {
+    match failure {
+        None | Some(c6::Error::Remote { .. }) => FailureReply::EngineRefused,
+        Some(c6::Error::RequestTooLarge(_)) => FailureReply::RequestTooLarge,
+        Some(_) => FailureReply::EngineUnreachable,
     }
 }
 

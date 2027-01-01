@@ -87,6 +87,8 @@ pub struct Plan {
     places: Vec<Place>,
     profile: Vec<(usize, c7::PlacesProfileRequest)>,
     unconfirmed: usize,
+    /// The keys of the unconfirmed values under a place heading, which no write checks.
+    unconfirmed_keys: Vec<(usize, String)>,
 }
 
 impl Plan {
@@ -153,16 +155,28 @@ impl Written {
 }
 
 /// Parses `text`, the places file `file_name`, and rehearses its writes at `now`: the plan of a
-/// file without a refused line.
+/// file without a refused line. The lines under a refused heading are rehearsed too, under a name
+/// of their own in a rehearsal of their own, so one run names every refused line.
 ///
 /// # Errors
 ///
 /// [`ImportError::Refused`] with every refused line, by line number;
 /// [`ImportError::Failed`] when the rehearsal itself fails.
 pub fn check(text: &str, file_name: &str, now: UnixTime) -> Result<Plan, ImportError> {
-    let (plan, mut refused) = parse(text, file_name);
+    let (plan, headless, mut refused) = parse(text, file_name);
     let mut rehearsal = Rehearsal::new(now).map_err(ImportError::Failed)?;
     refused.extend(write(&plan, &mut rehearsal)?.refused);
+    for (line, key) in &plan.unconfirmed_keys {
+        match rehearsal.place_key(key) {
+            Ok(()) => {}
+            Err(CallError::Refused(rule, m)) => refused.push(RefusedLine::new(*line, &rule, m)),
+            Err(CallError::Failed(m)) => return Err(ImportError::Failed(m)),
+        }
+    }
+    if !headless.places.is_empty() {
+        let mut rehearsal = Rehearsal::new(now).map_err(ImportError::Failed)?;
+        refused.extend(write(&headless, &mut rehearsal)?.refused);
+    }
     if refused.is_empty() {
         return Ok(plan);
     }
@@ -277,19 +291,24 @@ struct Field<'a> {
     bracket: Option<(&'a str, &'a str)>,
 }
 
-/// The plan of `text` with every line its syntax refuses.
-fn parse(text: &str, file_name: &str) -> (Plan, Vec<RefusedLine>) {
+/// The plan of `text`, a plan of the places whose heading is refused, for a rehearsal only, and
+/// every line its syntax refuses.
+fn parse(text: &str, file_name: &str) -> (Plan, Plan, Vec<RefusedLine>) {
+    let empty = || Plan {
+        source: format!("import:{file_name}"),
+        places: Vec::new(),
+        profile: Vec::new(),
+        unconfirmed: 0,
+        unconfirmed_keys: Vec::new(),
+    };
     let mut p = Parser {
-        plan: Plan {
-            source: format!("import:{file_name}"),
-            places: Vec::new(),
-            profile: Vec::new(),
-            unconfirmed: 0,
-        },
+        plan: empty(),
+        headless: empty(),
         refused: Vec::new(),
         as_of: None,
         section: Section::Head,
         in_place: false,
+        heading_refused: false,
         names: HashSet::new(),
         dated_keys: HashSet::new(),
         refs: HashSet::new(),
@@ -304,17 +323,21 @@ fn parse(text: &str, file_name: &str) -> (Plan, Vec<RefusedLine>) {
     if p.as_of.is_none() && p.section == Section::Head {
         p.refuse(1, "no_as_of", "no `as_of` line");
     }
-    (p.plan, p.refused)
+    (p.plan, p.headless, p.refused)
 }
 
 /// The state of [`parse`].
 struct Parser {
     plan: Plan,
+    /// The places whose heading is refused, each under a scratch name.
+    headless: Plan,
     refused: Vec<RefusedLine>,
     as_of: Option<i64>,
     section: Section,
     /// Whether a place heading opened the current place.
     in_place: bool,
+    /// Whether that heading is refused, its place then the last of `headless`.
+    heading_refused: bool,
     /// Normalised names of the place headings so far.
     names: HashSet<String>,
     /// Keys with their dates, verdict source refs: of the current place.
@@ -398,20 +421,28 @@ impl Parser {
                 );
             }
         };
-        let name = drop_number(heading);
+        let mut name = drop_number(heading).to_owned();
+        self.heading_refused = true;
         if name.is_empty() {
-            return self.refuse(line, "empty_name", "the heading names no place");
-        }
-        if !self.names.insert(normalise(name)) {
-            return self.refuse(
+            self.refuse(line, "empty_name", "the heading names no place");
+        } else if !self.names.insert(normalise(&name)) {
+            self.refuse(
                 line,
                 "repeated_place",
                 format!("{name:?} is a heading already"),
             );
+        } else {
+            self.heading_refused = false;
         }
-        self.plan.places.push(Place {
+        let plan = if self.heading_refused {
+            name = format!("line {line}");
+            &mut self.headless
+        } else {
+            &mut self.plan
+        };
+        plan.places.push(Place {
             line,
-            name: name.to_owned(),
+            name,
             status,
             attrs: Vec::new(),
             verdicts: Vec::new(),
@@ -419,6 +450,25 @@ impl Parser {
         self.dated_keys.clear();
         self.refs.clear();
         self.in_place = true;
+    }
+
+    /// The current place, under its heading or, with that refused, under a scratch name.
+    fn current(&mut self) -> Option<&mut Place> {
+        let plan = if self.heading_refused {
+            &mut self.headless
+        } else {
+            &mut self.plan
+        };
+        plan.places.last_mut()
+    }
+
+    /// The profile key `key` names; one that is none is refused.
+    fn profile_key(&mut self, line: usize, key: &str) -> Option<c7::ProfileKey> {
+        let known = serde_json::from_value(Value::from(key)).ok();
+        if known.is_none() {
+            self.refuse(line, "unknown_key", format!("{key:?} is no profile key"));
+        }
+        known
     }
 
     /// A field: its bracket and date, then the profile row, verdict or observation it is.
@@ -432,6 +482,12 @@ impl Parser {
             );
         }
         if f.value.eq_ignore_ascii_case("n/a") {
+            if !profile {
+                let key = (line, f.key.to_owned());
+                self.plan.unconfirmed_keys.push(key);
+            } else if self.profile_key(line, f.key).is_none() {
+                return;
+            }
             self.plan.unconfirmed += 1;
             return;
         }
@@ -468,12 +524,8 @@ impl Parser {
     }
 
     fn profile_row(&mut self, line: usize, f: &Field<'_>, source: &str, at: i64) {
-        let Ok(key) = serde_json::from_value::<c7::ProfileKey>(Value::from(f.key)) else {
-            return self.refuse(
-                line,
-                "unknown_key",
-                format!("{:?} is no profile key", f.key),
-            );
+        let Some(key) = self.profile_key(line, f.key) else {
+            return;
         };
         let value = if key == c7::ProfileKey::Ban {
             f.value
@@ -524,7 +576,7 @@ impl Parser {
                 format!("a second verdict of {source:?}"),
             );
         }
-        if let Some(place) = self.plan.places.last_mut() {
+        if let Some(place) = self.current() {
             place.verdicts.push((
                 line,
                 Verdict {
@@ -545,7 +597,7 @@ impl Parser {
                 format!("a second line of {:?} with this date", f.key),
             );
         }
-        let Some(place) = self.plan.places.last_mut() else {
+        let Some(place) = self.current() else {
             return;
         };
         if place.attrs.len() == MAX_PLACE_ATTRS {

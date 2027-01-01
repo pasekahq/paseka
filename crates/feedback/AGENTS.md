@@ -1,7 +1,7 @@
 # AGENTS.md: `paseka-feedback`
 
 Feedback and anonymous statistics (ADR-0127, ADR-0131): `src/collect.rs` reads the engine's event
-journal from its cursor (`src/journal.rs`, inode and offset across the rotation to `<file>.1`) and
+journal from its cursor (`src/journal.rs`, the hash of the file's first line and the offset across the rotation to `<file>.1`) and
 the spool of marks (`src/spool.rs`) into turns, signals, cases and day aggregates in one
 transaction; `src/outward.rs` is the second allowlist, the only place that decides what can leave;
 `src/batch.rs` builds the pending batch (C13), takes the owner's answer for one sha256, exports the

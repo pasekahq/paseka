@@ -1,0 +1,31 @@
+{
+  "seq": 8,
+  "entity": "ada-example",
+  "entity_name": "Ada Example",
+  "fact": {
+    "fact": "Ada did not say she prefers trains, it was a guess.",
+    "entity": "ada-example",
+    "valid_from": 1700100000,
+    "source_ref": "msg:51",
+    "score": 0,
+    "fact_id": "f-10",
+    "kind": "person",
+    "source_kind": "owner",
+    "proof_count": 1
+  },
+  "hints": [
+    {
+      "fact": "Ada Example prefers trains.",
+      "entity": "ada-example",
+      "valid_from": 1700000000,
+      "source_ref": "msg:42",
+      "score": 0,
+      "fact_id": "f-3",
+      "kind": "person",
+      "source_kind": "agent",
+      "proof_count": 1
+    }
+  ],
+  "basis": "lexical",
+  "takes_back": true
+}

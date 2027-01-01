@@ -18,7 +18,7 @@ use super::host::data;
 use super::layer::Schema;
 
 /// The C12 version this host speaks.
-pub const CONTRACT: &str = "1.4.0";
+pub const CONTRACT: &str = "1.5.0";
 /// The `(major, minor)` of the C12 version before [`CONTRACT`] whose packages are still accepted.
 /// None: the window of C12 0.5 after the break of 1.0.0 closed with v0.1.0 (ADR-0177 section 2).
 pub const PREVIOUS: Option<(u64, u64)> = None;
@@ -162,6 +162,47 @@ pub fn check_schedules(manifest: &Manifest) -> Result<(), String> {
             _ => {
                 return Err(format!(
                     "schedule {id}: day_setting needs an at_setting naming a time setting"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The fields of a cron line with the least and the greatest number of each.
+const CRON_FIELDS: [(&str, u32, u32); 5] = [
+    ("minute", 0, 59),
+    ("hour", 0, 23),
+    ("day", 1, 31),
+    ("month", 1, 12),
+    ("weekday", 0, 7),
+];
+
+/// Refuses a `cron` of a `[[schedule]]` that names no time: not five fields, or a number outside
+/// its field. The rest (names, `L`, a day no month has) is the hive's to judge.
+///
+/// # Errors
+/// One line naming the schedule and the field.
+pub fn check_crons(manifest: &Manifest) -> Result<(), String> {
+    for schedule in manifest.schedule.as_deref().unwrap_or_default() {
+        let Some(cron) = &schedule.cron else {
+            continue;
+        };
+        let id = &schedule.id;
+        let fields: Vec<&str> = cron.split_whitespace().collect();
+        if fields.len() != CRON_FIELDS.len() {
+            return Err(format!("schedule {id}: cron {cron:?} has not five fields"));
+        }
+        for (field, (name, least, greatest)) in fields.iter().zip(CRON_FIELDS) {
+            let outside = field
+                .split(',')
+                .filter_map(|part| part.split(['/', '#']).next())
+                .flat_map(|range| range.split('-'))
+                .filter_map(|n| n.parse::<u32>().ok())
+                .find(|n| !(least..=greatest).contains(n));
+            if let Some(n) = outside {
+                return Err(format!(
+                    "schedule {id}: cron {cron:?}: {n} is no {name}, which is {least} to {greatest}"
                 ));
             }
         }
@@ -506,6 +547,15 @@ pub fn parse(text: &str) -> Result<Manifest, String> {
     serde_json::from_value(Value::Object(root)).map_err(|e| format!("not a C12 manifest: {e}"))
 }
 
+/// Why no package may take `name`, when the host uses it itself.
+fn reserved(name: &str) -> Option<&'static str> {
+    match name {
+        super::host::data::LAYER => Some("the host's data layer listens and emits under it"),
+        super::install::OWN_DIR => Some("the host keeps the records of the own plugins under it"),
+        _ => None,
+    }
+}
+
 impl Package {
     /// The package in `dir`, its manifest checked: its name is the directory's and not the
     /// reserved name of the host's data layer, its contract compatible, its tool names unique
@@ -517,13 +567,16 @@ impl Package {
         Self::read(dir, true)
     }
 
-    /// The package in `dir` checked as [`Package::load`] does, except that its name only follows
-    /// the grammar of a plugin name, whatever the directory is named.
+    /// The package in `dir` checked as [`Package::load`] does and by [`check_crons`], except that
+    /// its name only follows the grammar of a plugin name, whatever the directory is named.
     ///
     /// # Errors
     /// One line naming what is wrong.
     pub fn check(dir: &Path) -> Result<Self, String> {
-        Self::read(dir, false)
+        let package = Self::read(dir, false)?;
+        check_crons(&package.manifest)
+            .map_err(|e| format!("{}: {e}", dir.join(MANIFEST).display()))?;
+        Ok(package)
     }
 
     fn read(dir: &Path, named_as_dir: bool) -> Result<Self, String> {
@@ -538,9 +591,9 @@ impl Package {
                 manifest.name
             ));
         }
-        if manifest.name == super::host::data::LAYER {
+        if let Some(why) = reserved(&manifest.name) {
             return Err(format!(
-                "{}: name {:?} is reserved: the host's data layer listens and emits under it",
+                "{}: name {:?} is reserved: {why}",
                 path.display(),
                 manifest.name
             ));
@@ -903,6 +956,34 @@ input = "schema/tools.json#/example_day/input"
 "#;
 
     #[test]
+    fn a_cron_line_that_names_no_time_is_refused() {
+        let crons = |cron: &str| {
+            let schedule = format!(
+                "{TOML}\n[[schedule]]\nid = \"ask\"\ncron = \"{cron}\"\nquiet_hours = true\n"
+            );
+            check_crons(&parse(&schedule).unwrap())
+        };
+        for good in [
+            "0 9 * * 1-5",
+            "*/90 0-23/2 1,15,L JAN,12 MON#2",
+            "59 23 31 12 7",
+        ] {
+            assert_eq!(crons(good), Ok(()), "{good}");
+        }
+        for (bad, why) in [
+            ("0 25 * * *", "25 is no hour"),
+            ("60 * * * *", "60 is no minute"),
+            ("0 9 0 * *", "0 is no day"),
+            ("0 9 * 1-13 *", "13 is no month"),
+            ("0 9 * * 1,8", "8 is no weekday"),
+            ("0 9 * *", "five fields"),
+        ] {
+            let refused = crons(bad).unwrap_err();
+            assert!(refused.contains(why), "{bad}: {refused}");
+        }
+    }
+
+    #[test]
     fn a_manifest_reads_into_c12_with_texts_and_arrays_of_tables() {
         let m = parse(TOML).unwrap();
         assert_eq!(m.name, "example");
@@ -981,7 +1062,7 @@ guide_links = ["https://example.invalid/keys", ""]
         );
         let own = |theirs: &str| compatible(theirs, "0.5.1", None).is_ok();
         assert!(own("0.5.0") && own("0.5.7"));
-        assert!(!own("0.4.2") && !own("0.6.0") && !own("1.5.0"));
+        assert!(!own("0.4.2") && !own("0.6.0") && !own("1.6.0"));
         assert!(!own("0.3") && !own("0.5.x"));
     }
 

@@ -38,7 +38,7 @@ garden (a plugin's `rights.garden` names only the fact kinds it may propose).
    A birthday counts only when its `valid_from` is before its `observed_at` (a birthday told
    without a date starts at the moment it was told). An item's `text` is cut to 240 characters. A birthday is a current `birthday` fact of a `person` given as a date, listed on
    each anniversary inside the range and never before the year of the date; 29 February falls on
-   28 February of a common year. A secret, superseded, expired or merged-away fact is never
+   28 February of a common year; of several the one observed last. A secret, superseded, expired or merged-away fact is never
    listed. The method only reads, and like every method but `search` and `pointers` it is the
    owner's. `paseka-garden serve` answers it from its read connection.
 2. **The core answers the layer.** The plugin host's `days` (ADR-0187 section 2) reads the new
@@ -70,3 +70,22 @@ garden (a plugin's `rights.garden` names only the fact kinds it may propose).
 - `paseka-plugins` connects to the garden's socket, under the runtime directory its unit may
   already write; an install without a garden (`garden.socket` unset) answers no such entry, and
   the dashboard keeps the empty row.
+
+## Amendment of 2026-12-30: a moved event leaves its old day
+
+Issue #1286. When one fact supersedes another, by the night's judge (ADR-0096) or at intake because
+both have the same text with another end or another day, the garden keeps the earlier one, current, for the time outside the later
+one. Of a fair moved from the 20th to the 27th that left a current fact on the 20th, and the
+calendar listed both days. `dated` now leaves out such a part when the fact that superseded it names
+a day ahead of it itself, by the rule of section 1: the event has moved. The part stays when
+
+- the later fact only tells what happened;
+- the later fact was told once the part's day was over: the event happens again;
+- a source stated the part again after the later fact was told: the event was moved back.
+
+Nothing is stored for it: the part's id and its time of record say what it was cut from, so events
+moved before this change leave their old day too. An undo of the judge's change lists the old day
+again. The old day of an event moved to an earlier day, or cancelled before it, leaves no part: the
+judge's supersede retracts it whole (ADR-0096, amendment of 2026-12-30). A trip of several days about which a
+later fact tells a change from its third day on ("from the 7th in another hotel") reads as a moved
+one: when the judge answers `supersedes`, the trip leaves its first day.

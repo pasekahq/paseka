@@ -4,7 +4,8 @@ Status: accepted
 Date: 2026-11-30
 Affects: crates/core, crates/api, plugins/nutrition, contract:C1, contract:C12
 Amended by: ADR-0177 (section 2: the block is a `[[schedule]]` with `evening = true`, not a table
-`[evening]`), ADR-0143 (the core has quiet hours, used for goal nudges).
+`[evening]`), ADR-0143 (the core has quiet hours, used for goal nudges), ADR-0203 (sections 3 and 4:
+the setting `summary_style`; with `assistant` the assistant writes the summary from the day).
 Relates to: ADR-0126 (product plugins, nutrition's evening summary), ADR-0129 (C12 and the host;
 its amendment of 2026-11-30 makes each `[[schedule]]` a hive reminder series), ADR-0130 (paseka-api and the web client), ADR-0036
 (the owner inbox's delivery into the session), ADR-0101 and ADR-0102 (policies of their own per
@@ -107,8 +108,9 @@ is shown as itself. Nutrition labels `fixed` "Fixed range" and its Russian trans
 - The summary costs one agent turn a day when at least one plugin with a block is on.
 - Quiet hours are not applied: the owner picks the time. The core's quiet hours (ADR-0143) are for
   goal nudges.
-- The time is the owner's local `HH:MM` on the day's offset; on a DST change day the summary may
-  come an hour early or late.
+- The time is the owner's local `HH:MM`, read in the zone on that date also when the clocks change
+  that day (2026-12-29; it was an hour early or late then): the first of two such moments, and the
+  moment of the change when the clock skips it.
 - The agent cannot set the core's `summary_time` yet; the owner sets it in the dashboard.
 - An install where the host may not read `inbox.root` or reach `inbox.socket` sends no summary
   and says why on stderr; the packaged unit `paseka-plugins.service` reads the home read-only and

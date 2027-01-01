@@ -2,8 +2,8 @@
 # `Manifest`; read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text
 # per language.
 name = "activity"
-version = "0.6.4"
-contract = "1.4.0"
+version = "0.6.7"
+contract = "1.5.0"
 class = "product"
 default_enabled = false
 title_en = "Sport and movement"
@@ -58,8 +58,8 @@ output = "schema/tools.json#/activity_correct/output"
 name = "activity_kinds"
 kind = "read"
 faces = ["agent", "client"]
-description_en = "The owner's kinds of activity with their unit, how a day adds up (sum or max), other names and the daily and weekly goal in force today; with query, the kinds whose name holds it."
-description_ru = "Виды активности владельца: единица, как считать день, другие названия, цели на день и неделю."
+description_en = "The owner's kinds of activity with their unit, how a day adds up (sum or max), other names and the minimum of the daily and weekly goal in force today (activity_day also shows a maximum); with query, the kinds whose name holds it."
+description_ru = "Виды активности владельца: единица, как считать день, другие названия, минимум цели на день и неделю."
 input = "schema/tools.json#/activity_kinds/input"
 output = "schema/tools.json#/activity_kinds/output"
 
@@ -94,7 +94,7 @@ output = "schema/tools.json#/activity_day/output"
 name = "activity_evening"
 kind = "read"
 faces = []
-description_en = "The day's line of the core's evening summary: one notify with each goal against the day; the host calls it at the summary's time."
+description_en = "The day's line of the core's evening summary: one notify with each goal against the day, and `no_records` naming those no entry stands behind; the host calls it at the summary's time."
 description_ru = "Строка дня для вечерней сводки: одно уведомление с каждой целью против дня; хост вызывает его во время сводки."
 input = "schema/tools.json#/activity_evening/input"
 output = "schema/tools.json#/activity_evening/output"
@@ -202,8 +202,8 @@ output = "schema/tools.json#/activity_sleep/output"
 name = "activity_days"
 kind = "read"
 faces = ["client"]
-description_en = "The days of the shared calendar (C12 Days, ADR-0187): from from to to, at most 42 days, the layers steps (the built-in Steps against its day goal as activity_period judges it, the day's other kinds as lines), sleep (the day's night against sleep_goal_hours) and weight (the day's last weigh-in against the ceiling weight_goal_kg); met, missed, open without a goal or while today runs, no_data without a record; the totals of the days before today."
-description_ru = "Дни общего календаря (C12 Days): с from по to, не больше 42 дней, слои «шаги» (против цели на день, занятия дня строками), «сон» (против цели по сну) и «вес» (против потолка веса), итоги дней до сегодняшнего."
+description_en = "The days of the shared calendar (C12 Days, ADR-0187): from from to to, at most 42 days, the layers steps (the built-in Steps against its day goal as activity_period judges it, the day's other kinds as lines), sleep (the day's night against the range sleep_goal_hours) and weight (the day's last weigh-in, its 7-day mean against the range weight_goal_kg); met, missed, open without a goal or while today runs, no_data without a record; the totals of the days before today."
+description_ru = "Дни общего календаря (C12 Days): с from по to, не больше 42 дней, слои «шаги» (против цели на день, занятия дня строками), «сон» (против цели по сну) и «вес» (среднее за 7 дней против цели по весу), итоги дней до сегодняшнего."
 input = "schema/tools.json#/activity_days/input"
 output = "schema/tools.json#/activity_days/output"
 
@@ -229,22 +229,23 @@ dated = false
 options = ["garmin"]
 
 # The goals of the calendar's sleep and weight (ADR-0187): dated and with no default, so a day is
-# judged by the goal it had and a layer without its goal is open, never judged.
+# judged by the goal it had and a layer without its goal is open, never judged. A single number, as
+# both were stored before 0.6.7, is the least sleep and the most weight.
 [[setting]]
 key = "sleep_goal_hours"
-type = "decimal"
+type = "range"
 default = ""
-label_en = "Sleep, at least, hours a night"
-label_ru = "Сон, не меньше, часов за ночь"
+label_en = "Sleep, hours a night (min-max)"
+label_ru = "Сон, часов за ночь (мин-макс)"
 dated = true
 unit = "h"
 
 [[setting]]
 key = "weight_goal_kg"
-type = "decimal"
+type = "range"
 default = ""
-label_en = "Weight, at most, kg"
-label_ru = "Вес, не больше, кг"
+label_en = "Weight, kg (min-max)"
+label_ru = "Вес, кг (мин-макс)"
 dated = true
 unit = "kg"
 

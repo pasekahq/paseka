@@ -95,6 +95,12 @@ impl Error {
         self.kind == ErrorKind::Timeout
     }
 
+    /// The request went out and its answer timed out, so Telegram may have acted on it.
+    pub fn may_have_arrived(&self) -> bool {
+        !self.is_connect_timeout()
+            && (self.is_timeout() || self.description.to_lowercase().contains("timed out"))
+    }
+
     /// The text was longer than Telegram accepts for one message.
     pub fn is_message_too_long(&self) -> bool {
         let text = self.description.to_lowercase();

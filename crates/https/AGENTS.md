@@ -13,7 +13,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka-plugin-garmin` and `paseka-core` (only its binary `paseka-connectors-https`); a new user
   needs an ADR. `cargo xtask arch` enforces this.
 - One connection per host stays open between requests and is dialed again only when the server
-  closed it or said `Connection: close`: a broker gives a run at most 32 connections.
+  closed it, said `Connection: close` or sent bytes past its answer: a broker gives a run at most
+  32 connections. After such a close only a `GET`, a `HEAD` or a request that was not all written is
+  sent again, after a timeout none; the error of a write that was sent and not answered ends with
+  `NO_ANSWER`. An interim response (1xx) is skipped; `101` is an error.
 - A header with a line break is refused before anything is sent; a response is at most
   `MAX_RESPONSE` bytes. Each user's `Dial` sets `TIMEOUT` on its sockets.
 - Dependencies are `rustls` and `webpki-roots` (ADR-0191); a new one needs an ADR.

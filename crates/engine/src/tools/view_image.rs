@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
 
-use super::{Context, Output, Tool, VIEW_IMAGE, object_schema};
+use super::{Context, Output, Tool, VIEW_IMAGE, object_schema, text_arg};
 use crate::images;
 
 const DESCRIPTION: &str = "Shows an image the owner sent in this conversation, by the id in its \
@@ -55,10 +55,7 @@ impl Tool for ViewImage {
         c4g::Tool {
             name: VIEW_IMAGE.into(),
             description: DESCRIPTION.into(),
-            input_schema: object_schema(
-                json!({"id": {"type": "string", "description": "Image id, e.g. img2"}}),
-                &["id"],
-            ),
+            input_schema: object_schema(json!({"id": text_arg("Image id, e.g. img2")}), &["id"]),
             native: None,
         }
     }

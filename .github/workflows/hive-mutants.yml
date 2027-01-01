@@ -6,8 +6,9 @@ name: Hive mutants
 # Job `summary` prints one summary of all shards, where an entry of hive-py/mutants-equivalent.toml
 # explains a missed mutant. A missed mutant fails nothing; a shard whose unmutated suite fails, or that
 # tests no mutant, does. Weekly over every module, by hand over the named modules or functions, and on a pull
-# request that changes the run itself over one small module. Path-filtered, so not a required check, and no
-# part of `assurance.yml`, whose skipped jobs would refuse a release.
+# request that changes the run itself over one small module; a pull request by Dependabot skips every job.
+# Path-filtered, so not a required check, and no part of `assurance.yml`, whose skipped jobs would refuse a
+# release.
 
 on:
   schedule:
@@ -39,6 +40,8 @@ env:
 
 jobs:
   plan:
+    # Dependabot's bumps of the actions here start no run; a skipped plan skips the other jobs.
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -59,9 +62,9 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      # Runner budget: the account runs 20 jobs at once, shared with CI, and the matrices of
-      # `assurance.yml` take up to 14 of them (see mutants-infer there), so beside a full run of it 3
-      # here leave CI 3. Even with every shard at its time limit the weekly run then ends before
+      # Runner budget: the organization runs 60 jobs at once, shared with CI, and the matrices
+      # of `assurance.yml` take up to 49 of them (see mutants-infer there), so beside a full run of
+      # it 3 here leave CI 8. Even with every shard at its time limit the weekly run then ends before
       # Thursday's cut, which starts that full run.
       max-parallel: 3
       matrix:

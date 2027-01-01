@@ -95,7 +95,7 @@ recorded and not granted. The broker for plugins comes with the first plugin tha
 - **The engine.** `serve` listens on `plugins.listen` with MCP Streamable HTTP (protocol
   2025-11-25 and older, the `Host`, `Origin` and bearer checks of `paseka-hive-mcp`, ADR-0071).
   The bearer is the value of `Authorization=Bearer <token>` in `plugins.env_file`, which the host
-  writes with a random token, mode 0600, when the file is missing. The engine reaches it as
+  writes with a random token, mode 0600, when the file is missing or empty. The engine reaches it as
   `[engine.mcp.plugins]` with that `url` and that `env_file`, as `deploy/paseka.toml.in`
   writes. `tools/list` lists the `agent` tools of the enabled plugins with their input schemas;
   the engine lists tools when a run starts, so a toggle takes effect at the next turn. A refusal
@@ -128,8 +128,10 @@ the data types `data.<type>` (ADR-0160) go through them.
 The host takes `events` only from a successful `Response`, only names the plugin declares, and
 writes them to `outbox` with their deliveries to every enabled listener (`[[on]]`, and for another
 plugin's event only when the listener lists it under `[[uses]] events`). It delivers after each
-run and on a timer: one listener call per delivery, in outbox order per emitter, retried after
-1, 2, 4, ... minutes up to an hour and dropped after a day with one audit line. The listener's
+run and on a timer: one listener call per delivery, in outbox order per emitter and event name (one
+that waits for its retry holds back the later ones, so a retry never overtakes a newer value; a
+`notify` waits for none), retried after 1, 2, 4, ... minutes up to an hour and dropped after a day,
+but never at its first attempt, with one audit line. The listener's
 request carries `event` with the outbox id. The host emits `core.day_closed {day}` once per day at
 `engine.day_start` (and on start for the last ended day when it was missed), and
 `core.plugin_enabled` and `core.plugin_disabled {plugin}`. Nothing is queued for a disabled
@@ -196,7 +198,9 @@ a target named in the chat could not be stored.
   secretary which tool's answer to send with the reminder (`tool`), and `stop CARD` for a series
   whose schedule went off, changed time or whose plugin was disabled. The registry's new table
   `series (plugin, schedule, cron, card)` records what was made; every create and stop is an
-  audit line. The daemon's loop brings the series in line at start, after each wake-up (a toggle
+  audit line. The create's idempotency key is recorded in `card` (as `?<key>`) before the call, so a
+  retry after a lost answer finds the same card. One schedule the hive refuses holds up no other, and
+  turning a plugin on refuses a `cron` without five fields or with a number outside its field. The daemon's loop brings the series in line at start, after each wake-up (a toggle
   and a setting change wake it) and, after a failed CLI run, again within a minute. The hive owns
   the rest (ADR-0082, ADR-0100): at each due time the reminder goes to the secretary, who may add
   the tool's answer, and unclaimed the hive sends the text itself through `paseka-tg notify`, so a

@@ -1,6 +1,7 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The `hint` of a `terminal` result: one recovery hint for a failed command, keyed on the head
-//! of its output or on its exit code, or a warning that an exit 0 likely masks a failure.
+//! of its output or on its exit code, a warning that an exit 0 likely masks a failure, or how to
+//! read the issues a `gh issue list` named in one call.
 
 use std::sync::OnceLock;
 
@@ -151,6 +152,52 @@ pub(super) fn masked_success(command: &str, output: &str) -> Option<String> {
     p.masking_or
         .is_match(command)
         .then(|| MASKING_OR_NOTE.to_owned())
+}
+
+/// How to read the texts of the issues that `command` listed without them, in one call instead of
+/// one `gh issue view` each; `output` is what the command printed on success.
+pub(super) fn issue_texts(command: &str, output: &str) -> Option<String> {
+    let has = |word: &str| command.contains(word);
+    let skip = !has("issue") || has("comments") || has("issue view") || has("--help");
+    if skip || output.trim().is_empty() || !lists_issues(command) {
+        return None;
+    }
+    let missing = if has("body") {
+        "comments"
+    } else {
+        "texts or comments"
+    };
+    Some(format!(
+        "This list has no {missing} of the issues. If you need them, get all in one call instead \
+         of `gh issue view` for each: `gh issue list <the same repo and filters> --limit <N> \
+         --json number,title,body,comments --jq '.[] | {{number, title, body, comments: \
+         [.comments[] | {{author: .author.login, body}}]}}'`. Set --limit above the number of \
+         issues: without it gh stops at 30 and does not say so. The call returns at most 100 \
+         comments of an issue; read one that has 100 with `gh issue view <number> --comments`."
+    ))
+}
+
+/// Whether some simple command of `command` is `gh issue list`, the repository option anywhere
+/// before `list`.
+fn lists_issues(command: &str) -> bool {
+    command
+        .split([';', '|', '&', '(', '`', '\n'])
+        .any(|simple| {
+            let mut words = simple.split(is_py_space).filter(|word| !word.is_empty());
+            let gh = words.find(|word| !word.contains('='));
+            let mut names = Vec::new();
+            while let Some(word) = words.next().filter(|_| names.len() < 2) {
+                match word {
+                    "-R" | "--repo" => {
+                        words.next();
+                    }
+                    _ if word.starts_with('-') => {}
+                    _ => names.push(word),
+                }
+            }
+            gh.is_some_and(|gh| basename(gh) == "gh")
+                && matches!(names[..], ["issue", "list" | "ls"])
+        })
 }
 
 /// The program name of the first word of `command`, leading `VAR=value` words skipped.

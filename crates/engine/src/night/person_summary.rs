@@ -58,6 +58,7 @@ impl<'a> Card<'a> {
 }
 
 /// The line of `person` under `id`, its keys sorted.
+#[cold]
 fn person_line(id: &str, person: &SummaryPerson) -> String {
     let aliases: Vec<String> = person
         .aliases
@@ -137,6 +138,7 @@ fn statements_of(item: &Map<String, Value>) -> Option<Vec<SummaryStatement>> {
 /// # Errors
 ///
 /// [`Malformed`] when the answer holds no such object, or no summary of a person of the batch.
+#[cold]
 pub fn parse(text: &str, batch: &[&Card<'_>]) -> Result<Vec<SummaryWritten>, Malformed> {
     let root = answer_object(text)?;
     only(&root, &["people"], "answer has keys other than people")?;

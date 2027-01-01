@@ -18,15 +18,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use c6_wire::{
-    OWNER, call_server, command, config, connect, ended, ending, events_request, events_until_over,
-    exchange, exchange_refused, hold_inbox, inject, interrupt, is_idle, open_inbox, parse, prompt,
-    read_inbox, read_page, report, report_delivery, request, serve_pair, server_with, set_route,
-    setup, start, start_with, status, submit, turn_events, until_ended,
+    OWNER, call_server, command, config, connect, ended, ended_in, ending, events_request,
+    events_until_over, exchange, exchange_refused, first_line, hold_inbox, inject, interrupt,
+    is_idle, open_inbox, parse, prompt, read_inbox, read_page, report, report_delivery, report_of,
+    request, serve_pair, server_with, set_route, setup, start, start_with, status, submit,
+    turn_events,
 };
 use fake_gateway::{
     Answer, FakeGateway, LIVENESS, SUMMARY_REQUEST, Scratch, call, cancels, dead, empty,
-    error_event, gateway_error, pid_file, route, route_info, routes, stop, stop_of, text,
-    text_step, thinking, tool_step, turns, untagged, usage,
+    error_event, gateway_error, json_bytes, pid_file, route, route_info, routes, stop, stop_of,
+    text, text_step, thinking, tool_step, turns, untagged, until, usage,
 };
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::BUILD_VERSION;
@@ -51,15 +52,6 @@ use paseka_engine::serve::{
 };
 use paseka_engine::tools::{Interrupt, Reaction};
 use serde_json::{Value, json};
-
-/// Waits at most 10 s until the fake has recorded a cancel request.
-fn cancel_arrived(fake: &FakeGateway) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while cancels(fake).is_empty() {
-        assert!(Instant::now() < deadline, "no cancel request");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
 
 /// A turn the fake answers with `reply` once released.
 fn held(reply: &str) -> Answer {
@@ -146,6 +138,20 @@ fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64()
+}
+
+#[test]
+fn a_start_that_never_gets_ready_is_killed_and_named() {
+    let mut hung = std::process::Command::new("sleep")
+        .arg("600")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(
+        first_line(&mut hung, Duration::from_millis(50)),
+        Err("no line on stdout within 50ms".to_owned())
+    );
+    assert!(!hung.wait().unwrap().success());
 }
 
 #[test]
@@ -351,7 +357,7 @@ fn an_interrupt_answers_before_the_turn_unwinds_and_a_later_turn_runs_in_the_sam
     // host can outlast between these calls: what follows holds whether the turn still unwinds
     // or has ended. The state while it unwinds is pinned without a timeout by
     // `the_server_answers_an_interrupt_while_its_turn_unwinds_and_reports_it_running`.
-    cancel_arrived(&fake);
+    fake.wait_cancel();
     let again = interrupt(s, "chat");
     assert!(!again.interrupted);
     assert_eq!(
@@ -403,6 +409,48 @@ fn an_interrupt_answers_before_the_turn_unwinds_and_a_later_turn_runs_in_the_sam
         journaled_prompts(&dir, 1),
         [(1, "first".to_owned()), (2, "second".to_owned())]
     );
+}
+
+/// The model may draft a bug report for minutes: every other call is answered meanwhile, a turn
+/// runs to its end, and a second draft asks the model only after the first.
+#[test]
+fn a_bug_draft_that_hangs_holds_up_no_other_call_and_one_runs_at_a_time() {
+    let story = |title: &str| {
+        let story = json!({"title": title, "expected": "a list", "actual": "nothing",
+            "steps": ["asked"]});
+        held(&story.to_string())
+    };
+    let (fake, _dir, engine) = setup(vec![
+        text_step("Here is nothing."),
+        story("First"),
+        text_step("Still here."),
+        story("Second"),
+    ]);
+    let s = &engine.socket;
+    let turn = prompt(s, OWNER, "Show my reminders.");
+    ended(s, OWNER, &turn);
+    let body = json!({"session": 1, "description": "no list"}).to_string();
+    let draft = || connect(s, &request("draft_bug_report", body.as_bytes()));
+    let first = draft();
+    let deadline = Instant::now() + LIVENESS;
+    while turns(&fake).len() < 2 {
+        assert!(Instant::now() < deadline, "the drafter asked nothing");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let second = draft();
+
+    assert!(status(s, OWNER, None).turn.is_none());
+    let turn = prompt(s, OWNER, "Are you there?");
+    assert_eq!(ended(s, OWNER, &turn).outcome, Some(TurnOutcome::Completed));
+    assert_eq!(turns(&fake).len(), 3, "the second draft waits");
+
+    for (stream, title) in [(first, "First"), (second, "Second")] {
+        fake.release();
+        let answer = parse(io::read_to_string(stream).unwrap().as_bytes());
+        assert_eq!(answer.status, 200);
+        let answer: Value = serde_json::from_slice(&answer.body).unwrap();
+        assert_eq!(answer["story"]["title"], title, "{answer}");
+    }
 }
 
 #[test]
@@ -483,7 +531,7 @@ fn an_interrupt_drops_the_queue_head_and_the_rest_run_in_order_after_the_turn() 
     // As in the test above, the turn may outlast or not the cancel timeout from here on; the
     // queue while it unwinds is pinned by
     // `the_queue_waits_for_an_interrupted_turn_that_unwinds_and_then_runs_in_order`.
-    cancel_arrived(&fake);
+    fake.wait_cancel();
     let dropped = report(s, "chat", &queued[0]);
     assert_eq!(dropped.state, TurnState::Dropped);
     assert!(dropped.ended.unwrap() <= now());
@@ -886,6 +934,7 @@ fn a_detached_turn_the_journal_holds_unended_and_memory_does_not_reads_running()
             turn: "1764590400000000-7",
             card: "h_0000002a",
             since: 1.0,
+            event: None,
         };
         let prompt = [text_message(Role::User, "Count the stars.")];
         let hand_off = text_message(Role::Assistant, "It goes on.");
@@ -944,12 +993,7 @@ fn the_reports_of_the_last_64_ended_turns_of_a_session_are_kept() {
         ))
         .unwrap();
         let id = answer.turn.unwrap();
-        until_ended(&id, || {
-            let status: SessionStatus =
-                serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})))
-                    .unwrap();
-            status.turn.unwrap()
-        });
+        ended_in(&server, "chat", &id);
         ids.push(id);
     }
     let state = |call: &mut dyn FnMut(&str, Value) -> Vec<u8>, id: &str| {
@@ -1317,16 +1361,9 @@ fn not_free(s: &std::path::Path, fake: &FakeGateway, channel: bool) {
     assert_eq!(turns(fake).len(), sent);
 }
 
-/// Bounds the wait of [`until_busy`].
-const BUSY_WAIT: Duration = Duration::from_secs(10);
-
-/// Waits at most [`BUSY_WAIT`] until `is_idle` answers busy.
+/// Waits until `is_idle` answers busy.
 fn until_busy(s: &std::path::Path) {
-    let deadline = Instant::now() + BUSY_WAIT;
-    while is_idle(s).idle {
-        assert!(Instant::now() < deadline, "still idle");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the engine is busy", || (!is_idle(s).idle).then_some(()));
 }
 
 #[test]
@@ -1493,7 +1530,11 @@ fn an_inbox_turn_whose_channel_went_away_unreported_is_offered_again_and_settles
     let restarted = hold_inbox(s, OWNER);
     assert_eq!(read_inbox(restarted).turn.as_ref(), Some(&turn));
     fake.release();
-    ended(s, OWNER, &turn);
+    // Not `ended`: its `turn_events` would take the place of the hold that hung up, to which the
+    // turn's last events go.
+    until("the turn ended", || {
+        (report(s, OWNER, &turn).state == TurnState::Ended).then_some(())
+    });
     let page = turn_events(s, OWNER, &turn, 0);
     let kinds: Vec<TurnEventType> = page.events.iter().map(|e| e.r#type).collect();
     assert_eq!(
@@ -1614,7 +1655,7 @@ fn the_delivery_of_an_inbox_turn_is_kept_as_long_as_its_report() {
     .unwrap();
     let turn = injected.turn.unwrap();
     assert_eq!(read_inbox(hold).turn.as_ref(), Some(&turn));
-    until_ended(&turn, || report(&turn));
+    ended_in(&server, OWNER, &turn);
     let ack: Ack = serde_json::from_slice(&call(
         "report_delivery",
         json!({"session": OWNER, "turn": turn, "delivery": "sent"}),
@@ -1630,7 +1671,7 @@ fn the_delivery_of_an_inbox_turn_is_kept_as_long_as_its_report() {
         ))
         .unwrap();
         let id = answer.turn.unwrap();
-        until_ended(&id, || report(&id));
+        ended_in(&server, OWNER, &id);
     }
     let gone = report(&turn);
     assert_eq!((gone.state, gone.delivery), (TurnState::Unknown, None));
@@ -1810,7 +1851,7 @@ fn an_unanswered_qb_cancel_holds_an_interrupted_turn_at_most_the_cancel_timeout(
     fake.hold_cancels();
     let started = Instant::now();
     assert!(interrupt(s, "chat").interrupted);
-    cancel_arrived(&fake);
+    fake.wait_cancel();
     assert_eq!(
         ended(s, "chat", &turn).outcome,
         Some(TurnOutcome::Interrupted)
@@ -1870,7 +1911,7 @@ fn an_interrupt_after_the_turn_finished_neither_claims_it_nor_drops_the_queue_he
         .unwrap()
     };
     let first = submit("first").turn.unwrap();
-    on_finish.recv_timeout(Duration::from_secs(5)).unwrap();
+    on_finish.recv_timeout(LIVENESS).unwrap();
     let queued = submit("second").turn.unwrap();
 
     let late: InterruptResponse =
@@ -1885,14 +1926,7 @@ fn an_interrupt_after_the_turn_finished_neither_claims_it_nor_drops_the_queue_he
         }
     );
     release.send(()).unwrap();
-    let state = |id: &str| {
-        until_ended(id, || {
-            let status: SessionStatus =
-                serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})))
-                    .unwrap();
-            status.turn.unwrap()
-        })
-    };
+    let state = |id: &str| ended_in(&server, "chat", id);
     assert_eq!(state(&first).outcome, Some(TurnOutcome::Completed));
     assert_eq!(state(&queued).outcome, Some(TurnOutcome::Completed));
     let handles = runner.handles.lock().unwrap();
@@ -1995,7 +2029,7 @@ fn the_server_answers_an_interrupt_while_its_turn_unwinds_and_reports_it_running
     );
 
     release.send(()).unwrap();
-    let report = until_ended(&first, || status(Some(&first)).turn.unwrap());
+    let report = ended_in(&server, "chat", &first);
     assert_eq!(report.outcome, Some(TurnOutcome::Interrupted));
     let idle = status(None);
     assert!(!idle.running);
@@ -2044,9 +2078,9 @@ fn the_queue_waits_for_an_interrupted_turn_that_unwinds_and_then_runs_in_order()
     );
 
     release.send(()).unwrap();
-    let last = until_ended(&queued[2], || status(&queued[2]).turn.unwrap());
-    let third = until_ended(&queued[1], || status(&queued[1]).turn.unwrap());
-    let interrupted = until_ended(&first, || status(&first).turn.unwrap());
+    let last = ended_in(&server, "chat", &queued[2]);
+    let third = ended_in(&server, "chat", &queued[1]);
+    let interrupted = ended_in(&server, "chat", &first);
     assert_eq!(interrupted.outcome, Some(TurnOutcome::Interrupted));
     assert_eq!(third.outcome, Some(TurnOutcome::Completed));
     assert_eq!(last.outcome, Some(TurnOutcome::Completed));
@@ -2115,12 +2149,12 @@ fn a_runner_that_panics_ends_its_turn_failed_and_frees_the_session() {
         events(&read_page(held)),
         json!([{"seq": 2, "type": "end", "outcome": "failed", "line": line}])
     );
-    let failed = until_ended(&first, || status(&first).turn.unwrap());
+    let failed = ended_in(&server, "chat", &first);
     assert_eq!(
         (failed.outcome, failed.line.as_deref()),
         (Some(TurnOutcome::Failed), Some(line))
     );
-    let next = until_ended(&queued, || status(&queued).turn.unwrap());
+    let next = ended_in(&server, "chat", &queued);
     assert_eq!(next.outcome, Some(TurnOutcome::Completed));
     assert!(!status(&queued).running, "the session is idle");
     assert_eq!(
@@ -2183,7 +2217,7 @@ fn a_turn_an_interrupt_claims_after_its_runner_decided_ends_interrupted() {
         answer.turn.unwrap()
     };
     let first = submit("first");
-    on_decided.recv_timeout(Duration::from_secs(5)).unwrap();
+    on_decided.recv_timeout(LIVENESS).unwrap();
     let head = submit("second");
 
     let claimed: InterruptResponse =
@@ -2198,12 +2232,7 @@ fn a_turn_an_interrupt_claims_after_its_runner_decided_ends_interrupted() {
         }
     );
     release.send(()).unwrap();
-    let report = until_ended(&first, || {
-        let status: SessionStatus =
-            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": first})))
-                .unwrap();
-        status.turn.unwrap()
-    });
+    let report = ended_in(&server, "chat", &first);
     assert_eq!(report.outcome, Some(TurnOutcome::Interrupted), "{report:?}");
     assert_eq!(report.line, None);
 }
@@ -2221,11 +2250,7 @@ impl Runner for Narrating {
         interim: &mut dyn FnMut(&str),
     ) -> Ending {
         interim("before");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !interrupt.is_interrupted() {
-            assert!(Instant::now() < deadline, "no interrupt");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until("the interrupt", || interrupt.is_interrupted().then_some(()));
         interim("after");
         Ending {
             answer: Some("late".to_owned()),
@@ -2695,12 +2720,9 @@ fn a_page_carries_the_events_that_fit_512_kib_and_an_event_too_big_alone_answers
         let answer: SubmitTurnResponse =
             serde_json::from_slice(&call("submit_turn", body).body).unwrap();
         let id = answer.turn.unwrap();
-        until_ended(&id, || {
-            let status: SessionStatus = serde_json::from_slice(
-                &call("status", json!({"session": "chat", "turn": id})).body,
-            )
-            .unwrap();
-            status.turn.unwrap()
+        // Not `ended_in`: the event too big to answer fails its `turn_events`.
+        until("the turn ended", || {
+            (report_of(&server, "chat", &id).state == TurnState::Ended).then_some(())
         });
         id
     };
@@ -2763,12 +2785,7 @@ fn a_turn_hands_its_reactions_over_as_reaction_events_before_final() {
     let answer: SubmitTurnResponse =
         serde_json::from_slice(&call("submit_turn", body).body).unwrap();
     let id = answer.turn.unwrap();
-    until_ended(&id, || {
-        let status: SessionStatus =
-            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})).body)
-                .unwrap();
-        status.turn.unwrap()
-    });
+    ended_in(&server, "chat", &id);
     let response = call(
         "turn_events",
         json!({"session": "chat", "turn": id, "after": 0}),
@@ -3050,12 +3067,7 @@ fn a_turn_interrupted_past_the_detach_time_before_its_seat_registers_no_card() {
     // A registration would follow the seat at once; give it the time.
     std::thread::sleep(after * 3);
     release.send(()).unwrap();
-    let ended = until_ended(&id, || {
-        let status: SessionStatus =
-            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})))
-                .unwrap();
-        status.turn.unwrap()
-    });
+    let ended = ended_in(&server, "chat", &id);
 
     assert_eq!(ended.outcome, Some(TurnOutcome::Interrupted));
     assert_eq!(*runner.registered.lock().unwrap(), 0);
@@ -3186,10 +3198,9 @@ fn a_detach_that_loses_its_race_after_the_registration_withdraws_the_card_and_st
         ])
     );
     let withdrawn = || runner.withdrawn.lock().unwrap().clone();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while withdrawn().is_empty() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    until("the card is withdrawn", || {
+        (!withdrawn().is_empty()).then_some(())
+    });
     assert_eq!(withdrawn(), ["card-9"]);
     assert_eq!(server.detached(), []);
 }
@@ -3225,7 +3236,10 @@ fn a_turn_whose_runner_withdrew_its_seat_stays_attached_past_n_and_ends_as_it_en
     assert_eq!(status().state, TurnState::Running);
     assert_eq!(server.detached(), []);
     release.send(()).unwrap();
-    assert_eq!(until_ended(&id, status).outcome, Some(TurnOutcome::Failed));
+    assert_eq!(
+        ended_in(&server, "chat", &id).outcome,
+        Some(TurnOutcome::Failed)
+    );
     let page: Value = serde_json::from_slice(&call(
         "turn_events",
         json!({"session": "chat", "turn": id, "after": 0}),
@@ -3276,12 +3290,7 @@ fn ended_turn(server: &Server, prompt: &str) -> (Option<String>, Value) {
     let answer: SubmitTurnResponse =
         serde_json::from_slice(&call("submit_turn", body).body).unwrap();
     let id = answer.turn.unwrap();
-    let report = until_ended(&id, || {
-        let status: SessionStatus =
-            serde_json::from_slice(&call("status", json!({"session": "chat", "turn": id})).body)
-                .unwrap();
-        status.turn.unwrap()
-    });
+    let report = ended_in(server, "chat", &id);
     let response = call(
         "turn_events",
         json!({"session": "chat", "turn": id, "after": 0}),
@@ -3431,7 +3440,7 @@ fn a_delivery_that_cannot_be_written_to_its_record_is_refused_and_stored_nowhere
         serde_json::from_slice(&parse(&serve_pair(&server, &inject_request(1)).0).body).unwrap();
     let turn = injected.turn.unwrap();
     assert_eq!(read_inbox(hold).turn.as_ref(), Some(&turn));
-    until_ended(&turn, || report(&turn));
+    ended_in(&server, OWNER, &turn);
     let recorded = || {
         Journal::open(&dir.path("journal.sqlite3"))
             .unwrap()
@@ -3482,7 +3491,7 @@ fn a_turn_ends_and_its_held_events_are_answered_while_an_inject_waits_for_the_jo
     ))
     .unwrap();
     let turn = answer.turn.unwrap();
-    on_decided.recv_timeout(Duration::from_secs(5)).unwrap();
+    on_decided.recv_timeout(LIVENESS).unwrap();
     let (mut events, end) = UnixStream::pair().unwrap();
     events.write_all(&events_request("chat", &turn, 1)).unwrap();
     server.serve(&end);
@@ -3739,4 +3748,52 @@ fn a_turn_the_pinned_model_answers_has_no_signals() {
 
     assert_eq!(report.outcome, Some(TurnOutcome::Completed));
     assert_eq!((report.signals, end.signals), (None, None));
+}
+
+/// A route of the gateway gets another model while the engine runs: its first answer is no switch,
+/// and the routes read for it serve the turns after it.
+#[test]
+fn an_answer_of_the_model_a_route_got_since_the_start_is_no_model_switch() {
+    let fake = FakeGateway::start(vec![
+        text_step("Hi."),
+        text_step("Hi again."),
+        Answer::Events(vec![
+            route(),
+            text("Hello."),
+            usage(3),
+            stop_of(StopReason::End, None, Some("model-c")),
+        ]),
+    ]);
+    let listed = Arc::new(Mutex::new("model-b"));
+    let model = Arc::clone(&listed);
+    fake.respond(
+        "GET /v1/model/routes",
+        Box::new(move |_| {
+            let routes = main_pinned(Some(*model.lock().unwrap()));
+            json_bytes(200, &serde_json::to_vec(&routes).unwrap())
+        }),
+    );
+    let dir = Scratch::new();
+    let engine = start(&dir.0, &config(&dir.0, fake.socket(), &dir.path("c6.sock")));
+    let s = &engine.socket;
+    let signals = |said: &str| {
+        let turn = prompt(s, "chat", said);
+        ended(s, "chat", &turn).signals
+    };
+    let reads = || {
+        let requests = fake.requests();
+        let read = |r: &&fake_gateway::Request| r.target() == "GET /v1/model/routes";
+        requests.iter().filter(read).count()
+    };
+    *listed.lock().unwrap() = "model-a";
+
+    let before = reads();
+    assert_eq!(signals("hi"), None);
+    assert_eq!(signals("hi again"), None);
+    assert_eq!(reads(), before + 1);
+    let switch = signals("hello").unwrap().model_switch.unwrap();
+    assert_eq!(
+        (switch.requested.as_str(), switch.answered.as_str()),
+        ("model-a", "model-c")
+    );
 }

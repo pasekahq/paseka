@@ -9,12 +9,13 @@ use std::sync::Mutex;
 
 use paseka_contracts::generated::c1::Kind;
 use paseka_contracts::generated::c12::{EventOut, Refusal, RequestFace};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Host, internal, lock};
 use crate::inbox::publish_event;
 use crate::plugins::manifest;
-use crate::plugins::registry::Due;
+use crate::plugins::registry::{Due, Registry};
 
 /// The most events of one plugin published in any [`WINDOW`], its fold events included.
 pub const LIMIT: usize = 6;
@@ -39,12 +40,43 @@ pub enum Notified {
     Folded,
 }
 
-/// The notify counters of every plugin. They live in the host process only: a restart starts
-/// them empty, so the hour of a restart may carry up to [`LIMIT`] more events of a plugin.
+/// The key in the registry's state of the window of the plugin named after it, kept while it holds
+/// a count.
+const KEPT: &str = "notify_window:";
+
+/// The notify counters of every plugin. The registry keeps the window of one that holds a count, so
+/// a restart loses no fold event; any other starts empty, so the hour of a restart may carry up
+/// to [`LIMIT`] more events of a plugin.
 #[derive(Debug, Default)]
 pub struct Limits(Mutex<HashMap<String, Window>>);
 
-#[derive(Debug, Default)]
+impl Limits {
+    /// The windows `registry` keeps, read at `now`; one that cannot be read is left out, said on
+    /// stderr. A time after `now`, left by a clock that was ahead, counts as `now`.
+    ///
+    /// # Errors
+    /// A database error.
+    pub(super) fn load(registry: &Registry, now: i64) -> Result<Self, String> {
+        let mut windows = HashMap::new();
+        for (plugin, kept) in registry.states(KEPT)? {
+            match serde_json::from_slice::<Window>(kept.as_bytes()) {
+                Ok(mut window) => {
+                    for (_, at) in &mut window.sent {
+                        *at = now.min(*at);
+                    }
+                    if let Some(fold) = &mut window.fold {
+                        fold.at = now.min(fold.at);
+                    }
+                    windows.insert(plugin, window);
+                }
+                Err(e) => eprintln!("paseka-plugins: the notify count of {plugin}: {e}"),
+            }
+        }
+        Ok(Self(Mutex::new(windows)))
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct Window {
     /// The number and publish time of each event of the last [`WINDOW`].
     sent: VecDeque<(u64, i64)>,
@@ -56,7 +88,7 @@ struct Window {
     fold: Option<Fold>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Fold {
     n: u64,
     count: u64,
@@ -106,7 +138,7 @@ impl Host {
     ///
     /// # Errors
     /// `plugin` is not a plugin name, no inbox is configured, or the publish failed (the notify
-    /// keeps its place, so a retry publishes it).
+    /// keeps its place, so a retry publishes it), or the count could not be stored.
     pub fn plugin_notify(
         &self,
         plugin: &str,
@@ -128,8 +160,14 @@ impl Host {
             let window = windows.entry(plugin.to_owned()).or_default();
             let retry = window.sent.iter().any(|&(m, _)| m == n);
             if !retry && !window.room(now) {
+                let last = std::mem::replace(&mut window.last, n);
                 window.over += 1;
-                window.last = n;
+                if let Err(e) = self.keep_window(plugin, window) {
+                    // Not counted: the outbox brings it again.
+                    window.over -= 1;
+                    window.last = last;
+                    return Err(e);
+                }
                 drop(windows);
                 self.notify();
                 return Ok(Notified::Folded);
@@ -220,6 +258,24 @@ impl Host {
             .map_err(internal)
     }
 
+    /// Stores `window` of `plugin` while it holds a count, else removes what was stored of it.
+    fn keep_window(&self, plugin: &str, window: &Window) -> Result<(), String> {
+        let key = format!("{KEPT}{plugin}");
+        let registry = lock(&self.registry);
+        if window.over == 0 && window.fold.is_none() {
+            return registry.drop_state(&key);
+        }
+        registry.set_state(&key, &json!(window).to_string())
+    }
+
+    /// [`Host::keep_window`], a failure said on stderr: a restart then repeats the fold event under
+    /// the id the inbox already has, or loses it.
+    fn keep_window_or_say(&self, plugin: &str, window: &Window) {
+        if let Err(e) = self.keep_window(plugin, window) {
+            eprintln!("paseka-plugins: the notify count of {plugin}: {e}");
+        }
+    }
+
     /// Publishes one fold event (`folded`, the count) for each plugin with notifies over the
     /// limit once its window has room again, and answers when to look again: none while no
     /// count is held or no inbox is configured. A failed one is tried again a minute later.
@@ -237,6 +293,7 @@ impl Host {
                     });
                     window.sent.push_back((window.last, now));
                     window.over = 0;
+                    self.keep_window_or_say(plugin, window);
                 }
                 if let Some(fold) = window.fold.filter(|f| f.at <= now) {
                     tries.push((plugin.clone(), fold));
@@ -264,6 +321,7 @@ impl Host {
                         ..fold
                     }),
                 };
+                self.keep_window_or_say(&plugin, window);
             }
         }
         let mut windows = lock(&self.notices.0);

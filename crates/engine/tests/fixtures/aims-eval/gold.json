@@ -151,14 +151,14 @@
      "ruled_out": 0
     },
     "writes": [
-     "aim_state",
      "aim_append",
      "aim_state",
      "aim_append",
      "aim_state",
      "aim_append",
      "aim_state",
-     "aim_append"
+     "aim_append",
+     "aim_state"
     ]
    },
    "goals": [
@@ -422,8 +422,8 @@
      "ruled_out": 0
     },
     "writes": [
-     "aim_state",
-     "aim_append"
+     "aim_append",
+     "aim_state"
     ]
    },
    "goals": [
@@ -565,8 +565,8 @@
      "ruled_out": 0
     },
     "writes": [
-     "aim_state",
-     "aim_append"
+     "aim_append",
+     "aim_state"
     ]
    },
    "goals": [
@@ -717,8 +717,8 @@
      "ruled_out": 0
     },
     "writes": [
-     "aim_state",
-     "aim_append"
+     "aim_append",
+     "aim_state"
     ]
    },
    "goals": [
@@ -1213,8 +1213,8 @@
     "writes": [
      "aim_append",
      "aim_edit",
-     "aim_state",
-     "aim_append"
+     "aim_append",
+     "aim_state"
     ]
    },
    "goals": [
@@ -1419,8 +1419,8 @@
      "ruled_out": 0
     },
     "writes": [
-     "aim_state",
-     "aim_append"
+     "aim_append",
+     "aim_state"
     ]
    },
    "goals": [

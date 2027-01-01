@@ -104,6 +104,7 @@ impl Harness {
             date: 1_790_000_000,
             kind: MessageKind::Text,
             text: text.to_owned(),
+            own_words: None,
             context: context.map(str::to_owned),
             attachments: Vec::new(),
             transcripts: Vec::new(),
@@ -846,9 +847,9 @@ fn a_stop_answers_a_held_turn_at_once_in_the_install_language() {
 }
 
 #[test]
-fn a_timeout_an_error_answer_or_a_full_queue_still_gives_one_notice_each() {
+fn a_timeout_an_error_answer_a_full_queue_and_a_too_large_turn_give_one_notice_each() {
     let mut h = Harness::new(Duration::from_millis(300));
-    script_sends(&h.bot, 4);
+    script_sends(&h.bot, 5);
     let engine = h.engine();
     engine.script("submit_turn", Answer::Silent);
     engine.script(
@@ -864,14 +865,16 @@ fn a_timeout_an_error_answer_or_a_full_queue_still_gives_one_notice_each() {
     h.turn(8, "failed", None);
     h.turn(9, "queue full", None);
     h.command(10, Command::Status);
-    let unreachable = en(FailureReply::EngineUnreachable);
+    h.turn(11, &"x".repeat(600 * 1024), None);
+    let refused = en(FailureReply::EngineRefused);
     assert_eq!(
         h.finish(),
         [
-            sent(7, unreachable),
-            sent(8, unreachable),
-            sent(9, unreachable),
-            sent(10, unreachable)
+            sent(7, en(FailureReply::EngineUnreachable)),
+            sent(8, refused),
+            sent(9, refused),
+            sent(10, refused),
+            sent(11, en(FailureReply::RequestTooLarge)),
         ]
     );
     assert_eq!(
@@ -1131,6 +1134,7 @@ fn the_answer_to_a_turn_without_a_message_is_not_a_reply() {
         date: 0,
         kind: MessageKind::Text,
         text: "[reaction]".to_owned(),
+        own_words: None,
         context: Some("Reactions:".to_owned()),
         attachments: Vec::new(),
         transcripts: Vec::new(),
@@ -1501,6 +1505,31 @@ fn an_engine_failure_is_answered_in_the_install_language_naming_paseka_doctor() 
         assert!(text.starts_with(opening), "{text}");
         assert!(text.contains("`paseka doctor`"), "{text}");
         assert!(!text.contains("/reset"), "{text}");
+    }
+}
+
+#[test]
+fn a_refused_turn_is_answered_in_the_install_language_and_not_as_unreachable() {
+    for language in [Language::En, Language::Ru] {
+        let mut h = Harness::in_language(Duration::from_secs(2), language);
+        script_sends(&h.bot, 1);
+        let engine = h.engine();
+        engine.script(
+            "submit_turn",
+            ok(json!({ "accepted": false, "queue_depth": 8 })),
+        );
+        h.turn(7, "сделай", None);
+        let shown = h.finish();
+        assert_eq!(
+            shown,
+            [sent(7, FailureReply::EngineRefused.text(language))],
+            "{language:?}"
+        );
+        assert!(shown[0].1.contains("`paseka doctor`"), "{shown:?}");
+    }
+    for reply in [FailureReply::EngineRefused, FailureReply::RequestTooLarge] {
+        assert_ne!(reply.text(Language::Ru), en(reply));
+        assert!(reply.text(Language::Ru).starts_with("⚠️ "));
     }
 }
 

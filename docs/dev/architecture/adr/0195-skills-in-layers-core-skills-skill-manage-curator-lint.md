@@ -62,7 +62,9 @@ them, because it already writes `engine.skills_dir` (its unit has the directory 
 The six core skills are `outbound-writing`, `hive-tasks`, `mail-triage`, `inbound-documents`,
 `daily-briefings` and `grounded-search`, in English (ADR-0155), each with `metadata.paseka.layer:
 core`. They name only tools paseka has, defer to the event policies of the core (the evening
-summary, reminders) and repeat no safeguard of the core tier.
+summary, reminders) and repeat no safeguard of the core tier. A seventh, `ummanu-sprints`, keeps the
+same rules and is written only while `ummanu.url` is set (ADR-0204 section 1); a start without it
+removes the skill.
 
 ### 2. The agent's own skills: `skill_manage`
 

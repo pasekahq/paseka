@@ -6,3 +6,6 @@
 {"entity":{"id":"bob","name":"Bob Example"}}
 {"earlier":{"entity":"bob","ref":"f3","source":"owner","source_ref":"msg:1","text":"Bob drinks coffee every morning.","valid_from":"2025-03-01"}}
 {"new":{"entity":"bob","hints":["f3"],"ref":"f10","source":"raw","source_ref":"msg:1","text":"Bob drinks only tea.","valid_from":"2026-11-20"}}
+{"entity":{"id":"cam","name":"Cam Example"}}
+{"earlier":{"entity":"cam","ref":"f4","source":"owner","source_ref":"msg:1","text":"Cam prefers lists.","valid_from":"2025-03-01"}}
+{"new":{"entity":"cam","hints":["f4"],"ref":"f12","source":"raw","source_ref":"msg:1","takes_back":true,"text":"Cam never said that, it was a guess.","valid_from":"2026-11-20"}}

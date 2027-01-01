@@ -1,0 +1,22 @@
+{
+  "answers": [
+    {
+      "status": "known",
+      "person": {
+        "entity": "bob-sample",
+        "name": "Bob Sample",
+        "owner": false,
+        "has_account": true
+      }
+    },
+    {
+      "status": "known",
+      "person": {
+        "entity": "p-mira",
+        "name": "Mira Velde",
+        "owner": false,
+        "has_account": false
+      }
+    }
+  ]
+}

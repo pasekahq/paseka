@@ -13,7 +13,8 @@
 //! release than the installed one, naming the restart; an `ok reminders` line warns of a hive whose
 //! reminder sends may outlast the call of its tools server that runs them (ADR-0101); each connector of the
 //! registry gets the line of its live check by `paseka-tg connector NAME` (ADR-0159), and one
-//! that is not connected also what it adds and how the owner connects it. The update check asks
+//! that is not connected also what it adds and how the owner connects it; after them each connector
+//! that an installed package declares gets its line (ADR-0177 section 5). The update check asks
 //! the release API with `curl` for the newest release of the channel `deploy/bootstrap.sh`
 //! recorded beside the config (ADR-0153, amended 2026-12-08) and says when it is newer than these
 //! binaries; it is always `ok`, so neither an update nor an offline host fails doctor. Each
@@ -36,14 +37,18 @@ use std::time::{Duration, Instant};
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c4g::{Health as GatewayHealth, RouteState, RoutesAnswer};
 use paseka_contracts::generated::c9;
+use paseka_contracts::plugin_client::ConnectorState;
 use paseka_stash::connectors::{
-    CONFIG_EXIT, CONNECTORS, Check, Connector, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT, UNGRANTED_EXIT,
+    CONFIG_EXIT, CONNECTORS, Check, Connector, HeaderCall, NOT_CONNECTED_EXIT, UNAVAILABLE_EXIT,
+    UNGRANTED_EXIT,
 };
 use paseka_toml_subset::{Table, Value};
 
 use crate::c6;
-use crate::config::string;
-use crate::plugins::{manifest, packages_dir};
+use crate::config::{stash_dir, string};
+use crate::plugins::client::enabled;
+use crate::plugins::package_connector::{self, Found, Switch};
+use crate::plugins::{client_socket, manifest, packages_dir};
 use crate::status::{gateway_health, gateway_routes, io_text, utc};
 
 /// The oldest kernel release, as (major, minor), the deployment runs on.
@@ -64,6 +69,10 @@ const POLL: Duration = Duration::from_millis(10);
 
 /// The socket keys every deployment names: those `paseka status` probes.
 const REQUIRED_SOCKETS: [&str; 3] = ["inbox.socket", "engine.c6_socket", "qb.socket"];
+/// The socket keys of the daemons that profile minimal, which profile system runs too, leaves off.
+const FULL_SOCKETS: [&str; 2] = ["garden.socket", "memory.socket"];
+/// The file beside `paseka.toml` in which `deploy/bootstrap.sh` records the install's profile.
+const RECORD_FILE: &str = "bootstrap.record";
 const SYSTEMCTL: &str = "systemctl";
 /// Where systemd-logind puts each account's runtime directory, named by its uid.
 const USER_RUNTIME_BASE: &str = "/run/user";
@@ -96,7 +105,7 @@ impl Line {
 /// The checks against the config `flag` names, else the one [`Config::read`] finds: kernel,
 /// systemd, units, sockets, qb, hive, one per hive unit still running another release, reminders
 /// when it warns, bot and update, one per refused plugin package, web when it warns, then one per connector of the
-/// registry, in that order.
+/// registry and one per connector of an installed package, in that order.
 #[must_use]
 pub fn run(flag: Option<&Path>) -> Vec<Line> {
     let config = Config::read(flag).map_err(|e| e.to_string());
@@ -153,7 +162,66 @@ pub fn run(flag: Option<&Path>) -> Vec<Line> {
             .iter()
             .map(|c| connector(c, &check(c, tg_config))),
     );
+    if let Ok(config) = &config {
+        lines.extend(package_connectors(config, &|name| std::env::var_os(name)));
+    }
     lines
+}
+
+/// One line per connector that an installed package declares, named by the package: `ok` when it
+/// is connected, not checked or lacks a secret, then with how the owner connects it, else a
+/// failure with its todo. Whether a plugin is on, without which its check is not made, is the
+/// plugin host's answer on its client socket.
+#[must_use]
+pub fn package_connectors(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Vec<Line> {
+    // `run` says why `plugins.dir` cannot be used.
+    let packages =
+        packages_dir(config, env).map_or_else(|_| Vec::new(), |dir| manifest::discover(&dir).0);
+    let declared: Vec<_> = (packages.iter())
+        .filter_map(|package| Some((package, package.manifest.connector.as_ref()?)))
+        .collect();
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let stash = match stash_dir(config, env) {
+        Ok(stash) => stash,
+        Err(reason) => {
+            return vec![Line::fail("plugin connectors", &reason, "fix paseka.toml")];
+        }
+    };
+    let on = client_socket(config, env).and_then(|socket| enabled(&socket));
+    declared
+        .into_iter()
+        .map(|(package, connector)| {
+            let switch = match &on {
+                Ok(names) if names.iter().any(|name| name == package.name()) => Switch::On,
+                Ok(_) => Switch::Off,
+                Err(reason) => Switch::Unknown(reason.clone()),
+            };
+            let config = Some(config.path.as_path());
+            let found =
+                package_connector::look(package, connector, &switch, stash.as_deref(), config);
+            package_line(package.name(), connector.guide.is_some(), &found)
+        })
+        .collect()
+}
+
+/// The line of the connector of the package `name` as `found`; `guide` when the settings show the
+/// steps to its credential.
+fn package_line(name: &str, guide: bool, found: &Found) -> Line {
+    match (found.state, &found.todo) {
+        (ConnectorState::NotConnected, _) => Line::ok(
+            name,
+            &format!(
+                "{}; send the bot /secret with the name {}{}",
+                found.observed,
+                found.secret,
+                if guide { STEPS } else { "" }
+            ),
+        ),
+        (ConnectorState::Failing, Some(todo)) => Line::fail(name, &found.observed, todo),
+        _ => Line::ok(name, &found.observed),
+    }
 }
 
 /// One `ok plugins` line per package of `dir` that fails to load, naming it and its line: the
@@ -1041,19 +1109,37 @@ fn systemctl(user: Option<&Path>, args: &[&str]) -> Result<Done, String> {
     command(Path::new(SYSTEMCTL), &all, user, None, COMMAND_TIMEOUT)
 }
 
+/// Whether the record of `deploy/bootstrap.sh` beside the config `path` names profile minimal, as
+/// it does for profile system.
+fn profile_minimal(path: &Path) -> bool {
+    path.parent()
+        .and_then(|dir| fs::read_to_string(dir.join(RECORD_FILE)).ok())
+        .is_some_and(|record| record.lines().any(|line| line.trim() == "profile minimal"))
+}
+
 /// The sockets check: each socket key of C9 the config names, and always those of
 /// `paseka status`, is a path to a socket a daemon listens on: a connect within
 /// [`c6::CONNECT_TIMEOUT`], closed at once without a byte sent, so a socket file left by a dead
-/// daemon fails.
+/// daemon fails. The tables of profile full stay in the config when the install moves to profile
+/// minimal, so there the socket of a daemon that profile leaves off is named as off and does not
+/// fail; an enabled unit that is down is the units check's.
 #[must_use]
 pub fn sockets(config: &Config) -> Line {
+    let minimal = profile_minimal(&config.path);
     let mut found = Vec::new();
+    let mut off = Vec::new();
     let mut wrong = Vec::new();
     for (key, _) in c9::KEYS.iter().filter(|(key, _)| key.ends_with("socket")) {
         if config.get(key).is_none() && !REQUIRED_SOCKETS.contains(key) {
             continue;
         }
         match string(config, key) {
+            Ok(path) if minimal && FULL_SOCKETS.contains(key) => {
+                match listening(Path::new(&path)) {
+                    Ok(()) => found.push(*key),
+                    Err(_) => off.push(*key),
+                }
+            }
             Ok(path) => match fs::metadata(&path) {
                 Ok(meta) if meta.file_type().is_socket() => match listening(Path::new(&path)) {
                     Ok(()) => found.push(*key),
@@ -1068,7 +1154,15 @@ pub fn sockets(config: &Config) -> Line {
     if wrong.is_empty() {
         Line::ok(
             "sockets",
-            &format!("{} are sockets with a listener", found.join(", ")),
+            &if off.is_empty() {
+                format!("{} are sockets with a listener", found.join(", "))
+            } else {
+                format!(
+                    "{} are sockets with a listener; {} off in profile minimal",
+                    found.join(", "),
+                    off.join(", ")
+                )
+            },
         )
     } else {
         Line::fail(
@@ -1935,6 +2029,12 @@ pub enum Verdict {
 /// judge a check by it.
 #[must_use]
 pub fn classify(connector: &Connector, checked: &Checked) -> Verdict {
+    verdict(checked, connector.title_en, || send_todo(connector))
+}
+
+/// The verdict on a connector whose check found `checked`: `title` names its consent screen, and
+/// `send` is the todo for a refused credential.
+pub(crate) fn verdict(checked: &Checked, title: &str, send: impl FnOnce() -> String) -> Verdict {
     let todo = match checked {
         Checked::Passed(_) => return Verdict::Connected,
         Checked::NotConnected(_) => return Verdict::NotConnected,
@@ -1942,11 +2042,10 @@ pub fn classify(connector: &Connector, checked: &Checked) -> Verdict {
             "check again later: the service is limiting calls, failing or unreachable".to_owned()
         }
         Checked::Config(_) => "fix the stash settings in paseka.toml".to_owned(),
-        Checked::Failed(_) => send_todo(connector),
+        Checked::Failed(_) => send(),
         Checked::Ungranted(_) => format!(
-            "consent again: tick its services on Settings -> Connectors and allow them on {}'s \
-             screen",
-            connector.title_en
+            "consent again: tick its services on Settings -> Connectors and allow them on {title}'s \
+             screen"
         ),
         Checked::Unrunnable(_) => {
             "install the release with deploy/install.sh, which puts paseka-tg beside paseka"
@@ -1959,14 +2058,19 @@ pub fn classify(connector: &Connector, checked: &Checked) -> Verdict {
 /// What the owner sends to connect `connector` anew: its first secret with /secret.
 #[must_use]
 pub fn send_todo(connector: &Connector) -> String {
-    let credential = match &connector.check {
-        Check::OAuth(oauth) => oauth.credential,
-        Check::Header(_) => "a key that works",
-    };
-    format!(
-        "send the bot /secret with the name {} and {credential}",
-        connector.secret()
-    )
+    match &connector.check {
+        Check::OAuth(oauth) => format!(
+            "send the bot /secret with the name {} and {}",
+            connector.secret(),
+            oauth.credential
+        ),
+        Check::Header(_) => key_todo(connector.secret()),
+    }
+}
+
+/// What the owner sends for a refused key kept under `secret`.
+pub(crate) fn key_todo(secret: &str) -> String {
+    format!("send the bot /secret with the name {secret} and a key that works")
 }
 
 /// The line of `connector` named by its name: `ok` when it passed, `ok` with what it adds and how
@@ -2031,16 +2135,15 @@ const OFFERS: [Offer; 5] = [
     },
 ];
 
+/// Where the steps of a connector with a guide are.
+const STEPS: &str = " (the steps are on the dashboard's Settings -> Connectors)";
+
 /// What `connector` adds and how the owner connects it, for its line while it is not connected:
 /// a header connector's /secret with the credential to send, an OAuth connector's services (the
 /// line of its check already says what to send or where to consent), and for an entry with a
 /// guide where its steps are.
 fn offer(connector: &Connector) -> String {
-    let steps = if connector.guide.is_some() {
-        " (the steps are on the dashboard's Settings -> Connectors)"
-    } else {
-        ""
-    };
+    let steps = if connector.guide.is_some() { STEPS } else { "" };
     match &connector.check {
         Check::OAuth(oauth) => {
             let services: Vec<&str> = oauth.services.iter().map(|s| s.title_en).collect();
@@ -2074,7 +2177,18 @@ fn listing(items: &[&str]) -> String {
 /// bounded by [`CONNECTOR_TIMEOUT`].
 #[must_use]
 pub fn check(found: &Connector, config: Option<&Path>) -> Checked {
-    connector_run("connector", found, config, None)
+    connector_run(&["connector", found.name], config, None)
+}
+
+/// The live check `call` of a connector that a package declares: `paseka-tg connector-check` beside
+/// this executable with `config` and the call on its stdin, bounded by [`CONNECTOR_TIMEOUT`].
+#[must_use]
+pub fn check_call(call: &HeaderCall, config: Option<&Path>) -> Checked {
+    connector_run(
+        &["connector-check"],
+        config,
+        Some(call.to_json().as_bytes()),
+    )
 }
 
 /// The exchange of an OAuth connector's consent: `paseka-tg connector-grant NAME` beside this
@@ -2082,17 +2196,12 @@ pub fn check(found: &Connector, config: Option<&Path>) -> Checked {
 /// bounded by [`CONNECTOR_TIMEOUT`].
 #[must_use]
 pub fn grant(found: &Connector, config: Option<&Path>, input: &[u8]) -> Checked {
-    connector_run("connector-grant", found, config, Some(input))
+    connector_run(&["connector-grant", found.name], config, Some(input))
 }
 
-/// What `paseka-tg <sub> NAME` found for `found` with `config` and `input` on its stdin.
-fn connector_run(
-    sub: &str,
-    found: &Connector,
-    config: Option<&Path>,
-    input: Option<&[u8]>,
-) -> Checked {
-    let sub = [OsStr::new(sub), OsStr::new(found.name)];
+/// What `paseka-tg <sub>` found with `config` and `input` on its stdin.
+fn connector_run(sub: &[&str], config: Option<&Path>, input: Option<&[u8]>) -> Checked {
+    let sub: Vec<&OsStr> = sub.iter().map(OsStr::new).collect();
     let (tg, args) = match tg(&sub, config) {
         Ok(found) => found,
         Err(reason) => return Checked::Unrunnable(reason),

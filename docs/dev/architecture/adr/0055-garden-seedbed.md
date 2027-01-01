@@ -3,7 +3,8 @@
 Status: accepted
 Date: 2026-11-22
 Affects: crates/garden, contract:C7
-Amended by: the amendment of 2026-12-13 below (passages of curated documents, C7 0.18.0).
+Amended by: the amendment of 2026-12-13 below (passages of curated documents, C7 0.18.0) and that of
+2026-12-28 (which refs name a document, and refuted passages).
 Amended by: ADR-0156 (section 2: no candidate is refused for looking like a secret), ADR-0078 and
 ADR-0096 (section 5: the night process and its judge exist), ADR-0178 (section 8: the binary's size
 limit).
@@ -119,7 +120,7 @@ Rejected:
 "remember this" and corrections through `garden_propose` (`source_kind: owner`), what the agent
 found and task results (`agent`), the second level's answers to a miss (`internet`, ADR-0047
 section 5), rechecks of expired facts (the source's kind, ADR-0047 section 6), and archive hits
-lifted by the engine (`raw`, section 6). `propose` now:
+lifted by the engine (`raw`, or `agent` for the agent's own lines, section 6). `propose` now:
 
 1. runs the edge's refusal screen, unchanged (an empty text or `source_ref`, an empty `entity` when
    one is given, a blank `attribute`, an inverted interval, an unknown domain, a `never_cache`
@@ -199,8 +200,8 @@ In `search` a record is a C7 `Fact` with `fact_id` its ref `seed:<seq>`, `unproc
 `fact` its text, `entity` the resolved entity's id, else the name as written, else the empty
 string, `valid_from` and `valid_to` the record's (section 1), `kind`, `domain`, `source_kind` and
 `source_ref` as written, and `disputed: true` with `conflicts_with` when the record is disputed,
-and `expires_at` when it has one. `pinned`, `proof_count` and `recheck_before_acting` are absent:
-they belong to facts.
+and `expires_at` when it has one. `pinned`, `proof_count`, `statements` and
+`recheck_before_acting` are absent: they belong to facts.
 
 In `pointers` a record passes the same `PointerGate` through its lexical score and is a
 `Pointer` with `fact_id` its ref, `unprocessed: true`, `disputed: true` when disputed, `entity`
@@ -279,7 +280,9 @@ records again. `seedbed_done` processes each item in its own unit of work of the
 placement gives an entity-less record its facts); then `processed_at` and `outcome` are set. The
 edge decides as ADR-0046 section 2 says, with two inputs from the record: an absent `valid_from`
 defaults to the candidate's `observed_at`, else the record's `written_at` (when the fact was said,
-not the night), while what it writes is recorded at the processing time; each `edge_proposal` row it writes names the record in
+not the night; the owner's accept of a queued item keeps that start, unless the same statement is
+valid at the decision, which it then repeats), while what it writes is
+recorded at the processing time; each `edge_proposal` row it writes names the record in
 a new column `seed`. A record already processed answers its stored `outcome` and writes nothing,
 so a retried call is idempotent. An unknown ref fails the call with `404 not_found` before any
 item is processed. After `seedbed_done` the daemon renders the core profile and wakes the worker,
@@ -319,7 +322,8 @@ Rejected:
   `{fact: <text bounded to 1,200 characters>, source_ref: "archive:<id>", source_kind: "raw",
   observed_at: <the item's at>}` without `entity`: ADR-0051's source `archive` is the kind `raw`,
   since the archive holds raw material (ADR-0051 section 2) and ranks as raw at the night's
-  reconciliation, and the ref names the archive. `ProposeRequest.entity` becomes optional
+  reconciliation, and the ref names the archive. A hit only the assistant or an event wrote is
+  `source_kind: "agent"` instead (ADR-0051 section 6). `ProposeRequest.entity` becomes optional
   (section 7) because a hit names no entity. A repeated lift of the same hit is idempotent
   (section 2), and the record's own ref `seed:<seq>`, never `archive:<id>`, is what `forget`
   marks, so the archive stays untouched (12:39 in ADR-0051). ADR-0051 section 6 is amended in
@@ -354,7 +358,7 @@ measure the seedbed, driven by `ci/garden_run.py`:
 |---|---|---|
 | A seedbed write | wchar per stored `propose` | `ULEI_GARDEN_MAX_WRITE_BYTES` 131,072 B |
 | A processed record | wchar per record of `seedbed_done` | `ULEI_GARDEN_MAX_WRITE_BYTES` 131,072 B |
-| A night on one crowded entity | on a copy of the filled store, 500 records naming one person (its Cyrillic name, Latin spelling and a one-edit typo) and a control of 500 over all 200 people, each through `seedbed_take` and `seedbed_done` in batches of 100: wchar per processed record, and `seedbed_done` p50 per batch printed without a limit | `ULEI_GARDEN_MAX_WRITE_BYTES` 131,072 B for wchar |
+| A night on one crowded entity | on a copy of the filled store, 500 records naming one person and a control of 500 over all 200 people, both with the same share of Cyrillic names, Latin spellings and one-edit typos, through `seedbed_take` and `seedbed_done` in batches of 100, the two in turns: wchar per processed record, `seedbed_done` p50 per batch, and a batch about one person in percent of the control's before it, median | `ULEI_GARDEN_MAX_WRITE_BYTES` 131,072 B for wchar, `ULEI_GARDEN_MAX_CROWDED_PERCENT` 150 for the percentage (#365) |
 | `search` over facts and records | p50, connect to last byte, on 2,000 facts and the unprocessed records the request loop writes | `ULEI_GARDEN_MAX_SEARCH_P50_US` 20,000 us |
 | `pointers` over facts and records | as above | `ULEI_GARDEN_MAX_POINTERS_P50_US` 10,000 us |
 | Peak RSS | VmHWM after 10^4 requests (`pointers`, `search`, `propose` into the seedbed) | `ULEI_GARDEN_MAX_RSS_KB` 4,352 kB (ADR-0047 section 7) |
@@ -457,10 +461,9 @@ The night lifts facts from a section of a curated document and drops the identif
 URL, a path, a phone, a sum, opening hours), so once the record was processed its exact text
 answered no request. A processed record now stays in the lexical query as a passage when it is
 not forgotten, not secret (a private one only with `private`, as section 3) and its candidate's
-`source_ref` names a curated document: one that starts with none of `archive:`, `c8:`, `seed:`,
-`msg:`, `chat:`, `import:`, `http:` and `https:` (`store::seedbed::document_record`, the one place of the
-rule). A conversation, the agent's session, the history archive, an import and an internet
-page are no curated document: their facts carry them, and an internet answer keeps its expiry.
+`source_ref` names a curated document (the amendment of 2026-12-28). A conversation, the agent's
+session, the history archive, an import and an internet page are no curated document: their facts
+carry them, and an internet answer keeps its expiry.
 
 A passage answers a request whose time is at or after its `processed_at`, at any valid time and
 whatever its `expires_at`; before the processing, and while the judge has not settled its facts,
@@ -473,3 +476,34 @@ lexical side alone: an identifier is a lexical match, and no vector is written f
 Reasons: of the remedies the issue measured, a passage beside the facts keeps every identifier
 verbatim under the same `source_ref` with no change of the night's extraction, no schema change
 and one lexical query.
+
+## Amendment 2026-12-28: which refs name a document, and refuted passages
+
+A `source_ref` names a curated document when it is the path of a file, with or without a section
+after the first `#`. The first segment of the path, the whole of it without a `/`, holds no space,
+colon or backslash, and the file name has an extension of ASCII letters and digits that starts with a
+letter: `notes/clinic.md`, `notes/servers.md#Admin`, `notes/my clinic.md`. Free text about a message,
+one that mentions a file included, a ref with a scheme (`msg:`, `archive:`, `https:`), a path without
+an extension and a file name with a space outside any directory are none. The rule stays in
+`store::seedbed::document_record` alone.
+
+A passage is left out when its processing gave facts and all of them are refuted as known at the
+request's time. The facts of a record are those of its proposals settled by then as `accepted` or
+`duplicate`: one the owner settles later counts from the decision on.
+
+- A fact is refuted when it was closed with no version that carries it on, or when a correction cut
+  it: what is left of it ends before the end it was recorded with.
+- Its copies carry it on: those of a merge or a split of entities and of their undo, and of the undo
+  of a verdict. So does the fact that says the same text again, as the edge compares texts
+  (`edge::normalise`), and the one the judge merged it into as a duplicate, while that one is not
+  refuted itself.
+- A fact that expired by its TTL or reached the `valid_to` it was recorded with is not refuted.
+- A record whose processing gave no fact stays a passage.
+
+`store::refutation::Refutation` alone decides this, for the processed records among the best rows of
+the lexical query, by lookups of `edge_proposal`, `facts` and `reconcile_judgement` by key. The query
+reads further down while refuted ones leave, so they take no place among the `k` hits. The rule stays
+out of the search statement: SQLite compiles that one on every search, and each temporary table of a
+recursion in it brings a page cache of its own to the daemon's bounded memory. Nothing is stored on
+the record, so the rule covers every record of an upgraded store, and an undone correction brings the
+passage back.

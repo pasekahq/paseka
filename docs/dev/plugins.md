@@ -10,7 +10,7 @@ the agent and its own page in the dashboard. Installing and turning plugins on i
 and the wire), ADR-0151 (jobs, the network broker, secrets), ADR-0159 (connector checks),
 ADR-0160 and ADR-0167 (data types), ADR-0177 (contract 1.0, own plugins), ADR-0187 (days).
 
-The host speaks C12 1.4.0. It takes a package whose `contract` is 1.0.x to 1.4.x; a later
+The host speaks C12 1.5.0. It takes a package whose `contract` is 1.0.x to 1.5.x; a later
 minor or another major is refused with one line naming both versions.
 
 ## 1. The package
@@ -52,7 +52,7 @@ connector.
 ```toml
 name = "side_gigs"              # the directory's name; the namespace of its tools and settings
 version = "0.1.0"               # semver of the package
-contract = "1.4.0"              # the C12 version it speaks
+contract = "1.5.0"              # the C12 version it speaks
 class = "product"               # product, developer or connector
 default_enabled = false         # always false: the owner turns it on
 title_en = "Side gigs"
@@ -216,7 +216,10 @@ These are read by the host and the dashboard from the tools' answers; C12 types 
   them.
 - **The evening block**: at the core's `summary_time` the host calls the evening schedule's tool
   with `{"day": <the logical day>}` and face `host`; the run's first notify is the plugin's block
-  of the one evening summary, and a run without one gives no block.
+  of the one evening summary, and a run without one gives no block. Beside `text` and `ref` that notify
+  has `no_records` (`contract = "1.5.0"` or later, ADR-0203): the names of the numbers in `text` that no
+  record stands behind, `[]` when every one has a record. Send it always: without it the assistant cannot
+  tell a zero from a day nobody logged, and then says neither.
 - **`[goals]`**: the tool gets `{"day": ...}` after each successful write, each delivered event,
   on enable, at a day's close and on a settings change, and answers a C12 `GoalState`: `items` of
   `{id, label, period, unit, value, min, max, state, remaining, due, pace}`. The core decides when
@@ -256,8 +259,8 @@ schema = "schema/types/glucose.json"
   required for the delivered types, and so is a writer's `replay`. Every record is checked against
   its type; a record that does not validate is dropped and the rest are kept.
 - A delivered type's record reaches the `tool` of every enabled reader, as `Request.event`
-  `{id, name, emitter, day, at, payload}`: at least once and in order per emitter, so `id` is the
-  reader's idempotency key. Turning a reader on calls the `replay` of every enabled writer of its
+  `{id, name, emitter, day, at, payload}`: at least once and in order per emitter and type, so `id` is
+  the reader's idempotency key. Turning a reader on calls the `replay` of every enabled writer of its
   types. A kept type is filed into the layer; a reader asks for it with `data_query`, and a reader
   with a `tool` gets the changes as `data.<type>` from emitter `core`.
 - `Request.subscribed` tells a writer which of its types an enabled package reads.
@@ -304,7 +307,11 @@ install` prints and the owner approves by turning the plugin on:
   its reminders become hive series).
 - `[connector]` (ADR-0177 section 5, ADR-0159): `secrets`, `hosts`, the flat keys of the header
   check (`check_method`, `check_path`, `check_header`, `check_prefix`, `check_body`,
-  `check_accept`, `check_what_en`) and the owner's guide (`guide_en`, `guide_links`).
+  `check_accept`, `check_what_en`) and the owner's guide (`guide_en`, `guide_links`). It shows in
+  Settings, Connectors and in `paseka doctor` as soon as the package is installed, first with the
+  secrets the stash lacks. The check needs `check_path` and `check_header`, sends the first of
+  `secrets` to the first of `hosts`, and is made only while the plugin is on and `rights.secrets`
+  and `rights.network` list both; the line says why when it is not.
 
 ## 7. Evals
 

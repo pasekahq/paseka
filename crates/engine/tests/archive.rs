@@ -1,17 +1,20 @@
 //! `archive_search` and `archive_read` through the registry on a synthetic journal, a fake C7
 //! garden and a fake C10 archive with its forest: the tier order garden, forest, history, archive
-//! (ADR-0079), the forget filter of dialogue hits and forest records, the lift of
-//! archive hits into the seedbed, text and binary originals, and an archive that is unset or
-//! unreachable. One test lifts into the workspace-built `paseka-garden serve`.
+//! (ADR-0079), the forget filter of dialogue hits and forest records, the author of an archive
+//! hit's entries and of an original's, the mark of a garden fact only the assistant concluded, the
+//! lift of archive hits into the seedbed, text and binary originals, and an archive that is unset
+//! or unreachable. One test lifts into the workspace-built `paseka-garden serve`.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod fake_archive;
 mod fake_gateway;
 mod journal_turns;
 mod real_garden;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fake_archive::{event_text, of_kind};
 use fake_gateway::{FakeGateway, Scratch, json_bytes};
 use journal_turns::append_turn;
 use paseka_engine::journal::marks::Target;
@@ -21,7 +24,7 @@ use paseka_engine::tools::{
 };
 use paseka_engine::wire::{c7, c10};
 use paseka_engine::{archive, garden};
-use real_garden::Garden;
+use real_garden::{Garden, MARK, concluded};
 use serde_json::{Value, json};
 
 const AT: i64 = 1_700_000_000;
@@ -64,6 +67,7 @@ fn fact(text: &str) -> c7::Fact {
         expires_at: None,
         pinned: None,
         proof_count: None,
+        statements: None,
         recheck_before_acting: None,
         unprocessed: None,
         passage: None,
@@ -287,12 +291,17 @@ impl World {
             .unwrap();
     }
 
+    /// The call in the next turn of the current session.
     fn call(&self, name: &str, input: Value) -> Output {
+        self.call_in(self.journal.next_turn(self.current).unwrap(), name, input)
+    }
+
+    fn call_in(&self, turn: Turn, name: &str, input: Value) -> Output {
         let mut registry = Registry::new();
         registry
             .register(Box::new(ArchiveSearch::new(
                 self.dir.path("journal.sqlite3"),
-                self.current,
+                turn,
                 self.garden.clone(),
                 self.archive.clone(),
             )))
@@ -312,7 +321,12 @@ impl World {
     }
 
     fn ok(&self, name: &str, input: Value) -> Value {
-        let out = self.call(name, input);
+        let turn = self.journal.next_turn(self.current).unwrap();
+        self.ok_in(turn, name, input)
+    }
+
+    fn ok_in(&self, turn: Turn, name: &str, input: Value) -> Value {
+        let out = self.call_in(turn, name, input);
         assert!(!out.is_error, "{}", out.content);
         serde_json::from_str(&out.content).unwrap()
     }
@@ -357,6 +371,39 @@ fn a_garden_fact_answers_without_asking_the_archive_and_says_so() {
 }
 
 #[test]
+fn a_garden_fact_only_the_assistant_concluded_carries_the_mark() {
+    let garden = fake_garden(vec![
+        concluded(fact("The shed was built in spring."), [0, 2, 0, 0]),
+        concluded(fact("The shed is painted green."), [1, 1, 0, 0]),
+    ]);
+    let archive = fake_archive(vec![]);
+    let world = World::new(&garden, &archive);
+
+    let body = world.ok("archive_search", json!({"query": "shed"}));
+
+    assert_eq!(
+        body["garden"],
+        json!([
+            {
+                "ref": "f:3",
+                "fact": "The shed was built in spring.",
+                "entity": "Shed",
+                "when": "2023-11-14T22:14:10Z",
+                "source_ref": "c8:9",
+                "unconfirmed": MARK
+            },
+            {
+                "ref": "f:3",
+                "fact": "The shed is painted green.",
+                "entity": "Shed",
+                "when": "2023-11-14T22:14:10Z",
+                "source_ref": "c8:9"
+            }
+        ])
+    );
+}
+
+#[test]
 fn a_history_hit_answers_without_asking_the_archive_and_the_garden_miss_is_an_ordinary_one() {
     let garden = fake_garden(vec![]);
     let archive = fake_archive(vec![hit(TEXT_ID, vec![entry("notes", "n-1")])]);
@@ -392,6 +439,34 @@ fn a_history_hit_answers_without_asking_the_archive_and_the_garden_miss_is_an_or
             no_miss: None,
             view: None,
         }]
+    );
+}
+
+#[test]
+fn a_turn_in_the_background_finds_in_the_history_what_its_session_got_after_it() {
+    let (garden, archive) = (fake_garden(vec![]), fake_archive(vec![]));
+    let mut world = World::new(&garden, &archive);
+    let current = world.current;
+    world.turn(current, "The shed is locked.", "Noted.");
+    let detached = world.turn(current, "Find the shed key.", "On it.");
+    world.turn(current, "The shed key was red.", "Noted.");
+
+    let refs = |body: Value| {
+        body["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["ref"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let query = json!({"query": "shed"});
+    assert_eq!(
+        refs(world.ok_in(detached, "archive_search", query.clone())),
+        ["c8:5"]
+    );
+    assert_eq!(
+        refs(world.ok("archive_search", query)),
+        Vec::<String>::new()
     );
 }
 
@@ -569,6 +644,8 @@ fn every_archive_hit_is_proposed_as_a_raw_seedbed_record_and_shows_its_seed_ref(
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
+        takes_back: None,
     };
     assert_eq!(
         proposed(&garden),
@@ -577,6 +654,110 @@ fn every_archive_hit_is_proposed_as_a_raw_seedbed_record_and_shows_its_seed_ref(
             candidate("a picture of the shed", "archive:22bb", None),
         ]
     );
+}
+
+#[test]
+fn a_hit_shows_its_authors_and_is_lifted_as_the_agents_only_when_all_of_them_are() {
+    let event = event_text("The shed door is open.");
+    let said = "the shed key";
+    let (user, assistant) = (Some("user"), Some("assistant"));
+    let (event_role, person) = (Some("event"), Some("Ada"));
+    let (agent, raw) = (c7::SourceKind::Agent, c7::SourceKind::Raw);
+    let cases = [
+        (event.as_str(), vec![user], vec![event_role], agent),
+        (event.as_str(), vec![event_role], vec![event_role], agent),
+        (
+            event.as_str(),
+            vec![user, event_role],
+            vec![event_role, event_role],
+            agent,
+        ),
+        (said, vec![user], vec![user], raw),
+        (said, vec![assistant], vec![assistant], agent),
+        (said, vec![person], vec![person], raw),
+        (said, vec![None], vec![None], raw),
+        (said, vec![user, assistant], vec![user, assistant], raw),
+    ];
+    let hits = cases
+        .iter()
+        .zip(1..)
+        .map(|((text, stored, ..), n)| {
+            let entries = stored
+                .iter()
+                .map(|who| c10::Entry {
+                    who: who.map(str::to_owned),
+                    ..entry("dialogue", "side/9/1")
+                })
+                .collect();
+            c10::Hit {
+                text: Some((*text).to_owned()),
+                ..hit(&format!("0{n}"), entries)
+            }
+        })
+        .collect();
+    let garden = fake_garden(vec![]);
+    let archive = fake_archive(hits);
+    let world = World::new(&garden, &archive);
+
+    let body = world.ok("archive_search", json!({"query": "shed"}));
+
+    let lifted = proposed(&garden);
+    let shown = body["archive"].as_array().unwrap();
+    assert_eq!((shown.len(), lifted.len()), (cases.len(), cases.len()));
+    for ((found, candidate), (text, stored, authors, source)) in
+        shown.iter().zip(&lifted).zip(&cases)
+    {
+        let whos: Vec<Option<&str>> = found["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["who"].as_str())
+            .collect();
+        assert_eq!(whos, *authors, "{text} by {stored:?}");
+        assert_eq!(candidate.source_kind, Some(*source), "{text} by {stored:?}");
+    }
+}
+
+#[test]
+fn a_search_for_the_owner_leaves_out_an_event_stored_as_the_owners_and_does_not_lift_it() {
+    let by = |who: &str, id: &str, text: &str| c10::Hit {
+        text: Some(text.into()),
+        ..hit(
+            id,
+            vec![c10::Entry {
+                who: Some(who.into()),
+                ..entry("dialogue", "side/9/1")
+            }],
+        )
+    };
+    let event = event_text("The shed door is open.");
+    let garden = fake_garden(vec![]);
+    for (who, hits, kept) in [
+        (
+            "user",
+            vec![by("user", "01", &event), by("user", "02", "the shed key")],
+            "02",
+        ),
+        ("event", vec![by("event", "03", &event)], "03"),
+    ] {
+        let archive = fake_archive(hits);
+        let world = World::new(&garden, &archive);
+
+        let body = world.ok("archive_search", json!({"query": "shed", "who": who}));
+
+        let shown = body["archive"].as_array().unwrap();
+        let ids: Vec<&str> = shown.iter().map(|h| h["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [kept]);
+        assert_eq!(shown[0]["entries"][0]["who"], who);
+        assert_eq!(body.get("lift_error"), None);
+        let asked = bodies(&archive, "POST /v1/search");
+        assert_eq!(asked, [json!({"q": "shed", "who": who, "limit": 10})]);
+    }
+    let refs: Vec<String> = proposed(&garden)
+        .into_iter()
+        .map(|candidate| candidate.source_ref)
+        .collect();
+    assert_eq!(refs, ["archive:02", "archive:03"]);
 }
 
 #[test]
@@ -739,6 +920,18 @@ fn a_lifted_hit_is_one_unprocessed_record_of_the_real_garden_however_often_it_is
 }
 
 #[test]
+fn archive_read_opens_the_ref_a_forest_hit_names_as_it_is_given() {
+    let garden = fake_garden(vec![]);
+    let archive = fake_archive(vec![]);
+    let world = World::new(&garden, &archive);
+
+    assert_eq!(
+        world.ok("archive_read", json!({"id": format!("archive:{TEXT_ID}")})),
+        world.ok("archive_read", json!({"id": TEXT_ID}))
+    );
+}
+
+#[test]
 fn archive_read_returns_a_text_original_as_text_and_a_binary_one_as_length_and_type() {
     let garden = fake_garden(vec![]);
     let archive = fake_archive(vec![]);
@@ -771,6 +964,33 @@ fn archive_read_returns_a_text_original_as_text_and_a_binary_one_as_length_and_t
         world.error("archive_read", json!({"id": "33cc"})),
         "the archive was not read: the archive refused the call: 404 not_found: no item 33cc"
     );
+}
+
+#[test]
+fn archive_read_names_the_author_of_a_text_and_the_stored_name_of_any_other_original() {
+    let event = event_text("The shed door is open.");
+    let cases = [
+        ("text/plain", event.as_str(), "event"),
+        ("text/plain", "Where is the shed key?", "user"),
+        ("image/png", event.as_str(), "user"),
+    ];
+    let mut listed = Vec::new();
+    let mut originals = Vec::new();
+    for ((kind, text, _), seq) in cases.into_iter().zip(1..) {
+        listed.push(of_kind(kind, seq, "side/9/1", Some("user"), 1.0, text));
+        originals.push((seq, text.to_owned()));
+    }
+    let ids: Vec<String> = listed.iter().map(|e| e.id.clone()).collect();
+    let archive = FakeGateway::start(vec![]);
+    let entries = fake_archive::entries("dialogue", listed);
+    fake_archive::serve_originals(&archive, &entries, originals);
+    let garden = fake_garden(vec![]);
+    let world = World::new(&garden, &archive);
+
+    for (id, (kind, text, author)) in ids.iter().zip(cases) {
+        let body = world.ok("archive_read", json!({ "id": id }));
+        assert_eq!(body["entries"][0]["who"], author, "{kind}: {text}");
+    }
 }
 
 #[test]
@@ -928,7 +1148,11 @@ fn fake_archive_without_forest(hits: Vec<c10::Hit>) -> FakeGateway {
 
 #[test]
 fn the_filters_name_the_tiers_they_narrow() {
-    let tool = ArchiveSearch::new("journal.sqlite3".into(), 1, None, None).definition();
+    let turn = Turn {
+        session: 1,
+        number: 1,
+    };
+    let tool = ArchiveSearch::new("journal.sqlite3".into(), turn, None, None).definition();
     let text = |name: &str| {
         let property = &tool.input_schema["properties"][name];
         property["description"].as_str().unwrap().to_lowercase()

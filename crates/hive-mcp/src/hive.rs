@@ -48,7 +48,11 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Spawn(e) => write!(f, "the hive CLI could not be started: {e}"),
-            Self::TimedOut(t) => write!(f, "the hive CLI did not finish within {} s", t.as_secs()),
+            Self::TimedOut(t) => write!(
+                f,
+                "the hive CLI did not finish within {} s and was stopped; whether the call took effect is unknown",
+                t.as_secs()
+            ),
             Self::TooLong(stream) => write!(f, "the hive CLI wrote more to {stream} than is read"),
         }
     }

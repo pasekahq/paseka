@@ -135,6 +135,9 @@ pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// What the name of a rows copy's temporary file gets for the database built from it to check it.
+pub(crate) const CHECK: &str = "-check";
+
 /// `.<name>.tmp-<pid>` beside `dest`: the temporary file of a spool copy or command output, which
 /// no state names.
 pub(crate) fn temporary(dest: &Path) -> Option<PathBuf> {
@@ -144,8 +147,8 @@ pub(crate) fn temporary(dest: &Path) -> Option<PathBuf> {
     Some(dest.parent()?.join(tmp))
 }
 
-/// The temporary files of `dest` left by any pid, with their sizes: `.<name>.tmp-<pid>` and its
-/// `-journal`, `-wal` and `-shm`.
+/// The temporary files of `dest` left by any pid, with their sizes: `.<name>.tmp-<pid>`, the same
+/// with [`CHECK`], and the `-journal`, `-wal` and `-shm` of both.
 ///
 /// # Errors
 /// The directory of `dest` exists but cannot be read.
@@ -170,6 +173,7 @@ pub(crate) fn temporaries(dest: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
         };
         let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
         let suffix = &rest[digits..];
+        let suffix = suffix.strip_prefix(CHECK.as_bytes()).unwrap_or(suffix);
         let meta = entry.metadata()?;
         if digits > 0
             && [&b""[..], b"-journal", b"-wal", b"-shm"].contains(&suffix)

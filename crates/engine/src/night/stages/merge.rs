@@ -1,6 +1,6 @@
 //! Stage e: the merge judge (ADR-0178). It takes the pairs of entities that may be one from
-//! `merge_take`, asks the "same entity?" judge in calls of [`MERGE_BATCH`] pairs and hands its
-//! verdicts to `merge_done`, from a budget of its own. A merge pass runs the same walk alone,
+//! `merge_take`, asks the "same entity?" judge in calls of [`MERGE_BATCH`] pairs, asks again about
+//! each pair judged `same` in a call of its own, and hands its verdicts to `merge_done`, from a budget of its own. A merge pass runs the same walk alone,
 //! writing a line per pair to a report the operator names, and with `apply` off sends no
 //! `merge_done`.
 
@@ -10,12 +10,15 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Estimate, Extracted, Fail, Night, Options, Repeat, Spender, Stage, Stop, append};
+use super::{
+    Estimate, Extracted, Fail, Night, Options, Repeat, Spender, Stage, Stop, Usage, append,
+};
 use crate::night::Settings;
 use crate::night::client::Garden;
 use crate::night::extract::Model;
 use crate::night::merge_judge::{
-    self, Decision, MERGE_BATCH, MERGE_PROMPT_VERSION, MERGE_SYSTEM, Pair, Side, SideFact, Verdict,
+    self, Decision, MERGE_BATCH, MERGE_PROMPT_VERSION, MERGE_SYSTEM, MergeAnswer, Pair, Side,
+    SideFact, Verdict,
 };
 use crate::night::spend::estimate_tokens;
 use crate::night::state::Report;
@@ -95,6 +98,7 @@ impl PassTotals {
 
     /// The one-line summary on stdout.
     #[must_use]
+    #[cold]
     pub fn line(&self, stop: &Stop, out: &Path) -> String {
         let mut line = format!(
             "paseka-engine merge-pass: {} pairs {} same {} different {} unsure {} left {} merged {} refused {} recorded {} stale {} usd {:.4}; report {}",
@@ -144,6 +148,21 @@ pub fn merge_pass<'a>(
         stop = Stop::Failed(format!("stdout: {e}"));
     }
     Ok((stop, totals))
+}
+
+/// What [`Night::confirm_merges`] leaves of an answer.
+#[derive(Default)]
+struct Confirmed {
+    /// The verdicts to act on.
+    answer: MergeAnswer,
+    /// Calls about one pair.
+    calls: u64,
+    /// Pairs judged `same` beside others and not alone.
+    unconfirmed: u64,
+    /// The tokens in, tokens out and USD of the calls.
+    usage: Usage,
+    /// The budget ended before every pair was asked about.
+    over_budget: bool,
 }
 
 fn key(item: &MergeItem) -> PairKey {
@@ -196,6 +215,7 @@ impl Night<'_> {
     /// The merge judge. A call whose answer is malformed twice is left, and so is a pair an
     /// answer leaves undecided: the garden offers them again on the next night, and this run
     /// sends no pair twice. Pairs left when the budget is spent wait too.
+    #[cold]
     pub(super) fn merge(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         self.spender = Spender::Merge;
@@ -238,6 +258,7 @@ impl Night<'_> {
 
     /// Sends one merge call of pairs of `page` and, unless a pass's dry run, hands its verdicts
     /// to `merge_done`; `Some` stops the stage.
+    #[cold]
     fn merge_batch(
         &mut self,
         garden: &Garden,
@@ -262,11 +283,18 @@ impl Night<'_> {
             }
             Extracted::Answer(answer) => answer,
         };
+        let asked = self.confirm_merges(batch, answer)?;
+        let (answer, ended) = (asked.answer, asked.over_budget.then_some(Stop::SpendLimit));
         if !self.apply {
             return self
                 .pass_pairs(page, batch, &answer.verdicts, &[], UNDECIDED)
-                .map(|()| None);
+                .map(|()| ended);
         }
+        line["asked_again"] = asked.calls.into();
+        line["unconfirmed"] = asked.unconfirmed.into();
+        line["tokens_in"] = (usage.0 + asked.usage.0).into();
+        line["tokens_out"] = (usage.1 + asked.usage.1).into();
+        line["usd"] = (usage.2 + asked.usage.2).into();
         let items: Vec<MergeJudged> = batch
             .iter()
             .filter_map(|pair| {
@@ -282,13 +310,17 @@ impl Night<'_> {
             .collect();
         // Never sent again: each call adds a verdict row per pair, so a repeat could record a
         // verdict twice.
-        let done = garden
-            .merge_done(&MergeDoneRequest {
-                judge: self.judge_label(MERGE_PROMPT_VERSION),
-                items,
-            })
-            .map_err(|e| self.failure(&e, 1))?
-            .items;
+        let done = if items.is_empty() {
+            Vec::new()
+        } else {
+            garden
+                .merge_done(&MergeDoneRequest {
+                    judge: self.judge_label(MERGE_PROMPT_VERSION),
+                    items,
+                })
+                .map_err(|e| self.failure(&e, 1))?
+                .items
+        };
         self.pass_pairs(page, batch, &answer.verdicts, &done, UNDECIDED)?;
         let count =
             |what: MergeOutcome| done.iter().filter(|item| item.outcome == what).count() as u64;
@@ -306,12 +338,71 @@ impl Night<'_> {
         line["dropped"] = answer.dropped.into();
         line["superseded"] = superseded.into();
         self.line(&line)?;
-        Ok(None)
+        Ok(ended)
+    }
+
+    /// Asks again, alone in a call of its own, about every pair of `batch` that `answer` judges
+    /// `same`, and keeps what that call says. Beside other pairs the judge may give a pair the
+    /// verdict of its neighbour, and a wrong `same` makes two people one. A pair whose own call
+    /// decides nothing, or has no money left, stays undecided for the next night. An answer to
+    /// a single pair needs no second call.
+    #[cold]
+    fn confirm_merges(
+        &mut self,
+        batch: &[&Pair],
+        mut answer: MergeAnswer,
+    ) -> Result<Confirmed, Fail> {
+        let mut confirmed = Confirmed::default();
+        if batch.len() > 1 {
+            let mut kept = Vec::with_capacity(answer.verdicts.len());
+            for verdict in answer.verdicts {
+                let pair = batch.iter().find(|pair| pair.id == verdict.pair);
+                let (Decision::Same, Some(pair)) = (verdict.decision, pair) else {
+                    kept.push(verdict);
+                    continue;
+                };
+                if confirmed.over_budget {
+                    answer.dropped += 1;
+                    continue;
+                }
+                let alone = [*pair];
+                let (own, _, usage) =
+                    self.extract(MERGE_SYSTEM, &merge_judge::render(&alone), false, |text| {
+                        merge_judge::parse(text, &alone)
+                    })?;
+                confirmed.usage.0 += usage.0;
+                confirmed.usage.1 += usage.1;
+                confirmed.usage.2 += usage.2;
+                match own {
+                    Extracted::OverBudget => {
+                        confirmed.over_budget = true;
+                        answer.dropped += 1;
+                    }
+                    Extracted::Failed(_) => {
+                        confirmed.calls += 1;
+                        answer.dropped += 1;
+                    }
+                    Extracted::Answer(own) => {
+                        confirmed.calls += 1;
+                        confirmed.unconfirmed += own
+                            .verdicts
+                            .iter()
+                            .filter(|v| v.decision != Decision::Same)
+                            .count() as u64;
+                        kept.extend(own.verdicts);
+                    }
+                }
+            }
+            answer.verdicts = kept;
+        }
+        confirmed.answer = answer;
+        Ok(confirmed)
     }
 
     /// A merge pass's line per pair of `batch`, a pair of `page`: both entities, its kind and
     /// signals, its verdict among `verdicts` or `left` with `why`, and the garden's outcome among
     /// `done`. Nothing in a night.
+    #[cold]
     fn pass_pairs(
         &mut self,
         page: &[MergeItem],

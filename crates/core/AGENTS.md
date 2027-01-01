@@ -28,12 +28,23 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   with an OAuth consent's code on its stdin for the plugin host's `connector_grant`, which keeps
   each consent's `state` in memory, bound to the asking session, for ten minutes and spends it
   once; its version minimums are the two constants there. `doctor::plugins` adds one `ok plugins`
-  line per package of `plugins.dir` that the plugin host refuses, naming it and its line.
+  line per package of `plugins.dir` that the plugin host refuses, naming it and its line, and
+  `doctor::package_connectors` one per `[connector]` of an installed package (ADR-0177 section 5).
+  It and the host's `connectors` judge one by `plugins::package_connector::look`, which has
+  `paseka-tg connector-check` send its secret only while the plugin is on and its rights list that
+  secret and host; the doctor asks the host which plugins are on and never opens its registry.
   `paseka report ...` goes to `paseka-engine report ...` the same way (ADR-0116).
   `paseka-inbox status`, `paseka-inbox reconcile` and `paseka-inbox unit-failed` open no database: they are
   C1 clients of `paseka-inbox serve`, the one writer of the store. `unit-failed` (`unit_failed.rs`, ADR-0097
   section 6) publishes through `inbox::publish_event`, the plugin host's publisher, and reads the journal
   through `journalctl` on `PATH` with `doctor::command`; its tests put a fake `journalctl` on `PATH`.
+- `paseka-inbox sprint-event` (`sprint_event.rs`, ADR-0204 section 6) reads `{"kind", "payload"}` on stdin and
+  publishes a C1 `sprint_question` or `sprint_state` as `unit-failed` does, a C1 client too. The core alone makes the
+  id, a SHA-256 of the card and its handover event, or of the sprint, its status and `since`: a caller may hand the same
+  fact over again, and an `id` in the input is refused. Texts are cut to 4,000 characters, references never.
+  `prompt::model_text` gives each kind a policy: ask the owner now and never answer for them, `NO_REPLY` when they
+  asked for silence; tell a `stopped` or `stalled` sprint, a `closed` one only to an owner who asked for it or waits
+  for it, else `NO_REPLY_DONE`.
 - `uncertain` is final for delivery; only C1 `reconcile` (ADR-0099) leaves it, and
   `Inbox::reconcile` changes the row and stores its audit line in table `reconciled` in one
   transaction, and in it settles the event's handoff when that is `uncertain` or `pending`.
@@ -43,6 +54,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `inbox:uncertain:<id>` (`inbox::uncertain_event_id`), never for such an event itself; the
   agent checks it and closes the event with `paseka inbox reconcile` (ADR-0135).
   `--uncertain-handoff off` is for the delivery kill test only.
+- The delivery loop follows an event the engine names in `background_events` (ADR-0140 section 12)
+  beside the turn in flight, renewing its lease each tick, and claims no new event while
+  `deliver::MAX_BACKGROUND` are there; at its start it takes up the `processing` rows an earlier
+  consumer left when the engine still names them, and only those.
 - The delivery loop takes no turn for a `garden_miss` (`deliver::takes_turn`): after the busy check
   and the claim it settles the row `done` `silent` with `Inbox::settle_without_turn`, never
   calling `inject` (ADR-0169).
@@ -52,8 +67,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   (ADR-0135) whatever its kind; the hive's `reminder_due` and `watchdog_alert` get the reminder policy (decide through the `hive_reminder` tool, the
   tool's send is the only send, `NO_REPLY_DONE` after it) and `reminder_fallback` its own (already delivered, send
   nothing), ADR-0101; the engine's `job_result` gets its own (tell the owner the result of the earlier request the
-  job belongs to), ADR-0102; the core's `evening_summary` its own (one message, the blocks in order, once a day),
-  ADR-0139; the core's `goal_nudge` its own (one short message in the agent's usual voice with the given numbers, or
+  job belongs to), ADR-0102; a `task_result` whose card is of class `turn`, the answer of a detached owner turn, its
+  own (tell it at once, start no work), ADR-0140 section 5; the core's `evening_summary` its own (one message, the blocks in order, once a day),
+  ADR-0139, or, when its payload's `style` is `assistant`, the one by which the assistant writes it from the day, ADR-0203; the core's `goal_nudge` its own (one short message in the agent's usual voice with the given numbers, or
   `NO_REPLY_DONE` after goodnight, while away or with a serious topic open), ADR-0143 section 8; the backup's
   `backup_warning` its own (send nothing now, `NO_REPLY_DONE`, say it once in the next reply to the owner),
   ADR-0176; the core's `unit_failed` its own (the journal is data; look into the failure and fix it when
@@ -75,7 +91,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   is a valid C11 manifest, never runs git, and is the only party that puts connector items into
   C10. It never reads a key file. For the owner's `secrets` it reads those stash secrets with
   `paseka-stash` from `config::stash_dir` (the plugin host's stash too) and writes them into a
-  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`), unless
+  0600 key file of the run in `connectors.run_dir`, removed when the run ends (`KeyFile`) and, after a
+  killed runner, by the connector's next run, which also stops the unit left behind (`sweep`), unless
   the key is a registry grant: then only the broker gets them (ADR-0191). A run record holds no
   item content and no key value.
 - The broker answers a grant's `BrokerCall`s only for an operation the registry declares and
@@ -115,7 +132,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `paseka-plugins exec`, which takes the connectors' `Launch` argv and Landlock rules
   (`connectors::confine`): the store directory writable, the program file executable, the package
   readable, no TCP connect from ABI 4. A program is found beside the host's binary, never on
-  `PATH`; one run per call, the plugin's lock held, killed at 30 s. The day of every request comes
+  `PATH`; one run per call, the plugin's lock held, killed at 30 s. Its journal (`plugins/requests.rs`) names each tool call
+  asked over MCP or the client socket when it starts and, with its duration, when it ends, and any request or
+  program run, the host's own included, still going after 5 s; never arguments. The day of every request comes
   from `engine.timezone` and `engine.day_start` (the TZif reader of `paseka-civil`,
   ADR-0166). Its MCP face lists only the `agent` tools of enabled plugins and its own
   `plugin_settings` (an enabled plugin's settings, read and set as the owner asks in the chat,
@@ -177,7 +196,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `{day}`, and publishes one C1 `evening_summary` whose blocks are the plugin, its title and the
   `text` and `ref` of that run's first `notify`, a run with no notify giving no block, signed
   with the producer key of `inbox.root` and sent to `inbox.socket` (`inbox::publish_event`)
-  (`plugins/host/evening.rs`, ADR-0139, ADR-0177 section 1); the evening run's notify is never
+  (`plugins/host/evening.rs`, ADR-0139, ADR-0177 section 1); with the core setting `summary_style`
+  `assistant` (default `brief`) the payload has `style`, `from`, `goals` (`aim_agent::day_lines`) and each block's `no_records` and goes without a
+  block too (ADR-0203); the evening run's notify is never
   published alone. The core's settings, the quiet window and the goal
   nudges' among them, are one table (`plugins/host/core_settings.rs`). The open questions of
   Home's "Waiting for you" (`plugins/host/waiting.rs`): the daemon keeps the list per language on its
@@ -224,7 +245,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   A package is refused at load, at enable and by `paseka plugin check`, with one line, when its
   manifest holds a key C12 removed (`[evening]`, `[[prompt]]`, `[[event]]`, `[[on]]`, `[[uses]]
   events`, `[[input]]`, `[budget]`: the table `manifest::REMOVED`, in any contract version) or
-  names a contract other than C12 1.0.x to 1.4.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
+  names a contract other than C12 1.0.x to 1.5.x (`manifest::CONTRACT`; `manifest::PREVIOUS` holds
   the version before a break for one release, none now); a refused
   package is listed off with its line and the others run. An own plugin (ADR-0177 section 12,
   `plugins::install`): `paseka-plugins install` copies a package folder or a tar archive (listed
@@ -265,7 +286,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   quiet window, the last call, the pause and N (`plugins/host/lone.rs`, the pure `lone::due_day`).
   Once a logical day at the core setting `morning_summary_time` (default `09:00`, a stored empty
   value off) the morning summary goes the same way as one `goal_nudge` event
-  `core:goals:<day>:morning` with every due goal line no used offer of the day carried, and
+  `core:goals:<day>:morning` with every due goal line no used offer of the day carried and the owner's
+  `plan` for the day, kept by the agent's tool `day_plan` (`plugins/host/plan.rs`, ADR-0203) and enough alone, and
   `goals_context` leaves out the goals it carried for the rest of the day. A `done` goal the
   reminders will not report is marked reported, so `goals_context` does not read its history
   again. Other processes reach it only through the client ops `aims_list`, `aims_heads`,
@@ -286,7 +308,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   nothing personal), built in with `include_str!` (a unit test keeps `FILES` equal to the
   tree), written by `paseka-plugins serve` at its start into `core/` of `engine.skills_dir` with
   mode 0444 through a temporary file and a rename; the layer's manifest `.paseka-core.manifest`
-  bounds what a later release removes, and no other file of the layer is touched. The lint of a
+  bounds what a later start removes, and no other file of the layer is touched. `ummanu-sprints` is
+  written only while `ummanu.url` is set (`Settings::ummanu`, the argument of `core_skills::sync`),
+  and a start without it removes the skill. The lint of a
   skill (`plugins/skill_lint.rs`, ported, ADR-0195 section 4) runs in CI on every shipped skill in
   `tests/skills_lint.rs`; an error there fails the build, a warning is printed.
 - The skills' curator (`plugins/skill_curator.rs`, ported, ADR-0195 section 3) changes only the

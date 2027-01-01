@@ -5,6 +5,7 @@
 //! with the file's path instead.
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -13,8 +14,8 @@ use paseka_contracts::generated::c4g::ToolCall;
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    Output, READ_FILE, char_byte, hex, remove_stale, thousands, untrusted, untrusted_parts,
-    write_exclusive,
+    Output, READ_FILE, char_byte, create_exclusive, hex, remove_stale, thousands, untrusted,
+    untrusted_parts,
 };
 use crate::config::{self, Config, Setting};
 use crate::mcp::{ELISION_NOTICE, TOOL_NAME_PREFIX};
@@ -255,7 +256,7 @@ fn persist_framed(
     Some(untrusted(source, Output::ok(format!("{persisted}{notice}"))).content)
 }
 
-/// `content` saved to a file of `dir` named after the call `id` and the text the model gets
+/// `content` saved to a new file of `dir` named after the call `id` and the text the model gets
 /// instead, when it is longer than `threshold` characters; when the file cannot be written, the
 /// preview with a truncation note.
 fn maybe_persist(
@@ -270,13 +271,13 @@ fn maybe_persist(
         return None;
     }
     let (preview, has_more) = generate_preview(content, budget.preview_size);
-    let path = dir.join(safe_result_filename(id));
-    match write_spillover(dir, &path, content, &PRUNED, SystemTime::now()) {
-        Ok(()) => Some(persisted_message(preview, has_more, size, &path)),
+    let name = safe_result_filename(id);
+    match write_spillover(dir, &name, content, &PRUNED, SystemTime::now()) {
+        Ok(path) => Some(persisted_message(preview, has_more, size, &path)),
         Err(e) => {
             eprintln!(
                 "paseka-engine: could not save a large tool result to {}: {e}",
-                path.display()
+                dir.join(name).display()
             );
             Some(format!(
                 "{preview}\n\n[Truncated: tool response was {} chars. Full output could not be \
@@ -287,22 +288,38 @@ fn maybe_persist(
     }
 }
 
-/// Writes `content` to `path` in `dir` as a file of mode 0600, `dir` a private directory; the
-/// first file while `pruned` is unset sets it and removes the files of `dir` older than a day
-/// at `now`.
+/// Writes `content` to a new file `name` of `dir` of mode 0600, `dir` a private directory, and
+/// returns its path; the first file while `pruned` is unset sets it and removes the files of `dir`
+/// older than a day at `now`. A name in use gets a number: the path of an earlier result, of
+/// another session too when the vendor repeats its call ids, keeps its text.
 fn write_spillover(
     dir: &Path,
-    path: &Path,
+    name: &str,
     content: &str,
     pruned: &AtomicBool,
     now: SystemTime,
-) -> std::io::Result<()> {
+) -> std::io::Result<PathBuf> {
     super::terminal::ensure_private_dir(dir)?;
-    write_exclusive(path, content, 0o600)?;
+    let mut path = dir.join(name);
+    let stem = name.strip_suffix(".txt").unwrap_or(name);
+    let mut copy = 2;
+    let mut file = loop {
+        match create_exclusive(&path, 0o600) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = dir.join(format!("{stem}_{copy}.txt"));
+                copy += 1;
+            }
+            opened => break opened?,
+        }
+    };
+    if let Err(e) = file.write_all(content.as_bytes()) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     if !pruned.swap(true, Ordering::Relaxed) {
         remove_stale(dir, "", ".txt", SPILLOVER_MAX_AGE, now);
     }
-    Ok(())
+    Ok(path)
 }
 
 /// The first `max_chars` characters of `content`, cut after its last newline when that keeps
@@ -470,7 +487,7 @@ mod tests {
         assert_eq!(SPILLOVER_MAX_AGE, Duration::from_secs(24 * 3600));
         let pruned = AtomicBool::new(false);
 
-        write_spillover(&dir, &dir.join("first.txt"), "first", &pruned, now).unwrap();
+        write_spillover(&dir, "first.txt", "first", &pruned, now).unwrap();
         assert!(!stale.exists(), "a result older than a day was kept");
         assert!(fresh.exists(), "a result younger than a day was removed");
         assert!(
@@ -482,7 +499,7 @@ mod tests {
 
         // Only the first saved result of the process prunes.
         let later = aged("later.txt", Duration::from_secs(48 * 3600));
-        write_spillover(&dir, &dir.join("second.txt"), "second", &pruned, now).unwrap();
+        write_spillover(&dir, "second.txt", "second", &pruned, now).unwrap();
         assert!(later.exists());
         fs::remove_dir_all(dir).unwrap();
     }
@@ -548,6 +565,35 @@ mod tests {
         assert!(content.ends_with("\n...\n</persisted-output>\n</untrusted_tool_result>"));
         assert!(content.chars().count() < 3_000, "{}", content.len());
         assert_eq!(outputs[1].content, "small");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_repeated_call_id_keeps_the_result_saved_earlier() {
+        let dir = scratch("repeated");
+        let calls = [call("web_extract:0", "web_extract")];
+        let saved = |text: &str| {
+            let mut outputs = [Output::ok(text.repeat(100_001))];
+            persist_step(&dir, &Budget::default(), &calls, &mut outputs);
+            let (_, path) = outputs[0].content.split_once("saved to: ").unwrap();
+            PathBuf::from(path.lines().next().unwrap())
+        };
+        let paths = ["a", "b", "c"].map(saved);
+        for (path, text) in paths.iter().zip(["a", "b", "c"]) {
+            assert_eq!(fs::read_to_string(path).unwrap(), text.repeat(100_001));
+            assert_eq!(path.extension().unwrap(), "txt");
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        // A link planted under a name is neither followed nor replaced.
+        let target = dir.join("target");
+        std::os::unix::fs::symlink(&target, dir.join("linked.txt")).unwrap();
+        let pruned = AtomicBool::new(true);
+        let path = write_spillover(&dir, "linked.txt", "x", &pruned, SystemTime::now()).unwrap();
+        assert_eq!(path, dir.join("linked_2.txt"));
+        assert!(!target.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

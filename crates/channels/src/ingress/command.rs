@@ -93,8 +93,14 @@ impl StashRequest {
 /// make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FeedbackRequest {
-    /// `/bug [words]`: mark the last turn and draft a bug report of it.
-    Bug(Option<String>),
+    /// `/bug [words]`: mark a turn and draft a bug report of it.
+    Bug {
+        /// What went wrong, in the owner's words.
+        words: Option<String>,
+        /// When the bot's message the command replies to was sent, Unix milliseconds: the report is
+        /// of that answer; without one, of the owner's last turn.
+        answer_ms: Option<i64>,
+    },
     /// `/feedback`: build the pending statistics batch and show its summary.
     Digest,
     /// `/feedback send HASH`: approve the batch or report with this hash and export it.
@@ -106,13 +112,15 @@ pub enum FeedbackRequest {
     /// `/insights [days]`: the owner's own report.
     Insights(Option<u64>),
     /// The owner's emoji reaction on one of the bot's messages, never typed: a mark of the
-    /// turn before it, sorted by `paseka-feedback` into `feedback.negative_reactions` or
+    /// turn that sent it, sorted by `paseka-feedback` into `feedback.negative_reactions` or
     /// `feedback.positive_reactions` (ADR-0127 section 2); no reply.
     Reaction {
         /// The emoji.
         emoji: String,
         /// When the owner reacted, Unix milliseconds.
         at_ms: i64,
+        /// When the message was sent, Unix milliseconds, when known: the mark is of that answer.
+        answer_ms: Option<i64>,
     },
 }
 
@@ -129,7 +137,10 @@ impl FeedbackRequest {
                 .then(|| h.to_ascii_lowercase())
         };
         match name.as_str() {
-            "bug" => Some(Self::Bug((!args.is_empty()).then(|| args.to_owned()))),
+            "bug" => Some(Self::Bug {
+                words: (!args.is_empty()).then(|| args.to_owned()),
+                answer_ms: None,
+            }),
             "insights" => Some(Self::Insights(args.parse().ok())),
             "feedback" => {
                 let words: Vec<&str> = args.split_whitespace().collect();
@@ -462,10 +473,16 @@ mod feedback_tests {
 
     #[test]
     fn feedback_commands_parse() {
-        assert_eq!(F::parse("/bug"), Some(F::Bug(None)));
+        let bug = |words: Option<&str>| {
+            Some(F::Bug {
+                words: words.map(str::to_owned),
+                answer_ms: None,
+            })
+        };
+        assert_eq!(F::parse("/bug"), bug(None));
         assert_eq!(
             F::parse("/bug@some_bot it forgot my list"),
-            Some(F::Bug(Some("it forgot my list".to_owned())))
+            bug(Some("it forgot my list"))
         );
         assert_eq!(F::parse("/feedback"), Some(F::Digest));
         assert_eq!(

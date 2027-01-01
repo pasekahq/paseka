@@ -1,0 +1,13 @@
+{
+  "session": "owner",
+  "running": false,
+  "since": 1893456000,
+  "queue_depth": 0,
+  "route": "chat",
+  "background_events": [
+    {
+      "event_id": "hive:h_0000002a:done",
+      "turn": "1893455000000000-7"
+    }
+  ]
+}

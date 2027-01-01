@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 use crate::agent::{side_turn, text_message};
 use crate::config::{self, Config, Fault, Setting};
 use crate::gateway::Client;
+use crate::journal::search::EVENT_PREFIX;
 use crate::journal::{self, Journal, unix_now};
 use crate::night::client::{Archive, LIST_PAGE, runs};
 use crate::night::inventory::{self, Shape, Verdict};
@@ -314,6 +315,7 @@ impl Summaries {
     /// # Errors
     /// `bad_request` for a day that is not a date before the logical today, `internal` when
     /// the store cannot be read.
+    #[cold]
     pub fn answer(
         &self,
         request: &DaySummaryRequest,
@@ -427,6 +429,7 @@ struct Record {
 /// # Errors
 /// Why no summary was written: no source is set, the archive failed, the plugin host failed on
 /// a day the archive has nothing of, or the model failed or answered malformed twice.
+#[cold]
 pub fn generate(settings: &Settings, day: &str, now: i64) -> Result<DaySummary, String> {
     let range = window(&settings.zone, settings.day_start, day)
         .ok_or_else(|| "the day is not a date YYYY-MM-DD".to_owned())?;
@@ -678,6 +681,7 @@ fn flat(text: &str) -> String {
 
 /// One line per layer of each plugin's cell of `day`, from the host's `days` of ADR-0187; a
 /// layer without data that day gives none.
+#[cold]
 fn plugin_records(socket: &Path, day: &str, language: Language) -> Result<Vec<Record>, String> {
     let lang = match language {
         Language::Ru => "ru",
@@ -801,7 +805,7 @@ fn archive_records(
                 who: if source == DIALOGUE {
                     Some("owner".to_owned())
                 } else {
-                    entry.who.clone()
+                    inventory::author(entry.who.as_deref(), &entry.text).map(str::to_owned)
                 },
                 text,
             });
@@ -817,6 +821,12 @@ fn matching(
     owner: Option<&str>,
     range: (i64, i64),
 ) -> Result<Vec<u64>, String> {
+    // The dialogue's author is told by how the text begins, too.
+    let head = if source == DIALOGUE {
+        EVENT_PREFIX.len()
+    } else {
+        1
+    };
     let mut seqs = Vec::new();
     let mut after = 0;
     loop {
@@ -825,7 +835,7 @@ fn matching(
                 source: source.to_owned(),
                 after: Some(after),
                 limit: Some(LIST_PAGE),
-                text_chars: Some(1),
+                text_chars: Some(head as u64),
                 lengths: Some(true),
             })
             .map_err(|e| e.to_string())?;
@@ -862,7 +872,7 @@ fn kept(source: &str, entry: &Listed, owner: Option<&str>, (start, end): (i64, i
         return false;
     }
     if source == DIALOGUE {
-        return inventory::owner_role(who)
+        return inventory::owner_role(inventory::author(who, &entry.text))
             && owner.is_some_and(|o| owner_message(&entry.external_id, o).is_some());
     }
     let key = inventory::key(source, &entry.external_id, &entry.kind, &entry.text);
@@ -955,7 +965,7 @@ pub fn ask_engine(socket: &Path, day: &str) -> Result<DaySummaryAnswer, String> 
     let client = Client::new(socket, CONNECT, Duration::from_secs(30));
     let (status, answer) = client
         .exchange("POST /v1/day_summary", Some(&body), None, ENGINE_ANSWER)
-        .map_err(|e| format!("engine: {e}"))?;
+        .map_err(|e| e.of("engine").to_string())?;
     if status != 200 {
         let message = serde_json::from_slice::<Value>(&answer)
             .ok()

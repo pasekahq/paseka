@@ -12,6 +12,7 @@ use std::io::{self, IoSlice, IoSliceMut, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 use rustix::net::{
     RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, SendAncillaryBuffer,
@@ -86,15 +87,22 @@ pub fn read_line(r: &mut impl Read) -> Result<Vec<u8>, Fault> {
     }
 }
 
-/// A socket read that keeps the descriptors arriving with its bytes.
+/// A socket read that keeps the descriptors arriving with its bytes, every read ending by the one
+/// deadline of the request.
 struct Receiver<'a> {
     stream: &'a UnixStream,
+    deadline: Instant,
     fds: Vec<OwnedFd>,
     cut: bool,
 }
 
 impl Read for Receiver<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = RecvAncillaryBuffer::new(&mut space);
         let msg = recvmsg(
@@ -113,13 +121,18 @@ impl Read for Receiver<'_> {
     }
 }
 
-/// Reads one request line from `stream` with the descriptor sent with it, if any.
+/// Reads one request line from `stream` with the descriptor sent with it, if any; the whole line
+/// arrives by `deadline`.
 ///
 /// # Errors
 /// As [`read_line`]; [`Fault::Malformed`] also for more than one descriptor.
-pub fn read_request(stream: &UnixStream) -> Result<(Vec<u8>, Option<OwnedFd>), Fault> {
+pub fn read_request(
+    stream: &UnixStream,
+    deadline: Instant,
+) -> Result<(Vec<u8>, Option<OwnedFd>), Fault> {
     let mut rx = Receiver {
         stream,
+        deadline,
         fds: Vec::new(),
         cut: false,
     };
@@ -223,9 +236,15 @@ pub fn refused(reason: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use std::os::fd::AsFd;
+    use std::time::Duration;
 
     use super::*;
     use crate::test_reads::Reads;
+
+    /// A deadline no test waits for.
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(10)
+    }
 
     #[test]
     fn round_trip() {
@@ -256,7 +275,7 @@ mod tests {
         let (mut reader, writer) = io::pipe().expect("pipe");
         send(&mut client, &req, Some(writer.as_fd())).expect("send");
         drop(writer);
-        let (line, fd) = read_request(&server).expect("request");
+        let (line, fd) = read_request(&server, soon()).expect("request");
         assert_eq!(decode(&line), Ok(req.clone()));
         let mut passed = std::fs::File::from(fd.expect("a descriptor"));
         passed.write_all(b"through").expect("write");
@@ -267,7 +286,7 @@ mod tests {
 
         let (mut client, server) = UnixStream::pair().expect("pair");
         send(&mut client, &req, None).expect("send");
-        let (line, fd) = read_request(&server).expect("request");
+        let (line, fd) = read_request(&server, soon()).expect("request");
         assert_eq!((decode(&line), fd.is_none()), (Ok(req.clone()), true));
 
         let (client, server) = UnixStream::pair().expect("pair");
@@ -284,7 +303,27 @@ mod tests {
             SendFlags::empty(),
         )
         .expect("send");
-        assert_eq!(read_request(&server).err(), Some(Fault::Malformed));
+        assert_eq!(read_request(&server, soon()).err(), Some(Fault::Malformed));
+    }
+
+    #[test]
+    fn a_line_sent_byte_by_byte_ends_at_the_deadline() {
+        let (mut client, server) = UnixStream::pair().expect("pair");
+        let sender = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if client.write_all(b" ").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = client.write_all(b"\n");
+        });
+        let started = Instant::now();
+        let got = read_request(&server, started + Duration::from_millis(200));
+        assert_eq!(got.err(), Some(Fault::Malformed));
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        drop(server);
+        sender.join().expect("sender");
     }
 
     #[test]

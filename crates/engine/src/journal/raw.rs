@@ -1,15 +1,13 @@
 //! The raw dialogue the archive pulls through C6 `raw_sessions` (ADR-0051 section 3): every
 //! message of origin `turn`, live, archived and forgotten alike, in `n` order, with the text and
-//! role its history index row holds.
+//! role its history index row gives.
 
 use std::time::Duration;
 
 use rusqlite::params;
 
-use super::search::MessageRole;
+use super::search::{MessageRole, ROLE};
 use super::{Error, Journal};
-
-const RAW: &str = "SELECT m.n, m.session, s.key, m.seq, m.at, f.role, f.content, m.message FROM messages m JOIN sessions s ON s.id = m.session JOIN messages_fts f ON f.rowid = m.n WHERE m.origin = 'turn' AND m.n > ?1 AND (?2 IS NULL OR m.at >= ?2) AND (?3 IS NULL OR m.at <= ?3) ORDER BY m.n LIMIT ?4";
 
 /// One message of the raw dialogue.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,7 +22,7 @@ pub struct Raw {
     pub seq: u64,
     /// Unix time the engine wrote it; `None` for a row written before the journal kept it.
     pub at: Option<u64>,
-    /// Its role in the history index.
+    /// Its role by the history index.
     pub role: MessageRole,
     /// Its text in the history index.
     pub content: String,
@@ -56,7 +54,9 @@ impl Journal {
         mut take: impl FnMut(Raw) -> bool,
     ) -> Result<(), Error> {
         self.waiting(within, |conn| {
-            let mut stmt = conn.prepare(RAW)?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT m.n, m.session, s.key, m.seq, m.at, {ROLE}, f.content, m.message FROM messages m JOIN sessions s ON s.id = m.session JOIN messages_fts f ON f.rowid = m.n WHERE m.origin = 'turn' AND m.n > ?1 AND (?2 IS NULL OR m.at >= ?2) AND (?3 IS NULL OR m.at <= ?3) ORDER BY m.n LIMIT ?4"
+            ))?;
             let mut rows = stmt.query(params![
                 i64::try_from(after).unwrap_or(i64::MAX),
                 window.since,

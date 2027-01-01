@@ -96,6 +96,7 @@ impl Engine for ChatSession {
                 .flatten()
                 .map(|s| s.saturating_mul(1000)),
             stt_ms: None,
+            own_words: turn.own_words.clone(),
         };
         let answer = self
             .client

@@ -774,7 +774,7 @@ case "$1" in
   -*) usage ;;
 esac
 release=$1
-set -- paseka paseka-inbox paseka-engine paseka-aims paseka-web paseka-tg paseka-connectors paseka-connectors-https \
+set -- paseka paseka-inbox paseka-engine paseka-aims paseka-ummanu paseka-web paseka-tg paseka-connectors paseka-connectors-https \
   paseka-connector-custom paseka-memory paseka-hive-mcp \
   paseka-backup paseka-feedback paseka-feedback-upload paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition \
   paseka-plugin-finances paseka-plugin-activity paseka-plugin-garmin paseka-api

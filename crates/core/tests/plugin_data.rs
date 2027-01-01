@@ -139,6 +139,86 @@ fn a_writers_records_reach_its_reader_with_no_uses_and_again_on_a_resend() {
     assert_eq!(kept(&scratch, "moves").len(), 3);
 }
 
+/// Garmin's shape of it: the day's steps, a failed delivery, then the day's new value.
+#[test]
+fn a_newer_value_waits_for_the_failed_delivery_of_the_older_one() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("watch", watch()), ("moves", moves())]);
+    host.enable("watch", "en").unwrap();
+    host.enable("moves", "en").unwrap();
+    let day_steps = |count: u32| {
+        let mut record = steps("2026-01-14");
+        record["steps"] = json!(count);
+        json!([{"name": "data.steps_day", "payload": {"records": [record]}}])
+    };
+    // A directory in the place of its file: the reader's tool fails until it is gone.
+    let block = scratch.0.join("state/moves/kept");
+    fs::create_dir_all(&block).unwrap();
+    let start = now() + 1;
+    // Both in one pass: the second is not tried after the first failed.
+    send(&host, "watch", &day_steps(3000));
+    send(&host, "watch", &day_steps(3200));
+    assert_eq!(host.deliver_due(start), 0);
+    assert_eq!(
+        audit(&host, "moves")
+            .iter()
+            .filter(|l| l.contains("failed"))
+            .count(),
+        1,
+        "{:?}",
+        audit(&host, "moves")
+    );
+    fs::remove_dir(&block).unwrap();
+    // A newer value waits with it, and the host sleeps until the retry; another type goes on.
+    send(&host, "watch", &day_steps(3500));
+    assert_eq!(host.deliver_due(start + 5), 0);
+    assert_eq!(host.next_due(), Some(start + 60));
+    send(
+        &host,
+        "watch",
+        &json!([{"name": "data.workout", "payload": {"records": [run("1")]}}]),
+    );
+    assert_eq!(host.deliver_due(start + 5), 1);
+    assert_eq!(host.deliver_due(start + 60), 3);
+    let counts: Vec<Value> = kept(&scratch, "moves")
+        .iter()
+        .map(|k| k["event"]["payload"]["records"][0]["steps"].clone())
+        .collect();
+    assert_eq!(counts, [Value::Null, json!(3000), json!(3200), json!(3500)]);
+    assert_eq!(host.next_due(), None);
+}
+
+/// An event dropped after its day holds nothing back any more, and the one it held is not dropped
+/// at its first failure.
+#[test]
+fn a_dropped_event_lets_the_later_ones_go() {
+    let scratch = Scratch::new();
+    let host = host(&scratch, &[("watch", watch()), ("moves", moves())]);
+    host.enable("watch", "en").unwrap();
+    host.enable("moves", "en").unwrap();
+    let block = scratch.0.join("state/moves/kept");
+    fs::create_dir_all(&block).unwrap();
+    let day = |day: &str| json!([{"name": "data.steps_day", "payload": {"records": [steps(day)]}}]);
+    send(&host, "watch", &day("2026-01-14"));
+    let start = now() + 1;
+    assert_eq!(host.deliver_due(start), 0);
+    send(&host, "watch", &day("2026-01-15"));
+    let late = start + 90_000;
+    assert_eq!(host.deliver_due(late), 0);
+    let lines = audit(&host, "moves");
+    let dropped = lines.iter().filter(|l| l.starts_with("dropped event"));
+    assert_eq!(dropped.count(), 1, "{lines:?}");
+    fs::remove_dir(&block).unwrap();
+    assert_eq!(host.next_due(), Some(late + 60));
+    assert_eq!(host.deliver_due(late + 60), 1);
+    let taken = kept(&scratch, "moves");
+    assert_eq!(taken.len(), 1);
+    assert_eq!(
+        taken[0]["event"]["payload"]["records"],
+        json!([steps("2026-01-15")])
+    );
+}
+
 #[test]
 fn a_data_event_of_a_package_that_does_not_write_its_type_is_dropped() {
     let scratch = Scratch::new();

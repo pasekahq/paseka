@@ -8,7 +8,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 /// `PRAGMA user_version` of the schema this code writes.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -68,6 +68,13 @@ CREATE TABLE unit_offer(signature TEXT NOT NULL, paseka TEXT NOT NULL, doc INTEG
   at_ms INTEGER NOT NULL, PRIMARY KEY(signature, paseka));
 ";
 
+/// From schema 2 to 3: the hashes of the first lines of the journal's two files
+/// (`journal::Cursor`).
+const SCHEMA_3: &str = "
+ALTER TABLE cursor ADD COLUMN head INTEGER;
+ALTER TABLE cursor ADD COLUMN rotated INTEGER;
+";
+
 /// The open store, its lock held for as long as it lives.
 pub struct Store {
     /// The connection.
@@ -116,7 +123,8 @@ impl Store {
     fn init(mut conn: Connection, lock: File) -> Result<Self, String> {
         let sql = |e: rusqlite::Error| format!("feedback.sqlite: {e}");
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;
+             PRAGMA secure_delete = ON;",
         )
         .map_err(sql)?;
         let tx = conn.transaction().map_err(sql)?;
@@ -127,11 +135,15 @@ impl Store {
             0 => {
                 tx.execute_batch(SCHEMA).map_err(sql)?;
                 tx.execute_batch(SCHEMA_2).map_err(sql)?;
+                tx.execute_batch(SCHEMA_3).map_err(sql)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(sql)?;
             }
-            1 => {
-                tx.execute_batch(SCHEMA_2).map_err(sql)?;
+            found @ (1 | 2) => {
+                if found == 1 {
+                    tx.execute_batch(SCHEMA_2).map_err(sql)?;
+                }
+                tx.execute_batch(SCHEMA_3).map_err(sql)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)
                     .map_err(sql)?;
             }
@@ -144,6 +156,24 @@ impl Store {
         }
         tx.commit().map_err(sql)?;
         Ok(Self { conn, _lock: lock })
+    }
+
+    /// Rewrites the database without its free pages and empties the WAL, so nothing deleted
+    /// stays in either file, also what a build without `secure_delete` deleted.
+    pub fn scrub(&self) -> Result<(), String> {
+        self.conn.execute_batch("VACUUM").map_err(sql)?;
+        let busy: bool = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))
+            .map_err(sql)?;
+        if busy {
+            return Err(
+                "feedback.sqlite is being read, so its -wal file still holds what was deleted: \
+                 run the same command again"
+                    .to_owned(),
+            );
+        }
+        Ok(())
     }
 
     /// A value of table `meta`.
@@ -221,6 +251,35 @@ mod tests {
             .query_row("SELECT count(*) FROM unit_offer", [], |r| r.get(0))
             .unwrap();
         assert_eq!(offers, 0);
+        drop(store);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_schema_2_store_keeps_its_cursor_without_a_first_line() {
+        let dir =
+            std::env::temp_dir().join(format!("paseka-feedback-schema2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        make_dir(&dir).unwrap();
+        {
+            let conn = Connection::open(dir.join("feedback.sqlite")).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(SCHEMA_2).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute(
+                "INSERT INTO cursor(source, inode, offset) VALUES('journal', 7, 9)",
+                [],
+            )
+            .unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        let cursor: (i64, i64, Option<i64>) = store
+            .conn
+            .query_row("SELECT inode, offset, head FROM cursor", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(cursor, (7, 9, None));
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
     }

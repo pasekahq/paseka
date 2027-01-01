@@ -1,12 +1,14 @@
 //! The core's own settings (ADR-0139, ADR-0143 section 4, ADR-0167 section 4.1), kept in the
-//! registry's `core_state` as `setting.<key>`: the evening and the morning summary's time, the
-//! quiet window, the goal nudges', the core goals' reminders and the data layer's primary source.
+//! registry's `core_state` as `setting.<key>`: the evening summary's time and who writes it
+//! (ADR-0203), the morning summary's time, the quiet window, the goal nudges', the core goals'
+//! reminders and the data layer's primary source.
 //! A stored empty text, or none, is the default; a stored empty [`MORNING_TIME`] is off.
 
 use paseka_contracts::generated::c12::{Refusal, RefusalCode, SettingType};
 use paseka_contracts::plugin_client::SettingEntry;
 
-use super::{Host, lock, parse_hhmm, refusal};
+use super::evening::SUMMARY_TIME;
+use super::{Host, lock, now, parse_hhmm, refusal};
 use crate::plugins::manifest::text_in;
 
 /// The Russian labels, one `key = text` line per setting and `key.options = a | b` for the labels
@@ -85,6 +87,18 @@ const SPECS: &[Spec] = &[
         en: "Evening summary at (off when empty)",
         options: &[],
         options_en: &[],
+        bounds: None,
+    },
+    Spec {
+        key: super::evening::SUMMARY_STYLE,
+        ty: SettingType::Enum,
+        default: super::evening::STYLE_BRIEF,
+        en: "Evening summary: how it is written",
+        options: &[super::evening::STYLE_BRIEF, super::evening::STYLE_ASSISTANT],
+        options_en: &[
+            "Short: a line of each plugin",
+            "By the assistant: about the day, with questions",
+        ],
         bounds: None,
     },
     Spec {
@@ -439,6 +453,9 @@ impl Host {
         lang: &str,
     ) -> Result<SettingEntry, Refusal> {
         let value = self.check_core_setting(key, value)?;
+        if key == SUMMARY_TIME && !value.is_empty() && self.summary_time().is_empty() {
+            self.summary_turned_on(now());
+        }
         lock(&self.registry)
             .set_state(&state_key(key), &value)
             .map_err(|e| refusal(RefusalCode::Internal, e))?;

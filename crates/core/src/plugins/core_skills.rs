@@ -1,8 +1,8 @@
 //! The core's skills (ADR-0195 section 1): the files of `core_skills/` beside this file, built into
 //! the plugin host and written at each start of `serve` into the core layer [`LAYER`] of
 //! `engine.skills_dir`, each read-only ([`MODE`]). The layer's manifest [`MANIFEST`] lists the
-//! files the host wrote, so a file a later release no longer ships is removed, and nothing else
-//! in the layer is ever touched.
+//! files the host wrote, so a file it no longer ships is removed, and nothing else in the layer is
+//! ever touched.
 
 use std::fs;
 use std::io::{self, Write};
@@ -19,7 +19,7 @@ pub const MODE: u32 = 0o444;
 
 /// Every file of `core_skills/` beside this file, its path relative to it and its text. A test checks
 /// that the list is the tree.
-pub const FILES: [(&str, &str); 6] = [
+pub const FILES: [(&str, &str); 7] = [
     (
         "daily-briefings/SKILL.md",
         include_str!("core_skills/daily-briefings/SKILL.md"),
@@ -44,23 +44,33 @@ pub const FILES: [(&str, &str); 6] = [
         "outbound-writing/SKILL.md",
         include_str!("core_skills/outbound-writing/SKILL.md"),
     ),
+    (
+        "ummanu-sprints/SKILL.md",
+        include_str!("core_skills/ummanu-sprints/SKILL.md"),
+    ),
 ];
+
+/// The directory of [`FILES`] shipped only while the integration with ummanu is on.
+const UMMANU_SKILL: &str = "ummanu-sprints/";
 
 /// What a sync changed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Synced {
     /// Files written: new, or with other bytes than the shipped ones.
     pub written: usize,
-    /// Files of the manifest the release no longer ships, removed.
+    /// Files of the manifest that are no longer shipped, removed.
     pub removed: usize,
 }
 
-/// Writes [`FILES`] into the core layer of `skills_dir`; see [`sync_files`].
+/// Writes [`FILES`] into the core layer of `skills_dir`, the skill of ummanu's sprints only with
+/// `ummanu`, whether that integration is on; see [`sync_files`].
 ///
 /// # Errors
 /// Those of [`sync_files`].
-pub fn sync(skills_dir: &Path) -> Result<Synced, String> {
-    sync_files(skills_dir, &FILES)
+pub fn sync(skills_dir: &Path, ummanu: bool) -> Result<Synced, String> {
+    let mut files = FILES.to_vec();
+    files.retain(|(rel, _)| ummanu || !rel.starts_with(UMMANU_SKILL));
+    sync_files(skills_dir, &files)
 }
 
 /// Writes `files` into the core layer of `skills_dir`: a file whose bytes differ, or that is
@@ -155,6 +165,7 @@ fn write_read_only(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::skill_lint::{skill_files, skill_names};
     use std::path::PathBuf;
 
     struct Scratch(PathBuf);
@@ -211,14 +222,42 @@ mod tests {
     #[test]
     fn a_sync_writes_the_layer_read_only_and_a_second_one_changes_nothing() {
         let scratch = Scratch::new("write");
-        let synced = sync(&scratch.0).unwrap();
+        let synced = sync(&scratch.0, true).unwrap();
         assert_eq!(synced.written, FILES.len());
         for (rel, text) in FILES {
             let path = scratch.0.join(LAYER).join(rel);
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
             assert_eq!(mode(&path), MODE, "{rel}");
         }
-        assert_eq!(sync(&scratch.0).unwrap(), Synced::default());
+        assert_eq!(sync(&scratch.0, true).unwrap(), Synced::default());
+    }
+
+    #[test]
+    fn the_sprint_skill_is_in_the_layer_only_while_ummanu_is_on() {
+        let scratch = Scratch::new("ummanu");
+        let layer = scratch.0.join(LAYER);
+        let held = || skill_names(&skill_files(&layer));
+        let others = [
+            "daily-briefings",
+            "grounded-search",
+            "hive-tasks",
+            "inbound-documents",
+            "mail-triage",
+            "outbound-writing",
+        ];
+        assert_eq!(sync(&scratch.0, false).unwrap().written, others.len());
+        assert_eq!(held(), others);
+
+        assert_eq!(sync(&scratch.0, true).unwrap().written, 1);
+        assert_eq!(held(), [&others[..], &["ummanu-sprints"]].concat());
+
+        let off = Synced {
+            written: 0,
+            removed: 1,
+        };
+        assert_eq!(sync(&scratch.0, false).unwrap(), off);
+        assert_eq!(held(), others);
+        assert!(!layer.join("ummanu-sprints").exists());
     }
 
     #[test]

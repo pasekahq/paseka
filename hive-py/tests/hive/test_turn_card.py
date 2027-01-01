@@ -606,6 +606,66 @@ def turn_ended(monkeypatch, capsys, cfg, job):
     return code, out, err
 
 
+EVENT = 'hive:h_0000002a:blocked'
+
+
+def register_event(d, turn='turn-7', event=EVENT):
+    cid, created = d.register_turn(turn, f'Internal event {event}', 'The card h_0000002a is blocked.', 'its turn',
+                                   f'Owner session: s-1, turn {turn}', 'secretary', event)
+    assert created
+    return cid
+
+
+def test_an_events_turn_is_registered_through_the_cli_as_one_background_card(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    args = ('register-turn', '--json', '--turn=turn-7', '--title=Internal event', '--goal=The card is blocked.',
+            '--description=its turn', '--details=owner session s-1', '--created-by=secretary')
+    assert hive_cli(monkeypatch, cfg, *args, '--event=no event') == 2
+    assert 'event must be an inbox event id' in capsys.readouterr().err
+    assert hive_cli(monkeypatch, cfg, *args, f'--event={EVENT}') == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (out['created'], out['state'], out['card_class'], out['owner_visible']) == (True, 'running', 'turn', False)
+    [registered] = kinds_of(conn, out['id'], 'turn_registered')
+    [claimed] = kinds_of(conn, out['id'], 'claimed')
+    assert registered['event'] == EVENT
+    assert (claimed['admission_class'], claimed['bypass']) == ('background', None)
+    assert hive_cli(monkeypatch, cfg, *args, f'--event={EVENT}') == 0
+    assert json.loads(capsys.readouterr().out)['id'] == out['id']
+
+
+def test_events_turns_hold_no_slot_and_neither_stop_nor_delay_the_owners_urgent_cards(turns, monkeypatch, capsys):
+    cfg, conn, d, _ = turns
+    limit = cfg['concurrency'] + api.URGENT_HEADROOM
+    before = [register_event(d, f'event-{n}', f'evt:{n}') for n in range(limit)]
+    owner = [register(monkeypatch, capsys, cfg, f'turn-{n}')['id'] for n in range(limit)]
+    after = register_event(d, 'event-late', 'evt:late')
+    d.tick()
+    assert d.active_runs('task') == limit
+    assert [api.card_row(conn, cid)['state'] for cid in (*before, *owner, after)] == ['running'] * (2 * limit + 1)
+    assert all(kinds_of(conn, cid, 'overload_stop') == [] for cid in (*before, *owner, after))
+    # One owner turn too many still stops the newest owner turn, never the events' ones.
+    last = register(monkeypatch, capsys, cfg, 'turn-last')['id']
+    d.tick()
+    assert len(kinds_of(conn, last, 'overload_stop')) == 1
+    assert all(api.card_row(conn, cid)['state'] == 'running' for cid in (*before, after))
+
+
+@pytest.mark.parametrize(('text', 'failed'), [('NO_REPLY_DONE', False), ('The task was stopped.', True),
+                                              ('RESULT: needs-owner which bed?', False)],
+                         ids=['answer', 'no answer', 'question'])
+def test_the_end_of_an_events_turn_closes_its_card_and_publishes_nothing(turns, inbox, text, failed):
+    cfg, conn, d, clock = turns
+    cid = register_event(d)
+    answer_turn(cfg, d, clock, text, failed)
+    assert (api.card_row(conn, cid)['state'], api.card_row(conn, cid)['result']) == ('done', text)
+    [row] = outbox(conn)
+    assert row['published_at'] is not None and row['error'] is None
+    assert inbox.events == [] and kinds_of(conn, cid, 'secretary_event') == []
+    assert kinds_of(conn, cid, 'result_delivered') == [{'event_id': f'hive:{cid}:done', 'destination': 'local'}]
+    [shown] = inspect.deliveries(conn, cid, None)
+    assert shown['destination'] == 'local'
+
+
 def test_a_turn_end_notice_has_the_next_pass_poll_the_run_before_poll_s_and_publish_its_result(turns, inbox,
                                                                                                monkeypatch, capsys):
     cfg, conn, d, _ = turns

@@ -2,7 +2,9 @@
 //! The owner inbox delivery loop of `paseka-inbox serve` with `inbox.deliver` (ADR-0036 sections
 //! 1 to 3 and 7): the single consumer of a root, taking each claimable event into the engine's
 //! owner session over C6 and settling it from the turn's report; a `garden_miss` takes no turn
-//! and is settled `silent` at its claim (ADR-0169). After a C1 `pull` it also
+//! and is settled `silent` at its claim (ADR-0169). An event whose turn the engine moved to the
+//! background is followed beside the next ones until its result is told, also by a consumer that
+//! starts meanwhile (ADR-0140 section 12). After a C1 `pull` it also
 //! publishes the engine's ended background jobs as `job_result` events (ADR-0102), and it hands
 //! each event that ended `uncertain` to the agent as an event of its own (ADR-0135).
 
@@ -21,16 +23,13 @@ use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
 
 use paseka_contracts::generated::c1::{AckOutcome, EventTrust, Kind, UncertainEvent};
 use paseka_contracts::generated::c6::{
-    Delivery, InjectRequest, InjectResponse, JobResult, StatusRequest, TurnOutcome, TurnReport,
-    TurnState,
+    Delivery, ErrorCode, InjectRequest, InjectResponse, JobResult, SessionStatus, StatusRequest,
+    TurnOutcome, TurnReport, TurnState,
 };
 use serde_json::{Map, Value, json};
 
 use crate::c6::{self, Client};
-use crate::inbox::{
-    self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY, UNCERTAIN_EVENT_PREFIX,
-    uncertain_event_id,
-};
+use crate::inbox::{self, DB_FILE, EventRow, Inbox, LEASE_TTL, RETRY_DELAY, uncertain_event_id};
 use crate::prompt::model_text;
 use crate::serve::now;
 
@@ -52,8 +51,11 @@ pub const ENGINE_REACHABLE: &str = "paseka-inbox: engine reachable again";
 pub const JOB_RESULTS_LIMIT: u64 = 16;
 /// The prefix of the event id of a job's result, before the job id.
 pub const JOB_EVENT_PREFIX: &str = "engine:job:";
-/// Uncertain events read at once for the handoff: C1's largest `uncertain` limit.
-pub const HANDOFF_LIMIT: u32 = 100;
+/// Most events whose turn runs in the background at once; while there are as many, the loop claims
+/// no other, so that their number on the host stays bounded.
+pub const MAX_BACKGROUND: usize = 4;
+/// Uncertain events handed to the agent at once.
+pub const HANDOFF_LIMIT: usize = 100;
 /// The stderr line written once when handing the uncertain events to the agent starts failing.
 pub const HANDOFF_FAILED: &str =
     "paseka-inbox: uncertain events not handed to the agent; the alerter still counts them";
@@ -119,6 +121,11 @@ pub struct Consumer {
     _lock: File,
     replay: Option<Claimed>,
     flight: Option<Flight>,
+    /// The events whose turn the engine moved to the background.
+    background: Vec<Flight>,
+    /// The `processing` rows found at the start, until the engine answered whether it still has
+    /// their turns in the background.
+    left: Vec<EventRow>,
     poll: Option<Duration>,
     unreachable: Option<String>,
     pull: Option<Arc<AtomicBool>>,
@@ -191,6 +198,7 @@ pub fn open(
         Err(TryLockError::WouldBlock) => return Ok(Err(Off::Locked)),
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
+    let left = inbox.processing()?;
     Ok(Ok(Consumer {
         root: root.to_owned(),
         pace,
@@ -199,6 +207,8 @@ pub fn open(
         _lock: lock,
         replay: None,
         flight: None,
+        background: Vec::new(),
+        left,
         poll: None,
         unreachable: None,
         pull: None,
@@ -227,10 +237,16 @@ impl Consumer {
     /// on after a tick.
     pub fn run(mut self, published: &Receiver<()>) {
         loop {
-            let wait = self.step().unwrap_or_else(|Failed| {
+            let mut wait = self.step().unwrap_or_else(|Failed| {
                 let _ = writeln!(std::io::stderr(), "{TICK_FAILED}");
                 Wait::Tick
             });
+            // Events in the background are followed every tick, and a publish still wakes the loop.
+            if let Wait::Due(left) = &mut wait
+                && !(self.background.is_empty() && self.left.is_empty())
+            {
+                *left = Some(left.map_or(self.pace.tick, |due| due.min(self.pace.tick)));
+            }
             let open = match wait {
                 Wait::Now => true,
                 Wait::Tick => pause(published, Instant::now() + self.pace.tick),
@@ -248,8 +264,8 @@ impl Consumer {
         }
     }
 
-    /// One step of `Bridge.tick`: follow the turn in flight, or replay an unanswered
-    /// `inject`, or recover, check `ENABLED`, the engine's owner session, claim and inject, or
+    /// One step of `Bridge.tick`: follow the turns in the background, then follow the turn in
+    /// flight, or replay an unanswered `inject`, or recover, check `ENABLED`, the engine's owner session, claim and inject, or
     /// settle a claimed event of a kind that takes no turn ([`takes_turn`]).
     fn step(&mut self) -> Result<Wait, Failed> {
         if self
@@ -259,6 +275,8 @@ impl Consumer {
         {
             self.take_jobs()?;
         }
+        self.take_left()?;
+        self.follow_background()?;
         if self.flight.is_some() {
             return self.follow();
         }
@@ -285,6 +303,9 @@ impl Consumer {
                 None => None,
             };
             return Ok(Wait::Due(left));
+        }
+        if self.background.len() >= MAX_BACKGROUND {
+            return Ok(Wait::Tick);
         }
         let idle = self.engine.is_idle();
         self.reach(idle.as_ref().err());
@@ -356,14 +377,8 @@ impl Consumer {
     /// event itself, so a handoff that ends `uncertain` goes to the alerter alone.
     fn hand_off_all(&mut self) -> Result<(), Failed> {
         let mut failed = false;
-        for event in self.inbox.uncertain(HANDOFF_LIMIT)? {
-            if event.id.starts_with(UNCERTAIN_EVENT_PREFIX) {
-                continue;
-            }
+        for event in self.inbox.uncertain_unhanded(HANDOFF_LIMIT)? {
             let id = uncertain_event_id(&event.id);
-            if self.inbox.get(&id)?.is_some() {
-                continue;
-            }
             match self
                 .inbox
                 .publish_own(uncertain_packet(&id, &event), now()?)
@@ -444,12 +459,46 @@ impl Consumer {
         }
     }
 
-    /// One tick of the turn in flight: `renew` until it is seen ended, then `status`, and the
-    /// `ack` of section 7 once the report settles it.
+    /// One tick of the turn in flight ([`Consumer::track`]); a turn that went to the background or
+    /// is settled leaves the loop free for the next event.
     fn follow(&mut self) -> Result<Wait, Failed> {
-        let Some(flight) = self.flight.as_mut() else {
+        let Some(flight) = self.flight.take() else {
             return Ok(Wait::Now);
         };
+        self.track(flight, false)?;
+        Ok(if self.flight.is_some() {
+            Wait::Tick
+        } else {
+            Wait::Now
+        })
+    }
+
+    /// One tick of every turn in the background; a failed one keeps none of the others from its own.
+    fn follow_background(&mut self) -> Result<(), Failed> {
+        let mut out = Ok(());
+        for flight in std::mem::take(&mut self.background) {
+            out = self.track(flight, true).and(out);
+        }
+        out
+    }
+
+    /// Takes `flight` through one tick and keeps it while it is not settled: with the turns in the
+    /// background when it was `behind` or the engine says it went there, else as the turn in
+    /// flight. A failed step keeps it where it was.
+    fn track(&mut self, mut flight: Flight, behind: bool) -> Result<(), Failed> {
+        let ticked = self.tick(&mut flight);
+        match ticked {
+            Ok(Ticked::Over) => {}
+            Ok(Ticked::Background) => self.background.push(flight),
+            _ if behind => self.background.push(flight),
+            _ => self.flight = Some(flight),
+        }
+        ticked.map(drop)
+    }
+
+    /// One tick of `flight`: `renew` until it is seen ended, then `status`, and the `ack` of
+    /// section 7 once the report settles it.
+    fn tick(&mut self, flight: &mut Flight) -> Result<Ticked, Failed> {
         let at = now()?;
         if !flight.ended {
             self.inbox
@@ -457,22 +506,23 @@ impl Consumer {
             flight.lease_until = at + self.pace.lease_ttl;
         } else if at > flight.lease_until {
             // The delivery came too late: `recover` settles the row `expired-processing`.
-            self.flight = None;
-            return Ok(Wait::Now);
+            return Ok(Ticked::Over);
         }
-        let Some(report) = self
-            .engine
-            .status(&flight.status)
-            .ok()
-            .and_then(|status| status.turn)
-        else {
-            return Ok(Wait::Tick);
+        let Ok(status) = self.engine.status(&flight.status) else {
+            return Ok(Ticked::Same);
+        };
+        let background = in_background(&status, &flight.id).is_some();
+        let Some(report) = status.turn else {
+            return Ok(Ticked::Same);
         };
         let (outcome, until) = match (report.state, report.delivery) {
-            (TurnState::Queued | TurnState::Running, _) => return Ok(Wait::Tick),
+            (TurnState::Queued | TurnState::Running, _) if background => {
+                return Ok(Ticked::Background);
+            }
+            (TurnState::Queued | TurnState::Running, _) => return Ok(Ticked::Same),
             (TurnState::Ended, None) => {
                 flight.ended = true;
-                return Ok(Wait::Tick);
+                return Ok(Ticked::Same);
             }
             (TurnState::Ended, Some(delivery)) => settle(&report, delivery, &flight.kind),
             (TurnState::Dropped | TurnState::Unknown, _) => (AckOutcome::Uncertain, None),
@@ -483,9 +533,73 @@ impl Consumer {
                 .inbox
                 .ack(&flight.id, &flight.lease, outcome.as_str(), now()?)?,
         };
-        self.flight = None;
-        Ok(Wait::Now)
+        Ok(Ticked::Over)
     }
+
+    /// Follows on each `processing` row an earlier consumer left whose turn the engine still has in
+    /// the background; any other expires with its lease. While the engine does not answer, or not
+    /// with a whole answer, as when it restarts too, the rows are renewed and asked about again,
+    /// since only it knows.
+    fn take_left(&mut self) -> Result<(), Failed> {
+        let mut out = Ok(());
+        for row in std::mem::take(&mut self.left) {
+            out = self.take_row(row).and(out);
+        }
+        out
+    }
+
+    fn take_row(&mut self, row: EventRow) -> Result<(), Failed> {
+        let (Some(session), Some(lease)) = (&row.session_id, &row.lease) else {
+            return Ok(());
+        };
+        let mut status = StatusRequest {
+            session: session.clone(),
+            turn: None,
+        };
+        let at = now()?;
+        match self.engine.status(&status) {
+            Ok(answer) => {
+                if let Some(turn) = in_background(&answer, &row.id) {
+                    status.turn = Some(turn.to_owned());
+                    self.background.push(Flight {
+                        id: row.id.clone(),
+                        lease: lease.clone(),
+                        kind: packet_kind(&row)?,
+                        status,
+                        lease_until: at,
+                        ended: false,
+                    });
+                }
+            }
+            Err(c6::Error::Remote { code, .. }) if code != ErrorCode::Internal => {}
+            Err(_) => {
+                let renewed = self.inbox.renew(&row.id, lease, at, self.pace.lease_ttl);
+                self.left.push(row);
+                renewed?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Where a tick left a followed event.
+enum Ticked {
+    /// Not settled yet.
+    Same,
+    /// Its turn runs in the background.
+    Background,
+    /// Settled, or left to its lease.
+    Over,
+}
+
+/// The turn of event `id` that the engine's `status` names as running in the background.
+fn in_background<'a>(status: &'a SessionStatus, id: &str) -> Option<&'a str> {
+    status
+        .background_events
+        .iter()
+        .flatten()
+        .find(|event| event.event_id == id)
+        .map(|event| event.turn.as_str())
 }
 
 /// An inotify watch of a root for the commits of every writer of its `events.sqlite3`: the

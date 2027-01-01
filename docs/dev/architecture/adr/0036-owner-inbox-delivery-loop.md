@@ -6,7 +6,8 @@ Affects: crates/core, crates/engine, crates/channels, crates/runtime-adapters, c
 Amended by: ADR-0037 (the engine answers a recorded event with its recorded turn, the due time of an orphaned `processing` row, the delivery time scale), ADR-0052 (the files of an inbox answer are parts of its delivery), ADR-0169 (a claimed `garden_miss` is settled `silent` without an `inject`).
 Amended by: ADR-0135 (sections 5, 6 and 11: an inbox turn taken without a delivery report is handed
 over again, at most three times), ADR-0143 and ADR-0139 (kinds with a policy of their own in
-section 4), ADR-0170 (section 11: the engine drains at a stop).
+section 4), ADR-0170 (section 11: the engine drains at a stop), ADR-0140 section 12 (an event whose
+turn went to the background is followed beside the next one in flight).
 Takes over: ADR-0084, ADR-0169 (the last section).
 
 ## Context

@@ -105,9 +105,62 @@ impl Coalescer {
         }
     }
 
-    /// Text batcher: joins the event into the chat's pending text and restarts its timer.
-    pub(crate) fn push_text(&mut self, mut event: Event, now: Instant) {
+    /// Moves every pending timer on by `by`, the time a download kept the caller from taking the
+    /// updates that came meanwhile: they are to find the batches and turns as open as it did.
+    pub(crate) fn postpone(&mut self, by: Duration) {
+        for p in self.text.iter_mut().chain(&mut self.photos) {
+            p.deadline += by;
+        }
+        for p in &mut self.groups {
+            p.deadline += by;
+        }
+        for turn in &mut self.turns {
+            turn.first += by;
+            turn.last += by;
+        }
+    }
+
+    /// The texts of what waits of the chat, all of which may become one turn.
+    pub(crate) fn texts(&self, chat_id: i64) -> impl Iterator<Item = &str> {
+        self.waiting(chat_id).map(|event| event.text.as_str())
+    }
+
+    /// Before `next` is taken: when something of its chat that waits replies to another message than
+    /// it does, everything that waits goes out, as [`Coalescer::flush_chat`] gives it. So what waits
+    /// of a chat replies to one message at most, and the turns keep the order of the messages.
+    fn part(&mut self, next: &Event, now: Instant) -> Vec<Event> {
+        if self
+            .waiting(next.chat_id)
+            .any(|e| e.replies_elsewhere(next))
+        {
+            self.flush_chat(next.chat_id, now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What waits of the chat: its open batches and the parts of its pending turn.
+    fn waiting(&self, chat_id: i64) -> impl Iterator<Item = &Event> {
+        let batches = self.text.iter().chain(&self.photos).map(|p| &p.event);
+        batches
+            .chain(self.groups.iter().map(|p| &p.event))
+            .chain(self.turns.iter().flat_map(|t| &t.parts))
+            .filter(move |event| event.chat_id == chat_id)
+    }
+
+    /// An event no batcher waits for; returns events that are due at once.
+    pub(crate) fn push(&mut self, event: Event, now: Instant) -> Vec<Event> {
+        let mut out = self.part(&event, now);
+        out.extend(self.dispatch(event, now));
+        out
+    }
+
+    /// Text batcher: joins the event into the chat's pending text and restarts its timer. A reply
+    /// to another message than the pending text's starts a new batch. Returns events that are due
+    /// at once.
+    pub(crate) fn push_text(&mut self, mut event: Event, now: Instant) -> Vec<Event> {
         let chat = event.chat_id;
+        let out = self.part(&event, now);
         if let Some(i) = self.text.iter().position(|p| p.key == chat) {
             self.text[i].event.append_text_chunk(event);
             self.text[i].deadline = now + self.text_delay(&self.text[i].event);
@@ -121,23 +174,28 @@ impl Coalescer {
                 deadline,
             });
         }
+        out
     }
 
-    /// Photo burst batcher of a chat.
-    pub(crate) fn push_photo(&mut self, event: Event, now: Instant) {
+    /// Photo burst batcher of a chat; returns events that are due at once.
+    pub(crate) fn push_photo(&mut self, event: Event, now: Instant) -> Vec<Event> {
+        let out = self.part(&event, now);
         let deadline = now + self.timing.media_batch;
         push_media(&mut self.photos, event.chat_id, event, deadline);
+        out
     }
 
-    /// Album batcher keyed by `media_group_id`.
-    pub(crate) fn push_group(&mut self, group: String, event: Event, now: Instant) {
+    /// Album batcher keyed by `media_group_id`; returns events that are due at once.
+    pub(crate) fn push_group(&mut self, group: String, event: Event, now: Instant) -> Vec<Event> {
+        let out = self.part(&event, now);
         let deadline = now + self.timing.media_group;
         push_media(&mut self.groups, group, event, deadline);
+        out
     }
 
     /// Turn coalescer; returns events that are due at once (coalescing off, or a pending turn
     /// the new event cannot join).
-    pub(crate) fn dispatch(&mut self, event: Event, now: Instant) -> Vec<Event> {
+    fn dispatch(&mut self, event: Event, now: Instant) -> Vec<Event> {
         if self.timing.turn_coalesce.is_zero() {
             return vec![event];
         }
@@ -160,10 +218,23 @@ impl Coalescer {
         out
     }
 
-    /// Sends the chat's pending turn out now (a command keeps its place after it).
-    pub(crate) fn flush_turn_now(&mut self, chat_id: i64) -> Option<Event> {
-        let i = self.turns.iter().position(|t| t.chat_id == chat_id)?;
-        Some(merge_coalesced(self.turns.remove(i).parts))
+    /// Everything of the chat that still waits, as the turns to send now: its open text, photo
+    /// and album batches join the pending turn in the order they arrived (a command keeps its
+    /// place after them).
+    pub(crate) fn flush_chat(&mut self, chat_id: i64, now: Instant) -> Vec<Event> {
+        let mut open = Vec::new();
+        take_chat(&mut self.text, chat_id, &mut open);
+        take_chat(&mut self.photos, chat_id, &mut open);
+        take_chat(&mut self.groups, chat_id, &mut open);
+        open.sort_by_key(|event| event.update_id);
+        let mut out = Vec::new();
+        for event in open {
+            out.extend(self.dispatch(event, now));
+        }
+        if let Some(i) = self.turns.iter().position(|t| t.chat_id == chat_id) {
+            out.push(merge_coalesced(self.turns.remove(i).parts));
+        }
+        out
     }
 
     fn turn_deadline(&self, turn: &Turn) -> Instant {
@@ -227,6 +298,15 @@ impl Coalescer {
         }
         out
     }
+}
+
+/// Moves the events of the chat's batches out of `batches`.
+fn take_chat<K>(batches: &mut Vec<Pending<K>>, chat_id: i64, out: &mut Vec<Event>) {
+    out.extend(
+        batches
+            .extract_if(.., |p| p.event.chat_id == chat_id)
+            .map(|p| p.event),
+    );
 }
 
 fn push_media<K: PartialEq>(

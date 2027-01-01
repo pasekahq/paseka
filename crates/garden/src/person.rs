@@ -11,7 +11,7 @@ use rusqlite::{Params, params};
 use crate::api::{ApiError, as_f64, json_len, wire_fact};
 use crate::dated::clip;
 use crate::edge::{digest_item, source_rank, stated_at};
-use crate::judge;
+use crate::judge::OpenConflicts;
 use crate::model::{Entity, EntityId, Fact, FactId, SourceKind, UnixTime};
 use crate::people::{ENVELOPE, MAX_BARE_BYTES, MAX_PAGE_BYTES, is_important};
 use crate::sort;
@@ -23,6 +23,10 @@ use crate::wire::c7;
 /// candidates of one attribute.
 const MAX_PART_BYTES: usize = 64 * 1024;
 
+/// The contradictions' share of a card with fewer bytes left than this is full: once one did not
+/// fit, the later ones are not built any more.
+const FULL_BYTES: usize = 1024;
+
 /// A fact over alias `f` of the person `?2` that the garden believes at `?1` and that is no
 /// secret, whatever its validity; every query adds [`JUDGED`].
 const BELIEVED: &str = "f.entity = ?2 AND f.sensitivity <> 'secret' AND f.recorded_at <= ?1
@@ -30,12 +34,13 @@ const BELIEVED: &str = "f.entity = ?2 AND f.sensitivity <> 'secret' AND f.record
     AND (f.expires_at IS NULL OR ?1 < f.expires_at)";
 
 /// A fact over alias `f` whose attribute is none of [`hidden`], bound as `?3`.
-const SHOWN: &str = "(f.attribute IS NULL OR instr(?3, char(31) || f.attribute || char(31)) = 0)";
+pub(crate) const SHOWN: &str =
+    "(f.attribute IS NULL OR instr(?3, char(31) || f.attribute || char(31)) = 0)";
 
 /// The attributes of `entity` that its page leaves out, each between unit separators: on the owner's
 /// the rules of the assistant's work ([`working_rule`]), on anyone else's none. Their facts stay in
 /// the garden, where `search` finds them.
-fn hidden(store: &Store, entity: &str) -> Result<String, StoreError> {
+pub(crate) fn hidden(store: &Store, entity: &str) -> Result<String, StoreError> {
     let mut out = String::from("\u{1f}");
     if entity != store::OWNER {
         return Ok(out);
@@ -158,7 +163,11 @@ pub(crate) fn aliases(
 }
 
 /// `fact` as the answers carry it, its texts cut when it takes more than [`MAX_PART_BYTES`].
-pub(crate) fn wired(store: &Store, fact: Fact, conflicts: bool) -> Result<c7::Fact, ApiError> {
+pub(crate) fn wired(
+    store: &Store,
+    fact: Fact,
+    conflicts: &OpenConflicts,
+) -> Result<c7::Fact, ApiError> {
     let mut out = wire_fact(store, fact, 0.0, conflicts)?;
     if json_len(serde_json::to_vec(&out))? > MAX_PART_BYTES {
         out.fact = clip(&out.fact);
@@ -171,7 +180,7 @@ pub(crate) fn wired(store: &Store, fact: Fact, conflicts: bool) -> Result<c7::Fa
 /// The card of the live person `e` at `now`, at most [`MAX_PAGE_BYTES`]: the aliases may take a
 /// quarter of what the names and the summary leave, the contradictions a third of the rest and the
 /// attributes what is left then, and an entry that does not fit is left out under the flag of its
-/// list.
+/// list. A contradiction after the one that finds the share full is left out unread.
 ///
 /// # Errors
 ///
@@ -218,15 +227,18 @@ pub(crate) fn card(
             card.contradictions.push(item);
         } else {
             card.contradictions_cut = true;
+            if share < FULL_BYTES {
+                break;
+            }
         }
     }
     room += share;
-    let conflicts = judge::any_open_conflict(store)?;
+    let conflicts = OpenConflicts::read(store)?;
     for (attribute, places) in attributes(store, &card.entity, now)? {
         if card.owner && working_rule(&attribute) {
             continue;
         }
-        let Some(item) = value(store, attribute, places, conflicts, now)? else {
+        let Some(item) = value(store, attribute, places, &conflicts, now)? else {
             continue;
         };
         if takes(&mut room, serde_json::to_vec(&item))? {
@@ -316,7 +328,7 @@ fn value(
     store: &Store,
     attribute: String,
     places: Vec<Place>,
-    conflicts: bool,
+    conflicts: &OpenConflicts,
     now: UnixTime,
 ) -> Result<Option<c7::PersonAttribute>, ApiError> {
     let unconfirmed = unconfirmed(&attribute, &places, now);
@@ -363,11 +375,11 @@ pub(crate) fn facts(
          ORDER BY {order} LIMIT ?4 OFFSET ?5"
     );
     let hidden = hidden(store, &id.0)?;
-    let conflicts = judge::any_open_conflict(store)?;
+    let conflicts = OpenConflicts::read(store)?;
     let mut facts = Vec::new();
     let mut room = MAX_PAGE_BYTES - ENVELOPE;
     for id in ids(store, &sql, params![now, id.0, hidden, limit, offset])? {
-        let fact = wired(store, found(store, &id)?, conflicts)?;
+        let fact = wired(store, found(store, &id)?, &conflicts)?;
         if !takes(&mut room, serde_json::to_vec(&fact))? {
             break;
         }

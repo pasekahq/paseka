@@ -15,9 +15,10 @@ use super::read::{DEDUP_STATUS_MESSAGE, check_regular};
 use super::repr::repr;
 use super::tracker::Shared;
 use super::{
-    Args, Context, Interrupt, Output, PATCH, Tool, WRITE_FILE, difflib, fuzzy, is_py_space,
-    json_array, json_object, json_str, normalize, object_schema, py_splitlines, py_strip, realpath,
-    resolve, type_name, v4a,
+    Args, Context, Interrupt, Output, PATCH, Tool, WRITE_FILE, arg_with, choice_arg, difflib,
+    flag_arg, fuzzy, is_py_space, json_array, json_object, json_str, link_end, normalize,
+    object_schema, publish, py_splitlines, py_strip, random_hex, realpath, resolve, text_arg,
+    type_name, v4a,
 };
 
 /// `write_file`; a write makes the next `read_file` of the path return its content again.
@@ -35,6 +36,11 @@ pub(super) struct Patch {
 /// Most paths whose consecutive `patch` failures are counted; the oldest is forgotten first.
 const FAILURE_PATHS_CAP: usize = 64;
 
+/// Largest file `patch` edits. The text, the edited text and their diff together take 7 times its
+/// size with long lines and 28 times with lines of 5 characters, and the engine's unit has 512 MiB
+/// for all its turns.
+pub(super) const MAX_PATCH_BYTES: u64 = 4 * 1024 * 1024;
+
 /// The UTF-8 byte order mark.
 pub(super) const BOM: char = '\u{feff}';
 
@@ -51,15 +57,11 @@ impl Tool for WriteFile {
                 .into(),
             input_schema: object_schema(
                 json!({
-                    "path": {
-                        "type": "string",
-                        "description": "Path to the file to write (will be created if it doesn't \
-                                        exist, overwritten if it does)"
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Complete content to write to the file"
-                    }
+                    "path": text_arg(
+                        "Path to the file to write (will be created if it doesn't \
+                         exist, overwritten if it does)"
+                    ),
+                    "content": text_arg("Complete content to write to the file")
                 }),
                 &["path", "content"],
             ),
@@ -132,44 +134,42 @@ impl Tool for Patch {
                 .into(),
             input_schema: object_schema(
                 json!({
-                    "mode": {
-                        "type": "string",
-                        "enum": ["replace", "patch"],
-                        "description": "Edit mode. 'replace' (default): requires path + \
-                                        old_string + new_string. 'patch': requires patch content \
-                                        only.",
-                        "default": "replace"
-                    },
-                    "path": {
-                        "type": "string",
-                        "description": "REQUIRED when mode='replace'. File path to edit."
-                    },
-                    "old_string": {
-                        "type": "string",
-                        "description": "REQUIRED when mode='replace'. Exact text to find and \
-                                        replace. Must be unique in the file unless \
-                                        replace_all=true. Include surrounding context lines to \
-                                        ensure uniqueness."
-                    },
-                    "new_string": {
-                        "type": "string",
-                        "description": "REQUIRED when mode='replace'. Changed replacement text; \
-                                        it must differ from old_string. Pass empty string '' to \
-                                        delete the matched text."
-                    },
-                    "replace_all": {
-                        "type": "boolean",
-                        "description": "Replace all occurrences instead of requiring a unique \
-                                        match (default: false)",
-                        "default": false
-                    },
-                    "patch": {
-                        "type": "string",
-                        "description": "REQUIRED when mode='patch'. V4A format patch content. \
-                                        Format:\n*** Begin Patch\n*** Update File: \
-                                        path/to/file\n@@ context hint @@\n context \
-                                        line\n-removed line\n+added line\n*** End Patch"
-                    }
+                    "mode": arg_with(
+                        choice_arg(
+                            &["replace", "patch"],
+                            "Edit mode. 'replace' (default): requires path + \
+                             old_string + new_string. 'patch': requires patch content \
+                             only."
+                        ),
+                        "default",
+                        "replace".into()
+                    ),
+                    "path": text_arg("REQUIRED when mode='replace'. File path to edit."),
+                    "old_string": text_arg(
+                        "REQUIRED when mode='replace'. Exact text to find and \
+                         replace. Must be unique in the file unless \
+                         replace_all=true. Include surrounding context lines to \
+                         ensure uniqueness."
+                    ),
+                    "new_string": text_arg(
+                        "REQUIRED when mode='replace'. Changed replacement text; \
+                         it must differ from old_string. Pass empty string '' to \
+                         delete the matched text."
+                    ),
+                    "replace_all": arg_with(
+                        flag_arg(
+                            "Replace all occurrences instead of requiring a unique \
+                             match (default: false)"
+                        ),
+                        "default",
+                        false.into()
+                    ),
+                    "patch": text_arg(
+                        "REQUIRED when mode='patch'. V4A format patch content. \
+                         Format:\n*** Begin Patch\n*** Update File: \
+                         path/to/file\n@@ context hint @@\n context \
+                         line\n-removed line\n+added line\n*** End Patch"
+                    )
                 }),
                 &["mode"],
             ),
@@ -192,6 +192,7 @@ impl Tool for Patch {
 }
 
 impl Patch {
+    #[cold]
     fn replace(&self, path: &str, edit: (&str, &str, bool), ctx: Context<'_>) -> Output {
         let resolved = realpath(&resolve(ctx.cwd, path));
         let shown = resolved.display().to_string();
@@ -229,6 +230,7 @@ impl Patch {
 
     /// Applies the V4A patch `body` whose header paths resolve against `cwd`; `path`, when
     /// given, counts among the files it reports.
+    #[cold]
     fn v4a(&self, path: Option<&str>, body: &str, cwd: &Path) -> Output {
         let mut paths: Vec<(&str, bool)> = path.into_iter().map(|path| (path, false)).collect();
         for (header, entry) in v4a::header_paths(body) {
@@ -386,6 +388,7 @@ fn entry_path(path: &Path) -> PathBuf {
 /// Makes the edit, `old` replaced by `new` once or everywhere, in the file at `resolved`, shown to
 /// the model as `shown`, keeping its byte order mark and line endings, and checks what landed;
 /// writes nothing once `interrupt` fired.
+#[cold]
 fn patch_replace(
     resolved: &Path,
     shown: &str,
@@ -393,6 +396,11 @@ fn patch_replace(
     interrupt: &Interrupt,
 ) -> Result<Patched, String> {
     check_regular(resolved, shown)?;
+    if let Some(size) = fs::metadata(resolved).ok().map(|meta| meta.len())
+        && size > MAX_PATCH_BYTES
+    {
+        return Err(too_large(shown, size));
+    }
     let raw = fs::read(resolved)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -450,6 +458,16 @@ fn patch_replace(
     })
 }
 
+/// The refusal of a file of `size` bytes, over [`MAX_PATCH_BYTES`].
+pub(super) fn too_large(shown: &str, size: u64) -> String {
+    format!(
+        "File too large to patch: {shown} is {} MB, the limit is {} MB. Edit it with terminal (sed \
+         or a script) instead.",
+        size.div_ceil(1024 * 1024),
+        MAX_PATCH_BYTES / (1024 * 1024)
+    )
+}
+
 /// `\r\n` when the first 4096 characters hold one, else `\n` when they hold one.
 fn line_ending(text: &str) -> Option<&'static str> {
     let head = &text[..text
@@ -485,17 +503,25 @@ pub(super) struct Written {
     verified: bool,
 }
 
-/// Replaces the file behind `path` with `content` through a sibling temporary file that keeps
-/// its mode, in CRLF and with a byte order mark when the file it replaces has them, and checks
+/// Replaces the file behind `path` with `content` through a sibling temporary file of its own that
+/// keeps its mode and is gone after an error; a link stays, and its target is made when it is
+/// missing. Writes in CRLF and with a byte order mark when the file it replaces has them, and checks
 /// the bytes that landed. `pre_content` is the text the caller read from that file.
+#[cold]
 pub(super) fn write(
     path: &Path,
     content: &str,
     pre_content: Option<&str>,
 ) -> Result<Written, String> {
     let absolute = fs::canonicalize(path)
-        .or_else(|_| std::path::absolute(path))
+        .or_else(|_| std::path::absolute(path).map(|path| link_end(&path)))
         .map_err(|e| format!("Failed to write file: {e}"))?;
+    if fs::symlink_metadata(&absolute).is_ok_and(|meta| meta.is_symlink()) {
+        return Err(format!(
+            "Failed to write file: {} is a symbolic link that leads to no file",
+            absolute.display()
+        ));
+    }
     check_regular(&absolute, &absolute.display().to_string())?;
     let ending = match pre_content.filter(|pre| !pre.is_empty()) {
         Some(pre) => line_ending(pre),
@@ -519,22 +545,17 @@ pub(super) fn write(
         .ok_or_else(|| format!("Failed to write file: {} names no file", absolute.display()))?;
     let mut temp_name = std::ffi::OsString::from(".");
     temp_name.push(name);
-    temp_name.push(format!(".tmp.{}", std::process::id()));
-    let temp = absolute.with_file_name(temp_name);
     let failed = |e: std::io::Error| format!("Failed to write file: {e}");
-    fs::write(&temp, &*content).map_err(failed)?;
-    let kept_mode =
-        fs::metadata(&absolute).and_then(|meta| fs::set_permissions(&temp, meta.permissions()));
-    if let Err(e) = kept_mode
-        .or_else(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Ok(()),
-            _ => Err(e),
-        })
-        .and_then(|()| fs::rename(&temp, &absolute))
-    {
-        let _ = fs::remove_file(&temp);
-        return Err(failed(e));
-    }
+    temp_name.push(format!(".tmp.{}", random_hex(4).map_err(failed)?));
+    let temp = absolute.with_file_name(temp_name);
+    let kept_mode = match fs::metadata(&absolute) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(failed(e)),
+    };
+    // Until it has the mode of the file it replaces, nobody else reads the new text.
+    let mode = if kept_mode.is_some() { 0o600 } else { 0o666 };
+    publish((&temp, &absolute), &content, (mode, kept_mode), false).map_err(failed)?;
     let shown = absolute.display().to_string();
     let verified = match fs::read(&absolute) {
         Ok(landed) if landed != content.as_bytes() => {
@@ -601,6 +622,73 @@ fn is_read_display_text(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty directory for the test `name`.
+    fn scratch(name: &str) -> PathBuf {
+        let unique = random_hex(4).unwrap();
+        let dir = std::env::temp_dir().join(format!("paseka-files-{name}-{unique}"));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let entries = fs::read_dir(dir).unwrap();
+        entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    }
+
+    /// Runs itself again under a limit on the size of a file, which ends a write half way as a full
+    /// disk does.
+    #[test]
+    fn a_write_that_fails_half_way_leaves_no_file() {
+        const DIR: &str = "TEST_LIMITED_DIR";
+        const NAME: &str = "tools::files::tests::a_write_that_fails_half_way_leaves_no_file";
+        if let Some(dir) = std::env::var_os(DIR) {
+            let path = Path::new(&dir).join("f.txt");
+            assert!(write(&path, &"x".repeat(1024 * 1024), None).is_err());
+            return;
+        }
+        let dir = scratch("limited");
+        let output = std::process::Command::new("bash")
+            .args([
+                "-c",
+                "trap '' XFSZ; ulimit -f 64; exec \"$0\" --exact \"$1\"",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(NAME)
+            .env(DIR, &dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert!(text.contains("1 passed"), "{text}");
+        assert_eq!(names(&dir), Vec::<String>::new());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_writers_of_one_path_each_publish_a_whole_text() {
+        let dir = scratch("writers");
+        let path = dir.join("f.txt");
+        let texts = ["a", "b"].map(|c| c.repeat(300_000));
+        std::thread::scope(|scope| {
+            for text in &texts {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        // The other writer may replace the file before the check of what landed.
+                        if let Err(e) = write(&path, text, None) {
+                            assert!(e.starts_with("Post-write verification failed"), "{e}");
+                        }
+                        let landed = fs::read_to_string(&path).unwrap();
+                        assert!(texts.contains(&landed), "{} bytes", landed.len());
+                    }
+                });
+            }
+        });
+        assert_eq!(names(&dir), ["f.txt"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn an_interrupted_replacement_leaves_the_file_unchanged() {

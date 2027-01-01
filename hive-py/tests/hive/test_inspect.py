@@ -4,10 +4,10 @@ import os
 from pathlib import Path
 
 import pytest
-from test_hive import env, mk, mk_series  # noqa: F401
+from test_hive import env, hive_cli, mk, mk_series  # noqa: F401
 from test_liveness import manager, start_unit, unit_dir
 from fake_delivery import FakeAdapter
-from hive import api, inspect, store
+from hive import api, inspect, redaction, store
 
 NOW = 2_000_000_000.0
 HZ = os.sysconf('SC_CLK_TCK')
@@ -446,15 +446,15 @@ LEAKS = list(V.values())
 
 @pytest.mark.parametrize('name', sorted(SECRETS))
 def test_redact_masks_every_credential_form(name):
-    out = inspect.redact(SECRETS[name])
-    assert inspect.MASK in out
+    out = redaction.redact(SECRETS[name])
+    assert redaction.MASK in out
     assert not [leak for leak in LEAKS if leak in out], out
 
 
 def test_redact_keeps_ordinary_command_lines():
     for line in ('gh pr checks 42 -R org/repo --watch', 'pytest -q tests/hive/test_inspect.py -k redact',
                  'git log -1 --format=%H', 'sort --key=2 file.txt', 'curl https://example.com/path?q=1'):
-        assert inspect.redact(line) == line
+        assert redaction.redact(line) == line
 
 
 def claude_line(at, *content, parent=None):
@@ -584,3 +584,49 @@ def test_pulse_names_the_workspaces_last_commit_branch_and_pull_request(env, tmp
     (work / 'repo' / 'f').write_text('2')
     assert inspect.card(conn, cfg, cid, NOW, p)['heads']['repos'][0]['dirty'] is True
     assert not [leak for leak in LEAKS if leak in json.dumps(snap)]
+
+
+# ── show --json --brief ──────────────────────────────────────────────────
+
+def brief_of(monkeypatch, capsys, cfg, cid):
+    assert hive_cli(monkeypatch, cfg, 'show', '--json', '--brief', '--', cid) == 0
+    text = capsys.readouterr().out
+    return len(text), json.loads(text)
+
+
+def test_a_brief_card_has_its_counts_and_newest_report_without_the_history(env, monkeypatch, capsys):
+    cfg, conn, _ = env
+    cid = mk(conn, '[ok] long history')
+    for n in range(64):
+        rid = running(conn, cid, f'hive-run-{n}', 4000 + n, rnd=n + 1)
+        report = 'RESULT: partial\n' + 'x' * 60_000 if n < 62 else 'RESULT: done' if n == 62 else ' \u00a0\n'
+        conn.execute("UPDATE runs SET status='exited', prompt=?, report=? WHERE id=?", ('p' * 60_000, report, rid))
+    conn.execute("UPDATE cards SET state='done', result='all sums match' WHERE id=?", (cid,))
+    size, card = brief_of(monkeypatch, capsys, cfg, cid)
+    assert size < 4096
+    assert (card['id'], card['state'], card['round'], card['title'], card['result']) == (
+        cid, 'done', 64, '[ok] long history', 'all sums match')
+    assert card['counts'] == {'runs': 64, 'gates': 0, 'events': 1, 'instances': 0}
+    [run] = card['runs']
+    assert (run['round'], run['report']) == (63, 'RESULT: done') and 'prompt' not in run
+    assert card['owner_question'] is None and 'working' in card
+
+
+def test_a_brief_series_of_ten_thousand_instances_stays_short(env, monkeypatch, capsys):
+    cfg, conn, _ = env
+    sid = mk_series(conn, every=900, max_runs=10_000)
+    row = dict(api.card_row(conn, sid), kind='task', state='done')
+    ids = [f'h_{n:08x}' for n in range(10_000)]
+    conn.executemany(f"INSERT INTO cards({','.join(row)}) VALUES({','.join('?' * len(row))})",
+                     [list(dict(row, id=i, idem_key=None).values()) for i in ids])
+    conn.executemany("INSERT INTO links(card_id,kind,target_id,created_at) VALUES(?,'series',?,?)",
+                     [(i, sid, NOW) for i in ids])
+    size, card = brief_of(monkeypatch, capsys, cfg, sid)
+    assert size < 4096 and card['counts']['instances'] == 10_000
+    assert (card['id'], card['state'], card['runs']) == (sid, 'blocked', [])
+
+
+def test_a_brief_look_at_no_card_says_so(env, monkeypatch, capsys):
+    cfg, _, _ = env
+    assert hive_cli(monkeypatch, cfg, 'show', '--json', '--brief', '--', 'h_00000000') == 1
+    assert capsys.readouterr().err == 'no such card\n'

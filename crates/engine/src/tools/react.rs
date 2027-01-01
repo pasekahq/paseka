@@ -9,7 +9,10 @@ use std::sync::{Arc, Mutex};
 use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
 
-use super::{Args, Context, Output, REACT_TO_MESSAGE, json_object, json_str, object_schema};
+use super::{
+    Args, Context, Output, REACT_TO_MESSAGE, integer_arg, json_object, json_str, object_schema,
+    text_arg,
+};
 
 /// Most reactions one turn records; a later call fails.
 pub const MAX_REACTIONS: usize = 16;
@@ -216,14 +219,8 @@ impl super::Tool for ReactToMessage {
             description: DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "emoji": {
-                        "type": "string",
-                        "description": "The emoji to react with (e.g. '👍', '❤️', '🔥')."
-                    },
-                    "message_id": {
-                        "type": "integer",
-                        "description": "Optional. The id of the owner message to react to, as shown in its `[message_id: N]` line. Omit to react to the message this turn answers, which is almost always what you want."
-                    }
+                    "emoji": text_arg("The emoji to react with (e.g. '👍', '❤️', '🔥')."),
+                    "message_id": integer_arg("Optional. The id of the owner message to react to, as shown in its `[message_id: N]` line. Omit to react to the message this turn answers, which is almost always what you want.")
                 }),
                 &["emoji"],
             ),

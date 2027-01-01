@@ -3,7 +3,8 @@
 //! before, an owner edit reaches the next new session only, an agent's proposal made with
 //! `core_prompt_propose` stays out until the owner confirms it, a new seed keeps an owner
 //! edit and flags it, the background-work flow follows `engine.language` and comes only with the
-//! hive, and the memory guidance follows `engine.language`, sends facts the owner asks to remember
+//! hive, the guidance on sending files reaches a new and a running session (ADR-0138 section 8),
+//! and the memory guidance follows `engine.language`, sends facts the owner asks to remember
 //! to the garden (ADR-0161) and names no tool that writes a skill.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -20,7 +21,10 @@ use std::process::Command;
 use fake_gateway::{Answer, FakeGateway, Scratch, call, request, text_step, tool_step, turns};
 use fake_mcp::{FakeMcp, Spec};
 use paseka_contracts::config::Language;
-use paseka_engine::prompt::core::{BACKGROUND_WORK, Core, MEMORY_GUIDANCE, OWNER_CHANNEL, Offered};
+use paseka_engine::journal::Journal;
+use paseka_engine::prompt::core::{
+    BACKGROUND_WORK, Core, MEMORY_GUIDANCE, OWNER_CHANNEL, Offered, SENDING_FILES,
+};
 use paseka_engine::prompt::store::{self, Seed, Store};
 use paseka_engine::wire::c6::{
     CorePromptHistory, CorePromptKind, CorePrompts, PromptAuthor, PromptStatus,
@@ -141,7 +145,7 @@ fn an_owner_edit_in_the_store_reaches_the_prompt_of_the_next_new_session_only() 
     let mut prompts = Store::open(&path).unwrap();
     let seeds = shipped();
     let listed = prompts.list(&seeds, 1).unwrap();
-    assert_eq!(listed.len(), 12);
+    assert_eq!(listed.len(), 13);
     assert!(
         listed
             .iter()
@@ -452,6 +456,123 @@ fn every_owner_turn_carries_the_owner_channel_rules_in_the_install_language() {
             "{name}: a heading and at most seven lines"
         );
     }
+}
+
+/// The shipped guidance on sending files in `language`, between the tags the prompt puts around it.
+fn files(language: Language) -> String {
+    let core = Core::defaults(None, Offered::default(), language);
+    let text = core.text(SENDING_FILES).unwrap();
+    format!("\n\n<sending-files>\n{text}\n</sending-files>\n\n")
+}
+
+#[test]
+fn an_owner_turn_with_an_empty_brain_carries_the_media_line_and_its_limits() {
+    for (name, language, other) in [
+        ("en", Language::En, Language::Ru),
+        ("ru", Language::Ru, Language::En),
+    ] {
+        let (fake, dir, engine) = serve_in(name, vec![text_step("Yes.")]);
+        for absent in ["MEMORY.md", "USER.md", "skills"] {
+            assert!(!dir.path("brain").join(absent).exists(), "{absent}");
+        }
+        let turn = c6_wire::prompt(&engine.socket, c6_wire::OWNER, "Can you send me a PDF?");
+        c6_wire::ended(&engine.socket, c6_wire::OWNER, &turn);
+        let system = systems(&fake).remove(0);
+        assert_eq!(
+            system.matches(&files(language)).count(),
+            1,
+            "{name}: {system}"
+        );
+        assert!(!system.contains(&files(other)), "{name}: {system}");
+        assert_eq!(cyrillic(&files(language)), language == Language::Ru);
+        // The checks of `paseka-tg` (`crates/channels/src/tg/media.rs`).
+        for word in [
+            " MEDIA:/absolute/path/report.pdf. ",
+            " 50 ",
+            "/tmp",
+            "/var/tmp",
+            "/etc",
+            "/proc",
+            "/sys",
+            "/dev",
+            "/root",
+            "/boot",
+            "/var/log",
+            "/var/lib",
+            "/var/run",
+            ".ssh",
+            ".aws",
+            ".gnupg",
+            ".kube",
+            ".docker",
+            ".config",
+            ".azure",
+            ".gcloud",
+            "Library/Keychains",
+        ] {
+            assert!(files(language).contains(word), "{name}: {word}");
+        }
+    }
+}
+
+#[test]
+fn an_update_brings_the_files_guidance_to_a_running_session_and_keeps_the_owners_edit() {
+    let fake = FakeGateway::start(vec![
+        text_step("one"),
+        text_step("two"),
+        text_step("three"),
+        text_step("four"),
+    ]);
+    let dir = Scratch::new();
+    let config = config(&fake, &dir.0, "");
+    let db = dir.0.join("journal.sqlite3");
+    let path = store::beside(&db);
+
+    run(&dir.0, &config, "first", false);
+    // What an engine without the guidance left: its session's prompt and its store, where the
+    // owner edited the owner-channel rules.
+    let block = files(Language::En);
+    let before = systems(&fake).remove(0).replacen(&block, "\n\n", 1);
+    assert!(!before.contains("MEDIA:"), "{before}");
+    let session = Journal::open(&db).unwrap().session("chat").unwrap().id;
+    Journal::open(&db)
+        .unwrap()
+        .store_system_prompt(session, &before)
+        .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for table in ["versions", "active"] {
+        conn.execute(&format!("DELETE FROM {table} WHERE id=?1"), [SENDING_FILES])
+            .unwrap();
+    }
+    drop(conn);
+    let old: Vec<Seed> = shipped()
+        .into_iter()
+        .filter(|seed| seed.id != SENDING_FILES)
+        .collect();
+    let mine = "Talk to me like a pirate.";
+    Store::open(&path)
+        .unwrap()
+        .set(&old, OWNER_CHANNEL, mine, 2)
+        .unwrap();
+
+    run(&dir.0, &config, "second", false);
+    run(&dir.0, &config, "third", false);
+    run(&dir.0, &config, "fourth", true);
+
+    let sent = systems(&fake);
+    assert_eq!(sent[1].matches(&block).count(), 1, "{}", sent[1]);
+    assert_eq!(
+        sent[1].replacen(&block, "\n\n", 1),
+        before,
+        "the guidance is the one difference"
+    );
+    assert_eq!(sent[2], sent[1], "it is added once");
+    assert!(sent[3].contains(mine), "{}", sent[3]);
+    assert!(sent[3].contains(&block), "{}", sent[3]);
+    let listed = Store::open(&path).unwrap().list(&shipped(), 3).unwrap();
+    let channel = listed.iter().find(|p| p.id == OWNER_CHANNEL).unwrap();
+    assert_eq!(channel.text, mine);
+    assert_eq!(channel.author, PromptAuthor::Owner);
 }
 
 #[test]

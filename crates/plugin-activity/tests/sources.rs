@@ -911,6 +911,170 @@ fn a_manual_entry_and_the_watch_keep_mine_for_good() {
 }
 
 #[test]
+fn an_answer_that_names_two_choices_or_a_not_leaves_the_question_open() {
+    let (s, id) = conflict("unclear");
+    let say = |text: &str| {
+        handle(&s.request(
+            Op::Call,
+            Some("activity_waiting"),
+            json!({"answer": {"id": id, "text": text}}),
+            None,
+        ))
+    };
+    for text in [
+        "The watch's, not mine",
+        "с часов, а не мою",
+        "not mine",
+        "не с часов",
+        "don't keep mine",
+        "don\u{2019}t keep mine",
+        "удали мою",
+        "все-таки мою, часы врут",
+    ] {
+        let refusal = say(text).refusal.unwrap();
+        assert_eq!(refusal.code, RefusalCode::Invalid, "{text}");
+        assert_eq!(s.open().len(), 1, "{text}");
+        assert_eq!(s.count("SELECT COUNT(*) FROM entry WHERE deleted = 1"), 0);
+    }
+    let kept = say("the watch's").result.unwrap();
+    assert_eq!(kept["answered"]["kept"], json!("device"), "{kept}");
+    let (s, id) = conflict("clear");
+    let kept = s.ok(
+        "activity_waiting",
+        json!({"answer": {"id": id, "text": "нет, мою"}}),
+    );
+    assert_eq!(kept["answered"]["kept"], json!("mine"), "{kept}");
+}
+
+#[test]
+fn a_watchs_entry_the_owner_moves_beside_one_by_hand_stays_counted() {
+    let s = Store::new("watch-moved");
+    s.deliver("e1", "steps_day", &[steps("2026-01-14", 8000)]);
+    s.kind("ходьба", "steps");
+    s.ok(
+        "activity_log",
+        json!({"words": "прошёл 500 шагов", "kind": "ходьба", "amount": 500, "at": "2026-01-14 12:00"}),
+    );
+    let watch = s.count("SELECT id FROM entry WHERE origin = 'source:garmin'");
+    let moved = s.ok(
+        "activity_correct",
+        json!({"id": watch, "kind": "ходьба", "reason": "это была ходьба"}),
+    );
+    assert_eq!(moved["entry"]["id"], json!(watch), "{moved}");
+    assert!(moved.get("deleted").is_none(), "{moved}");
+    assert_eq!(s.value("2026-01-14", "ходьба"), json!(8500));
+    assert_eq!(s.open(), Vec::<Value>::new());
+}
+
+#[test]
+fn filing_a_type_elsewhere_closes_the_question_it_leaves_with_one_side() {
+    let s = Store::new("filed-away");
+    let ride = run(
+        7,
+        "cycling",
+        "2026-01-15T07:00:00",
+        Some(9000),
+        1800,
+        "Ride",
+    );
+    s.deliver("e1", "workout", &[ride]);
+    s.answer(&s.open()[0]["id"].clone(), "Не записывать никогда");
+    s.kind("вело", "km");
+    s.kind("другое", "km");
+    let file = |name: &str| {
+        let id = s.count(&format!("SELECT id FROM kind WHERE name = '{name}'"));
+        s.ok(
+            "activity_source_type_set",
+            json!({"id": "cycling", "kind": format!("kind:{id}")}),
+        );
+    };
+    s.ok(
+        "activity_log",
+        json!({"words": "проехал 8 км", "kind": "вело", "amount": 8}),
+    );
+    file("вело");
+    assert_eq!(s.open().len(), 1);
+    assert_eq!(s.value("2026-01-15", "вело"), json!(8));
+    file("другое");
+    assert_eq!(s.open(), Vec::<Value>::new());
+    assert_eq!(s.value("2026-01-15", "вело"), json!(8));
+    assert_eq!(s.value("2026-01-15", "другое"), json!(9));
+}
+
+#[test]
+fn deleting_the_manual_entry_counts_the_watchs_and_closes_the_question() {
+    let (s, _) = conflict("deleted");
+    let mine = s.count("SELECT id FROM entry WHERE origin = 'chat'");
+    s.ok(
+        "activity_correct",
+        json!({"id": mine, "delete": true, "reason": "записал зря"}),
+    );
+    assert_eq!(s.value("2026-01-15", "шаги"), json!(8000));
+    assert_eq!(s.open(), Vec::<Value>::new());
+    s.deliver("e2", "steps_day", &[steps("2026-01-15", 8200)]);
+    assert_eq!(s.value("2026-01-15", "шаги"), json!(8200));
+    // Another entry by hand is a new question.
+    let logged = s.ok(
+        "activity_log",
+        json!({"words": "прошёл 5000 шагов", "kind": "шаги", "amount": 5000}),
+    );
+    assert!(logged["asked"]["id"].is_string(), "{logged}");
+    assert_eq!(s.value("2026-01-15", "шаги"), json!(5000));
+}
+
+#[test]
+fn correcting_an_entry_into_the_watchs_kind_asks_and_moving_it_away_settles() {
+    let s = Store::new("corrected");
+    s.deliver(
+        "e1",
+        "workout",
+        &[run(
+            1,
+            "running",
+            "2026-01-15T07:00:00",
+            Some(5000),
+            1500,
+            "Morning",
+        )],
+    );
+    let running = s.ok("activity_day", json!({"day": "2026-01-15"}))["values"][0]["kind"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(s.value("2026-01-15", &running), json!(5));
+    s.kind("ходьба", "km");
+    let walk = s.ok(
+        "activity_log",
+        json!({"words": "прошёл 5 км", "kind": "ходьба", "amount": 5}),
+    )["logged"]["id"]
+        .clone();
+    let correct = |kind: &str| {
+        s.ok(
+            "activity_correct",
+            json!({"id": walk, "kind": kind, "reason": "другой вид"}),
+        )
+    };
+
+    let asked = correct(&running);
+    assert!(asked["asked"]["id"].is_string(), "{asked}");
+    assert_eq!(s.open().len(), 1);
+    assert_eq!(s.value("2026-01-15", &running), json!(5));
+    // The amount alone changes nothing about the question.
+    let same = s.ok(
+        "activity_correct",
+        json!({"id": walk, "amount": 6, "reason": "точнее"}),
+    );
+    assert!(same.get("asked").is_none(), "{same}");
+    assert_eq!(s.value("2026-01-15", &running), json!(6));
+
+    let moved = correct("ходьба");
+    assert!(moved.get("asked").is_none(), "{moved}");
+    assert_eq!(s.open(), Vec::<Value>::new());
+    assert_eq!(s.value("2026-01-15", &running), json!(5));
+    assert_eq!(s.value("2026-01-15", "ходьба"), json!(6));
+}
+
+#[test]
 fn a_manual_entry_after_the_watch_holds_the_watch_and_asks() {
     let s = Store::new("after");
     s.kind("шаги", "steps");

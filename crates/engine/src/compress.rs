@@ -15,7 +15,6 @@ use std::ffi::OsString;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +31,8 @@ use crate::gateway::{self, Client};
 use crate::journal::search::MessageRole;
 use crate::journal::{self, Home, Journal};
 use crate::tools::redact::Redactor;
-use crate::tools::{Interrupt, py_strip, random_hex};
+use crate::tools::{FORGET, Interrupt, py_strip, random_hex};
+use crate::trace::Trace;
 use text::{
     DUPLICATE_TOOL_OUTPUT, MERGED_PRIOR_CONTEXT_HEADER, MERGED_SUMMARY_DELIMITER,
     NO_USER_TASK_SENTINEL, PRUNED_TOOL_PLACEHOLDER, PromptInput, SUMMARY_END_MARKER,
@@ -79,6 +79,9 @@ pub const CACHE_TTL_AUTO_1H: Duration = Duration::from_secs(3600);
 /// How long before the prompt-cache TTL of an idle session's last request its compaction
 /// starts: longer than the summary turn of a long session takes.
 pub const IDLE_COMPACTION_MARGIN: Duration = Duration::from_secs(90);
+/// How long an idle session waits for its compaction without a prompt cache: a quick follow-up
+/// message starts its turn before the summary turn does, which it would otherwise cancel.
+pub const IDLE_COMPACTION_FLOOR: Duration = Duration::from_secs(30);
 
 /// Lowest threshold in tokens, unless it would not fit the window.
 const MINIMUM_CONTEXT_LENGTH: u64 = 64_000;
@@ -280,8 +283,8 @@ impl Window {
         }
     }
 
-    /// Prompt tokens from which a turn that waits for its answer compacts between its steps:
-    /// halfway from the threshold to the context length.
+    /// Prompt tokens from which a turn compacts between its steps, in the chat and in the
+    /// background alike: halfway from the threshold to the context length.
     pub fn emergency_tokens(&self) -> u64 {
         self.threshold_tokens + self.context_length.saturating_sub(self.threshold_tokens) / 2
     }
@@ -289,12 +292,12 @@ impl Window {
 
 /// How long a session whose live set reached the threshold stays idle before its compaction
 /// starts, for requests of prompt cache mode `cache`: [`IDLE_COMPACTION_MARGIN`] before the
-/// cache's TTL ends, at once without a cache.
+/// cache's TTL ends, [`IDLE_COMPACTION_FLOOR`] without a cache, which has no end to be ready for.
 pub fn idle_compaction_delay(cache: Option<CacheMode>) -> Duration {
     let ttl = match cache {
         Some(CacheMode::Auto) => CACHE_TTL_AUTO,
         Some(CacheMode::Auto1h) => CACHE_TTL_AUTO_1H,
-        None => Duration::ZERO,
+        None => return IDLE_COMPACTION_FLOOR,
     };
     ttl.saturating_sub(IDLE_COMPACTION_MARGIN)
 }
@@ -358,6 +361,14 @@ impl Pointers {
             .flatten()
     }
 
+    /// The message a stub of the tool result `row` points at; none for a call of `forget`, whose
+    /// answer the history holds without its text.
+    fn stub(&self, row: &Row, calls: &Calls) -> Option<u64> {
+        let forgets = |(name, _): &(String, Map<String, Value>)| name == FORGET;
+        self.tool(row)
+            .filter(|_| !calls.get(row.call_id()).is_some_and(forgets))
+    }
+
     /// The message `row` is, unchanged.
     fn message(&self, row: &Row) -> Option<u64> {
         self.messages.get(&message_key(&row.message())).copied()
@@ -382,22 +393,9 @@ pub struct Compaction<'a> {
     pub window: Option<Window>,
     /// The unix time now.
     pub clock: &'a dyn Fn() -> i64,
-    /// Set once the turn writes a detached turn's background session; `None` for a turn that
-    /// never detaches.
-    pub detached: Option<&'a AtomicBool>,
 }
 
 impl Compaction<'_> {
-    /// Prompt tokens of `window` from which the turn compacts between its steps: the threshold
-    /// once it writes a detached turn's background session, else [`Window::emergency_tokens`].
-    pub fn between_steps(&self, window: Window) -> u64 {
-        if self.detached.is_some_and(|d| d.load(Ordering::SeqCst)) {
-            window.threshold_tokens
-        } else {
-            window.emergency_tokens()
-        }
-    }
-
     /// The window an overflow compaction sizes its budgets by, for requests reserving
     /// `max_tokens`.
     pub(crate) fn overflow_window(&self, max_tokens: u64) -> Window {
@@ -443,6 +441,12 @@ pub enum Compression {
         /// How the summary was made.
         summary: Summary,
     },
+    /// Nothing new to summarize, but the old tool results and long tool arguments, replaced as
+    /// before a summary, freed enough: the long steps of one turn after its request.
+    Pruned {
+        /// The messages in order.
+        messages: Vec<Message>,
+    },
     /// Nothing to compact.
     Skipped(Skip),
     /// The summary turn failed on access, quota or the connection, now or before the
@@ -451,6 +455,47 @@ pub enum Compression {
         /// The failure, `None` during the cooldown.
         reason: Option<String>,
     },
+}
+
+/// The `trigger` of the `compaction` trace line of an idle session's compaction.
+pub const IDLE_TRIGGER: &str = "idle";
+
+/// The compaction of an idle session, for the server to store and then to [`IdleCompacted::trace`].
+#[derive(Debug)]
+pub struct IdleCompacted {
+    /// The new live set.
+    pub messages: Vec<Message>,
+    /// Why the summary is the deterministic one without a narrative; `None` for the model's,
+    /// and for a prune, which has no summary.
+    pub fallback: Option<String>,
+    /// The trace of the session's last turn, when one is written.
+    pub trace: Option<Trace>,
+    /// When it started, as [`crate::trace::now`] gives it.
+    pub started: f64,
+    /// The messages it read.
+    pub before: usize,
+}
+
+impl IdleCompacted {
+    /// Writes the `compaction` trace line of the stored compaction.
+    pub fn trace(&self) {
+        let Some(trace) = &self.trace else {
+            return;
+        };
+        let more = self.fallback.as_ref().map(|reason| {
+            [
+                ("summary", Value::from("fallback")),
+                ("reason", Value::from(reason.as_str())),
+            ]
+        });
+        trace.compaction(
+            IDLE_TRIGGER,
+            self.started,
+            (self.before, self.messages.len()),
+            true,
+            more.as_ref().map_or(&[], |more| more.as_slice()),
+        );
+    }
 }
 
 /// Failure of [`Compressor::compact`].
@@ -769,7 +814,7 @@ impl Compressor {
         let pointers = self.pointers();
         if let Some(pointers) = &pointers {
             for i in demoted {
-                if let Some(n) = pointers.tool(&pruned[i]) {
+                if let Some(n) = pointers.stub(&pruned[i], &calls) {
                     pruned[i].add_text(&text::pointer(n), false);
                 }
             }
@@ -790,6 +835,14 @@ impl Compressor {
     /// Takes the wait of the bound session's last proactive prune as the journal stored it.
     pub fn restore_prune_rearm(&mut self, tokens: u64) {
         self.state.prune_rearm = tokens;
+    }
+
+    /// Starts the cooldown of a summary turn that failed `seconds` after the compaction began,
+    /// at its end: the turn may take longer than the cooldown.
+    pub(crate) fn delay_cooldown(&mut self, began: i64, seconds: i64) {
+        if self.state.cooldown_until > began {
+            self.state.cooldown_until += seconds.max(0);
+        }
     }
 
     /// The cooldown after a failed summary turn, or two ineffective or fallback compactions in
@@ -835,7 +888,9 @@ impl Compressor {
         let compression = self
             .compress(&live, window, now, interrupt)
             .ok_or(Error::Interrupted)?;
-        if let Compression::Compacted { messages, .. } = &compression {
+        if let Compression::Compacted { messages, .. } | Compression::Pruned { messages } =
+            &compression
+        {
             home.compact(journal, messages, now)?;
         }
         Ok(compression)
@@ -844,6 +899,7 @@ impl Compressor {
     /// The compacted form of `messages` at unix time `now`; `None` when the interrupt fired
     /// during the summary turn. `messages` are only borrowed: while the summary turn waits, no
     /// copy of them stands beside them.
+    #[cold]
     pub fn compress<M: Borrow<Message>>(
         &mut self,
         messages: &[M],
@@ -857,6 +913,7 @@ impl Compressor {
         }
         let tail_budget = self.tail_token_budget(window);
         let pointers = self.pointers();
+        let unpruned: usize = rows.iter().map(budget_tokens).sum();
         self.prune_old_tool_results(&mut rows, tail_budget, pointers.as_ref());
         let echoes = blank_echoes_after(&rows, last_user_index(&rows, 0));
         if !echoes.is_empty() {
@@ -880,7 +937,7 @@ impl Compressor {
             }
         }
         if start >= end {
-            return Some(Compression::Skipped(Skip::NoWindow));
+            return Some(self.pruned(rows, unpruned, pointers.as_ref(), Skip::NoWindow));
         }
 
         let before = (
@@ -889,7 +946,7 @@ impl Compressor {
         );
         let window_rows = self.summary_window(&rows, start, end);
         if window_rows.turns.is_empty() {
-            return Some(Compression::Skipped(Skip::NothingNew));
+            return Some(self.pruned(rows, unpruned, pointers.as_ref(), Skip::NothingNew));
         }
         let turns = &window_rows.turns;
 
@@ -934,6 +991,32 @@ impl Compressor {
             self.supersede(pointers, &messages);
         }
         Some(Compression::Compacted { messages, summary })
+    }
+
+    /// The result of a compaction that has nothing to summarize for the reason `skip`: `rows`, whose
+    /// old tool results were replaced, when that freed at least a twentieth of their `unpruned` rough
+    /// tokens. The tail always holds the turn's request, so after two compactions of a long turn
+    /// its own steps are all there is to shorten.
+    fn pruned(
+        &mut self,
+        mut rows: Vec<Row>,
+        unpruned: usize,
+        pointers: Option<&Pointers>,
+        skip: Skip,
+    ) -> Compression {
+        let left: usize = rows.iter().map(budget_tokens).sum();
+        if left.saturating_mul(20) > unpruned.saturating_mul(19) {
+            return Compression::Skipped(skip);
+        }
+        sanitize_tool_pairs(&mut rows);
+        let messages = unflatten(rows);
+        if let Some(pointers) = pointers {
+            self.supersede(pointers, &messages);
+        }
+        self.state.prune_rearm = 0;
+        self.state.reading = Reading::AfterCompaction;
+        self.state.verify = true;
+        Compression::Pruned { messages }
     }
 
     /// The summary text of a compaction of `turns` at unix time `now` and how it was made:
@@ -1060,7 +1143,7 @@ impl Compressor {
     /// of `budget` tokens and at least a short run of recent messages.
     fn prune_old_tool_results(&self, rows: &mut [Row], budget: usize, pointers: Option<&Pointers>) {
         let demote = |row: &mut Row, calls: &Calls| {
-            let n = pointers.and_then(|p| p.tool(row));
+            let n = pointers.and_then(|p| p.stub(row, calls));
             demote_tool_result(row, calls, PRUNE_MIN_CHARS, n)
         };
         let n = rows.len();
@@ -1809,7 +1892,9 @@ pub(crate) fn tool_names<'a>(
         .collect()
 }
 
-/// The history index text of `message`, naming its tool results by the calls in `names`.
+/// The history index text of `message`, naming its tool results by the calls in `names`. A call
+/// of `forget` keeps its name only and its result no text: they repeat what the owner wants
+/// forgotten (ADR-0051 section 5).
 ///
 /// # Errors
 /// A tool call that does not serialize.
@@ -1824,8 +1909,10 @@ pub(crate) fn index_text(
         Role::User => MessageRole::User,
         Role::System => MessageRole::System,
     };
+    let name = |row: &Row| names.get(row.call_id()).copied();
     let content = rows
         .iter()
+        .filter(|r| r.kind != Kind::Tool || name(r) != Some(FORGET))
         .map(Row::text)
         .filter(|t| !t.is_empty())
         .collect::<Vec<_>>()
@@ -1833,12 +1920,22 @@ pub(crate) fn index_text(
     let called: Vec<&str> = rows
         .iter()
         .filter(|r| r.kind == Kind::Tool)
-        .filter_map(|r| names.get(r.call_id()).copied())
+        .filter_map(name)
         .collect();
-    let calls: Vec<&Block> = message
+    let calls: Vec<Cow<'_, Block>> = message
         .content
         .iter()
         .filter(|b| message.role == Role::Assistant && b.r#type == BlockType::ToolUse)
+        .map(|b| {
+            if b.name.as_deref() == Some(FORGET) {
+                Cow::Owned(Block {
+                    input: Some(Map::new()),
+                    ..b.clone()
+                })
+            } else {
+                Cow::Borrowed(b)
+            }
+        })
         .collect();
     Ok(IndexText {
         role,
@@ -2010,9 +2107,9 @@ fn stub_tail(rows: &mut [Row], from: usize, pointers: &Pointers) -> usize {
     for (i, row) in rows.iter_mut().enumerate().take(keep_from).skip(from) {
         match row.kind {
             Kind::Tool => {
-                if let Some(n) = pointers.tool(row) {
-                    stubbed +=
-                        usize::from(demote_tool_result(row, &calls, PRUNE_MIN_CHARS, Some(n)));
+                if pointers.tool(row).is_some() {
+                    let n = pointers.stub(row, &calls);
+                    stubbed += usize::from(demote_tool_result(row, &calls, PRUNE_MIN_CHARS, n));
                 }
             }
             Kind::User if Some(i) != latest_user => {

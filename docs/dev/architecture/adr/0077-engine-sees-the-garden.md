@@ -84,20 +84,28 @@ the lines go are as below.
   owner's own runtime. A miss is an ordinary garden miss (no `no_miss`).
 - The answer is `success` and `facts`, best first: each with `ref` (the fact id or the record's
   `seed:<seq>`), `fact`, `entity`, `kind`, `domain`, `valid_from`, `valid_to`, `source_ref`,
-  `source_kind`, `expires_at`, `proof_count`, the flags `pinned`, `recheck_before_acting`,
+  `source_kind`, `expires_at`, who stated it, the flags `pinned`, `recheck_before_acting`,
   `unprocessed` and `disputed` when true, `conflicts_with` and `score`; times as RFC 3339 UTC.
-  Absent fields are left out. A `lexical_only` answer adds a `note`. A refused or failed call is
-  the tool's error `the garden was not searched: <why>`.
+  Absent fields are left out. Who stated a fact with C7 `statements` is `first_stated_by` and the
+  counts `stated_by_owner`, `stated_by_agents`, `stated_by_others` and, above 0,
+  `stated_by_unknown`; a fact without them shows its `proof_count`. A fact only the assistant
+  concluded, by the rule of ADR-0156 section 0, has `unconfirmed` with the words of the recall's
+  mark, and the tool's description says what it means. A `lexical_only` answer adds a `note`. A
+  refused or failed call is the tool's error `the garden was not searched: <why>`.
 
 ### 4. `garden_propose`
 
 - Registered only when `garden.socket` is set. Input: C2 `GardenProposeInput` (`fact`, `entity`,
-  `source_ref`, each required and not blank).
-- The candidate goes to C7 `propose` with `source_kind` `owner` in a top-level owner turn (the
-  owner's input on the main channel, `Origin::TopLevelOwner`) and `agent` in any other. The
-  owner's "remember this" and corrections are what ADR-0055 section 2 names as the tool's source.
-  An event's text or a side channel must not be able to write at the owner's rank. No other field
-  is set: no `pin`, which the owner sets through the garden's own clients, and no `private`.
+  `source_ref`, each required and not blank) and the optional `author`: `owner` for what the owner
+  said themself, `document` for what the assistant read in a document, a letter or a page, or
+  `assistant` for the assistant's own conclusion or guess. Another `author` is an error of the call.
+- The source of the fact follows who stated it, not the turn it was recorded in. The candidate
+  goes to C7 `propose` with `source_kind` `owner` only for `author` `owner` in a top-level owner
+  turn (the owner's input on the main channel, `Origin::TopLevelOwner`), and with `raw` for
+  `document` in such a turn. Without `author`, for `assistant` and in any other turn it is `agent`:
+  a guess of the assistant, an event's text or a side channel must not be able to write at the
+  owner's rank. No other field is set: no `pin`, which the owner sets through the garden's own
+  clients, and no `private`.
 - A `seeded` answer is `success`, `status`, `ref` (the record's `seed:<seq>`, which `forget`
   takes) and a `note` that the record is unprocessed and the night review decides. With
   `conflicts_with` it also says that the record conflicts with that fact until the night's
@@ -112,7 +120,8 @@ the lines go are as below.
 section 6), and its description points to `garden_search` for a fact alone. `garden_search`
 says to use it first for a fact about the owner and on a pointer, and `archive_search` for past
 conversations and originals. `garden_propose` says it is for the owner's "remember" and
-corrections and that the night decides. The two tools follow `archive_read` in the tool list.
+corrections and that the night decides, and it and the memory guidance (ADR-0161) ask for
+`author`. The two tools follow `archive_read` in the tool list.
 
 ## Consequences
 
@@ -122,8 +131,8 @@ corrections and that the night decides. The two tools follow `archive_read` in t
   before its first model step; a garden that is down costs only a failed connect.
 - A changed core profile rewrites the stored prompt's tail once, which re-reads that tail of the
   cached prefix on the next request.
-- The deviations from ADR-0047 sections 3a and 3c are the re-read of the core file per turn and
-  `as_of` beside C2's input; the rest is ADR-0047 section 3 as written.
+- The deviations from ADR-0047 sections 3a and 3c are the re-read of the core file per turn, and
+  `as_of` and `author` beside C2's inputs; the rest is ADR-0047 section 3 as written.
 
 ## Rules carried over from retired ADRs
 

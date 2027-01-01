@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::entities::live_entity;
-use super::rows::{HOLDS, JUDGED, exists};
+use super::rows::{HOLDS, HOLDS_OR_BEGINS, JUDGED, exists};
 use super::unit::Unit;
 use super::{Store, StoreError, invalid};
 use crate::model::{
@@ -61,23 +61,32 @@ pub(super) enum Over<'a> {
     /// The facts `viewer` sees, private ones only with `private`, and for the owner the records.
     All { viewer: &'a Viewer, private: bool },
     /// The facts about one entity, private ones and those waiting for the night's judge
-    /// included, for the hints and the merges; no record.
-    Entity(&'a EntityId),
+    /// included, for the hints and the merges; no record. With `later` those that begin after
+    /// the time asked for too.
+    Entity { id: &'a EntityId, later: bool },
 }
 
 impl Over<'_> {
+    /// The predicate over alias `f` of when a fact it reads holds.
+    pub(super) fn holds(&self) -> &'static str {
+        match self {
+            Self::Entity { later: true, .. } => HOLDS_OR_BEGINS,
+            _ => HOLDS,
+        }
+    }
+
     /// The query's `include_private`, its entity and its [`View`] at `?slot`.
     pub(super) fn split(&self, slot: u8) -> (bool, Option<&str>, View<'_>) {
         match self {
             Self::All { viewer, private } => (*private, None, view(viewer, slot)),
-            Self::Entity(e) => {
+            Self::Entity { id, .. } => {
                 let owner = format!("?{slot} IS NULL");
                 let every = View {
                     facts: owner.clone(),
                     owner,
                     param: None,
                 };
-                (true, Some(e.0.as_str()), every)
+                (true, Some(id.0.as_str()), every)
             }
         }
     }

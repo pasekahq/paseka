@@ -6,20 +6,12 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 
+from github_api import annotate
 from inbox_load import Failure
 
 # GitHub cuts an annotation's message at 4096 characters: a fold of Notices is written in notices
 # of at most NOTICE_BYTES of UTF-8 each, so nothing of it is cut away.
 NOTICE_BYTES = 4000
-# Workflow command escapes: the data escapes `%` and line ends, a property also `:` and `,`.
-DATA = (("%", "%25"), ("\r", "%0D"), ("\n", "%0A"))
-PROPERTY = (*DATA, (":", "%3A"), (",", "%2C"))
-
-
-def escape(text: str, escapes: tuple[tuple[str, str], ...]) -> str:
-    for raw, escaped in escapes:
-        text = text.replace(raw, escaped)
-    return text
 
 
 def pieces(line: str) -> list[str]:
@@ -35,11 +27,6 @@ def pieces(line: str) -> list[str]:
         line = line[cut:]
     out.append(line)
     return out
-
-
-def annotate(level: str, title: str, message: str) -> None:
-    """One annotation of ``level`` with ``title`` and ``message``."""
-    print(f"::{level} title={escape(title, PROPERTY)}::{escape(message, DATA)}", flush=True)
 
 
 class Notices:

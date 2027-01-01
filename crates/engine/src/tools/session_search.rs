@@ -1,8 +1,9 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The `session_search` tool over the journal's visible history in four shapes chosen by its
 //! arguments: discovery, scroll, read and browse. Discovery and scroll leave out the current
-//! session's live messages the turn still carries verbatim and find its archived ones and the
-//! live ones a compaction or prune of the turn replaced (ADR-0179).
+//! session's live messages the turn still carries verbatim and find its archived ones, the live
+//! ones a compaction or prune of the turn replaced (ADR-0179) and those of later turns, which a
+//! turn in the background has not seen.
 
 use std::path::PathBuf;
 
@@ -10,13 +11,14 @@ use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
 
 use super::{
-    Args, Context, Output, SESSION_SEARCH, is_py_space, json_array, json_object, json_str,
-    object_schema, py_int, py_json, py_strip, record_id, strip_ansi,
+    Args, Context, Output, SESSION_SEARCH, arg_with, choice_arg, integer_arg, is_py_space,
+    json_array, json_object, json_str, object_schema, py_int, py_json, py_strip, record_id,
+    strip_ansi, text_arg,
 };
 use crate::compress::Superseded;
-use crate::journal::history::{Around, Entry};
+use crate::journal::history::{Around, Entry, Placement};
 use crate::journal::search::{Hit, MessageRole, Search, Sort};
-use crate::journal::{Error, Journal};
+use crate::journal::{Error, Journal, Turn};
 use crate::zone::rfc3339;
 
 const DEFAULT_LIMIT: i64 = 3;
@@ -27,7 +29,7 @@ const MAX_WINDOW: i64 = 20;
 const DISCOVER_SCAN_LIMIT: u32 = 300;
 /// Messages on each side of a discovery hit.
 const HIT_WINDOW: usize = 5;
-/// User and assistant messages at each end of a full discovery result.
+/// Messages of the owner, the assistant and events at each end of a full discovery result.
 const BOOKEND: usize = 3;
 const MESSAGE_CHARS: usize = 4_000;
 /// Further matches of a fully hydrated discovery result besides its best one (ADR-0179).
@@ -74,7 +76,7 @@ const DESCRIPTION: &str = concat!(
     "       - session_id, session_key, when\n",
     "       - snippet: FTS5-highlighted match excerpt\n",
     "       - detail: `full` or `compact`\n",
-    "       - bookend_start/bookend_end: the first/last 3 user+assistant messages ",
+    "       - bookend_start/bookend_end: the first/last 3 user+assistant+event messages ",
     "for full results; empty lists for compact results\n",
     "       - messages: ±5 messages around the FTS5 match for full results; only ",
     "the flagged anchor message for compact results. A long matched message is cut ",
@@ -121,20 +123,20 @@ const DESCRIPTION: &str = concat!(
 const SCROLL_REJECTED: &str =
     "scroll rejected: anchor lives in the current session lineage (already in your active context)";
 
-/// The tool of one turn: the journal it reads, the session the turn runs in and the live
-/// messages of that session the turn replaced.
+/// The tool of one turn: the journal it reads, the turn and the live messages of its session
+/// the turn replaced.
 pub struct SessionSearch {
     journal: PathBuf,
-    current: u64,
+    turn: Turn,
     superseded: Superseded,
 }
 
 impl SessionSearch {
-    /// The tool of a turn of session `current` over the journal file `journal`.
-    pub fn new(journal: PathBuf, current: u64) -> Self {
+    /// The tool of `turn` over the journal file `journal`.
+    pub fn new(journal: PathBuf, turn: Turn) -> Self {
         Self {
             journal,
-            current,
+            turn,
             superseded: Superseded::default(),
         }
     }
@@ -147,10 +149,10 @@ impl SessionSearch {
         self
     }
 
-    /// Whether message `n` of the current session, live when `live`, is out of the turn's
-    /// request: archived, or replaced by a compaction or prune of the turn.
-    fn reachable(&self, n: u64, live: bool) -> bool {
-        !live || self.superseded.contains(n)
+    /// Whether message `n` of the turn's session is out of the turn's request: archived, of a
+    /// later turn, or replaced by a compaction or prune of the turn.
+    fn reachable(&self, n: u64, placed: Placement) -> bool {
+        !placed.precedes(self.turn) || self.superseded.contains(n)
     }
 
     fn call(&self, journal: &Journal, args: &Args<'_>) -> Output {
@@ -185,7 +187,7 @@ impl SessionSearch {
                 .map(py_strip)
                 .filter(|r| !r.is_empty())
                 .collect(),
-            None => vec!["user", "assistant"],
+            None => vec!["user", "assistant", "event"],
         };
         let sort = match text("sort").map(str::to_lowercase).as_deref() {
             Some("newest") => Sort::Newest,
@@ -212,6 +214,7 @@ impl SessionSearch {
             .unwrap_or_else(|e| failure(format!("Search failed: {e}")))
     }
 
+    #[cold]
     fn discover(&self, journal: &Journal, d: &Discovery<'_>) -> Result<Output, Error> {
         let detail = if d.full { "full" } else { "adaptive" };
         let hits = if d.roles.is_empty() || d.void {
@@ -240,10 +243,10 @@ impl SessionSearch {
         }
         let mut seen: Vec<(Hit, Vec<Hit>)> = Vec::new();
         for hit in hits {
-            if hit.session == self.current {
+            if hit.session == self.turn.session {
                 let reachable = journal
                     .placement(hit.n)?
-                    .is_some_and(|(_, live)| self.reachable(hit.n, live));
+                    .is_some_and(|placed| self.reachable(hit.n, placed));
                 if !reachable {
                     continue;
                 }
@@ -305,12 +308,12 @@ impl SessionSearch {
         let placement = n.map(|n| journal.placement(n)).transpose()?.flatten();
         let session = match session_id {
             Some(id) => record_id(id),
-            None => placement.map(|(owner, _)| owner),
+            None => placement.map(|placed| placed.turn.session),
         };
-        let owner = placement.map(|(owner, _)| owner).or(session);
+        let owner = placement.map(|placed| placed.turn.session).or(session);
         let reachable =
-            matches!((placement, n), (Some((_, live)), Some(n)) if self.reachable(n, live));
-        if owner == Some(self.current) && !reachable {
+            matches!((placement, n), (Some(placed), Some(n)) if self.reachable(n, placed));
+        if owner == Some(self.turn.session) && !reachable {
             return Ok(failure(SCROLL_REJECTED));
         }
         let Some(session_id) = session_id else {
@@ -332,7 +335,7 @@ impl SessionSearch {
     }
 
     fn browse(&self, journal: &Journal, limit: i64) -> Output {
-        let listed = match journal.recent(self.current, usize::try_from(limit).unwrap_or(1)) {
+        let listed = match journal.recent(self.turn.session, usize::try_from(limit).unwrap_or(1)) {
             Ok(listed) => listed,
             Err(e) => return failure(format!("Failed to list recent sessions: {e}")),
         };
@@ -373,51 +376,34 @@ impl super::Tool for SessionSearch {
             description: DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "query": {
-                        "type": "string",
-                        "description": "Search query (discovery shape). Keywords, phrases, or boolean expressions to find in past sessions. Omit to browse recent sessions. Ignored when session_id + around_message_id are set (scroll shape)."
-                    },
-                    "limit": {
-                        "type": "integer",
-                        "description": "Discovery shape only. Max sessions to return (default 3, max 10). Bump to 5–10 when the topic likely spans several sessions and you want to pick the right one to scroll into.",
-                        "default": 3
-                    },
-                    "sort": {
-                        "type": "string",
-                        "enum": ["newest", "oldest"],
-                        "description": "Discovery shape only. Temporal bias on top of FTS5 ranking. Omit to keep relevance-only ordering (suitable for exploratory recall \u{2014} \"what do we know about X\"). Set 'newest' for recency-shaped questions (\"where did we leave X\"). Set 'oldest' for origin-shaped questions (\"how did X start\"). Ignored in scroll and browse shapes."
-                    },
-                    "detail": {
-                        "type": "string",
-                        "enum": ["adaptive", "full"],
-                        "description": "Discovery shape only. 'adaptive' (default) fully hydrates the top-ranked result and returns only the exact anchor message for lower-ranked results. 'full' returns bookends and the complete anchored window for every result.",
-                        "default": "adaptive"
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "Scroll shape. Session to read inside. Use the session_id returned from a prior discovery call. Must be paired with around_message_id. With query and no around_message_id, discovery searches only this session."
-                    },
-                    "around_message_id": {
-                        "type": "integer",
-                        "description": "Scroll shape. Message id to center the window on. From a discovery result use match_message_id, or any id seen in a prior window. To scroll forward pass the last window message's id; to scroll backward pass the first."
-                    },
-                    "window": {
-                        "type": "integer",
-                        "description": "Scroll shape only. Messages to return on each side of the anchor (anchor itself always included). Clamped to [1, 20]. Default 5.",
-                        "default": 5
-                    },
-                    "role_filter": {
-                        "type": "string",
-                        "description": "Optional. Comma-separated roles to include. Discovery defaults to 'user,assistant' (tool output is usually noise). Pass 'user,assistant,tool' to include tool output (debugging tool behaviour) or 'tool' to search tool output only."
-                    },
-                    "since": {
-                        "type": "string",
-                        "description": "Discovery shape only. Earliest time of a match: RFC 3339 or YYYY-MM-DD, UTC."
-                    },
-                    "until": {
-                        "type": "string",
-                        "description": "Discovery shape only. Latest time of a match: RFC 3339 or YYYY-MM-DD (the whole day), UTC."
-                    }
+                    "query": text_arg("Search query (discovery shape). Keywords, phrases, or boolean expressions to find in past sessions. Omit to browse recent sessions. Ignored when session_id + around_message_id are set (scroll shape)."),
+                    "limit": arg_with(
+                        integer_arg("Discovery shape only. Max sessions to return (default 3, max 10). Bump to 5–10 when the topic likely spans several sessions and you want to pick the right one to scroll into."),
+                        "default",
+                        3.into()
+                    ),
+                    "sort": choice_arg(
+                        &["newest", "oldest"],
+                        "Discovery shape only. Temporal bias on top of FTS5 ranking. Omit to keep relevance-only ordering (suitable for exploratory recall \u{2014} \"what do we know about X\"). Set 'newest' for recency-shaped questions (\"where did we leave X\"). Set 'oldest' for origin-shaped questions (\"how did X start\"). Ignored in scroll and browse shapes."
+                    ),
+                    "detail": arg_with(
+                        choice_arg(
+                            &["adaptive", "full"],
+                            "Discovery shape only. 'adaptive' (default) fully hydrates the top-ranked result and returns only the exact anchor message for lower-ranked results. 'full' returns bookends and the complete anchored window for every result."
+                        ),
+                        "default",
+                        "adaptive".into()
+                    ),
+                    "session_id": text_arg("Scroll shape. Session to read inside. Use the session_id returned from a prior discovery call. Must be paired with around_message_id. With query and no around_message_id, discovery searches only this session."),
+                    "around_message_id": integer_arg("Scroll shape. Message id to center the window on. From a discovery result use match_message_id, or any id seen in a prior window. To scroll forward pass the last window message's id; to scroll backward pass the first."),
+                    "window": arg_with(
+                        integer_arg("Scroll shape only. Messages to return on each side of the anchor (anchor itself always included). Clamped to [1, 20]. Default 5."),
+                        "default",
+                        5.into()
+                    ),
+                    "role_filter": text_arg("Optional. Comma-separated roles to include. Discovery defaults to 'user,assistant,event' (tool output is usually noise). 'user' is what the user wrote, 'event' an internal background event such as a task's result. Pass 'user,assistant,event,tool' to include tool output (debugging tool behaviour) or 'tool' to search tool output only."),
+                    "since": text_arg("Discovery shape only. Earliest time of a match: RFC 3339 or YYYY-MM-DD, UTC."),
+                    "until": text_arg("Discovery shape only. Latest time of a match: RFC 3339 or YYYY-MM-DD (the whole day), UTC.")
                 }),
                 &[],
             ),
@@ -451,6 +437,7 @@ struct Discovery<'a> {
 
 /// The scroll answer of the window of `window` messages around message `n` of `session`,
 /// `anchor` as given; an error when `n` is not one of its visible messages.
+#[cold]
 fn view(
     journal: &Journal,
     session: u64,
@@ -494,29 +481,19 @@ fn read(journal: &Journal, session_id: &str) -> Output {
         let Some(session) = session else {
             return Ok(None);
         };
-        let shaped = journal
-            .history(session)?
+        let (total, ends) = journal.ends(session, READ_HEAD, READ_TAIL)?;
+        let messages = ends
             .iter()
             .map(|m| shape(m, None, None, &[]))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some((session, shaped, meta(journal, session)?)))
+        Ok(Some((session, total, messages, meta(journal, session)?)))
     });
-    let (session, shaped, meta) = match loaded {
+    let (session, total, messages, meta) = match loaded {
         Ok(Some(read)) => read,
         Ok(None) => return failure(format!("session_id not found: {session_id}")),
         Err(e) => return failure(format!("failed to load session: {e}")),
     };
-    let total = shaped.len();
-    let truncated = total > READ_HEAD + READ_TAIL;
-    let messages = if truncated {
-        shaped[..READ_HEAD]
-            .iter()
-            .chain(&shaped[total - READ_TAIL..])
-            .cloned()
-            .collect()
-    } else {
-        shaped
-    };
+    let truncated = total > messages.len();
     let mut fields = vec![
         ("success", "true".into()),
         ("mode", json_str("read")),
@@ -538,9 +515,10 @@ fn read(journal: &Journal, session_id: &str) -> Output {
 }
 
 /// One discovery result for `hit`: its session and the window around it, with bookends,
-/// every user and assistant message of the window and up to [`OTHER_MATCHES`] of the further
+/// every message of the window but tool and system ones and up to [`OTHER_MATCHES`] of the further
 /// hits `more` of its session outside the window when `full`, only the hit otherwise; the
 /// matched messages cut around the query `terms`.
+#[cold]
 fn result(
     journal: &Journal,
     hit: &Hit,
@@ -553,7 +531,11 @@ fn result(
         .window
         .iter()
         .filter(|m| {
-            m.n == hit.n || (full && matches!(m.role, MessageRole::User | MessageRole::Assistant))
+            let talk = matches!(
+                m.role,
+                MessageRole::User | MessageRole::Assistant | MessageRole::Event
+            );
+            m.n == hit.n || (full && talk)
         })
         .map(|m| {
             let focus = if m.n == hit.n { terms } else { &[] };
@@ -674,6 +656,7 @@ fn focus_start(content: &[char], terms: &[String], max: usize) -> usize {
 /// A message as the shapes return it, flagged when it is `anchor`, its text cut to `max`
 /// characters when longer: around the query `terms` when they occur (`…` marks each cut end and
 /// `content_offset` its start), else its head followed by `…`.
+#[cold]
 fn shape(
     m: &Entry,
     anchor: Option<u64>,
@@ -755,6 +738,7 @@ fn known(journal: &Journal, session: Option<u64>) -> Result<Option<u64>, Error> 
 fn role(name: &str) -> Option<MessageRole> {
     match name {
         "user" => Some(MessageRole::User),
+        "event" => Some(MessageRole::Event),
         "assistant" => Some(MessageRole::Assistant),
         "tool" => Some(MessageRole::Tool),
         "system" => Some(MessageRole::System),
@@ -768,7 +752,7 @@ fn is_compaction_summary(content: &str) -> bool {
     COMPACTION_PREFIXES.iter().any(|p| stripped.starts_with(p))
 }
 
-/// The browse preview of a session's first user message: its head on one line, cut to
+/// The browse preview of the owner's first message of a session: its head on one line, cut to
 /// [`PREVIEW_MAX_CHARS`] characters followed by `...` when longer.
 fn preview(opening: Option<&str>) -> String {
     let head: String = opening

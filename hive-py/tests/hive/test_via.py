@@ -59,6 +59,36 @@ def test_via_heads_get_the_via_env_token_and_route_and_other_cards_do_not(env, t
     assert len(launches()) == 4
 
 
+def test_the_review_of_a_via_card_runs_on_the_vias_vendor_without_the_same_vendor_opt_in(env, tmp_path):
+    cfg, conn, d = env
+    assert 'review_same_vendor_fallback' not in cfg
+    launches, _ = install_via(cfg, tmp_path)
+    run_heads_inline(cfg, d)
+    via = mk(conn, '[ok] reviewed via', review=True, via=VIA, cfg=cfg)
+    assert tick_until_terminal(d, conn, via) == 'done'
+    assert heads_of(conn, via) == [('worker', 'claude'), ('reviewer', 'claude')]
+    assert {token for *_, token in launches()} == {'synthetic-client-token'}
+
+
+def test_the_review_of_a_tagged_via_card_may_run_on_the_vias_vendor(env, tmp_path):
+    cfg, conn, d = env
+    install_via(cfg, tmp_path)
+    run_heads_inline(cfg, d)
+    via = mk(conn, '[ok] tagged via', review=True, via=VIA, tag='work', cfg=cfg)
+    assert tick_until_terminal(d, conn, via) == 'done'
+    assert heads_of(conn, via) == [('worker', 'claude'), ('reviewer', 'claude')]
+
+
+def test_a_tagged_via_card_blocks_when_the_vias_vendor_has_no_tag_launcher(env, tmp_path):
+    cfg, conn, d = env
+    install_via(cfg, tmp_path)
+    cfg['vendors']['claude']['tag_launcher'], cfg['vendors']['codex']['tag_launcher'] = False, True
+    cid = mk(conn, '[ok] tagged via', via=VIA, tag='work', cfg=cfg)
+    d.tick()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['wait_reason']) == ('blocked', api.WAIT_TAG)
+
+
 def test_job_file_holds_no_secret_of_the_via(env, tmp_path):
     cfg, conn, d = env
     install_via(cfg, tmp_path)

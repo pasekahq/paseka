@@ -14,7 +14,7 @@ use std::fs;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use c6_wire::{Engine, command, ok, post, start};
-use fake_archive::{Entries, entry};
+use fake_archive::{Entries, entry, event_text};
 use fake_gateway::{Answer, FakeGateway, LIVENESS, Scratch, request, text_step, turns};
 use paseka_civil::Zone;
 use paseka_engine::day_summary;
@@ -174,6 +174,35 @@ fn a_missing_day_is_written_once_from_the_owners_records_and_then_read_from_its_
     assert_eq!(again.state, DaySummaryState::Ready);
     assert_eq!(again.summary, Some(summary));
     assert_eq!(turns(&model).len(), 1);
+}
+
+#[test]
+fn an_event_stored_under_either_name_is_no_message_of_the_owner() {
+    let model = FakeGateway::start(vec![text_step(SUMMARY)]);
+    let stored = entries(NOON);
+    for (seq, who) in [(3, "user"), (4, "event")] {
+        let id = format!("owner/1/{seq}");
+        let event = entry(
+            seq,
+            &id,
+            who,
+            1_768_046_520.0,
+            &event_text("The boiler check is done."),
+        );
+        stored.lock().unwrap().push(("dialogue".to_owned(), event));
+    }
+    let records = fake_archive::start(&stored);
+    let dir = Scratch::new();
+    let engine = serve(&dir, &model, &records);
+
+    ask(&engine, DAY, true);
+    let ready = settled(&engine, DAY);
+    assert_eq!(ready.state, DaySummaryState::Ready, "{:?}", ready.reason);
+    let sent = turns(&model);
+    assert_eq!(sent.len(), 1);
+    let input = String::from_utf8_lossy(&sent[0]);
+    assert!(input.contains("Remind me to call Alex back."), "{input}");
+    assert!(!input.contains("BACKGROUND EVENT"), "{input}");
 }
 
 #[test]

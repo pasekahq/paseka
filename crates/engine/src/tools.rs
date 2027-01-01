@@ -6,6 +6,7 @@ pub(crate) mod archive;
 mod batch;
 pub mod connectors;
 mod difflib;
+mod document;
 mod files;
 mod forget;
 mod fuzzy;
@@ -28,6 +29,7 @@ mod spill;
 mod stash;
 mod terminal;
 mod tracker;
+mod ummanu;
 mod v4a;
 mod view_image;
 mod walk;
@@ -44,13 +46,13 @@ use std::time::{Duration, SystemTime};
 
 use paseka_contracts::generated::c4g;
 use regex_lite::Regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 pub use archive::{ArchiveRead, ArchiveSearch};
 pub use batch::{Segment, plan};
 pub(crate) use files::normalize_line_endings;
 pub use forget::Forget;
-pub use garden::{GardenPropose, GardenReview, GardenSearch};
+pub use garden::{GardenAnswer, GardenPropose, GardenReview, GardenSearch};
 pub use memory::Memory;
 pub use model::SetModel;
 pub use prompts::CorePromptPropose;
@@ -72,8 +74,10 @@ pub use terminal::{
 };
 pub(crate) use terminal::{Running, rejected, strip_ansi};
 use tracker::Shared;
+pub use ummanu::Ummanu;
+pub(crate) use v4a::header_paths;
 pub use view_image::{Shown, ViewImage};
-pub use walk::MAX_SCAN_ENTRIES;
+pub use walk::{MAX_HELD_ENTRIES, MAX_SCAN_ENTRIES, MAX_SCAN_TIME};
 
 use crate::skills::Skills;
 
@@ -104,6 +108,8 @@ pub const GARDEN_PROPOSE: &str = "garden_propose";
 /// Name of the tool listing what the garden's night review changed and merged on its own
 /// (ADR-0096, ADR-0178).
 pub const GARDEN_REVIEW: &str = "garden_review";
+/// Name of the tool handing the garden the owner's answer to one of its questions (ADR-0202).
+pub const GARDEN_ANSWER: &str = "garden_answer";
 /// Name of the tool searching the garden, the history and, last, the archive.
 pub const ARCHIVE_SEARCH: &str = "archive_search";
 /// Name of the tool reading an archive item's original.
@@ -117,6 +123,8 @@ pub const SECRETS_LIST: &str = "secrets_list";
 /// Name of the tool proposing a new text for a prompt of the core, pending until the owner
 /// confirms it (ADR-0138).
 pub const CORE_PROMPT_PROPOSE: &str = "core_prompt_propose";
+/// Name of the tool reading and changing the board of ummanu (ADR-0204).
+pub const UMMANU: &str = "ummanu";
 /// Name of the tool showing an image of the owner by the id of its label (ADR-0184).
 pub const VIEW_IMAGE: &str = "view_image";
 
@@ -274,6 +282,11 @@ pub trait Tool: Send + Sync {
     fn detach(&self, _input: &Map<String, Value>, _cwd: &Path) -> Option<Detached> {
         None
     }
+    /// What the model must know when this call was stopped before its answer although another
+    /// program may still carry it out; `None`: what the call did is known or changes nothing.
+    fn outcome_unknown(&self, _input: &Map<String, Value>) -> Option<String> {
+        None
+    }
 }
 
 /// A second tool was registered under a name already taken.
@@ -336,6 +349,7 @@ impl Registry {
             Box::new(read::ReadFile {
                 redactor,
                 tracker: tracker.clone(),
+                programs: document::Programs(std::env::var_os("PATH")),
             }),
             Box::new(files::WriteFile {
                 tracker: tracker.clone(),
@@ -493,6 +507,12 @@ impl Registry {
         Some(redacted)
     }
 
+    /// [`Tool::outcome_unknown`] of a call of the tool `name`.
+    pub(crate) fn outcome_unknown(&self, name: &str, input: &Map<String, Value>) -> Option<String> {
+        let (_, tool) = self.entries.iter().find(|(held, _)| held == name)?;
+        tool.outcome_unknown(input)
+    }
+
     /// Where a background job started from this registry saves its result.
     pub fn job_spill(&self) -> JobSpill {
         JobSpill::new(self.spillover.clone(), self.budget)
@@ -641,6 +661,46 @@ fn object_schema(properties: Value, required: &[&str]) -> Map<String, Value> {
         required.iter().map(|r| Value::from(*r)).collect(),
     );
     schema
+}
+
+/// JSON Schema of an argument of the JSON type `kind`.
+fn typed_arg(kind: &str, description: &str) -> Value {
+    json!({"type": kind, "description": description})
+}
+
+/// The schema of an argument in words.
+fn text_arg(description: &str) -> Value {
+    typed_arg("string", description)
+}
+
+/// The schema of a whole number.
+fn integer_arg(description: &str) -> Value {
+    typed_arg("integer", description)
+}
+
+/// The schema of an argument that is true or false.
+fn flag_arg(description: &str) -> Value {
+    typed_arg("boolean", description)
+}
+
+/// The schema of an argument that is one of `values`.
+fn choice_arg(values: &[&str], description: &str) -> Value {
+    json!({"type": "string", "enum": values, "description": description})
+}
+
+/// The schema of a whole number from 1, to `most` when given.
+fn number_arg(most: Option<i64>, description: &str) -> Value {
+    let mut arg = json!({"type": "integer", "minimum": 1, "description": description});
+    if let Some(most) = most {
+        arg["maximum"] = most.into();
+    }
+    arg
+}
+
+/// The schema `arg` with `keyword` set to `value` after its other keywords.
+fn arg_with(mut arg: Value, keyword: &str, value: Value) -> Value {
+    arg[keyword] = value;
+    arg
 }
 
 /// `path` against `cwd`, with a leading `~` or `~/` taken from `HOME`.
@@ -803,6 +863,20 @@ pub(crate) fn realpath(path: &Path) -> PathBuf {
     }
 }
 
+/// The missing file `path` leads to through dangling links; a link still when they form a loop.
+pub(crate) fn link_end(path: &Path) -> PathBuf {
+    /// The links the kernel follows in one path.
+    const MAX_LINKS: usize = 40;
+    let mut end = path.to_owned();
+    for _ in 0..MAX_LINKS {
+        let Ok(target) = fs::read_link(&end) else {
+            break;
+        };
+        end = end.parent().unwrap_or(Path::new("/")).join(target);
+    }
+    end
+}
+
 /// Replaces the file at `path` with `text` in a new file of `mode`, refusing to follow a link
 /// planted there or to replace a directory.
 pub(crate) fn write_exclusive(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
@@ -818,6 +892,26 @@ pub(crate) fn write_exclusive(path: &Path, text: &str, mode: u32) -> std::io::Re
         Err(e) => return Err(e),
     }
     create_exclusive(path, mode)?.write_all(text.as_bytes())
+}
+
+/// Writes `text` to a new file `temp` of `mode`, gives it the permissions `keep` and renames it over
+/// `path`, `sync`ed before; `temp` is gone after an error.
+pub(crate) fn publish(
+    (temp, path): (&Path, &Path),
+    text: &str,
+    (mode, keep): (u32, Option<fs::Permissions>),
+    sync: bool,
+) -> std::io::Result<()> {
+    let mut file = create_exclusive(temp, mode)?;
+    let published = file
+        .write_all(text.as_bytes())
+        .and_then(|()| keep.map_or(Ok(()), |keep| file.set_permissions(keep)))
+        .and_then(|()| if sync { file.sync_all() } else { Ok(()) })
+        .and_then(|()| fs::rename(temp, path));
+    if published.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    published
 }
 
 /// Removes the files of `dir` named `<prefix>*<suffix>` last modified more than `max_age` before

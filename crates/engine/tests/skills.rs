@@ -383,6 +383,41 @@ fn a_repeat_view_of_an_unchanged_file_gets_the_dedup_answer_until_the_file_chang
 }
 
 #[test]
+fn two_skills_of_one_name_are_served_each_with_its_own_content() {
+    let f = Fixture::new();
+    for place in ["work", "home"] {
+        f.write(
+            &format!("{place}/deploy/SKILL.md"),
+            &format!("---\nname: deploy\ndescription: Deploy at {place}.\n---\nAt {place}.\n"),
+        );
+        f.write(&format!("{place}/deploy/references/hosts.md"), place);
+    }
+    for place in ["work", "home"] {
+        let name = format!("{place}/deploy");
+        let skill = f.view(json!({"name": name}));
+        assert_eq!(
+            field(&skill, "description"),
+            json!(format!("Deploy at {place}."))
+        );
+        let hosts = f.view(json!({"name": name, "file_path": "references/hosts.md"}));
+        assert_eq!(field(&hosts, "content"), json!(place));
+    }
+    for place in ["work", "home"] {
+        let again = f.view(json!({"name": format!("{place}/deploy")}));
+        assert_eq!(field(&again, "status"), json!("unchanged"));
+    }
+    // The skill's own file as a linked one is another view, without the fields of the skill.
+    let raw = f.view(json!({"name": "work/deploy", "file_path": "SKILL.md"}));
+    assert_eq!(field(&raw, "file"), json!("SKILL.md"));
+    assert!(
+        field(&raw, "content")
+            .as_str()
+            .unwrap()
+            .contains("At work.")
+    );
+}
+
+#[test]
 fn a_linked_file_outside_the_skill_directory_is_refused() {
     let f = Fixture::new();
     let hint = "Use a relative path within the skill directory";

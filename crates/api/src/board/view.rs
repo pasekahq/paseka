@@ -122,8 +122,27 @@ fn entry(card: &Value, column: &str, now: i64, local: &dyn Fn(i64) -> String) ->
     Value::Object(out)
 }
 
+/// The hive's figures of the last day's head starts, `{slot_wait, bring_up}` with `n`, `p50_s` and
+/// `p95_s` each; none before the first start, and of a hive that does not measure them.
+fn start_latency(snapshot: &Value) -> Option<Value> {
+    let part = |key: &str| {
+        let from = &snapshot["start_latency"][key];
+        let n = from["n"].as_u64().filter(|n| *n > 0)?;
+        let (p50, p95) = (from["p50_s"].as_f64()?, from["p95_s"].as_f64()?);
+        Some(json!({"n": n, "p50_s": p50, "p95_s": p95}))
+    };
+    let mut out = Map::new();
+    for key in ["slot_wait", "bring_up"] {
+        if let Some(figures) = part(key) {
+            out.insert(key.into(), figures);
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
 /// The agents' board of `snapshot` at `now`: `{"columns": [{key, count, cards}]}` in
-/// [`COLUMNS`] order, the hive's order kept in each, at most [`MAX_DONE`] done cards.
+/// [`COLUMNS`] order, the hive's order kept in each, at most [`MAX_DONE`] done cards, and
+/// `start_latency` when the hive gives it.
 pub fn columns(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Value {
     let mut split: Vec<(&str, Vec<Value>)> = COLUMNS.iter().map(|c| (*c, Vec::new())).collect();
     for hive_column in ["in_progress", "waiting", "done"] {
@@ -153,7 +172,11 @@ pub fn columns(snapshot: &Value, now: i64, local: &dyn Fn(i64) -> String) -> Val
             json!({"key": key, "count": count, "cards": cards})
         })
         .collect();
-    json!({"now_local": local(now), "columns": columns})
+    let mut board = json!({"now_local": local(now), "columns": columns});
+    if let Some(figures) = start_latency(snapshot) {
+        board["start_latency"] = figures;
+    }
+    board
 }
 
 /// `text` cut to `n` characters, with a mark of how many were left out.
@@ -687,6 +710,20 @@ mod tests {
         assert_eq!(done["finished_local"], "T990");
         assert_eq!(done["took_s"], 980);
         assert!(done.get("for_s").is_none());
+    }
+
+    #[test]
+    fn the_board_carries_the_start_latency_a_hive_measures_and_none_without_starts() {
+        let mut snap = snapshot();
+        assert_eq!(columns(&snap, 1000, &local).get("start_latency"), None);
+        snap["start_latency"] = json!({"window_s": 86_400, "slot_wait": null, "bring_up": null});
+        assert_eq!(columns(&snap, 1000, &local).get("start_latency"), None);
+        let wait = json!({"n": 12, "p50_s": 4.0, "p95_s": 180.5});
+        snap["start_latency"]["slot_wait"] = wait.clone();
+        assert_eq!(
+            columns(&snap, 1000, &local)["start_latency"],
+            json!({"slot_wait": wait})
+        );
     }
 
     #[test]

@@ -430,6 +430,7 @@ impl Engine {
                 message_id: None,
                 received_at: None,
                 stt_ms: None,
+                own_words: None,
             })
             .expect("submit_turn");
         assert!(answer.accepted, "{answer:?}");

@@ -151,6 +151,21 @@ fn resolve_category(conn: &Connection, name: &str, kind: &str) -> Result<Categor
     )))
 }
 
+/// The category `id`, archived or not, when records of `kind` may have it.
+fn category_by_id(conn: &Connection, id: i64, kind: &str) -> Result<Option<Category>, Fail> {
+    let mut all = categories(conn)?.into_iter();
+    Ok(all.find(|c| c.id == id && c.kind == category_kind(kind)))
+}
+
+/// The kind of the categories a record of `kind` may have.
+fn category_kind(kind: &str) -> &'static str {
+    if kind == "income" {
+        "income"
+    } else {
+        "expense"
+    }
+}
+
 /// A record checked and ready to store.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ready {
@@ -177,6 +192,7 @@ pub(crate) enum Checked {
         amount: Option<String>,
         currency: Option<String>,
         when: When,
+        category: Option<i64>,
     },
 }
 
@@ -300,18 +316,25 @@ fn check_source(args: &LogArgs, has_counterparty: bool) -> Result<(), Fail> {
 }
 
 /// The checks of a record (ADR-0144 sections 3 and 4), in the order the owner would be asked.
-pub(crate) fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Checked, Fail> {
+/// `kept` is the category a corrected record or a question's draft already has: under its own
+/// name it stays, also when the owner archived it since.
+pub(crate) fn check(
+    conn: &Connection,
+    ctx: &Ctx,
+    args: &LogArgs,
+    kept: Option<&Category>,
+) -> Result<Checked, Fail> {
     let words = text_of(Some(&args.words), "words", 2000)?
         .ok_or_else(|| invalid("words are the owner's words verbatim, never empty"))?;
     let direction = check_kind(args)?;
     let category = match text_of(args.category.as_ref(), "category", 100)? {
         Some(name) => {
-            let kind = if args.kind == "income" {
-                "income"
-            } else {
-                "expense"
-            };
-            Some(resolve_category(conn, &name, kind)?)
+            let kind = category_kind(&args.kind);
+            let stays = kept.filter(|c| c.kind == kind && c.key == key_of(&name));
+            Some(match stays {
+                Some(c) => c.clone(),
+                None => resolve_category(conn, &name, kind)?,
+            })
         }
         None if matches!(args.kind.as_str(), "expense" | "income") => {
             return Err(invalid(format!(
@@ -348,11 +371,16 @@ pub(crate) fn check(conn: &Connection, ctx: &Ctx, args: &LogArgs) -> Result<Chec
         (amount, currency) => {
             if let Some(text) = &amount {
                 money::parse_amount(text, 4).map_err(invalid)?;
+                // The options would offer it in currencies that refuse it.
+                if money::may_group_thousands(text) {
+                    return Err(invalid(money::thousands_refusal(text)));
+                }
             }
             return Ok(Checked::Missing {
                 amount,
                 currency,
                 when,
+                category: category.map(|c| c.id),
             });
         }
     };
@@ -597,6 +625,41 @@ pub(crate) fn check_back(
     Ok(())
 }
 
+/// A loan (a deposit or a debt) that keeps `left` of its amount is refused when more than that is
+/// already returned: the rest of the return would cancel the next loan to the same counterparty.
+fn check_loan(conn: &Connection, ctx: &Ctx, loan: &Txn, left: i64) -> Result<(), Fail> {
+    let group = group_of(&loan.kind, loan.direction.as_deref());
+    let Some(group) = group.filter(|_| !loan.kind.ends_with("_back") && left < loan.amount) else {
+        return Ok(());
+    };
+    let counterparty = loan.counterparty.as_deref().unwrap_or_default();
+    let mut txns =
+        crate::tools::txns_of_kinds(conn, &["deposit", "deposit_back", "debt", "debt_back"])?;
+    let others = open_balance(&txns, group, counterparty, &loan.currency, Some(loan.id));
+    if others + left >= 0 {
+        return Ok(());
+    }
+    txns.retain(|t| {
+        t.kind.ends_with("_back")
+            && group_of(&t.kind, t.direction.as_deref()) == Some(group)
+            && t.currency == loan.currency
+            && t.counterparty.as_deref().map(key_of) == Some(key_of(counterparty))
+    });
+    let returns: Vec<String> = txns
+        .iter()
+        .map(|t| {
+            let amount = money::shown(t.amount, &t.currency, ctx.ru);
+            format!("record {} ({amount} on {})", t.id, t.day)
+        })
+        .collect();
+    Err(invalid(format!(
+        "the returns of record {} with {counterparty:?} are more than that: {}; a loan is never less \
+         than its returns. If the owner says a return is wrong too, delete or correct it first",
+        loan.id,
+        returns.join(", ")
+    )))
+}
+
 fn insert_items(conn: &Connection, id: i64, items: &[Line]) -> Result<(), Fail> {
     for (n, (name, quantity, amount)) in items.iter().enumerate() {
         conn.execute(
@@ -665,6 +728,49 @@ fn offered_currencies(conn: &Connection, ctx: &Ctx) -> Result<Vec<String>, Fail>
     Ok(out)
 }
 
+/// The key of a draft that holds its category's id beside its [`LogArgs`], so that a rename or an
+/// archived category leaves the question answerable.
+const DRAFT_CATEGORY: &str = "category_id";
+
+/// The draft `args` as a question stores it, with the id of its category.
+pub(crate) fn draft_text(args: &LogArgs, category: Option<i64>) -> Result<String, Fail> {
+    let mut draft = serde_json::to_value(args).map_err(|e| internal(format!("encode: {e}")))?;
+    if let Some(id) = category {
+        draft[DRAFT_CATEGORY] = json!(id);
+    }
+    Ok(draft.to_string())
+}
+
+/// The draft of question `id` with the category it keeps, by its id under the name it has now. A
+/// draft of an older version has only the name, which an archived category still has.
+fn read_draft(conn: &Connection, id: i64, text: &str) -> Result<(LogArgs, Option<Category>), Fail> {
+    let bad = |e: serde_json::Error| internal(format!("question {id}: its draft: {e}"));
+    let mut draft: Value = serde_json::from_str(text).map_err(bad)?;
+    let category = draft
+        .as_object_mut()
+        .and_then(|d| d.remove(DRAFT_CATEGORY))
+        .and_then(|v| v.as_i64());
+    let mut draft: LogArgs = serde_json::from_value(draft).map_err(bad)?;
+    let kept = match (category, &draft.category) {
+        (Some(id), _) => category_by_id(conn, id, &draft.kind)?,
+        (None, Some(name)) => named_once(conn, name, category_kind(&draft.kind))?,
+        (None, None) => None,
+    };
+    if let Some(c) = &kept {
+        draft.category = Some(c.name.clone());
+    }
+    Ok((draft, kept))
+}
+
+/// The category of `kind` named or aliased `name`: a live one, else an archived one.
+fn named_once(conn: &Connection, name: &str, kind: &str) -> Result<Option<Category>, Fail> {
+    let key = key_of(name);
+    let mut found = categories(conn)?;
+    found.retain(|c| c.kind == kind && (c.key == key || c.aliases.contains(&key)));
+    found.sort_by_key(|c| (c.archived, c.key != key));
+    Ok(found.into_iter().next())
+}
+
 /// Opens the question a record without its amount or currency becomes, holding its draft.
 fn ask_money(
     conn: &Connection,
@@ -672,7 +778,7 @@ fn ask_money(
     args: &LogArgs,
     amount: Option<&str>,
     currency: Option<&str>,
-    when: &When,
+    (when, category): (&When, Option<i64>),
 ) -> Result<Value, Fail> {
     let words = args.words.trim();
     let (question, options) = match (amount, currency) {
@@ -713,7 +819,7 @@ fn ask_money(
     };
     let mut draft = args.clone();
     draft.at = Some(when.local.clone());
-    let draft = serde_json::to_string(&draft).map_err(|e| internal(format!("encode: {e}")))?;
+    let draft = draft_text(&draft, category)?;
     conn.execute(
         "INSERT INTO waiting (created_at, question, options, draft) VALUES (?1, ?2, ?3, ?4)",
         params![
@@ -731,19 +837,21 @@ fn ask_money(
 }
 
 /// Logs `args` in the open transaction `conn`; `answering` is the question whose answer
-/// completes it (it may not open another).
+/// completes it (it may not open another), `kept` the category of its draft.
 fn log_in(
     conn: &Connection,
     ctx: &Ctx,
     args: &LogArgs,
     answering: Option<i64>,
+    kept: Option<&Category>,
 ) -> Result<Done, Fail> {
-    let r = match check(conn, ctx, args)? {
+    let r = match check(conn, ctx, args, kept)? {
         Checked::Ready(r) => r,
         Checked::Missing {
             amount,
             currency,
             when,
+            category,
         } => {
             if answering.is_some() {
                 return Err(invalid(
@@ -756,7 +864,7 @@ fn log_in(
                 args,
                 amount.as_deref(),
                 currency.as_deref(),
-                &when,
+                (&when, category),
             )?;
             return Ok(Done::only(json!({
                 "logged": null,
@@ -816,7 +924,7 @@ fn lines_check(r: &Ready, ctx: &Ctx) -> Option<Value> {
 /// The refusals of the checks, a duplicate, a return over what is open.
 pub fn log(conn: &mut Connection, ctx: &Ctx, args: &LogArgs) -> Result<Done, Fail> {
     let tx = conn.transaction()?;
-    let done = log_in(&tx, ctx, args, None)?;
+    let done = log_in(&tx, ctx, args, None, None)?;
     tx.commit()?;
     Ok(done)
 }
@@ -876,7 +984,7 @@ fn previous_json(conn: &Connection, t: &Txn) -> Result<String, Fail> {
 }
 
 /// The record's `LogArgs` with the corrections of `args` over it.
-fn corrected(conn: &Connection, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, Fail> {
+fn corrected(conn: &Connection, ctx: &Ctx, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, Fail> {
     let exp = money::exponent(&t.currency).unwrap_or(2);
     let items = match &args.items {
         Some(items) => items.clone(),
@@ -885,7 +993,7 @@ fn corrected(conn: &Connection, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, 
             .map(|(name, quantity, amount)| ItemArgs {
                 name,
                 quantity: quantity.map(Value::from),
-                amount: amount.map(|a| Value::from(money::exact(a, exp))),
+                amount: amount.map(|a| Value::from(money::plain(a, exp))),
             })
             .collect(),
     };
@@ -901,20 +1009,41 @@ fn corrected(conn: &Connection, t: &Txn, args: &CorrectArgs) -> Result<LogArgs, 
         amount: Some(
             args.amount
                 .clone()
-                .unwrap_or_else(|| Value::from(money::exact(t.amount, exp))),
+                .unwrap_or_else(|| Value::from(money::plain(t.amount, exp))),
         ),
         currency: Some(args.currency.clone().unwrap_or_else(|| t.currency.clone())),
         category: args.category.clone().or_else(|| t.category.clone()),
         what: args.what.clone().or_else(|| t.what.clone()),
         counterparty: args.counterparty.clone().or_else(|| t.counterparty.clone()),
         direction,
-        at: Some(args.at.clone().unwrap_or_else(|| t.local_at.clone())),
+        at: Some(match &args.at {
+            Some(at) => time::at_on_day(at, &t.day, ctx.day_start),
+            None => t.local_at.clone(),
+        }),
         origin: args.origin.clone().unwrap_or_else(|| t.origin.clone()),
         source_ref: args.source_ref.clone().or_else(|| t.source_ref.clone()),
         photo_ref: args.photo_ref.clone().or_else(|| t.photo_ref.clone()),
         items,
         force: false,
     })
+}
+
+/// What of loan `t` its correction `r` leaves to its returns: the new amount, nothing when it is
+/// no loan any more. A loan moved to another counterparty, currency or kind of loan keeps its
+/// amount here, since its returns can move only after it.
+fn loan_left(t: &Txn, r: &Ready) -> i64 {
+    let to = group_of(&r.kind, r.direction.as_deref());
+    let person = |name: &Option<String>| name.as_deref().map(key_of);
+    if to.is_none() {
+        0
+    } else if to == group_of(&t.kind, t.direction.as_deref())
+        && r.currency == t.currency
+        && person(&r.counterparty) == person(&t.counterparty)
+    {
+        r.amount
+    } else {
+        t.amount
+    }
 }
 
 /// `finances_correct`: changes a record in place or deletes it, keeping its previous version.
@@ -935,16 +1064,22 @@ pub fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> Result<D
     let mut month_day = t.day.clone();
     let mut lines = None;
     if args.delete {
+        check_loan(&tx, ctx, &t, 0)?;
         tx.execute(
             "UPDATE txn SET deleted = 1, revision = revision + 1 WHERE id = ?1",
             params![t.id],
         )?;
     } else {
-        let next = corrected(&tx, &t, args)?;
-        let Checked::Ready(r) = check(&tx, ctx, &next)? else {
+        let next = corrected(&tx, ctx, &t, args)?;
+        let kept = match t.category_id {
+            Some(id) => category_by_id(&tx, id, &next.kind)?,
+            None => None,
+        };
+        let Checked::Ready(r) = check(&tx, ctx, &next, kept.as_ref())? else {
             return Err(invalid("a corrected record keeps an amount and a currency"));
         };
         check_back(&tx, ctx, &r, Some(t.id))?;
+        check_loan(&tx, ctx, &t, loan_left(&t, &r))?;
         // Attaching a receipt or an order never makes a second record of one already logged.
         if (r.source_ref.is_some() || r.photo_ref.is_some())
             && let Some((id, why)) = duplicate_of(&tx, &r, Some(t.id), true)?
@@ -1126,9 +1261,9 @@ fn answer_one(conn: &Connection, ctx: &Ctx, answer: &Answer) -> Result<Value, Fa
     let mut answered = json!({"id": id.to_string(), "answer": reply, "applied": false});
     let mut txn: Option<i64> = None;
     if let Some(draft) = draft {
-        let draft: LogArgs = serde_json::from_str(&draft)
-            .map_err(|e| internal(format!("question {id}: its draft: {e}")))?;
-        let done = log_in(conn, ctx, &completed(draft, ctx, answer, &reply)?, Some(id))?;
+        let (draft, kept) = read_draft(conn, id, &draft)?;
+        let args = completed(draft, ctx, answer, &reply)?;
+        let done = log_in(conn, ctx, &args, Some(id), kept.as_ref())?;
         txn = done.result.pointer("/logged/id").and_then(Value::as_i64);
         answered["applied"] = json!(txn.is_some());
         answered["logged"] = done.result["logged"].clone();

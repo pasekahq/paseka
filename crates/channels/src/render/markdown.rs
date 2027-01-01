@@ -7,7 +7,8 @@
 //! later passes never touch them.
 
 use super::pytext::{
-    at_line_start, greedy_delimited, is_space, lazy_delimited, line_end, strip, substitute,
+    at_line_start, delimits_nothing, greedy_delimited, is_space, lazy_delimited, line_end, strip,
+    substitute,
 };
 use super::tables::tables_to_bullets;
 
@@ -70,7 +71,9 @@ pub fn to_markdown_v2(content: &str) -> String {
     let text = substitute(&text, |t, at| {
         header(t, at).map(|(end, inner)| {
             let inner = substitute(strip(inner), |s, i| {
-                lazy_delimited(s, i, "**").map(|(g, e)| (e, s[i + 2..g].to_owned()))
+                lazy_delimited(s, i, "**")
+                    .filter(|&(g, e)| !delimits_nothing(s, i..i + 2, g..e, "**"))
+                    .map(|(g, e)| (e, s[i + 2..g].to_owned()))
             });
             (end, stash.put(format!("*{}*", escape_markdown_v2(&inner))))
         })
@@ -129,7 +132,8 @@ impl Stash {
     }
 }
 
-/// `open(group)close` -> stashed `marker + escaped(group) + marker`.
+/// `open(group)close` -> stashed `marker + escaped(group) + marker`, unless the delimiters are
+/// ordinary text.
 fn wrap_pass(
     text: &str,
     stash: &mut Stash,
@@ -138,13 +142,20 @@ fn wrap_pass(
     matcher: impl Fn(&str, usize) -> Option<(usize, usize)>,
 ) -> String {
     substitute(text, |t, at| {
-        matcher(t, at).map(|(group_end, end)| {
-            let group = &t[at + open.len()..group_end];
-            (
-                end,
-                stash.put(format!("{marker}{}{marker}", escape_markdown_v2(group))),
-            )
-        })
+        let (group_end, end) = matcher(t, at)?;
+        if delimits_nothing(t, at..at + open.len(), group_end..end, open) {
+            return None;
+        }
+        let group = &t[at + open.len()..group_end];
+        // White space at the end (`**Note: **text`) goes behind the marker, where it looks the same.
+        let inner = group.trim_end_matches(is_space);
+        let (inner, space) = group.split_at(if inner.is_empty() {
+            group.len()
+        } else {
+            inner.len()
+        });
+        let value = format!("{marker}{}{marker}{space}", escape_markdown_v2(inner));
+        Some((end, stash.put(value)))
     })
 }
 

@@ -13,6 +13,7 @@ use std::io::Read;
 use std::path::Path;
 
 use crate::agent::block;
+use crate::compress::text::SUMMARY_PREFIX;
 use crate::tools::VIEW_IMAGE;
 use crate::wire::c4g::{Block, BlockType, MediaType, Message, Role};
 
@@ -30,6 +31,10 @@ pub type Original = (usize, usize, String);
 /// Largest image file attached: its base64 stays within the 5 MiB a vendor takes per image.
 pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024 / 4 * 3;
 
+/// Most base64 of the images of one request, all together: qb takes a body of 8 MiB
+/// (`max_request_bytes`), so 2 MiB stay for the text, and one image of [`MAX_IMAGE_BYTES`] fits.
+pub const MAX_REQUEST_IMAGES: usize = 6 * 1024 * 1024;
+
 /// How much of an image file is read and encoded at a time, so that the file and its base64 are
 /// never both in memory: a multiple of 3, for no padding in between.
 const PIECE_BYTES: usize = 48 * 1024;
@@ -39,19 +44,38 @@ const PIECE_BYTES: usize = 48 * 1024;
 pub const IMAGE_TOKENS: usize = 1500;
 
 /// The blocks of `paths` in order: an image block per file that can be attached, else a text
-/// block that says the image could not be attached and why.
+/// block that says the image could not be attached and why. `held` is the base64 of the images the
+/// request carries already ([`held`]), which with these stays within [`MAX_REQUEST_IMAGES`].
 #[must_use]
-pub fn blocks(paths: &[String]) -> Vec<Block> {
+pub fn blocks(paths: &[String], mut held: usize) -> Vec<Block> {
     paths
         .iter()
-        .map(|path| match image(Path::new(path)) {
-            Ok(block) => block,
+        .map(|path| match image(Path::new(path), MAX_REQUEST_IMAGES.saturating_sub(held)) {
+            Ok(block) => {
+                held += base64_len(&block);
+                block
+            }
             Err(reason) => text(&format!(
                 "[The user sent an image saved at {path}, but it could not be attached ({reason}), \
                  so you cannot view it; do not describe its content.]"
             )),
         })
         .collect()
+}
+
+/// Bytes of base64 of the images in `messages`.
+#[must_use]
+pub fn held(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .map(base64_len)
+        .sum()
+}
+
+/// Bytes of base64 of `block`, 0 for one that is no image.
+fn base64_len(block: &Block) -> usize {
+    block.base64.as_ref().map_or(0, String::len)
 }
 
 /// The path of the image `id` among `ids`, the id taken without surrounding whitespace.
@@ -63,8 +87,9 @@ pub fn path_of<'a>(ids: &'a [(String, String)], id: &str) -> Option<&'a str> {
         .map(|(_, path)| path.as_str())
 }
 
-/// Labels the owner's images in `messages`: each pointer line of a user message's text block
-/// becomes `[Image imgN: …]`, one id per path in order of first appearance. The pointers of the
+/// Labels the owner's images in `messages`: each pointer line of a user message's text block, and
+/// of a compaction summary in an assistant's, which lists the owner's messages, becomes
+/// `[Image imgN: …]`, one id per path in order of first appearance. The pointers of the
 /// message at `current`, the turn's input whose images the request attaches, say the image is
 /// attached below; every other one says it is not shown and that `view_image` shows it. Each
 /// label keeps the path, so tools that take a path still reach the file. Gives the ids and the
@@ -73,9 +98,7 @@ pub fn label(messages: &mut [Message], current: Option<usize>) -> (Ids, Vec<Orig
     let mut ids = Ids::new();
     let mut originals = Vec::new();
     for (at, message) in messages.iter_mut().enumerate() {
-        if message.role != Role::User {
-            continue;
-        }
+        let user = message.role == Role::User;
         let attached = current == Some(at);
         for (index, block) in message.content.iter_mut().enumerate() {
             if block.r#type != BlockType::Text {
@@ -84,7 +107,17 @@ pub fn label(messages: &mut [Message], current: Option<usize>) -> (Ids, Vec<Orig
             let Some(text) = block.text.as_mut() else {
                 continue;
             };
-            if let Some(labelled) = label_text(text, attached, &mut ids) {
+            // The assistant's own words point to no image; the summary merged after them does.
+            let from = if user {
+                Some(0)
+            } else {
+                text.find(SUMMARY_PREFIX)
+            };
+            let Some((own, owners)) = from.map(|from| text.split_at(from)) else {
+                continue;
+            };
+            if let Some(labelled) = label_text(owners, attached, &mut ids) {
+                let labelled = format!("{own}{labelled}");
                 originals.push((at, index, std::mem::replace(text, labelled)));
             }
         }
@@ -129,7 +162,7 @@ fn label_text(text: &str, attached: bool, ids: &mut Ids) -> Option<String> {
 }
 
 /// The path of a pointer line.
-fn pointed(line: &str) -> Option<&str> {
+pub(crate) fn pointed(line: &str) -> Option<&str> {
     let path = line.trim().strip_prefix(POINTER)?.strip_suffix(']')?;
     (!path.is_empty()).then_some(path)
 }
@@ -195,11 +228,11 @@ pub fn copy_without_images(message: &Message) -> Message {
 /// # Errors
 /// The reason, as [`blocks`] says it.
 pub fn check(path: &Path) -> Result<(), String> {
-    image(path).map(drop)
+    image(path, MAX_REQUEST_IMAGES).map(drop)
 }
 
-/// The image block of the file at `path`.
-fn image(path: &Path) -> Result<Block, String> {
+/// The image block of the file at `path`, of at most `left` bytes of base64.
+fn image(path: &Path, left: usize) -> Result<Block, String> {
     if !path.is_absolute() {
         return Err("not an absolute path".to_owned());
     }
@@ -213,9 +246,18 @@ fn image(path: &Path) -> Result<Block, String> {
     if meta.len() > MAX_IMAGE_BYTES {
         return Err(format!("{} bytes, more than {MAX_IMAGE_BYTES}", meta.len()));
     }
+    let over = || {
+        format!(
+            "with the images before it, it is over the {MAX_REQUEST_IMAGES} bytes of base64 one \
+             request takes"
+        )
+    };
+    let expected = usize::try_from(meta.len()).unwrap_or(0).div_ceil(3) * 4;
+    if expected > left {
+        return Err(over());
+    }
     let mut file = file.take(MAX_IMAGE_BYTES + 1);
-    let expected = usize::try_from(meta.len()).unwrap_or(0);
-    let mut encoded = String::with_capacity(expected.div_ceil(3) * 4);
+    let mut encoded = String::with_capacity(expected);
     let mut piece = Vec::with_capacity(PIECE_BYTES);
     let (mut size, mut kind) = (0u64, None);
     loop {
@@ -235,6 +277,9 @@ fn image(path: &Path) -> Result<Block, String> {
     }
     if size > MAX_IMAGE_BYTES {
         return Err(format!("more than {MAX_IMAGE_BYTES} bytes"));
+    }
+    if encoded.len() > left {
+        return Err(over());
     }
     Ok(Block {
         media_type: kind,
@@ -370,6 +415,25 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_in_an_assistants_message_labels_its_pointers_and_not_the_assistants_own() {
+        let own = "Mine:\n[Image attached at: /tmp/z.png]\n\n";
+        let summary = |line: &str| format!("{own}{SUMMARY_PREFIX}\n[#1] Look\n{line}\n\nEnd");
+        let stored = vec![crate::agent::text_message(
+            Role::Assistant,
+            &summary("[Image attached at: /tmp/a.png]"),
+        )];
+        let mut messages = stored.clone();
+        let (ids, originals) = label(&mut messages, None);
+        assert_eq!(ids, [("img1".to_owned(), "/tmp/a.png".to_owned())]);
+        assert_eq!(
+            texts(&messages),
+            [summary(&label_line("img1", "/tmp/a.png", false))]
+        );
+        unlabel(&mut messages, &originals);
+        assert_eq!(messages, stored);
+    }
+
+    #[test]
     fn a_message_keeps_its_text_without_its_images() {
         let mut message = user("Look.");
         let text = message.clone();
@@ -395,7 +459,7 @@ mod tests {
             let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
             bytes.extend((0_u8..=250).cycle().take(size - bytes.len()));
             std::fs::write(&path, &bytes).unwrap();
-            let block = image(&path);
+            let block = image(&path, MAX_REQUEST_IMAGES);
             std::fs::remove_file(&path).unwrap();
             let block = block.unwrap();
             assert_eq!(block.media_type, Some(MediaType::ImagePng));

@@ -7,7 +7,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{connected, key_name, last_try_at, last_ok_at, trouble, days, activities, weigh_ins, weight, weight_trouble, sleep_trouble, latest_day, history, today, host, items: [{text, detail?}]}"
+   "description": "{connected, key_name, last_try_at, last_ok_at, trouble, days, activities, weigh_ins, weight, weight_trouble, sleep_trouble, nights_left, latest_day, history, today, host, items: [{text, detail?}]}"
   }
  },
  "garmin_sync": {
@@ -25,7 +25,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{synced: true, days, step_days, activities, weigh_ins, nights, history_asked, sent: {steps_day, workout, weight, sleep, defects: [{source_ref, cause}]}} or {synced: false, trouble, message}"
+   "description": "{synced: true, days, step_days, activities, weigh_ins, nights, nights_left, history_asked, sent: {steps_day, workout, weight, sleep, defects: [{source_ref, cause}]}} or {synced: false, trouble, message}"
   }
  },
  "garmin_history": {
@@ -46,7 +46,7 @@
   },
   "output": {
    "type": "object",
-   "description": "preview: {activities, by_type, first_day, step_days, weigh_ins?, weigh_ins_since?, words}; import: {imported: true, activities, step_days, weigh_ins, nights, sent: {steps_day, workout, weight, sleep, defects: [{source_ref, cause}]}}; import_files: also {files, skipped}; or {synced: false, trouble, message}"
+   "description": "preview: {activities, by_type, first_day, step_days, weigh_ins?, weigh_ins_since?, words}; import: {imported: true, activities, step_days, weigh_ins, nights, nights_left, sent: {steps_day, workout, weight, sleep, defects: [{source_ref, cause}]}}; import_files: also {files, skipped}; or {synced: false, trouble, message}"
   }
  },
  "garmin_waiting": {

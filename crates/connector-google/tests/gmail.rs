@@ -5,7 +5,10 @@
 
 mod common;
 
-use common::{Gmail, LIST, base64, mail, mails, multipart_mail, request, run, run_with};
+use common::{
+    Gmail, LIST, base64, html_mail, mail, mails, multipart_mail, request, run, run_hung_up,
+    run_with,
+};
 use paseka_contracts::generated::c11::{BrokerCallError, ErrorCode};
 use serde_json::json;
 
@@ -16,7 +19,7 @@ fn a_first_run_reads_every_list_page_and_puts_each_message_oldest_first() {
     let ids: Vec<&str> = mails.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(run.ids(&mails), ids);
     run.assert_holds_none_of(mails.iter().map(|m| m.subject.as_str()));
-    let first = format!("{LIST}&q=newer_than%3A30d");
+    let first = format!("{LIST}&q=newer_than%3A30d%20-in%3Adrafts");
     let mut want = vec![
         first.clone(),
         format!("{first}&pageToken=page-2"),
@@ -56,6 +59,47 @@ fn an_item_carries_the_id_date_sender_subject_plain_text_and_the_original() {
 }
 
 #[test]
+fn a_message_without_plain_text_carries_its_snippet_with_the_entities_decoded() {
+    let mails = vec![html_mail(1, false), html_mail(2, true)];
+    let gmail = Gmail::new(mails.clone()).snippet("Don&#39;t &amp;amp; &lt;b&gt;");
+    let run = run(&gmail, &request(None, 100));
+    run.ids(&mails);
+    let texts: Vec<_> = run.items().iter().map(|i| i["text"].clone()).collect();
+    assert_eq!(
+        texts,
+        ["Plan 1\n\nDon't &amp; <b>", "Plan 2\n\nDon't &amp; <b>"]
+    );
+}
+
+#[test]
+fn an_unsent_draft_is_not_put_and_a_message_gone_since_the_list_is_passed_over() {
+    let mails = mails(4);
+    let gmail = Gmail::new(mails.clone())
+        .draft(&mails[1].id)
+        .gone(&mails[2].id);
+    let first = run(&gmail, &request(None, 100));
+    assert_eq!(
+        first.ids(&mails),
+        [mails[0].id.as_str(), mails[3].id.as_str()]
+    );
+    let since = run(&gmail, &request(Some(&mails[0].cursor()), 100));
+    assert_eq!(since.ids(&mails), [mails[3].id.as_str()]);
+    // It does not count toward the limit.
+    let two = run(&gmail, &request(None, 2));
+    assert_eq!(
+        two.ids(&mails),
+        [mails[0].id.as_str(), mails[3].id.as_str()]
+    );
+    // An oversize message gone between its two requests.
+    let gmail = gmail.oversize(&mails[2].id);
+    let first = run(&gmail, &request(None, 100));
+    assert_eq!(
+        first.ids(&mails),
+        [mails[0].id.as_str(), mails[3].id.as_str()]
+    );
+}
+
+#[test]
 fn a_rerun_with_nothing_new_puts_nothing_and_fetches_no_message() {
     let mails = mails(3);
     let newest = &mails[2];
@@ -65,7 +109,10 @@ fn a_rerun_with_nothing_new_puts_nothing_and_fetches_no_message() {
     );
     assert_eq!(run.ids(&mails), [] as [&str; 0]);
     let after = newest.ms / 1000 - 1;
-    assert_eq!(run.calls, [format!("{LIST}&q=after%3A{after}")]);
+    assert_eq!(
+        run.calls,
+        [format!("{LIST}&q=after%3A{after}%20-in%3Adrafts")]
+    );
 }
 
 #[test]
@@ -132,7 +179,10 @@ fn a_message_over_the_cap_is_too_large_the_next_is_put_and_a_rerun_skips_both() 
     let after_next = run(&gmail, &request(Some(&next.cursor()), 100));
     assert_eq!(after_next.ids(&mails), [] as [&str; 0]);
     let after = next.ms / 1000 - 1;
-    assert_eq!(after_next.calls, [format!("{LIST}&q=after%3A{after}")]);
+    assert_eq!(
+        after_next.calls,
+        [format!("{LIST}&q=after%3A{after}%20-in%3Adrafts")]
+    );
 }
 
 #[test]
@@ -170,7 +220,10 @@ fn a_refusal_of_the_broker_ends_the_run_in_its_error_code() {
             run.only_error(),
             (code, format!("the message list: {message}"))
         );
-        assert_eq!(run.calls, [format!("{LIST}&q=newer_than%3A30d")]);
+        assert_eq!(
+            run.calls,
+            [format!("{LIST}&q=newer_than%3A30d%20-in%3Adrafts")]
+        );
     }
 }
 
@@ -200,7 +253,10 @@ fn a_gmail_error_status_ends_in_its_error_without_the_answers_message() {
         let gmail = Gmail::new(mails(1)).list_answer(status, &body);
         let run = run(&gmail, &request(None, 100));
         assert_eq!(run.only_error(), (code, message.to_owned()));
-        assert_eq!(run.calls, [format!("{LIST}&q=newer_than%3A30d")]);
+        assert_eq!(
+            run.calls,
+            [format!("{LIST}&q=newer_than%3A30d%20-in%3Adrafts")]
+        );
     }
 }
 
@@ -225,4 +281,19 @@ fn an_argument_or_a_bad_cursor_ends_the_run_before_any_call() {
     );
     assert_eq!(argued.calls, [] as [String; 0]);
     assert_eq!(cursor.calls, [] as [String; 0]);
+}
+
+#[test]
+fn a_runner_that_hung_up_is_named_and_is_no_internal_error() {
+    let hung_up = "paseka-connector-gmail: the runner hung up";
+    // At an item, and at the last line of a run with nothing to put.
+    for mails in [mails(2), Vec::new()] {
+        let (success, stderr) = run_hung_up(&Gmail::new(mails), &request(None, 100));
+        assert!(!success, "{stderr}");
+        assert_eq!(stderr.lines().last(), Some(hung_up), "{stderr}");
+        assert!(
+            !stderr.contains("internal") && !stderr.contains("os error"),
+            "{stderr}"
+        );
+    }
 }

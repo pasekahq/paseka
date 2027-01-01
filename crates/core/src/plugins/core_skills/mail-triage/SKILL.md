@@ -65,7 +65,7 @@ copies mail into the archive, so archive_search with source `gmail` finds older 
    hive-tasks). An appointment the letter confirms can go to calendar_add, an event only the
    owner sees.
 9. A lasting fact from a letter (a contract number, a renewal date, a new address of a contact):
-   garden_propose, one fact per call, source_ref the message id.
+   garden_propose, one fact per call, source_ref the message id, author document.
 10. An attachment that matters: its name comes from mail_read; the owner can forward it to the
    chat, and then load inbound-documents.
 

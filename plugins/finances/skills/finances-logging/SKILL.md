@@ -51,7 +51,8 @@ Write to the owner in the owner's language; the replies quoted below show only t
 6. **The same record twice is one.** The tool refuses a duplicate within ten minutes, the same
    receipt, the same photo and the same order; log again with `force` only when the owner says
    it was another one.
-7. **A correction edits in place** with `finances_correct`, never a second record.
+7. **A correction edits in place** with `finances_correct`, never a second record. A deposit or a
+   debt logged with the wrong person or currency is corrected first, then each of its returns.
 8. **A question about money is not a record.** "Сколько я потратил на такси в ноябре" is
    `finances_by_category` or `finances_month`, not a log.
 
@@ -191,7 +192,10 @@ yes:
    ledger category the owner does not have in `categories`, set `default_currency` when the
    ledger's header names the currency of a bare amount.
 2. Show the owner the preview in a few lines: how many records of each kind with their totals,
-   the currencies, and **every** unread line with its reason. Ask "Shall I move it?".
+   the currencies, **every** unread line with its reason, and every line of `possible_duplicates`:
+   it looks like a stored record or, with `repeats_line`, like an earlier line of the same text. Two
+   equal purchases stay two only when the owner says so: `{"<line>": {"force": true}}` in `fixes`.
+   Ask "Shall I move it?".
 3. Only after his yes: the same call with the same text, `fixes` and `categories`,
    `confirm = true` and the preview's `digest`. A `conflict` means something changed: show the new
    preview and ask again.
@@ -202,7 +206,10 @@ yes:
 
 The evening summary is the core's, one a day (ADR-0139): its blocks hold this plugin's line of
 the day, the `text` of `finances_evening` (the day's expenses and income and the open questions).
-Send it as its policy says, keeping its numbers; do not call `finances_day` for it.
+Send it as its policy says, keeping its numbers. The short summary needs no `finances_day`. In the one
+you write yourself (`style` `assistant`) `no_records` names the expenses when none is logged: they are
+unknown, not zero. Ask as the policy says, never with an amount of your own, and log the answer for the
+summary's `day`.
 
 ## Privacy
 

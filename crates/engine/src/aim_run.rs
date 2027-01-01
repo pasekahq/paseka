@@ -12,10 +12,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use paseka_contracts::config::Language;
@@ -31,6 +28,7 @@ use crate::aim_sources::{self, Chat, Connector, Item, Ledger, Source};
 use crate::config::{self, Config, Setting};
 use crate::garden;
 use crate::goals::one_line;
+use crate::hive_series::{HiveCli, Keeper, Registered, Series};
 use crate::night::client::Archive;
 use crate::night::extract::{CallError, Malformed, Model, Reply, object, only, retry_prompt};
 use crate::night::judge::cut;
@@ -44,8 +42,14 @@ use crate::{journal, night, plugin_host, zone};
 pub const FILE: &str = "aims_run.json";
 /// The version of [`FILE`]'s shape.
 const VERSION: u64 = 1;
-/// The actor the run's series is made and stopped as.
-pub const ACTOR: &str = "paseka-aims";
+/// The card of the run's series.
+const SERIES: Series = Series {
+    actor: "paseka-aims",
+    title: "The goals' run",
+    goal: "Run paseka-aims once: it collects the user's sources and keeps the core's goals.",
+    source: "paseka:aims",
+    script_timeout: SCRIPT_TIMEOUT,
+};
 /// The series' default schedule: every ten minutes; a run waits while the conversation is active
 /// ([`QUIET`], [`EVERY`]), so the goals follow it within the hour.
 pub const DEFAULT_CRON: &str = "*/10 * * * *";
@@ -91,14 +95,6 @@ const MAX_LINKS: usize = 20;
 pub(crate) const JOURNAL_SHOWN: usize = 5;
 /// The states of a live goal.
 const LIVE: [AimState; 3] = [AimState::Open, AimState::Draft, AimState::LooksDone];
-/// Variables of the environment the hive's CLI keeps; everything else is cleared.
-const KEPT_ENV: [&str; 4] = ["PATH", "HOME", "LANG", "XDG_RUNTIME_DIR"];
-/// The longest one run of the hive's CLI may take before it is killed.
-const CLI_TIMEOUT: Duration = Duration::from_secs(60);
-/// The most bytes of the hive's CLI's stdout and of its stderr read.
-const CLI_OUTPUT: u64 = 64 * 1024;
-/// How often a running CLI is checked for its end.
-const CLI_POLL: Duration = Duration::from_millis(20);
 
 /// The connectors whose archive sources are sources of the run.
 pub const CONNECTORS_ENABLED: Setting = Setting {
@@ -132,16 +128,6 @@ pub const MAX_CALLS: Setting = Setting {
 pub const MAX_USD: Setting = Setting {
     key: "night.aims_max_usd",
     env: "PASEKA_NIGHT_AIMS_MAX_USD",
-};
-/// The hive's CLI, split on white space; its first word is an absolute path.
-pub const HIVE_COMMAND: Setting = Setting {
-    key: "hive_mcp.hive_command",
-    env: "PASEKA_HIVE_MCP_HIVE_COMMAND",
-};
-/// The hive's config file the CLI reads.
-pub const HIVE_CONFIG: Setting = Setting {
-    key: "hive_mcp.hive_config",
-    env: "PASEKA_HIVE_MCP_HIVE_CONFIG",
 };
 
 /// The instructions of the model's request in English; the language of its texts follows.
@@ -302,42 +288,6 @@ impl Settings {
         self.journal
             .parent()
             .map_or_else(PathBuf::new, Path::to_path_buf)
-    }
-}
-
-/// The hive's CLI as `hive_mcp.hive_command` and `hive_mcp.hive_config` name it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HiveCli {
-    /// The command split on white space.
-    pub argv: Vec<String>,
-    /// The hive's config file, given to the CLI as `HIVE_CONFIG`.
-    pub config: PathBuf,
-}
-
-impl HiveCli {
-    /// The hive's CLI of `config`.
-    ///
-    /// # Errors
-    /// Either setting is unset or invalid, or the command does not start with an absolute path.
-    pub fn read(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Result<Self, String> {
-        let command = config
-            .text(HIVE_COMMAND, env)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| {
-                format!(
-                    "{} is unset: the run's series needs the hive",
-                    HIVE_COMMAND.key
-                )
-            })?;
-        let argv: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
-        if !argv.first().is_some_and(|p| p.starts_with('/')) {
-            return Err(format!(
-                "{} must start with an absolute path",
-                HIVE_COMMAND.key
-            ));
-        }
-        let config = config.path(HIVE_CONFIG, env).map_err(|e| e.to_string())?;
-        Ok(Self { argv, config })
     }
 }
 
@@ -1688,9 +1638,10 @@ impl Writes<'_> {
         Ok(())
     }
 
-    /// Sets the goal of `shift` to its state when it cites an item the model read and
-    /// [`allowed`] lets it, then journals the fact with the same source; the state's cause is
-    /// that source.
+    /// Journals the fact of `shift` when it cites an item the model read and [`allowed`] lets the
+    /// goal take the state, then sets it; the state's cause is the fact's source. In this order
+    /// the plugin host never reads a closed goal without its closing line, which it would take for
+    /// one that is not to be reported.
     fn shift(&mut self, shift: &Shift) -> Result<(), String> {
         let Some(at) = self.goals.iter().position(|g| g.id == shift.goal) else {
             self.outcome.dropped.unknown += 1;
@@ -1717,6 +1668,7 @@ impl Writes<'_> {
             source: Some(source.clone()),
             reason: cut(&reason, MAX_TEXT),
         };
+        self.journal(at, &shift.cited)?;
         let request = json!({
             "op": "aim_state",
             "aim": shift.goal,
@@ -1729,7 +1681,7 @@ impl Writes<'_> {
         self.goals[at] =
             serde_json::from_value(set).map_err(|e| format!("aim_state: malformed answer: {e}"))?;
         self.outcome.moved += 1;
-        self.journal(at, &shift.cited)
+        Ok(())
     }
 
     /// When goal `id` took its state, Unix seconds: the time of its newest `state` revision.
@@ -1776,14 +1728,10 @@ fn agent(reason: &str) -> AimCause {
 /// The kept state of the run, `FILE`.
 #[derive(Debug, Default)]
 pub(crate) struct State {
-    /// The card id of the run's series.
-    series: Option<String>,
-    /// How many series `unregister` stopped; it names the next series' idempotency key.
-    stopped: u64,
+    /// The run's series.
+    series: Registered,
     /// The last run's outcome.
     last: Option<Value>,
-    /// The schedule of the series, none when it was made with [`OLD_CRON`].
-    cron: Option<String>,
     /// The start of the last run that had new items to read, Unix seconds.
     asked_at: Option<f64>,
     /// The goals whose people a later run still settles, written by [`State::keep`].
@@ -1794,25 +1742,9 @@ impl State {
     /// The state in `dir`; empty when `FILE` is absent.
     pub(crate) fn load(dir: &Path) -> Result<Self, String> {
         let path = dir.join(FILE);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+        let Some(value) = journal::read_state(&path, VERSION)? else {
+            return Ok(Self::default());
         };
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| format!("{}: not JSON", path.display()))?;
-        if value.get("version").and_then(Value::as_u64) != Some(VERSION) {
-            return Err(format!("{}: not version {VERSION}", path.display()));
-        }
-        let series = match value.get("series") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(card)) => Some(card.clone()),
-            Some(_) => return Err(format!("{}: series is not a card id", path.display())),
-        };
-        let stopped = value
-            .get("stopped")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| format!("{}: stopped is not a count", path.display()))?;
         let people: Vec<Kept> = match value.get("people") {
             None => Vec::new(),
             Some(kept) => kept
@@ -1821,10 +1753,8 @@ impl State {
                 .ok_or_else(|| format!("{}: people are not kept goals", path.display()))?,
         };
         Ok(Self {
-            series,
-            stopped,
+            series: Registered::read(&value, &path)?,
             last: value.get("last").filter(|v| !v.is_null()).cloned(),
-            cron: value.get("cron").and_then(Value::as_str).map(str::to_owned),
             asked_at: value.get("asked_at").and_then(Value::as_f64),
             people,
         })
@@ -1841,8 +1771,9 @@ impl State {
     /// Writes the state into `FILE` of `dir`, whole.
     fn store(&self, dir: &Path) -> Result<(), String> {
         let people: Vec<Value> = self.people.iter().map(Kept::value).collect();
-        let state = json!({"version": VERSION, "series": self.series, "stopped": self.stopped,
-                           "last": self.last, "cron": self.cron, "asked_at": self.asked_at,
+        let state = json!({"version": VERSION, "series": self.series.card,
+                           "stopped": self.series.stopped, "last": self.last,
+                           "cron": self.series.cron, "asked_at": self.asked_at,
                            "people": people});
         let mut bytes = state.to_string().into_bytes();
         bytes.push(b'\n');
@@ -1869,49 +1800,35 @@ pub fn last(dir: &Path) -> Result<Option<Value>, String> {
     State::load(dir).map(|state| state.last)
 }
 
+/// The series of [`FILE`] in this directory.
+struct SeriesFile<'a>(&'a Path);
+
+impl Keeper for SeriesFile<'_> {
+    fn load(&self) -> Result<Registered, String> {
+        let mut series = State::load(self.0)?.series;
+        if series.card.is_some() && series.cron.is_none() {
+            series.cron = Some(OLD_CRON.to_owned());
+        }
+        Ok(series)
+    }
+
+    /// Reads the file again, since a run may have written it while the hive answered.
+    fn keep(&self, registered: &Registered) -> Result<(), String> {
+        let mut state = State::load(self.0)?;
+        state.series = registered.clone();
+        state.store(self.0)
+    }
+}
+
 /// The hive's series that runs `script` on `cron`, made through `cli` unless [`FILE`] of `dir`
 /// names one on the same schedule; its card id. A kept series on another schedule, or one kept
 /// without its schedule (made with `0 7 * * *`), is stopped first and replaced, so a rerun of the
-/// install moves the series to the current schedule. Its idempotency key names the series stopped
-/// before, so a repeated `create` after a lost store answers the same card.
+/// install moves the series to the current schedule.
 ///
 /// # Errors
 /// [`FILE`] cannot be read or written, or the CLI failed or answered no card id.
 pub fn register(cli: &HiveCli, dir: &Path, script: &Path, cron: &str) -> Result<String, String> {
-    let mut state = State::load(dir)?;
-    if let Some(card) = &state.series {
-        if state.cron.as_deref().unwrap_or(OLD_CRON) == cron {
-            return Ok(card.clone());
-        }
-        unregister(cli, dir)?;
-        state = State::load(dir)?;
-    }
-    let args = [
-        "create".to_owned(),
-        "--title=The goals' run".to_owned(),
-        "--goal=Run paseka-aims once: it collects the user's sources and keeps the core's goals."
-            .to_owned(),
-        "--step=1".to_owned(),
-        "--source=paseka:aims".to_owned(),
-        format!("--created-by={ACTOR}"),
-        "--kind=series_run".to_owned(),
-        format!("--cron={cron}"),
-        format!("--script={}", script.display()),
-        format!("--script-timeout={SCRIPT_TIMEOUT}"),
-        "--deliver=local".to_owned(),
-        format!("--idem={ACTOR}:run:{}", state.stopped),
-        "--json".to_owned(),
-    ];
-    let out = hive(cli, &args)?;
-    let card = serde_json::from_slice::<Value>(out.trim().as_bytes())
-        .ok()
-        .and_then(|answer| answer.get("id")?.as_str().map(str::to_owned))
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| "the hive's CLI create answered no card id".to_owned())?;
-    state.series = Some(card.clone());
-    state.cron = Some(cron.to_owned());
-    state.store(dir)?;
-    Ok(card)
+    SERIES.register(cli, &SeriesFile(dir), script, cron)
 }
 
 /// Stops the series [`FILE`] of `dir` names through `cli` and forgets it; the stopped card, none
@@ -1920,85 +1837,7 @@ pub fn register(cli: &HiveCli, dir: &Path, script: &Path, cron: &str) -> Result<
 /// # Errors
 /// [`FILE`] cannot be read or written, or the CLI failed for another reason.
 pub fn unregister(cli: &HiveCli, dir: &Path) -> Result<Option<String>, String> {
-    let mut state = State::load(dir)?;
-    let Some(card) = state.series.take() else {
-        return Ok(None);
-    };
-    match hive(
-        cli,
-        &["stop".to_owned(), card.clone(), format!("--by={ACTOR}")],
-    ) {
-        Ok(_) => {}
-        Err(e) if e.contains("unknown card") => {}
-        Err(e) => return Err(e),
-    }
-    state.stopped += 1;
-    state.cron = None;
-    state.store(dir)?;
-    Ok(Some(card))
-}
-
-/// Runs the hive's CLI with `args` (argv, never a shell, a cleared environment, at most
-/// `CLI_TIMEOUT`) and answers its stdout; of each of stdout and stderr it reads `CLI_OUTPUT`.
-fn hive(cli: &HiveCli, args: &[String]) -> Result<String, String> {
-    let verb = args.first().map_or("", String::as_str);
-    let (program, rest) = cli
-        .argv
-        .split_first()
-        .ok_or_else(|| format!("{} is empty", HIVE_COMMAND.key))?;
-    let mut command = Command::new(program);
-    command
-        .args(rest)
-        .args(args)
-        .env_clear()
-        .env("HIVE_CONFIG", &cli.config)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    for key in KEPT_ENV {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("the hive's CLI {verb}: {e}"))?;
-    let out = child.stdout.take().map(drain);
-    let err = child.stderr.take().map(drain);
-    let text = |pipe: Option<JoinHandle<String>>| {
-        pipe.and_then(|read| read.join().ok()).unwrap_or_default()
-    };
-    let deadline = Instant::now() + CLI_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(CLI_POLL),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let secs = CLI_TIMEOUT.as_secs();
-                return Err(format!("the hive's CLI {verb} ran over {secs} s"));
-            }
-            Err(e) => return Err(format!("the hive's CLI {verb}: {e}")),
-        }
-    };
-    if status.success() {
-        return Ok(text(out));
-    }
-    let stderr = text(err);
-    let why = stderr.lines().next_back().unwrap_or("no stderr").trim();
-    Err(format!("the hive's CLI {verb} failed ({status}): {why}"))
-}
-
-/// Reads `pipe` to its end on a thread of its own, so a full pipe never holds the child, and
-/// answers its first `CLI_OUTPUT` bytes.
-fn drain(mut pipe: impl io::Read + Send + 'static) -> JoinHandle<String> {
-    thread::spawn(move || {
-        let mut kept = Vec::new();
-        let _ = pipe.by_ref().take(CLI_OUTPUT).read_to_end(&mut kept);
-        let _ = io::copy(&mut pipe, &mut io::sink());
-        String::from_utf8_lossy(&kept).into_owned()
-    })
+    SERIES.unregister(cli, &SeriesFile(dir))
 }
 
 #[cfg(test)]

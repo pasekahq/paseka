@@ -412,15 +412,17 @@ fn scripts_are_followed_eight_levels_deep_and_deeper_nesting_is_blocked() {
     host.assert_blocked("bash s1.sh", None);
 }
 
+/// `size` bytes of comment lines.
+fn filler(size: usize) -> String {
+    let line = "# filler line of a large script\n";
+    let mut text = line.repeat(size / line.len());
+    text.push_str(&"#".repeat(size - text.len()));
+    text
+}
+
 #[test]
 fn a_script_over_one_mebibyte_is_blocked_unread_and_one_at_the_limit_is_scanned() {
     let host = Host::new();
-    let filler = |size: usize| {
-        let line = "# filler line of a large script\n";
-        let mut text = line.repeat(size / line.len());
-        text.push_str(&"#".repeat(size - text.len()));
-        text
-    };
     host.write("big.sh", &filler(1024 * 1024));
     host.assert_runs("bash big.sh", None);
     host.write("big.sh", &filler(1024 * 1024 + 1));
@@ -429,6 +431,123 @@ fn a_script_over_one_mebibyte_is_blocked_unread_and_one_at_the_limit_is_scanned(
     own.push_str(&filler(1024 * 1024 - own.len()));
     host.write("big.sh", &own);
     host.assert_blocked("bash big.sh", None);
+}
+
+#[test]
+fn a_file_the_code_of_a_heredoc_opens_is_no_script_of_the_shell() {
+    let host = Host::new();
+    host.write("big.json", &filler(1024 * 1024 + 1));
+    let big = host.path("big.json");
+    // No interpreter runs: the guard passes the command, and a stand-in takes its place.
+    for name in ["python3", "node"] {
+        host.executable(&format!("bin/{name}"), "#!/bin/sh\ncat > /dev/null\n");
+    }
+    let code = format!("d = load(open('{}'))\nprint(len(d))\n", big.display());
+    for opening in [
+        "python3 - <<'E'",
+        "python3 <<E",
+        "python3 - <<\"E\" | cat",
+        "cd . && timeout 60 python3 - << 'E' > out.txt",
+        "X=1 python3 - <<'E'>out.txt",
+        "python3 \\\n  - <<'E'",
+        "node <<\\E",
+    ] {
+        host.assert_runs(&format!("{opening}\n{code}E"), None);
+    }
+    host.assert_runs(&format!("python3 - <<-'E'\n{code}\tE"), None);
+    host.assert_runs(&format!("cat <<A; python3 - <<'B'\nnote\nA\n{code}B"), None);
+}
+
+#[test]
+fn a_heredoc_keeps_from_the_guard_no_script_that_runs() {
+    let host = Host::new();
+    host.write("big.sh", &filler(1024 * 1024 + 1));
+    host.write("own.sh", "systemctl stop paseka-engine-secretary\n");
+    for script in ["big.sh", "own.sh"] {
+        for command in [
+            // A shell reads the heredoc.
+            format!("bash <<'E'\nbash {script}\nE"),
+            format!("cat <<'E' | sh\nbash {script}\nE"),
+            format!("python3 - <<'E' | bash\nbash {script}\nE"),
+            format!("cat <<'E' > new.sh\nbash {script}\nE\nbash new.sh"),
+            format!("sudo -u node -s <<'E'\n./{script}\nE"),
+            format!("cat <<'E' > python\n./{script}\nE\n. ./python"),
+            // The shell runs a substitution of an unquoted heredoc.
+            format!("python3 - <<E\n$(bash {script})\nE"),
+            format!("cat <<'E'; python3 - <<E\nnote\nE\n$(bash {script})\nE"),
+            // The script runs before, on or after the lines of the heredoc.
+            format!("bash {script}; python3 - <<'E'\npass\nE"),
+            format!("python3 - <<'E'; bash {script}\npass\nE"),
+            format!("python3 - <<'E'\npass\nE\nbash {script}"),
+            format!("python3 - <<'E'\npass \\\nE\nbash {script}\nE"),
+            format!("cat <<'E'\nnote \\\nE\nbash {script}"),
+            // No heredoc: a comment, a here-string, no end.
+            format!("true # python3 - <<E\nbash {script}\nE"),
+            format!("python3 - <<<E\nbash {script}\nE"),
+            format!("python3 - <<'E'\nbash {script}"),
+        ] {
+            host.assert_blocked(&command, None);
+        }
+    }
+    host.assert_blocked(
+        "python3 - <<'E'\nrun('systemctl stop paseka-engine-secretary')\nE",
+        None,
+    );
+}
+
+#[test]
+fn the_target_of_a_redirect_of_both_streams_is_no_command() {
+    let host = Host::new();
+    host.write("big.log", &filler(1024 * 1024 + 1));
+    for command in [
+        "echo x >& /dev/null",
+        "echo x >&/dev/null",
+        "echo x>& /dev/null",
+        "echo x >& \\\n  /dev/null",
+        "echo x >& '/dev/null' | cat",
+        "echo x > /dev/null 2>&1",
+        "echo x >& ./big.log",
+        ">& /dev/null echo x",
+    ] {
+        host.assert_runs(command, None);
+    }
+}
+
+#[test]
+fn a_script_beside_a_redirect_of_both_streams_stays_blocked() {
+    let host = Host::new();
+    host.executable("own.sh", "systemctl stop paseka-engine-secretary\n");
+    for command in [
+        "./own.sh >& /dev/null",
+        "bash own.sh >& /dev/null",
+        "echo x >& /dev/null; ./own.sh",
+        "echo x >& /dev/null & ./own.sh",
+        "echo x >&/dev/null&./own.sh",
+        "echo x >& /dev/null | ./own.sh",
+        ">& /dev/null ./own.sh",
+        "2>&1 ./own.sh",
+        "bash >& /dev/null own.sh",
+        "echo x >& $(./own.sh)",
+        "echo x >& >(./own.sh)",
+        "echo x >&2>&1; ./own.sh",
+        "echo x >& 'a b'\"c d\"; ./own.sh",
+        "bash >& /dev/null -c './own.sh'",
+        "systemctl >& /dev/null stop paseka-engine-secretary",
+        "pkill >& /dev/null -f 'paseka-eng.*'",
+        // An escaped backslash and a carriage return continue no line.
+        "echo x 2>&1\necho \\\\\n\n./own.sh",
+        "echo x 2>&1\necho \\\r\n./own.sh",
+        "python3 - <<'E' 2>&1\npass\nE\n./own.sh",
+        // A quoted or escaped `>` redirects nothing.
+        "echo '>'& ./own.sh",
+        "echo \">\"& ./own.sh",
+        "echo \\>& ./own.sh",
+        "echo 'a >& b' & ./own.sh",
+        "echo \"a \\\" >&\" & ./own.sh",
+        "echo x > /dev/null & ./own.sh",
+    ] {
+        host.assert_blocked(command, None);
+    }
 }
 
 #[test]

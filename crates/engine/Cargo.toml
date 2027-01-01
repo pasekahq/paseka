@@ -18,6 +18,11 @@ path = "src/main.rs"
 name = "paseka-aims"
 path = "src/bin/paseka-aims.rs"
 
+# The connection to ummanu, whose product owner the assistant can be (ADR-0204).
+[[bin]]
+name = "paseka-ummanu"
+path = "src/bin/paseka-ummanu.rs"
+
 # The HTTPS helper of the web tools (ADR-0015); `paseka-engine` itself never links TLS.
 [[bin]]
 name = "paseka-web"

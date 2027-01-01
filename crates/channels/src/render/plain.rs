@@ -2,7 +2,7 @@
 //! `MarkdownV2` -> plain text, the fallback Telegram gets when it rejects a chunk's markup.
 
 use super::markdown::{SPECIAL, html_unescape_emoji, match_custom_emoji};
-use super::pytext::{greedy_delimited, is_word, substitute};
+use super::pytext::{delimits_nothing, greedy_delimited, is_space, is_word, substitute};
 
 /// Strips `MarkdownV2` escapes and formatting markers (custom emoji keep their Unicode
 /// fallback) so the text reads cleanly without a parse mode.
@@ -32,14 +32,25 @@ pub fn strip_markdown_v2(text: &str) -> String {
     unwrap_pass(&text, "||", |t, at| greedy_delimited(t, at, "||", &[]))
 }
 
-/// `open(group)close` -> `group`.
+/// `open(group)close` -> `group`, unless the delimiters are ordinary text.
 fn unwrap_pass(
     text: &str,
     open: &str,
     matcher: impl Fn(&str, usize) -> Option<(usize, usize)>,
 ) -> String {
     substitute(text, |t, at| {
-        matcher(t, at).map(|(group_end, end)| (end, t[at + open.len()..group_end].to_owned()))
+        matcher(t, at)
+            .filter(|&(g, e)| {
+                let (open_at, close_at) = (at..at + open.len(), g..e);
+                if open != "*" {
+                    return !delimits_nothing(t, open_at, close_at, open);
+                }
+                // The bold of `MarkdownV2`: `**` before the conversion, which leaves no white
+                // space at its end.
+                !t[open_at.end..g].ends_with(is_space)
+                    && !delimits_nothing(t, open_at, close_at, "**")
+            })
+            .map(|(group_end, end)| (end, t[at + open.len()..group_end].to_owned()))
     })
 }
 

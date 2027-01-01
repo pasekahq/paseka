@@ -32,7 +32,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - Nights come from `dailySleep?date=`, one request per date (`src/garmin.rs` `parse_night`), are
   stored by `calendarDate` in `night` and sent as `sleep` of kind `night` only: Garmin's answer has
   no nap list, and `napTimeSeconds` is dropped. A date whose answer has no start or no end sends
-  nothing.
+  nothing. A run reads the sync's days of every type first and older nights last, only while
+  `TimeLeft` says so; the dates left are rows of `night_left`. Keep any new long read out of the way
+  of the recent days like this: the host ends a run at 30 s and its transaction is lost.
 - A run that asks Garmin fetches only the types in `Request.subscribed` (ADR-0167 section 8),
   weight only while the setting `weight` is on (unless `"false"`), nights only while `sleep` is; without the list it is refused
   as invalid, with none of them it makes no request. Each type's last fetched day and whether its
@@ -42,10 +44,11 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   failed one for nights its `sleep_trouble`, and neither stops other data. New Russian texts go to
   `src/locale.ru.txt` (`Ctx::say`) or `plugins/garmin/locale.json` (`Ctx::word`), never into a
   `.rs`.
-- The store changes only by a new migration in `plugins/garmin/schema/NNNN-<slug>.sql`. The store of
+- The store changes only by a new migration in `plugins/garmin/schema/NNNN-<slug>.sql`, applied when
+  the plugin is turned on and by the first call after an upgrade. The store of
   a version above 0 and below `store::OLDEST`, v0.1.0-alpha.9's, is refused, never upgraded;
   `tests/schema.rs` pins a fresh store and opens one built from v0.1.0-alpha.9's migrations in
   `tests/alpha9/schema` (ADR-0175).
-- Tests use a scripted `paseka_https::Https` (`handle_with`); never the network. Fictional data
+- Tests use a scripted `paseka_https::Https` (`handle_with`; `handle_timed` for a run short of time); never the network. Fictional data
   only.
 - Check: as the root `AGENTS.md`, "Commands", says.

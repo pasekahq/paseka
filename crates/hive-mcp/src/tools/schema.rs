@@ -133,7 +133,8 @@ fn register_turn_schema() -> Value {
             "title": {"type": "string", "description": "Short title: the first words of the owner's message, later the cheap tier's title.", "minLength": 1, "maxLength": 200},
             "goal": {"type": "string", "description": "The owner's words, verbatim; kept as given on a second call.", "minLength": 1, "maxLength": 8000},
             "description": {"type": "string", "description": "What the turn does: the first words of the owner's message, later the cheap tier's description.", "minLength": 1, "maxLength": 4000},
-            "details": {"type": "string", "description": "The owner session and the turn's id, the card's details below the description; kept as given on a second call.", "minLength": 1, "maxLength": 32000}
+            "details": {"type": "string", "description": "The owner session and the turn's id, the card's details below the description; kept as given on a second call.", "minLength": 1, "maxLength": 32000},
+            "event_id": {"type": "string", "description": "Only for the turn of an inbox event (ADR-0140 section 12): the event's C1 id. Its card holds no head slot and stops no run, is not owner-visible, and its end is not published to the owner inbox: the engine tells the assistant the result itself. Kept as given on a second call.", "pattern": "^[a-zA-Z0-9:_-]{1,96}$"}
         },
         "required": ["turn_id", "title", "goal", "description", "details"],
         "additionalProperties": false

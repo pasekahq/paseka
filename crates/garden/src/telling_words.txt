@@ -1,0 +1,6 @@
+friend, friends, partner, colleague, boss, neighbour, neighbor, mother, father, parent, parents, brother, sister, son, daughter, child, children, husband, wife, spouse, married, grandmother, grandfather, aunt, uncle, cousin, nephew, niece, relative, relation, relationship
+друг, друзья, дружит, подруга, партнер, коллега, начальник, начальница, босс, сосед, соседка, мать, матери, мама, отец, отца, папа, родители, брат, сестра, сестер, сын, дочь, дочери, муж, жена, женат, замужем, бабушка, дедушка, тетя, дядя, внук, внучка, племянник, племянница, родственник, родственница
+work, works, worked, job, employer, occupation, profession, position, student, studies, studied
+работа, работает, профессия, должность, учится, учеба, студент, студентка
+lives, lived, living, moves, moved
+живет, живут, жил, переезжает, переехал, переезд

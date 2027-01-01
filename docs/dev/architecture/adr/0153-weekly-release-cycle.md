@@ -242,7 +242,12 @@ only merges the cut and the backports and tags the Saturday release.
 
 **Nightly** (`nightly.yml`, daily at 23:17 UTC). The newest of `main`'s last 30 commits whose CI
 run of its push to `main` passed is tagged `v<upcoming>-nightly.<date in Europe/Nicosia>`, unless
-a tag `v*` names it or a later commit of `main` (`main` did not change since).
+a tag `v*` names it or a later commit of `main` (`main` did not change since). Changed on
+2027-01-01: only a commit whose `.github/workflows` are those of `main`'s head counts, since the
+workflow token can tag no other (**Release refs** below). When none of these has passed yet, right
+after a merge that changed the workflows, the run waits for their CI for up to 75 minutes
+(`ci/nightly_commit.py`); before, it tried the older green commit and failed with HTTP 403. The
+token stays the workflow's own: the App's, with `workflows: write`, is not needed for it.
 
 **The Thursday cut** (`cut.yml`, Thursday 05:23 UTC, after the canary's night). The version is
 the open candidate's, else the release `main` leads to. Its branch `release/0.M` is created at the
@@ -250,11 +255,20 @@ newest release tag when it does not exist (at the newest tag while there is no r
 then opens the pull request of `main` into it, `release: cut 0.M.P`, unless `main` is already in
 the branch or the pull request is open. The maintainer merges it with a merge commit.
 
-**Candidates** (`release-gate.yml`, job `candidate`). After the gate's `install` and `upgrade`
+**Candidates** (`release-gate.yml`, job `candidate`). After the gate's `ci`, `install` and `upgrade`
 pass on a push to `release/0.M`, the branch's head is tagged as its next candidate `v0.M.P-rc.N`
 (the open candidate's version, else the patch after the branch's newest release, else `0.M.0`),
 unless a tag names it already or the branch moved on. A candidate is thus never a head the gate
 failed.
+
+**CI on the branch's own tree** (changed on 2026-12-30, issue #1262). Two backports open together
+are each tested alone, so the branch after the second merge can hold a tree no CI run saw
+(`v0.1.3-rc.4` did). Job `ci` of the gate and `release.yml`, for a release of the branch, ask
+`ci/release_ci.py` for a successful run of `ci.yml`, of a push or by hand, on the commit or on a
+parent with its tree. The cut's merge has the tree of `main`'s commit and passes at once; for any
+other head job `ci` starts `ci.yml` at the branch by `workflow_dispatch` and waits for it. `ci.yml`
+gets no trigger on `release/**`: to zizmor such a trigger publishes, and its cache-poisoning rule
+(above) would then refuse each cached step of the workflow.
 
 **Backports** (`backport.yml`). The label `backport` on a pull request merged into `main`, put on
 before or after the merge, cherry-picks its commit (`-x`; a merge commit against its first parent,
@@ -321,6 +335,25 @@ a green update gives the older `canary` snapshots back to the retention. The mor
 `task_result` event signed with the inbox's `producer.key`, published only after a night that
 updated, restored or failed; no new event kind is needed.
 
+**The canary's rollback** (changed on 2026-12-26, issue #1363). The canary takes only a release that
+has the code of `main` the installed one has (GitHub's comparison, from the newest commit of `main`
+in the installed release), and only over a release: a build between two releases cannot be
+installed again by tag. A red night no longer restores the whole snapshot. That needed the new
+release's `paseka-backup` to read the config, room for a second copy of the state directory, and,
+with replication on, it brought back a state directory without the replicated databases. The run
+now keeps the config directory and a copy of each database before it updates: the backup run's, or
+its own of a replicated one, since a restore from the replica takes every WAL since its last weekly
+snapshot (over 9 GB for a store of 0.6 GB). A rollback puts the config back, and each database whose
+schema the update changed, then installs the previous release. What was written since to every other file stays. The snapshot is for a rollback by hand.
+
+**The canary's night** (changed on 2026-12-30, issue #1295). GitHub starts the scheduled nightly three
+to five hours late, after the canary's 04:00. The run now waits for tonight's nightly for up to 3.5
+hours when `main` has something newer than the newest release, and the report says when it did not
+come. The unit's limit is 13 hours, above the limits of the script's steps together, so systemd does
+not cut a rollback; a run that is stopped all the same leaves its report. A report that has not gone
+out is kept until it has, not overwritten by the next night's, and the morning report waits for a
+run that is still going.
+
 ## Amendment 2026-12-13: the bot pushes with the org's GitHub App
 
 The owner's decision in chat on 2026-12-13 (msg 19432). It replaces the paragraph **Tokens** of
@@ -337,10 +370,10 @@ with an installation token of the organization's GitHub App paseka-bot, made in 
 variable `PASEKA_BOT_CLIENT_ID` and the repository secret `PASEKA_BOT_PRIVATE_KEY`. Each token is
 scoped to this repository and to the permissions its step needs (`contents: write`, and
 `pull-requests: write` for the backport's pull request); the job's own token keeps only the rest
-(checkout, comments, issues, `assurance.yml`). Pushes and pull requests made with the App's
+(checkout, comments, issues). Pushes and pull requests made with the App's
 token start workflows as any other does, so `gen.yml` no longer asks the worker for a commit of
-its own and `backport.yml` no longer starts `ci.yml` by hand; it still starts `assurance.yml`,
-which has no `pull_request` trigger. The backport's token asks for no `workflows` permission, so
+its own and `backport.yml` starts neither `ci.yml` nor `assurance.yml` by hand: both run on its
+pull request. The backport's token asks for no `workflows` permission, so
 a backport that changes `.github/workflows` still fails its push and opens an issue. A fork's pull
 request gets no secrets: its backport is still run by hand.
 

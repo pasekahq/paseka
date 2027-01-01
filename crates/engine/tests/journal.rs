@@ -30,7 +30,7 @@ use paseka_engine::policy::Chain;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
-    Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason,
+    Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason, Usage,
 };
 use paseka_engine::wire::c8::{
     DetachedOutcome, InboxDelivery, InboxDeliveryDelivery, MessageOrigin, Session,
@@ -118,7 +118,7 @@ fn run(
         session_key: Some(KEY.into()),
         cache: None,
     };
-    let mut agent = agent(client, &tools, &mut chain, cwd, &template);
+    let agent = agent(client, &tools, &mut chain, cwd, &template);
     agent.run(
         history.to_vec(),
         &|n| ids.step(n),
@@ -559,8 +559,19 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
     journal.store_route(KEY, "deep", SLOW).unwrap();
     append_text_turn(&mut journal, owner, "first", "one");
     let start = journal.next_turn(owner).unwrap();
+    let live = journal.messages(owner).unwrap();
+    let prompt = [user("Count the stars.")];
+    let hand_off = assistant("It goes on.");
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
 
-    let child = journal.background_session(start, "s1-t2").unwrap();
+    let child = journal
+        .detach(start, record, (&prompt, &hand_off), AT)
+        .unwrap();
 
     assert_eq!(
         child,
@@ -574,10 +585,7 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
         }
     );
     assert_eq!(journal.session(KEY).unwrap().id, owner);
-    assert_eq!(
-        journal.messages(child.id).unwrap(),
-        journal.messages(owner).unwrap()
-    );
+    assert_eq!(journal.messages(child.id).unwrap(), live);
     assert!(
         journal
             .records(child.id)
@@ -586,7 +594,10 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
             .all(|r| { (r.turn, r.origin) == (1, Some(MessageOrigin::Compaction)) })
     );
     assert_eq!(journal.next_turn(child.id).unwrap().number, 2);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    let mut owner_live = live;
+    owner_live.extend([prompt[0].clone(), hand_off.clone()]);
+    assert_eq!(journal.messages(owner).unwrap(), owner_live);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
     drop(journal);
 
     let mut journal = Journal::open(&path).unwrap();
@@ -595,12 +606,11 @@ fn a_background_session_records_its_parent_and_turn_and_the_owner_stays_current(
         journal.last_turn(KEY, SLOW).unwrap(),
         Some(Turn {
             session: owner,
-            number: 1
+            number: 2
         })
     );
-    append_text_turn(&mut journal, owner, "second", "two");
     assert!(matches!(
-        journal.background_session(start, "s1-t2"),
+        journal.detach(start, record, (&prompt, &hand_off), AT),
         Err(Error::StaleTurn { turn: 2, next: 3 })
     ));
 }
@@ -648,11 +658,25 @@ fn a_rehomed_append_signs_the_marks_of_its_turn_with_its_background_turn() {
         .mark(&[Target::Message(1)], "Withdrawn.", start, AT)
         .unwrap();
     let home = Home::new(start);
+    let input = [user("Forget the fence.")];
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
 
-    let child = home.rehome(&mut journal, "s1-t2").unwrap().id;
+    let child = home
+        .detach(
+            &mut journal,
+            record,
+            (&input, &assistant("It goes on.")),
+            AT,
+        )
+        .unwrap()
+        .id;
     let out = outcome(vec![assistant("Forgotten.")], vec![step("s1-t2-0")]);
-    home.append(&mut journal, &[user("Forget the fence.")], &out, AT + 1)
-        .unwrap();
+    home.append(&mut journal, &input, &out, AT + 1).unwrap();
 
     let prompt = journal
         .records(child)
@@ -665,7 +689,7 @@ fn a_rehomed_append_signs_the_marks_of_its_turn_with_its_background_turn() {
         journal.marks(1).unwrap()[0].provenance,
         format!("s{child}-t2-n{prompt}")
     );
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
 }
 
 /// A journal whose owner session had one turn when its second, "Count the stars.", was detached
@@ -680,6 +704,7 @@ fn detached_turn(journal: &mut Journal) -> (u64, u64) {
         turn: "s1-t2",
         card: "h_0000002a",
         since: 1.0,
+        event: None,
     };
     let child = home
         .detach(journal, record, (&prompt, &assistant("It goes on.")), AT)
@@ -688,6 +713,49 @@ fn detached_turn(journal: &mut Journal) -> (u64, u64) {
     let out = outcome(vec![assistant("There are 42.")], vec![step("s1-t2-0")]);
     home.append(journal, &prompt, &out, AT + 1).unwrap();
     (owner, child)
+}
+
+#[test]
+fn a_usage_older_than_the_last_compaction_is_not_the_last_one_after_a_detach_either() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let owner = journal.session(KEY).unwrap().id;
+    let answered = |journal: &mut Journal, input| {
+        let turn = journal.next_turn(owner).unwrap();
+        let mut step = step(&format!("s1-t{}-0", turn.number));
+        step.usage = Some(Usage {
+            input,
+            output: 5,
+            cache_read: 0,
+            cache_write: 0,
+        });
+        let out = outcome(vec![assistant("Fine.")], vec![step]);
+        journal.append(turn, &[user("Status?")], &out, AT).unwrap();
+    };
+    let last = |journal: &Journal| journal.last_usage(owner).unwrap().map(|u| u.input);
+    answered(&mut journal, 700);
+    assert_eq!(last(&journal), Some(700));
+    journal.compact(owner, &[user("Summary.")], AT + 1).unwrap();
+    assert_eq!(last(&journal), None);
+
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
+    Home::new(journal.next_turn(owner).unwrap())
+        .detach(
+            &mut journal,
+            record,
+            (&[user("Count the stars.")], &assistant("It goes on.")),
+            AT + 2,
+        )
+        .unwrap();
+    assert_eq!(last(&journal), None);
+
+    answered(&mut journal, 90);
+    assert_eq!(last(&journal), Some(90));
 }
 
 #[test]
@@ -720,6 +788,106 @@ fn a_detached_turn_s_last_append_ends_its_record_with_its_answer_before_the_star
     assert_eq!(
         journal.messages(child).unwrap().last(),
         Some(&assistant("There are 42."))
+    );
+}
+
+/// The `n` of the request [`running_detached`] leaves in the owner session.
+const REQUEST: u64 = 5;
+
+/// A journal whose owner session had one turn when its second, "Count the stars.", went to the
+/// background, still running; the owner session's next turn and the detached turn's home.
+fn running_detached(journal: &mut Journal) -> (Turn, Home) {
+    let owner = journal.session(KEY).unwrap().id;
+    append_text_turn(journal, owner, "Seedlings by the fence.", "Fine.");
+    let home = Home::new(journal.next_turn(owner).unwrap());
+    let record = Start {
+        turn: "s1-t2",
+        card: "h_0000002a",
+        since: 1.0,
+        event: None,
+    };
+    let request = [user("Count the stars.")];
+    home.detach(journal, record, (&request, &assistant("It goes on.")), AT)
+        .unwrap();
+    assert_eq!(found(journal), [REQUEST]);
+    (journal.next_turn(owner).unwrap(), home)
+}
+
+/// The messages a search for the request of the detached turn finds.
+fn found(journal: &Journal) -> Vec<u64> {
+    let mut ns = ns(journal, &find("stars"));
+    ns.sort_unstable();
+    ns
+}
+
+#[test]
+fn a_request_forgotten_while_its_turn_runs_in_the_background_stays_forgotten_at_its_end() {
+    let dir = Scratch::new();
+    for lifted in [false, true] {
+        let mut journal = Journal::open(&dir.0.join(format!("{lifted}.sqlite3"))).unwrap();
+        let (by, home) = running_detached(&mut journal);
+        let request = [Target::Message(REQUEST)];
+        journal.mark(&request, "Withdrawn.", by, AT).unwrap();
+        if lifted {
+            journal.lift(&request, by, AT).unwrap();
+        }
+
+        let out = outcome(vec![assistant("There are 42.")], vec![step("s1-t2-0")]);
+        home.append(&mut journal, &[user("Count the stars.")], &out, AT + 1)
+            .unwrap();
+
+        let copy = REQUEST + 2;
+        if lifted {
+            assert_eq!(found(&journal), [REQUEST, copy]);
+            assert_eq!(journal.marks(copy).unwrap(), []);
+        } else {
+            assert_eq!(found(&journal), Vec::<u64>::new());
+            let mark = &journal.marks(copy).unwrap()[0];
+            assert_eq!(
+                (mark.reason.as_str(), mark.at),
+                ("Withdrawn.", AT.unsigned_abs())
+            );
+            assert_eq!(
+                journal.marks(copy + 1).unwrap(),
+                [],
+                "the answer has no mark"
+            );
+            // A run without an answer starts again with the same request, which is stored again.
+            let turn = home.turn();
+            let again = Turn {
+                number: journal.next_turn(turn.session).unwrap().number,
+                ..turn
+            };
+            let more = outcome(vec![assistant("Still 42.")], vec![]);
+            journal
+                .append(again, &[user("Count the stars.")], &more, AT + 2)
+                .unwrap();
+            assert_eq!(found(&journal), Vec::<u64>::new());
+            assert_eq!(journal.marks(copy + 2).unwrap().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_request_forgotten_while_its_turn_runs_in_the_background_stays_forgotten_when_it_is_lost() {
+    let dir = Scratch::new();
+    let mut journal = Journal::open(&db(&dir)).unwrap();
+    let (by, _) = running_detached(&mut journal);
+    journal
+        .mark(&[Target::Message(REQUEST)], "Withdrawn.", by, AT)
+        .unwrap();
+
+    assert_eq!(
+        journal.lose_detached("Lost.", 2.0, AT + 1).unwrap(),
+        ["s1-t2"]
+    );
+
+    assert_eq!(found(&journal), Vec::<u64>::new());
+    assert_eq!(journal.marks(REQUEST + 2).unwrap().len(), 1);
+    assert_eq!(
+        journal.marks(REQUEST + 3).unwrap(),
+        [],
+        "the notice has no mark"
     );
 }
 

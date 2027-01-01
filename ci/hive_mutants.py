@@ -170,6 +170,10 @@ def stage(hive: Path, contracts: Path, dest: Path, shard: list[Function]) -> Non
         shutil.copytree(hive / name, dest / name, ignore=clean)
     shutil.copy(hive / "config.example.toml", dest)
     shutil.copy(ROOT / "ci" / f"{PLUGIN}.py", dest)
+    # What a test reads outside hive-py, at the same place beside the copy.
+    for name in ("deploy/paseka.toml.in", "deploy/hive.toml.in", "crates/hive-mcp/src/config.rs"):
+        (dest / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, dest / name)
     (dest / FAILURES).touch()
     wanted = {(f.module, f.node.lineno) for f in shard}
     modules = sorted({f.module for f in shard})

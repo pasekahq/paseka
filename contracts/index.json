@@ -2,15 +2,15 @@
   "C1": {
     "file": "c1-event.schema.json",
     "kind": "json-schema",
-    "version": "1.12.0",
+    "version": "1.13.0",
     "status": "stable",
     "title": "Event (owner inbox)",
-    "source": "hive-py/hive/delivery.py (packet version 1), ADR-0097, ADR-0102, ADR-0139, ADR-0143, ADR-0177"
+    "source": "hive-py/hive/delivery.py (packet version 1), ADR-0097, ADR-0102, ADR-0139, ADR-0143, ADR-0177, ADR-0204"
   },
   "C2": {
     "file": "c2-mcp-tools.json",
     "kind": "json-schema",
-    "version": "0.14.0",
+    "version": "0.15.0",
     "status": "draft",
     "title": "MCP facade of the core",
     "source": "product shape §2.3, ADR-0071, ADR-0082, ADR-0086, ADR-0095, ADR-0101, ADR-0103, ADR-0140, ADR-0157, ADR-0182"
@@ -26,10 +26,10 @@
   "C4": {
     "file": "c4-qb.openapi.json",
     "kind": "openapi",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "status": "vendored",
     "title": "qb /v1 API",
-    "source": "pasekahq/quota-balancer@541e0e6 (qb 0.7.0, pinned in ecosystem.lock)"
+    "source": "pasekahq/quota-balancer@30ddb5d (qb 0.7.1, pinned in ecosystem.lock)"
   },
   "C4G": {
     "file": "c4g-qb-gateway.openapi.json",
@@ -37,7 +37,7 @@
     "version": "1.5.0",
     "status": "vendored",
     "title": "qb model gateway",
-    "source": "pasekahq/quota-balancer@541e0e6 (qb 0.7.0) docs/openapi-gateway.json (pinned in ecosystem.lock)"
+    "source": "pasekahq/quota-balancer@30ddb5d (qb 0.7.1) docs/openapi-gateway.json (pinned in ecosystem.lock)"
   },
   "C5": {
     "file": "c5-gate.openapi.json",
@@ -50,7 +50,7 @@
   "C6": {
     "file": "c6-runtime-adapter.schema.json",
     "kind": "json-schema",
-    "version": "0.26.0",
+    "version": "0.28.0",
     "status": "draft",
     "title": "Runtime adapter",
     "source": "product shape §2.3, ADR-0102, ADR-0109, ADR-0138, ADR-0140, ADR-0170, ADR-0188, ADR-0194"
@@ -58,10 +58,10 @@
   "C7": {
     "file": "c7-garden.schema.json",
     "kind": "json-schema",
-    "version": "0.29.0",
+    "version": "0.38.4",
     "status": "draft",
     "title": "Garden",
-    "source": "product shape §2.3, ADR-0046, ADR-0047, ADR-0051, ADR-0055, ADR-0078, ADR-0080, ADR-0087, ADR-0096, ADR-0178, ADR-0181, ADR-0190, ADR-0199"
+    "source": "product shape §2.3, ADR-0046, ADR-0047, ADR-0051, ADR-0055, ADR-0078, ADR-0080, ADR-0087, ADR-0096, ADR-0178, ADR-0181, ADR-0190, ADR-0199, ADR-0202"
   },
   "C8": {
     "file": "c8-session-journal.schema.json",
@@ -74,17 +74,17 @@
   "C9": {
     "file": "c9-paseka-toml.schema.json",
     "kind": "json-schema",
-    "version": "0.39.0",
+    "version": "0.41.0",
     "status": "draft",
     "title": "paseka.toml",
-    "source": "ADR-0040, ADR-0046, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107, ADR-0114, ADR-0116, ADR-0128, ADR-0131, ADR-0129, ADR-0130, ADR-0140, ADR-0159, ADR-0172",
+    "source": "ADR-0040, ADR-0046, ADR-0047, ADR-0020, ADR-0016, ADR-0054, ADR-0051, ADR-0056, ADR-0071, ADR-0078, ADR-0083, ADR-0092, ADR-0096, ADR-0098, ADR-0102, ADR-0103, ADR-0107, ADR-0114, ADR-0116, ADR-0128, ADR-0131, ADR-0129, ADR-0130, ADR-0140, ADR-0159, ADR-0172, ADR-0204",
     "generate": "keys",
     "example": "docs/paseka.example.toml"
   },
   "C10": {
     "file": "c10-archive.schema.json",
     "kind": "json-schema",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "status": "draft",
     "title": "Archive",
     "source": "ADR-0051, ADR-0076, ADR-0078, ADR-0079"
@@ -92,7 +92,7 @@
   "C11": {
     "file": "c11-connector.schema.json",
     "kind": "json-schema",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "status": "draft",
     "title": "Source connector",
     "source": "ADR-0056, ADR-0191, ADR-0194"
@@ -100,7 +100,7 @@
   "C12": {
     "file": "c12-plugin.schema.json",
     "kind": "json-schema",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "status": "draft",
     "title": "Product plugin",
     "source": "ADR-0126, ADR-0129, ADR-0139, ADR-0143, ADR-0144, ADR-0147, ADR-0150, ADR-0151, ADR-0159, ADR-0160, ADR-0165, ADR-0167, ADR-0175, ADR-0177, ADR-0181, ADR-0187, ADR-0194"

@@ -1,6 +1,7 @@
 //! The connectors' live state (ADR-0159 section 6): each connector of the registry with the
 //! verdict of its check, `paseka-tg connector NAME` run with the host's config as `paseka doctor`
-//! runs it, every check of one request at once; and an OAuth connector's consent: its page with a
+//! runs it, every check of one request at once, then each connector that an installed package
+//! declares (ADR-0177 section 5); and an OAuth connector's consent: its page with a
 //! single-use `state` bound to the asking session, and the exchange of the code that comes back,
 //! run by `paseka-tg connector-grant NAME`, which stores the grant; and the registration of a
 //! custom connector, the user's MCP server, CLI program or HTTPS source read with a key from the
@@ -12,11 +13,11 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use std::thread;
+use std::thread::{self, Scope, ScopedJoinHandle};
 
 use paseka_contracts::config::Config;
 use paseka_contracts::generated::c11::{Manifest, Schedule, SourceAddresses, Transport};
-use paseka_contracts::generated::c12::{Refusal, RefusalCode};
+use paseka_contracts::generated::c12::{Connector as Declared, PluginClass, Refusal, RefusalCode};
 use paseka_contracts::plugin_client::{
     ConnectorAuthorization, ConnectorCapability, ConnectorEntry, ConnectorGrant,
     ConnectorGrantReason, ConnectorGuideStep, ConnectorService, ConnectorState,
@@ -29,6 +30,8 @@ use serde_json::{Map, Value};
 use super::{Host, internal, lock};
 use crate::connectors::{self as runner, API, Api, CUSTOM, CUSTOM_PROGRAM, MANIFEST, RECIPE};
 use crate::doctor::{self, Checked, Verdict};
+use crate::plugins::manifest::{Package, text_in};
+use crate::plugins::package_connector::{self, Found, Switch};
 use crate::plugins::run::refusal;
 
 /// How long a consent's `state` stays usable, in seconds.
@@ -55,29 +58,50 @@ struct Consent {
 pub struct Consents(Mutex<Vec<Consent>>);
 
 impl Host {
-    /// One entry per connector of the registry, in its order, its title, guide and services in
-    /// `lang` and an OAuth connector's redirect URI under `dashboard`; the checks run at once, so
-    /// the answer waits at most [`doctor::CONNECTOR_TIMEOUT`].
+    /// One entry per connector of the registry, in its order, then one per connector that an
+    /// installed package declares, by package name, its title, guide and services in `lang` and an
+    /// OAuth connector's redirect URI under `dashboard`; the checks run at once, so the answer waits
+    /// at most [`doctor::CONNECTOR_TIMEOUT`].
     pub fn connectors(&self, lang: &str, dashboard: Option<&str>) -> Vec<ConnectorEntry> {
         let config = Some(self.settings().config.as_path());
-        let checked: Vec<Checked> = thread::scope(|scope| {
+        let stash = self.settings().stash.as_deref();
+        let packages = self.packages();
+        let declared: Vec<(&Package, &Declared, Switch)> = packages
+            .iter()
+            .filter_map(|package| {
+                let switch = if self.enabled(package.name()) {
+                    Switch::On
+                } else {
+                    Switch::Off
+                };
+                Some((package, package.manifest.connector.as_ref()?, switch))
+            })
+            .collect();
+        let (checked, found): (Vec<Checked>, Vec<Found>) = thread::scope(|scope| {
             let runs: Vec<_> = CONNECTORS
                 .iter()
-                .map(|found| {
-                    thread::Builder::new()
-                        .name("connector-check".into())
-                        .spawn_scoped(scope, move || doctor::check(found, config))
+                .map(|found| start(scope, move || doctor::check(found, config)))
+                .collect();
+            let looks: Vec<_> = declared
+                .iter()
+                .map(|(package, connector, switch)| {
+                    start(scope, move || {
+                        package_connector::look(package, connector, switch, stash, config)
+                    })
                 })
                 .collect();
-            runs.into_iter()
-                .map(|run| match run {
-                    Ok(run) => run.join().unwrap_or_else(|_| {
-                        Checked::Unrunnable("the check's thread panicked".to_owned())
-                    }),
-                    Err(e) => Checked::Unrunnable(format!("the check's thread: {e}")),
-                })
-                .collect()
+            let checked = runs.into_iter().map(|run| ended(run).unwrap_or_else(|e| e));
+            let found = looks.into_iter().zip(&declared).map(|(look, declared)| {
+                ended(look).unwrap_or_else(|failed| Found::of(declared.1, &failed))
+            });
+            (checked.collect(), found.collect())
         });
+        let own = declared
+            .iter()
+            .zip(found)
+            .map(|((package, connector, _), found)| {
+                declared_entry(package, connector, found, lang)
+            });
         CONNECTORS
             .iter()
             .zip(checked)
@@ -90,6 +114,7 @@ impl Host {
                 }
                 entry
             })
+            .chain(own)
             .collect()
     }
 
@@ -455,6 +480,26 @@ impl Host {
     }
 }
 
+/// Starts `check` in a thread of `scope`.
+fn start<'scope, T: Send + 'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    check: impl FnOnce() -> T + Send + 'scope,
+) -> io::Result<ScopedJoinHandle<'scope, T>> {
+    thread::Builder::new()
+        .name("connector-check".into())
+        .spawn_scoped(scope, check)
+}
+
+/// What the check of [`start`] gave, else a check that could not run.
+fn ended<T>(run: io::Result<ScopedJoinHandle<'_, T>>) -> Result<T, Checked> {
+    match run {
+        Ok(run) => run
+            .join()
+            .map_err(|_| Checked::Unrunnable("the check's thread panicked".to_owned())),
+        Err(e) => Err(Checked::Unrunnable(format!("the check's thread: {e}"))),
+    }
+}
+
 /// The kind the manifest of the custom connector in `target` gives its wrapper with `--kind`.
 fn custom_kind(target: &Path) -> Result<String, Refusal> {
     let path = target.join(MANIFEST);
@@ -572,6 +617,47 @@ fn entry(found: &Connector, checked: &Checked, lang: &str) -> ConnectorEntry {
                 })
                 .collect()
         }),
+        services: None,
+        redirect_uri: None,
+    }
+}
+
+/// The entry of the connector that `package` declares, as `found`, its title and guide in `lang`.
+fn declared_entry(
+    package: &Package,
+    connector: &Declared,
+    found: Found,
+    lang: &str,
+) -> ConnectorEntry {
+    let links = connector.guide_links.as_deref().unwrap_or_default();
+    let guide = connector.guide.as_ref().map(|guide| {
+        let steps = match &guide.ru {
+            Some(ru) if lang == "ru" => ru,
+            _ => &guide.en,
+        };
+        steps
+            .iter()
+            .enumerate()
+            .map(|(i, text)| ConnectorGuideStep {
+                text: text.clone(),
+                links: (links.get(i))
+                    .filter(|link| !link.is_empty())
+                    .map(|link| vec![link.clone()]),
+            })
+            .collect()
+    });
+    ConnectorEntry {
+        name: package.name().to_owned(),
+        title: text_in(&package.manifest.title, lang),
+        capabilities: vec![match package.manifest.class {
+            PluginClass::Connector => ConnectorCapability::Source,
+            PluginClass::Product | PluginClass::Developer => ConnectorCapability::Tools,
+        }],
+        secret: found.secret,
+        state: found.state,
+        observed: found.observed,
+        todo: found.todo,
+        guide,
         services: None,
         redirect_uri: None,
     }

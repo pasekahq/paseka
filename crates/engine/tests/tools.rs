@@ -8,6 +8,7 @@ mod fake_gateway;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,8 +16,8 @@ use fake_gateway::{Scratch, dead};
 use paseka_contracts::generated::c4g;
 use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{
-    Context, DEDUP_STATUS_MESSAGE, Interrupt, KILL_GRACE, MAX_CONTENT_CHARS, MAX_LINE_LENGTH,
-    MAX_LINES, MAX_OUTPUT_CHARS, MAX_READ_CHARS, MAX_SCAN_BYTES, MAX_TIMEOUT_SECS,
+    Context, DEDUP_STATUS_MESSAGE, Interrupt, KILL_GRACE, MAX_CONTENT_CHARS, MAX_HELD_ENTRIES,
+    MAX_LINE_LENGTH, MAX_LINES, MAX_OUTPUT_CHARS, MAX_READ_CHARS, MAX_SCAN_BYTES, MAX_TIMEOUT_SECS,
     MAX_TOOL_ERROR_CHARS, Output, Registry, SPILL_CAP_CHARS, Tool, sanitize_tool_error, tool_error,
 };
 use serde_json::{Map, Value, json};
@@ -464,6 +465,40 @@ fn mode(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
+/// A process that left the command's group writes on after the call.
+#[test]
+fn terminal_says_when_output_still_arrives_at_its_end() {
+    let dir = Scratch::new();
+    // The pause lets `setsid` leave the group before the group is killed.
+    let writer = "setsid sh -c 'for i in $(seq 100); do echo tick; sleep 0.05; done' & sleep 0.5";
+    let out = run(&dir.0, "terminal", json!({"command": writer}));
+    let cut = body(&out);
+    assert!(
+        cut["output"].as_str().unwrap().starts_with("tick"),
+        "{cut:?}"
+    );
+    assert!(cut["output_incomplete"].is_string(), "{cut:?}");
+    assert!(!cut.contains_key("full_output_path"));
+
+    let out = run(
+        &dir.0,
+        "terminal",
+        json!({"command": format!("seq 1 30000; {writer}")}),
+    );
+    let cut = body(&out);
+    assert!(cut["output_incomplete"].is_string(), "{cut:?}");
+    let note = cut["truncation_note"].as_str().unwrap();
+    assert!(!note.contains("Full output"), "{note}");
+
+    // A silent one keeps the pipe open, but nothing is missing.
+    let out = run(
+        &dir.0,
+        "terminal",
+        json!({"command": "echo x; setsid sleep 5 & sleep 0.5"}),
+    );
+    assert_eq!(body(&out).len(), 3, "{out:?}");
+}
+
 #[test]
 fn terminal_output_within_the_cap_writes_no_spill_file() {
     let dir = Scratch::new();
@@ -813,6 +848,67 @@ fn terminal_exit_zero_of_other_shapes_and_read_only_heads_gets_no_hint() {
         "true",
     ] {
         assert_eq!(hinted(&dir.0, command), (json!(0), None), "{command}");
+    }
+}
+
+#[test]
+fn terminal_issue_list_without_the_texts_tells_how_to_read_all_in_one_call() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    let bin = dir.path("bin");
+    fs::create_dir(&bin).unwrap();
+    let gh = bin.join("gh");
+    fs::write(
+        &gh,
+        "#!/bin/sh\ncase \"$*\" in *closed*) ;; *) echo '137\tOPEN\tPrinted invoices look broken';; esac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("export PATH={}:$PATH", bin.display());
+    let hint = |command: &str| {
+        let (code, hint) = hinted(&dir.0, &format!("{path}; {command}"));
+        assert_eq!(code, 0, "{command}");
+        hint
+    };
+    for (command, missing) in [
+        ("gh issue list -R o/r", "no texts or comments of"),
+        (
+            "gh issue -R o/r list --state open",
+            "no texts or comments of",
+        ),
+        (
+            "gh --repo o/r issue ls | head -50",
+            "no texts or comments of",
+        ),
+        (
+            "cd / && GH_PAGER= gh issue list --repo=o/r --json number,title",
+            "no texts or comments of",
+        ),
+        (
+            "gh issue list -R o/r --json number,title,body",
+            "no comments of",
+        ),
+    ] {
+        let hint = hint(command).unwrap_or_else(|| panic!("{command}: no hint"));
+        for part in [
+            missing,
+            "--limit <N> --json number,title,body,comments",
+            "without it gh stops at 30",
+            "at most 100 comments",
+        ] {
+            assert!(hint.contains(part), "{command}: {hint}");
+        }
+    }
+    for command in [
+        "gh issue list -R o/r --limit 99 --json number,title,body,comments",
+        "gh issue list -R o/r --state closed",
+        "gh issue list --help",
+        "gh issue view 137 -R o/r",
+        "for n in $(gh issue list -R o/r | cut -f1); do gh issue view $n -R o/r; done",
+        "gh pr list -R o/r",
+        "echo gh issue list",
+    ] {
+        assert_eq!(hint(command), None, "{command}");
     }
 }
 
@@ -1175,6 +1271,50 @@ fn read_file_suggests_similar_files_when_not_found() {
     }
 }
 
+/// A PDF of two pages, the first with a line of text in two columns and the second with a line
+/// drawn and no text.
+const TWO_PAGE_PDF: &str = "%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R \
+/Resources << /Font << /F 6 0 R >> >> >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R >> endobj
+5 0 obj << /Length 74 >> stream
+BT /F 12 Tf 72 720 Td (Total due) Tj 200 0 Td (84.20 EUR by 14 March) Tj ET  
+endstream endobj
+6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+7 0 obj << /Length 19 >> stream
+0 0 m 100 100 l S  
+endstream endobj
+trailer << /Root 1 0 R >>
+";
+
+/// With the real `pdftotext`, which CI job `test` installs; skipped where it is missing.
+#[test]
+fn read_file_reads_the_text_layer_of_a_pdf_with_the_installed_pdftotext() {
+    if Command::new("pdftotext").arg("-v").output().is_err() {
+        eprintln!("skipped: no pdftotext on PATH (package poppler-utils)");
+        return;
+    }
+    let dir = Scratch::new();
+    fs::write(dir.path("bill.pdf"), TWO_PAGE_PDF).unwrap();
+    let out = run(&dir.0, "read_file", json!({"path": "bill.pdf"}));
+    assert!(!out.is_error, "{out:?}");
+    let body = body(&out);
+    let content = body["content"].as_str().unwrap();
+    let words: Vec<&str> = content.split_whitespace().collect();
+    assert_eq!(
+        words.join(" "),
+        "1|--- page 1 --- 2|Total due 84.20 EUR by 14 March 3|--- page 2 --- 4|(no text on this \
+         page) 5|"
+    );
+    let coverage = body["_coverage"].as_str().unwrap();
+    assert!(
+        coverage.contains("1 of 2 pages have little or no text: 2."),
+        "{coverage}"
+    );
+}
+
 #[test]
 fn read_file_refuses_binary_files_devices_and_special_files() {
     let dir = Scratch::new();
@@ -1342,6 +1482,54 @@ fn read_file_answers_an_unchanged_repeat_with_the_dedup_status_then_blocks() {
     assert_eq!(read_f(), blocked(4));
     assert!(!call("terminal", json!({"command": "true"})).is_error);
     assert_eq!(read_f(), Output::ok(stub));
+}
+
+#[test]
+fn read_file_returns_a_file_it_could_not_read_before() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    let path = dir.path("f.txt");
+    let allow = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(&path, "one\n").unwrap();
+    allow(0o000);
+    if fs::File::open(&path).is_ok() {
+        // Root reads a file of any mode.
+        return;
+    }
+    let call = session(&dir.0);
+    let read_f = || call("read_file", json!({"path": "f.txt"}));
+    let refused = read_f();
+    assert!(refused.is_error, "{refused:?}");
+    assert_eq!(body(&refused)["error"], "Permission denied: f.txt");
+    // The change of mode keeps the modification time.
+    allow(0o644);
+    let read = read_f();
+    assert!(read.content.contains("1|one"), "{read:?}");
+    assert!(read_f().content.contains("unchanged"));
+}
+
+#[test]
+fn read_file_remembers_no_read_it_answered_blocked() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    let path = dir.path("f.txt");
+    let allow = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(&path, "one\n").unwrap();
+    allow(0o000);
+    if fs::File::open(&path).is_ok() {
+        // Root reads a file of any mode.
+        return;
+    }
+    let call = session(&dir.0);
+    let read_f = || call("read_file", json!({"path": "f.txt"}));
+    for _ in 0..3 {
+        assert!(read_f().is_error);
+    }
+    allow(0o644);
+    let blocked = read_f();
+    assert!(blocked.content.contains("BLOCKED"), "{blocked:?}");
+    let again = read_f();
+    assert!(!again.content.contains("unchanged"), "{again:?}");
 }
 
 /// Moves the modification time of `path` one second on.
@@ -2124,6 +2312,90 @@ fn patch_v4a_reports_every_invalid_operation_and_changes_no_file() {
     );
 }
 
+/// A sparse file of 1 GiB: reading it would show in the time and the memory of the test.
+#[test]
+fn patch_refuses_a_file_over_its_size_limit_unread() {
+    let dir = Scratch::new();
+    let huge = |name: &str| {
+        fs::write(dir.path(name), "line\n".repeat(20_000)).unwrap();
+        let file = fs::File::options().write(true).open(dir.path(name));
+        file.unwrap().set_len(1 << 30).unwrap();
+    };
+    huge("a.log");
+    let edit = json!({"path": "a.log", "old_string": "line", "new_string": "x"});
+    let update = "*** Update File: a.log\n@@\n-line\n+x\n";
+    for out in [run(&dir.0, "patch", edit), v4a(&dir, update)] {
+        assert!(out.is_error, "{out:?}");
+        assert!(
+            out.content.contains("is 1024 MB, the limit is 4 MB"),
+            "{out:?}"
+        );
+    }
+    // Nothing is moved when a later Update of the same file is refused.
+    let both = "*** Move File: a.log -> b.log\n*** Update File: b.log\n@@\n+new\n";
+    let out = v4a(&dir, both);
+    assert!(out.content.contains("the limit is 4 MB"), "{out:?}");
+    assert!(dir.path("a.log").exists() && !dir.path("b.log").exists());
+    // A Move and a Delete change no text.
+    let moved = v4a(&dir, "*** Move File: a.log -> b.log\n");
+    assert!(!moved.is_error, "{moved:?}");
+    let deleted = v4a(&dir, "*** Delete File: b.log\n");
+    assert!(!deleted.is_error, "{deleted:?}");
+    assert!(!dir.path("a.log").exists() && !dir.path("b.log").exists());
+}
+
+#[test]
+fn patch_v4a_applies_a_second_edit_of_a_file_the_first_grows_over_the_limit() {
+    let dir = Scratch::new();
+    let filler = "x".repeat(4 * 1024 * 1024 - 100);
+    let long = "t".repeat(200);
+    // The second section applies after a replacing hunk and after one that only adds.
+    for first in [format!("-top\n+{long}\n"), format!("+{long}\n")] {
+        fs::write(dir.path("a.txt"), format!("top\n{filler}\nend\n")).unwrap();
+        let out = v4a(
+            &dir,
+            &format!("*** Update File: a.txt\n@@\n{first}*** Update File: a.txt\n@@\n-end\n+END\n"),
+        );
+        assert!(!out.is_error, "{first:.9}");
+        let text = fs::read_to_string(dir.path("a.txt")).unwrap();
+        assert!(text.len() > 4 * 1024 * 1024 && text.contains(&long) && text.contains("END"));
+    }
+}
+
+#[test]
+fn write_file_through_a_dangling_link_makes_its_target() {
+    use std::os::unix::fs::symlink;
+    let dir = Scratch::new();
+    symlink("made/target.txt", dir.path("link")).unwrap();
+    symlink("link", dir.path("second")).unwrap();
+    symlink("loop", dir.path("loop")).unwrap();
+    let write =
+        |path: &str, text: &str| run(&dir.0, "write_file", json!({"path": path, "content": text}));
+    for (path, text) in [("second", "one\n"), ("link", "two\n")] {
+        let out = write(path, text);
+        assert!(!out.is_error, "{out:?}");
+        assert_eq!(
+            fs::read_to_string(dir.path("made/target.txt")).unwrap(),
+            text
+        );
+        assert!(dir.path(path).symlink_metadata().unwrap().is_symlink());
+    }
+    let out = write("loop", "x\n");
+    assert!(out.is_error, "{out:?}");
+    assert!(dir.path("loop").symlink_metadata().unwrap().is_symlink());
+}
+
+#[test]
+fn write_file_keeps_the_mode_of_the_file_it_replaces() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Scratch::new();
+    fs::write(dir.path("run.sh"), "old\n").unwrap();
+    fs::set_permissions(dir.path("run.sh"), fs::Permissions::from_mode(0o750)).unwrap();
+    let input = json!({"path": "run.sh", "content": "new\n"});
+    assert!(!run(&dir.0, "write_file", input).is_error);
+    assert_eq!(mode(&dir.path("run.sh")), 0o750);
+}
+
 #[test]
 fn patch_v4a_never_moves_over_an_existing_file() {
     let dir = Scratch::new();
@@ -2804,6 +3076,17 @@ fn search_files_matches_a_long_line_as_a_whole() {
         ("needle", vec![1]),
         (r"\bneedle", vec![1]),
         ("needle.*", vec![1]),
+        // The longest match of an open-ended pattern runs to the end of the piece.
+        (r"\bneedlewide\b.*", vec![1]),
+        (r"\bneedle.*wide\b", vec![1]),
+        ("needle.*$", vec![1]),
+        // One whose end depends on text far after its start.
+        ("needle.*e $", vec![1]),
+        ("needle.*absent$", vec![]),
+        ("needle.{9000}", vec![1]),
+        (r"\bneedle.{9000,}e", vec![1]),
+        (r"^x+$", vec![2]),
+        (r"^y+\b", vec![]),
         // Only the ends of the line match an anchor, never those of a piece.
         ("^x", vec![2]),
         (r"x\b", vec![2]),
@@ -2821,6 +3104,37 @@ fn search_files_matches_a_long_line_as_a_whole() {
             .map(|m| m["line"].as_u64().unwrap())
             .collect();
         assert_eq!(found, lines, "{pattern}");
+        assert_eq!(body.get("_partial"), None, "{pattern}");
+    }
+}
+
+#[test]
+fn search_files_says_when_a_match_was_too_long_to_follow() {
+    let dir = Scratch::new();
+    let long = |start: &str| format!("{start} {}", "wide ".repeat(100_000));
+    let text = ["short", &long("first"), &long("second")].join("\n");
+    fs::write(dir.path("long.txt"), text).unwrap();
+    for pattern in [
+        "(first|second).*$",
+        "(first|second).*e $",
+        "(first|second)[^!]*!",
+    ] {
+        let (body, _) = search(&dir.0, json!({"pattern": pattern}));
+        assert_eq!(body["total_count"], 0, "{pattern}");
+        let note = body["_partial"].as_str().expect("a note");
+        assert!(
+            note.starts_with("2 long line(s)") && note.contains("./long.txt:2:"),
+            "{pattern}: {note}"
+        );
+    }
+    // A pattern without a long match misses nothing.
+    let (body, _) = search(&dir.0, json!({"pattern": "absent[0-9]{4}"}));
+    assert_eq!(body, json!({"total_count": 0}));
+    // A shorter match proves the line, and so does another match near its end.
+    for pattern in [r"\bfirst\b.*", "(first|wide).*$"] {
+        let (body, _) = search(&dir.0, json!({"pattern": pattern, "limit": 1}));
+        assert_eq!(body["matches"][0]["line"], 2, "{pattern}");
+        assert_eq!(body.get("_partial"), None, "{pattern}");
     }
 }
 
@@ -2835,9 +3149,79 @@ fn search_files_stops_at_the_byte_scan_limit() {
         body,
         json!({"total_count": 1, "matches": [
             {"path": "./a.txt", "line": 1, "content": "hit"},
-        ], "truncated": true, "limit_reason": "scan_limit"})
+        ], "truncated": true, "limit_reason": "scan_limit", "_incomplete": "NOT EVERYTHING WAS \
+           SEARCHED: the search goes in name order and stopped at ./b.txt, since it read 32 MiB of \
+           file content, the most one call reads. What comes from there on was not searched, so a \
+           match may still be there. Search the subdirectories one by one with `path`, or read \
+           fewer files with a `file_glob` such as '*.md'. A file larger than that is for terminal: \
+           `grep -nE <pattern> <file>`."})
     );
-    assert!(hint.is_some());
+    assert_eq!(hint, None, "no higher offset has more");
+    // More matches than the page shows: here a higher offset does have more.
+    tree(&dir, &[("a.txt", "hit\nhit\n")]);
+    let input = json!({"pattern": "hit", "limit": 1, "context": 1});
+    let (body, hint) = search(&dir.0, input);
+    assert_eq!(body["total_count"], 2);
+    assert!(body["_incomplete"].is_string(), "{body}");
+    assert!(hint.is_some_and(|hint| hint.contains("Use offset=1")));
+}
+
+/// `count` small files in directories of 250 under `dir/notes`, and `late.txt` after them all.
+fn many_files(dir: &Scratch, count: usize) {
+    for n in 0..count {
+        let folder = dir.path(&format!("notes/{:03}", n / 250));
+        if n % 250 == 0 {
+            fs::create_dir_all(&folder).unwrap();
+        }
+        fs::write(folder.join(format!("{n:05}.txt")), "nothing\n").unwrap();
+    }
+    tree(dir, &[("notes/zzz/late.txt", "the needle\n")]);
+}
+
+#[test]
+fn search_files_finds_the_last_of_more_than_20000_files_in_one_call() {
+    let dir = Scratch::new();
+    many_files(&dir, 20_500);
+    let (body, _) = search(&dir.0, json!({"pattern": "needle"}));
+    assert_eq!(
+        body,
+        json!({"total_count": 1, "matches": [
+            {"path": "./notes/zzz/late.txt", "line": 1, "content": "the needle"},
+        ]})
+    );
+    let (body, _) = search(&dir.0, json!({"pattern": "late*", "target": "files"}));
+    assert_eq!(
+        body,
+        json!({"total_count": 1, "files": ["./notes/zzz/late.txt"]})
+    );
+}
+
+#[test]
+fn search_files_names_the_directory_it_could_not_search_and_how_to_go_on() {
+    let dir = Scratch::new();
+    tree(&dir, &[("a.txt", "x\n"), ("z.txt", "needle\n")]);
+    fs::create_dir(dir.path("flat")).unwrap();
+    for n in 0..=MAX_HELD_ENTRIES {
+        fs::write(dir.path(&format!("flat/{n}")), "").unwrap();
+    }
+    for (input, command) in [
+        (json!({"pattern": "needle"}), "`grep -rnE <pattern> <dir>`"),
+        (
+            json!({"pattern": "z.txt", "target": "files"}),
+            "`find <dir> -name <glob>`",
+        ),
+    ] {
+        let (body, hint) = search(&dir.0, input);
+        assert_eq!(body["total_count"], 0);
+        assert_eq!(body["limit_reason"], "scan_limit");
+        let note = body["_incomplete"].as_str().unwrap();
+        for part in ["NOT EVERYTHING WAS SEARCHED", "stopped at ./flat,", command] {
+            assert!(note.contains(part), "{note}");
+        }
+        assert_eq!(hint, None);
+    }
+    let (body, _) = search(&dir.0, json!({"pattern": "needle", "path": "z.txt"}));
+    assert_eq!(body["total_count"], 1);
 }
 
 #[test]

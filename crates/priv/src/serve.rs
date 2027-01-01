@@ -12,16 +12,18 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::{Value, json};
 
 use crate::audit::{self, Record};
 use crate::child::{self, Outcome};
 use crate::policy::{self, Policy, Stdout};
+use crate::refusals::Refusals;
 use crate::wire::{self, Request};
 
 /// Connections of allowed uids handled at once; one more is answered `busy` at once.
 pub const MAX_CONNECTIONS: usize = 4;
-/// How long a peer may take to send its request line.
+/// How long a peer may take to send its whole request line, from the accept on.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a peer may take to read its reply.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -35,6 +37,9 @@ pub struct Options {
     pub socket: PathBuf,
     /// The audit file it appends to.
     pub audit: PathBuf,
+    /// The window in which a uid off the policy gets [`crate::refusals::LINES`] audit lines of its
+    /// own.
+    pub refusal_window: Duration,
 }
 
 struct Shared {
@@ -64,15 +69,37 @@ pub fn serve(opts: &Options) -> Result<(), String> {
         running: Mutex::new(()),
         active: AtomicUsize::new(0),
     });
+    let mut refusals = Refusals::new(opts.refusal_window);
     loop {
+        if let Some(due) = refusals.next_due()
+            && !connected_by(&listener, due)
+        {
+            audit_ended(&shared, &mut refusals);
+            continue;
+        }
         match listener.accept() {
-            Ok((stream, _)) => dispatch(&shared, stream),
+            Ok((stream, _)) => {
+                // Also the windows that ended while the accept slept.
+                audit_ended(&shared, &mut refusals);
+                dispatch(&shared, stream, &mut refusals);
+            }
             Err(e) => {
                 // EMFILE and the like: do not spin on them.
                 eprintln!("paseka-priv: accept: {e}");
                 thread::sleep(Duration::from_millis(100));
             }
         }
+    }
+}
+
+/// Waits for a connection until `due`; whether to accept now.
+fn connected_by(listener: &UnixListener, due: Instant) -> bool {
+    let left = Timespec::try_from(due.saturating_duration_since(Instant::now())).ok();
+    match poll(&mut [PollFd::new(listener, PollFlags::IN)], left.as_ref()) {
+        Ok(ready) => ready > 0,
+        Err(rustix::io::Errno::INTR) => false,
+        // The accept waits, or names the listener's error.
+        Err(_) => true,
     }
 }
 
@@ -104,7 +131,8 @@ impl Drop for Slot {
 
 /// Refuses a uid off the policy and a connection past [`MAX_CONNECTIONS`] here, in the accept
 /// thread, without reading the request: no local user outside `allowed_uids` can hold a slot.
-fn dispatch(shared: &Arc<Shared>, mut stream: UnixStream) {
+/// Of a uid's many refusals `refusals` leaves some without an audit line of their own.
+fn dispatch(shared: &Arc<Shared>, mut stream: UnixStream, refusals: &mut Refusals) {
     let started = Instant::now();
     let (mut rec, uid) = record_for(&stream);
     let refusal = if !uid.is_some_and(|u| shared.policy.allowed_uids.contains(&u)) {
@@ -117,14 +145,17 @@ fn dispatch(shared: &Arc<Shared>, mut stream: UnixStream) {
     };
     if let Some(reason) = refusal {
         let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let reason = finish(shared, &mut rec, None, reason, started);
+        let reason = if reason == "busy" || refusals.admit(uid, started) {
+            finish(shared, &mut rec, None, reason, started)
+        } else {
+            reason
+        };
         let _ = stream.write_all(&wire::refused(reason));
         return;
     }
     let slot = Slot(Arc::clone(shared));
     let spawned = thread::Builder::new().name("call".into()).spawn(move || {
         let slot = slot;
-        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
         let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
         let reply = answer(&slot.0, &mut stream, &mut rec, started);
         let _ = reply.write(&mut stream);
@@ -173,7 +204,7 @@ impl Reply {
 
 /// The reply of one connection; the audit line is written before it returns.
 fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: Instant) -> Reply {
-    let (request, passed) = match wire::read_request(stream) {
+    let (request, passed) = match wire::read_request(stream, started + READ_TIMEOUT) {
         Ok((line, fd)) => (wire::decode(&line), fd),
         Err(fault) => (Err(fault), None),
     };
@@ -233,12 +264,15 @@ fn answer(shared: &Shared, stream: &mut UnixStream, rec: &mut Record, started: I
             return refuse(rec, "audit_failed");
         }
     };
-    let outcome = match child::run(
-        &command_line,
-        Duration::from_secs(cmd.timeout_s),
-        cmd.max_output_bytes,
-        stdout,
-    ) {
+    // Checked again: a program installed after the start was not there then.
+    let owner = rustix::process::geteuid().as_raw();
+    let ran = policy::check_command(&command_line, owner)
+        .map_err(io::Error::other)
+        .and_then(|()| {
+            let timeout = Duration::from_secs(cmd.timeout_s);
+            child::run(&command_line, timeout, cmd.max_output_bytes, stdout)
+        });
+    let outcome = match ran {
         Ok(o) => o,
         Err(e) => {
             eprintln!("paseka-priv: {}: {e}", cmd.id);
@@ -303,23 +337,77 @@ fn finish(
         "duration_ms",
         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     );
+    if write_audit(shared, rec, file) {
+        decision
+    } else {
+        "audit_failed"
+    }
+}
+
+/// Closes the windows of `refusals` that ended, each with one line for the refusals in it that got
+/// no line of their own.
+fn audit_ended(shared: &Shared, refusals: &mut Refusals) {
+    for burst in refusals.ended(Instant::now()) {
+        let (uid, count, since) = (burst.uid, burst.unlisted, burst.since);
+        let rec = Record::repeated(uid, "refused:uid_not_allowed", count, since);
+        write_audit(shared, &rec, None);
+    }
+}
+
+/// Writes the line of `rec` to stderr and to the audit file, `file` when it is already open;
+/// whether the file has it.
+fn write_audit(shared: &Shared, rec: &Record, file: Option<fs::File>) -> bool {
     let text = rec.line();
     eprintln!("paseka-priv: audit {text}");
     let written = match file {
         Some(mut f) => audit::append(&mut f, &text),
         None => audit::open(&shared.audit).and_then(|mut f| audit::append(&mut f, &text)),
     };
-    match written {
-        Ok(()) => decision,
-        Err(e) => {
-            eprintln!("paseka-priv: audit {}: {e}", shared.audit.display());
-            "audit_failed"
-        }
+    if let Err(e) = &written {
+        eprintln!("paseka-priv: audit {}: {e}", shared.audit.display());
     }
+    written.is_ok()
 }
 
 fn line(value: &Value) -> Vec<u8> {
     let mut bytes = value.to_string().into_bytes();
     bytes.push(b'\n');
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// A program put there after the start was not there to be checked then.
+    #[test]
+    fn a_program_another_account_can_replace_does_not_run() {
+        let dir = std::env::temp_dir().join(format!("paseka-priv-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let (tool, ran) = (dir.join("tool"), dir.join("ran"));
+        std::fs::copy("/usr/bin/touch", &tool).expect("program");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).expect("chmod");
+        let text = format!(
+            "allowed_uids = [1]\n[[command]]\nid = \"late\"\nargv = [{:?}, {:?}]\n",
+            tool.display().to_string(),
+            ran.display().to_string()
+        );
+        let shared = Shared {
+            policy: policy::parse(&text).expect("policy"),
+            audit: dir.join("audit.jsonl"),
+            running: Mutex::new(()),
+            active: AtomicUsize::new(0),
+        };
+        let (mut client, mut stream) = UnixStream::pair().expect("pair");
+        client
+            .write_all(b"{\"op\":\"run\",\"id\":\"late\",\"args\":[]}\n")
+            .expect("request");
+        let mut rec = Record::new(1, 1, 1);
+        let reply = answer(&shared, &mut stream, &mut rec, Instant::now());
+        assert_eq!(reply.header, wire::refused("exec_failed"));
+        assert!(!ran.exists(), "it ran");
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
 }

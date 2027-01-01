@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
-from fake_head import UNCLASSIFIED, WORK_401, head_stream
+from fake_head import REFUSED, UNCLASSIFIED, WORK_401, head_stream
 from test_audit345 import report_run
 from test_hive import (EXECUTORS, Clock, InProcessRunners, dots_card, env, events_of, fake_time, mk,  # noqa: F401
                        panel_card)
@@ -337,6 +337,40 @@ def test_a_poisoned_session_counts_as_one_handled_run(world):
     assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': 'worker provider session_poisoned'})])
 
 
+def refused(world, rid):
+    """The vendor refused the answer of run `rid`: its log's last event, its exit and the class its runner records."""
+    run = world[-1].run(rid)
+    log = head_stream('claude', WORK_401, REFUSED, stop_reason='refusal')
+    Path(run['run_dir'], 'head.log').write_text('\n'.join(log))
+    world[1].execute("UPDATE runs SET vendor='claude' WHERE id=?", (rid,))
+    ended(world, rid, 1, None, provider_failure=heads.REFUSAL)
+
+
+@pytest.mark.parametrize('card', [{}, {'assignee': 'claude', 'executors': EXECUTORS}], ids=['any', 'assigned'])
+def test_a_refused_worker_blocks_its_card_and_no_other_vendor_is_tried(world, card):
+    _, conn, d, _ = world
+    fetched = []
+    cid = mk(conn, '[ok] refused', **card)
+    rid = started(world, cid)
+    refused(world, rid)
+    conn.execute("DELETE FROM meta WHERE key='limits'")
+    d.limits_fetcher = lambda cfg: fetched.append(1) or {}
+    reason = f'worker: the vendor claude refused to answer: {REFUSED}'
+    assert handled(conn, d, cid) == (1, [('blocked', {'reason': reason, 'round': 1})])
+    assert (cooling(conn), fetched) == (set(), [])
+
+
+def test_a_clarification_the_refused_head_did_not_see_gets_its_round(world):
+    _, conn, d, _ = world
+    cid = mk(conn, '[ok] refused')
+    rid = started(world, cid)
+    sid = api.steer(conn, cid, 'leave the exploit out', actor='owner')
+    refused(world, rid)
+    assert handled(conn, d, cid) == (1, [
+        ('steer_handoff', {'run': rid, 'round': 1, 'run_status': 'exited', 'steers': [sid]})])
+    assert api.card_row(conn, cid)['state'] == 'queued'
+
+
 def test_a_head_that_exited_on_a_vendor_error_gets_a_round_with_its_last_lines(world):
     _, conn, d, runs = world
     cid = mk(conn, '[ok] vendor error')
@@ -344,7 +378,7 @@ def test_a_head_that_exited_on_a_vendor_error_gets_a_round_with_its_last_lines(w
     run = runs.run(rid)
     Path(run['run_dir'], 'head.log').write_text('\n'.join(head_stream(run['vendor'], WORK_401, UNCLASSIFIED)))
     ended(world, rid, 1)
-    assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': 'worker exited: exit 1'})])
+    assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': f'worker exited: exit 1: {UNCLASSIFIED}'})])
     feedback = api.card_row(conn, cid)['feedback']
     assert feedback.startswith(f'Run {rid} (worker) ended without a result: exit 1.\n')
     assert UNCLASSIFIED in feedback
@@ -401,6 +435,18 @@ def test_an_identical_report_goes_on_when_the_owner_steered_since_the_earlier_ru
 
 
 # ── a worker run its provider failed ─────────────────────────────────────
+
+def test_the_vendor_error_in_a_reason_is_one_short_line_without_credentials(world):
+    _, conn, d, runs = world
+    cid = mk(conn, '[ok] vendor error')
+    rid = started(world, cid)
+    run = runs.run(rid)
+    said = 'API Error: malformed vendor stream:\n  token=abc123 ' + 'x' * 300
+    Path(run['run_dir'], 'head.log').write_text('\n'.join(head_stream(run['vendor'], WORK_401, said)))
+    ended(world, rid, 1)
+    shown = ('API Error: malformed vendor stream: token=[REDACTED] ' + 'x' * 300)[:200]
+    assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': f'worker exited: exit 1: {shown}'})])
+
 
 def test_a_successful_via_run_ends_only_the_cooldown_of_its_via(world, tmp_path):
     cfg, conn, d, _ = world
@@ -573,6 +619,18 @@ def test_a_crashed_reviewer_starts_a_round_with_its_break_context(world, tmp_pat
     assert (card['state'], card['feedback']) == ('queued', without_result(rid, 'reviewer', error))
 
 
+@pytest.mark.parametrize('verdict', [None, 'FAIL'])
+def test_a_refused_reviewer_blocks_the_card_unless_it_had_written_its_verdict(world, tmp_path, verdict):
+    _, conn, d, _ = world
+    cid = in_check(conn, review=(verdict, 'The totals are wrong.' if verdict else None))
+    (tmp_path / 'head.log').write_text('\n'.join(head_stream('claude', WORK_401, REFUSED, stop_reason='refusal')))
+    conn.execute("""UPDATE runs SET vendor='claude', exit_code=1, provider_failure=?, run_dir=?
+                    WHERE card_id=? AND role='reviewer'""", (heads.REFUSAL, str(tmp_path), cid))
+    reason = f'reviewer: the vendor claude refused to answer: {REFUSED}'
+    assert handled(conn, d, cid) == (1, [] if verdict else [('blocked', {'reason': reason, 'round': 1})])
+    assert api.card_row(conn, cid)['state'] == ('check' if verdict else 'blocked')
+
+
 @pytest.mark.parametrize('verdict,report,status,reason,feedback', [
     ('FAIL', 'The totals are wrong.\nNotes:\nrename the column', 'exited', 'review FAIL by fake', 'The totals are wrong.'),
     (None, 'I could not decide.', 'exited', 'review no verdict by fake', 'I could not decide.'),
@@ -640,6 +698,16 @@ def test_a_failed_member_is_retried_naming_why_and_backs_off_unless_its_provider
     reason = f"panel {runs.run(rid)['member']} {why}"
     assert handled(conn, d, cid) == (1, [('retry', {'round': 1, 'reason': reason, **delay})])
     assert api.card_row(conn, cid)['state'] == 'running'
+
+
+def test_a_refused_member_blocks_the_panel(world):
+    cfg, conn, d, runs = world
+    cid = panel_card(conn, cfg)
+    rid = started(world, cid)
+    refused(world, rid)
+    reason = f"panel {runs.run(rid)['member']}: the vendor claude refused to answer: {REFUSED}"
+    assert handled(conn, d, cid) == (1, [('blocked', {'reason': reason, 'round': 1})])
+    assert cooling(conn) == set()
 
 
 def test_a_failed_member_leaves_the_cards_feedback_to_the_other_members(world):

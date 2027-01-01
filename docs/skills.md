@@ -19,11 +19,13 @@ The core's skills:
 | `hive-tasks` | tasks, reminders and recurring checks on the hive |
 | `mail-triage` | going through the inbox, summaries and reply drafts |
 | `inbound-documents` | documents, scans and files you send: filing, reading, deadlines and obligations |
-| `daily-briefings` | the morning and evening briefing |
+| `daily-briefings` | the morning and evening briefing, and where the answers to the evening summary go |
 | `grounded-search` | research with a source for every claim |
+| `ummanu-sprints` | sprints of ummanu: opening one, telling you how it stands, settling its questions and passing on your answers; there only while `ummanu.url` is set |
 
 An upgrade rewrites `core/` to the new release's skills and removes a core skill the release no
-longer ships; it never touches another file there. To change how the assistant does one of these
+longer ships; it never touches another file there. After you set or remove `ummanu.url`, the next
+start of `paseka-plugins` adds or removes `ummanu-sprints`. To change how the assistant does one of these
 things, write your own skill beside them, or turn a core skill off by its name in
 `engine.disabled_skills`.
 

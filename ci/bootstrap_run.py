@@ -42,6 +42,8 @@ script and a copy ``*.sh`` running ``--uninstall`` run themselves, an idempotent
 ``--release-dir``, a changed bot name and ``--lang ru`` rewriting only ``paseka.toml`` beside its
 backup, and its sha256 in ``bootstrap.sha256``, and restarting the engine only after a fake
 engine's owner session stops running its turn,
+in another HOME a run cut by SIGHUP in that wait, and one whose ``enable --now`` fails, each followed
+by a run that reloads the user manager and restarts every enabled service and by one that changes nothing,
 a rerun without ``--lang`` under an English ``LANG`` taking the stored ``ru`` without a terminal
 and offering it at the language prompt on a pseudo-terminal, both changing nothing, a stored
 language ``de`` named in one line and replaced by ``ru`` of a Russian ``LANG`` without a terminal,
@@ -56,7 +58,8 @@ baseline's grammar, a rerun changing nothing and ``--provider claude`` over it f
 both, in another HOME ``--provider chatgpt`` of profile full setting no hive up and saying why in
 one line, with no hive file, ``claude-hive`` or Claude Code, ``paseka.toml`` without the hive's
 tables and the other units of profile full enabled or left out as for claude, a rerun printing
-the line again and changing nothing,
+the line again and changing nothing, an empty ``connectors.dir`` there leaving the connector runner
+out and disabling it for what it lacks, an empty ``connectors.enabled`` keeping it,
 ``--profile minimal`` disabling the units of profile full, a rerun without ``--profile`` keeping
 minimal and ``--profile full`` enabling them again (the hive's units staying with ``hive.toml``),
 ``hive-watchdog.env`` removed making a rerun leave the watchdog timer out and disable it without
@@ -77,16 +80,21 @@ removing it,
 reruns keeping the sections, keys and values the owner added to
 ``paseka.toml``, a rerun adding the web tools' keys ``engine.web_helper``, ``web_base_url`` and
 ``web_store`` and, once the qbd bearer of root mode is there, ``api.qbd_bearer_file`` a
-``paseka.toml`` lacks and keeping custom values of them and a ``night.max_usd`` byte for byte, a
+``paseka.toml`` lacks and keeping custom values of them and a ``night.max_usd`` byte for byte, one over a commented bot name and language and two owner ids
+changing nothing, one whose ``install.sh`` fails leaving ``paseka.toml`` and the token as they were, a
 plugin file and then a unit file that ``install.manifest`` lists and the release no longer
 ships removed and named by a rerun, which restarts the units, after a reload of the user
 manager for the unit file, a rerun from a release whose hive has another build identity restarting
 the enabled services, ``paseka-hive.service`` and ``paseka-hive-mcp.service`` among them, once
 ``install.sh`` pointed ``hive/current`` at it, and a rerun of that release restarting none, a
 corrupted archive refused before any write, a repository without a release
-refused with one line naming ``--release-dir``, an uninstall removing the binaries, the backup
-``paseka-backup`` among them, through the install record, the units, and the plugin files of
-``install.manifest`` with the manifest, and keeping an edited plugin file, named, a file of the
+refused with one line naming ``--release-dir``, a 403 of the API refused with one line naming
+``--tag``, for ``--uninstall`` without it, profile full with ``TMPDIR`` on a ``noexec`` mount refused
+before any write with one line naming ``TMPDIR`` and profile minimal installed there, an uninstall
+naming the Claude Code the install added and not one that was there before, an uninstall removing the binaries, the backup
+``paseka-backup`` among them, through the install record, the units, and the plugin and
+connector files of ``install.manifest`` with the manifest and, untouched, the connectors'
+directory, and keeping an edited file of each, named, a file of the
 owner's beside them, the
 configuration, the token file, the state, paseka-backup's repository and cache directories, named,
 and a slice that was there before, with a ``hive.toml``
@@ -101,7 +109,8 @@ Mode ``root``, ``python3 ci/bootstrap_run.py root RELEASE_DIR WORKDIR QB_DIR``, 
 and qb's source archive ``source.tar.gz`` at the pin, which the fake GitHub serves at the paths of
 ``ecosystem.lock``; a fake OAuth token endpoint on loopback port 443 is the login's token_url and
 a fake Bot API answers the account's ``paseka-tg``. Root without ``--user`` refused; a corrupted
-qb download refused before any write; profile ``full`` on a PATH without ``restic`` asking a
+qb download refused before any write; profile ``full`` with ``TMPDIR`` on a ``noexec`` mount refused
+before any write; profile ``full`` on a PATH without ``restic`` asking a
 recording ``apt-get`` for exactly ``restic`` and refused with one line when it fails, naming the
 ``universe`` component and ``add-apt-repository universe`` when apt cannot locate ``restic`` or has
 no installation candidate for it, and with both tools calling no ``apt-get`` before the missing
@@ -174,13 +183,16 @@ the account's linger on and its manager up, every file of its home its own
 with the installer's modes, its user units without the engine's, the clients' drop-ins
 ``90-system-engine.conf``, ``paseka-backup``'s among them, with the bytes of
 ``client-no-userns.conf``, the gateway with the kept credential, and the engine's system units with ``--sandbox`` (ADR-0117): its drop-in 05, the
-drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``; none of the
+drop-in of ``--deny`` and without 40, accepted by ``systemd-analyze verify``, and the engine answering
+``paseka status`` under them; none of the
 bootstrap's system unit files and drop-ins a link or naming an ``Alias=`` and no service of the
 system manager inactive or failed with a main process, which keeps its reloads safe under a live
-sshd; the system engine stopped giving ``paseka doctor``'s ``FAIL
+sshd; a tool of plugin ``nutrition`` answering a call made inside the sandboxed engine's mount
+namespace with the bearer file its ``paseka.toml`` names; ``paseka doctor`` exiting 0, as it does after profile full moved to minimal, with the sockets
+of the garden and the archive named as off; the system engine stopped, inactive and not failed, giving ``paseka doctor``'s ``FAIL
 units`` naming ``system paseka-engine.service`` and its ``journalctl -u``, and a socket file nobody
-listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``; an idempotent
-rerun naming profile ``system``; an uninstall removing the system units, qb, the
+listens on at ``engine.c6_socket`` its ``FAIL sockets`` with ``Connection refused``, and the engine
+answering again after its start; an idempotent rerun naming profile ``system``; an uninstall removing the system units, qb, the
 usage ledger's directory, the account install and the linger it turned on while keeping the
 account, its home, ``paseka.toml``, the token, the state and the qb credentials; a second
 uninstall doing nothing. Then, on a second
@@ -224,6 +236,7 @@ import pwd
 import re
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -287,6 +300,7 @@ MODEL = ".local/share/paseka/garden/e5-small/model.paseka-infer"
 PARTS = ".local/share/paseka"
 MANIFEST = f"{PARTS}/install.manifest"
 PLUGINS = f"{PARTS}/plugins"
+CONNECTOR_DIR = f"{PARTS}/connectors"
 TOKEN = "123456789:SyntheticTokenForTheBootstrapTest_x-1"
 OWNER = "4242"
 MINIMAL = ("paseka-engine.service", "paseka-inbox.service", "paseka-tg.service", "paseka-plugins.service", "paseka-api.service")
@@ -302,6 +316,7 @@ REPLICATION_UNITS = (REPLICATE, "paseka-backup-replica-watch.timer",
                      "paseka-backup-replica-check.timer")
 SYNTHETIC_SPOOL = "/srv/paseka-check/spool"
 WATCHDOG_TIMER = "paseka-hive-watchdog.timer"
+CONNECTOR_UNIT = "paseka-connectors.service"
 # The units of profile full left out until the configuration their daemons read exists; the
 # night timer is not among them, the template's [night] being its configuration, nor the
 # connector runner, the template's [connectors] being its (issue #1016), nor the hive's tools and
@@ -316,6 +331,8 @@ NIGHT_TIMER = "paseka-night.timer"
 FULL_READY = tuple(u for u in FULL_EXTRA if u not in (*NEEDS_CONFIG, "paseka-backup.timer"))
 # The start of the one line naming the units a run left out, each with what it lacks.
 LEFT_OUT = "left out until what each lacks is there, then rerun bootstrap.sh: "
+# Why a run disabled a unit it had enabled, when the profile still holds it.
+LACKING = "(configuration or a program it needs is missing)"
 SOUL_TEMPLATE = ROOT / "deploy/SOUL.md.in"
 # The route aliases of the gateway, the model the role of deploy/qb/qbd.toml.in runs on the step
 # of each (never one below Sonnet), and the context window paseka.toml gives each: the one of
@@ -438,16 +455,18 @@ SECRETS = {"bot token": TOKEN.split(":")[1]}
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
-    """GitHub's release downloads, source archives and releases listing from ``routes``."""
+    """GitHub's release downloads, source archives and releases listing from ``routes``, or the
+    error ``errors`` holds for a path."""
 
     routes: dict[str, bytes] = {}
+    errors: dict[str, int] = {}
     seen: list[str] = []
 
     def do_GET(self) -> None:  # noqa: N802 - the handler's name is fixed by http.server
         self.seen.append(self.path)
         body = self.routes.get(self.path)
-        if body is None:
-            self.send_error(404)
+        if body is None or self.path in self.errors:
+            self.send_error(self.errors.get(self.path, 404))
             return
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -505,13 +524,15 @@ class Run:
         self.log = work / "systemctl.log"
         systemctl = self.tools / "systemctl"
         # With SYSTEMCTL_HIVE set, each call also logs where that link (hive/current) points then.
+        # A call that starts with SYSTEMCTL_FAIL fails.
         systemctl.write_text(
             '#!/bin/sh\n'
             'if [ -n "${SYSTEMCTL_HIVE:-}" ]; then\n'
             '  printf \'%s at %s\\n\' "$*" "$(readlink "$SYSTEMCTL_HIVE")" >> "$SYSTEMCTL_LOG"\n'
             'else\n'
             '  printf \'%s\\n\' "$*" >> "$SYSTEMCTL_LOG"\n'
-            'fi\n', encoding="utf-8")
+            'fi\n'
+            'case "$*" in "${SYSTEMCTL_FAIL:-never}"*) exit 1 ;; esac\n', encoding="utf-8")
         systemctl.chmod(0o755)
         # No claude either: profile full runs Claude Code's installer when none is there.
         self.path = path_without(work / "path", (*BACKUP_TOOLS, "claude"), os.environ["PATH"])
@@ -1003,6 +1024,15 @@ def serve(release: Path, work: Path) -> tuple[http.server.ThreadingHTTPServer, s
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
+def noexec_dir() -> Path:
+    """A new directory on a file system mounted noexec that the current account may write to:
+    /run/lock on Ubuntu."""
+    for root in ("/run/lock", "/dev/shm"):
+        if os.access(root, os.W_OK) and os.statvfs(root).f_flag & os.ST_NOEXEC:
+            return Path(tempfile.mkdtemp(prefix="paseka-noexec-", dir=root))
+    raise Failure("neither /run/lock nor /dev/shm is a writable noexec mount")
+
+
 def run(release: Path, work: Path) -> bool:
     work.mkdir(parents=True, exist_ok=True)
     server, base = serve(release, work)
@@ -1453,6 +1483,78 @@ def run(release: Path, work: Path) -> bool:
         return (f"a rerun adds {web} and [api] {api} to a paseka.toml without them and keeps "
                 f"{custom} and night.max_usd 0.5 byte for byte")
 
+    def answers_kept() -> str:
+        """A rerun without answers takes the bot name and the language from lines with a comment and
+        a list of two owner ids, and changes nothing: the lines keep their comments and
+        engine.owner_session the chat it names."""
+        original = toml.read_text(encoding="utf-8")
+        config = tomllib.loads(original)
+        session, owner = config["engine"]["owner_session"], config["telegram"]["owner_ids"]
+        text = original
+        for line, edited in (
+                (f'bot_name = "{config["engine"]["bot_name"]}"', "{} # the short one"),
+                (f'language = "{config["engine"]["language"]}"', "{}  # of the household"),
+                (f'owner_ids = "{owner}"', f'owner_ids = "77, {owner}"')):
+            if text.count(f"\n{line}\n") != 1:
+                raise Failure(f"paseka.toml does not hold the line {line!r} once")
+            text = text.replace(f"\n{line}\n", f"\n{edited.format(line)}\n")
+        toml.write_text(text, encoding="utf-8")
+        before, calls = snapshot(home), len(bootstrap.calls())
+        done = bootstrap(home, ("--release-dir", str(release)), env={"LANG": "en_US.UTF-8"})
+        ok(done)
+        diff = changed(before, snapshot(home))
+        kept = toml.read_text(encoding="utf-8")
+        toml.write_text(original, encoding="utf-8")
+        if "nothing changed" not in done.stdout or new_calls(calls) or diff or kept != text:
+            raise Failure(f"a rerun over comments and two owner ids changed {diff}, called "
+                          f"{new_calls(calls)}: {done.stdout[-800:]}")
+        return (f"a rerun without answers keeps the commented bot_name and language, owner_ids "
+                f"\"77, {owner}\" and owner_session {session} byte for byte")
+
+    def install_refused() -> str:
+        """A rerun whose install.sh fails leaves paseka.toml and the token as they were, without a
+        backup or a systemctl call, though this release's file differs, and bootstrap.pending; the
+        next one writes both, restarts the services and removes the marker."""
+        key = 'main_channel = "telegram"\n'
+        original = toml.read_text(encoding="utf-8")
+        if original.count(key) != 1:
+            raise Failure(f"paseka.toml does not hold {key.strip()!r} once")
+        toml.write_text(original.replace(key, ""), encoding="utf-8")
+        other = work / "other-token"
+        other.write_text(TOKEN + "x\n", encoding="utf-8")
+        flags = ("--release-dir", str(release), "--token-file", str(other))
+        files = (toml, token, confdir / "bootstrap.sha256")
+        pending = confdir / "bootstrap.pending"
+        before = [f.read_bytes() for f in files]
+        present, calls = set(confdir.iterdir()), len(bootstrap.calls())
+        binary = bindir / "paseka-web"
+        shipped = binary.read_bytes()
+        binary.write_bytes(b"an earlier release\n")
+        bindir.chmod(0o555)
+        try:
+            done = bootstrap(home, flags)
+        finally:
+            bindir.chmod(0o755)
+        said = done.stderr.strip().splitlines()
+        if done.returncode != 1 or not said or \
+                not said[-1].startswith("bootstrap.sh: install: deploy/install.sh failed on "):
+            raise Failure(f"want install.sh to fail, got exit {done.returncode}: {done.stderr!r}")
+        if [f.read_bytes() for f in files] != before or new_calls(calls) or \
+                set(confdir.iterdir()) != present | {pending}:
+            raise Failure(f"a refused install left no {pending.name}, changed paseka.toml, the token, their "
+                          f"record or the files beside them, or called {new_calls(calls)}")
+        done = bootstrap(home, flags)
+        ok(done)
+        if key not in toml.read_text(encoding="utf-8") or token.read_text(encoding="utf-8") != f"{TOKEN}x\n" \
+                or binary.read_bytes() != shipped:
+            raise Failure("the next run does not put the binary, paseka.toml and the token in place")
+        want = ["--user daemon-reload", "--user restart " + " ".join(FULL_SERVICES)]
+        if new_calls(calls) != want or pending.exists():
+            raise Failure(f"systemctl calls {new_calls(calls)}, want {want}; {pending.name} left: {pending.exists()}")
+        toml.write_text(original, encoding="utf-8")
+        token.write_text(TOKEN + "\n", encoding="utf-8")
+        return f"{said[-1]!r} with paseka.toml and the token untouched, no call; the next run writes both and {want}"
+
     def removed() -> str:
         """A file of install.sh's manifest that the release no longer ships is removed by a rerun,
         which then restarts the units like any change; a unit file first reloads the user manager
@@ -1566,6 +1668,82 @@ def run(release: Path, work: Path) -> bool:
                 f"after {waited[0]!r} and "
                 f"{ended[0]!r}")
 
+    def resumed() -> str:
+        """A run whose ssh connection drops while it waits for the owner's turn, and one whose
+        ``enable --now`` fails, each leave bootstrap.pending: the same command again restarts every
+        enabled service, though the files are as they should be, and the run after it nothing."""
+        other = work / "home-resumed"
+        other.mkdir()
+        conf = other / ".config/paseka"
+        pending, record = conf / "bootstrap.pending", conf / "bootstrap.record"
+        args = ("--release-dir", str(release), "--profile", "minimal", *answers)
+        ok(bootstrap(other, args))
+        if pending.exists():
+            raise Failure(f"a finished install leaves {pending}")
+
+        def again_after(what: str, args: tuple[str, ...], want: list[str]) -> None:
+            if not pending.exists():
+                raise Failure(f"{what} leaves no {pending}")
+            calls = len(bootstrap.calls())
+            done = bootstrap(other, args)
+            ok(done)
+            if new_calls(calls) != want or "nothing changed" in done.stdout or pending.exists():
+                raise Failure(f"the run after {what} called {new_calls(calls)}, want {want}; "
+                              f"{pending.name} left: {pending.exists()}; {done.stdout[-800:]}")
+            before, calls = snapshot(other), len(bootstrap.calls())
+            done = bootstrap(other, args)
+            ok(done)
+            if new_calls(calls) or "nothing changed" not in done.stdout or changed(before, snapshot(other)):
+                raise Failure(f"the second run after {what} called {new_calls(calls)}: {done.stdout[-800:]}")
+
+        c6 = bootstrap.runtime / "paseka/c6.sock"
+        c6.parent.mkdir(exist_ok=True)
+        engine = BusyEngine(c6, f"agent:main:telegram:dm:{OWNER}", busy=1000)
+        dropped = (*args, "--bot-name", "Dropped")
+        calls = len(bootstrap.calls())
+        with tempfile.TemporaryFile() as out:
+            running = subprocess.Popen(["sh", str(SCRIPT), *dropped], stdin=subprocess.DEVNULL, cwd=ROOT,
+                                       env=bootstrap.environ(other, None), stdout=out,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 120
+                while engine.calls == 0 and running.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                waited = engine.calls > 0
+                if running.poll() is None:
+                    os.killpg(running.pid, signal.SIGHUP)
+                status = running.wait(timeout=30)
+            finally:
+                if running.poll() is None:
+                    os.killpg(running.pid, signal.SIGKILL)
+                engine.close()
+                c6.unlink(missing_ok=True)
+            out.seek(0)
+            said = out.read().decode(errors="replace")
+        if not waited or status != 130 or new_calls(calls):
+            raise Failure(f"want exit 130 in the wait for the owner's turn and no systemctl call, got "
+                          f"{status}, {engine.calls} status calls, {new_calls(calls)}: {said[-800:]}")
+        bootstrap.clean()
+        reload, restart = "--user daemon-reload", "--user restart "
+        again_after("a dropped connection", dropped, [reload, restart + " ".join(MINIMAL)])
+
+        # A unit that the release has and the record of the install before it does not.
+        new, others = MINIMAL[-1], [u for u in recorded(other) if u != MINIMAL[-1]]
+        lines = record.read_text(encoding="utf-8").splitlines(keepends=True)
+        record.write_text("".join(x for x in lines if x != f"enabled {new}\n"), encoding="utf-8")
+        failing = (*args, "--bot-name", "Failing")
+        enable = f"--user enable --now {new}"
+        refused(bootstrap(other, failing, env={"SYSTEMCTL_FAIL": "--user enable"}), enable)
+        again_after("a failed enable --now", failing, [reload, enable, restart + " ".join(others)])
+
+        refused(bootstrap(other, (*args, "--bot-name", "Left"), env={"SYSTEMCTL_FAIL": "--user restart"}),
+                "--user restart")
+        ok(bootstrap(other, ("--uninstall",)))
+        if pending.exists():
+            raise Failure(f"--uninstall leaves {pending}")
+        return (f"SIGHUP in the wait for the owner's turn, then a failed {enable!r}: the next run "
+                f"restarts {MINIMAL} and {others}, the one after it nothing; --uninstall removes the marker")
+
     def language_kept() -> str:
         """A rerun without --lang under an English LANG takes the stored ru: without a terminal
         it changes nothing, and on a terminal its language prompt offers ru."""
@@ -1576,7 +1754,7 @@ def run(release: Path, work: Path) -> bool:
         if "nothing changed" not in done.stdout or new_calls(calls) or changed(before, snapshot(home)):
             raise Failure(f"a rerun without --lang changed {changed(before, snapshot(home))}, "
                           f"called {new_calls(calls)}: {done.stdout[-800:]}")
-        prompt = "Language / Язык (ru, en) ["
+        prompt = f"{russian_text('ask_language')} ["
 
         def enter(seen: str, typed: int) -> bytes | None:
             return b"\n" if typed == 0 and prompt in seen else None
@@ -1624,7 +1802,7 @@ def run(release: Path, work: Path) -> bool:
     chooser_args = ("--release-dir", str(release), "--profile", "minimal", "--token-file",
                     str(bootstrap.token_file), "--owner-id", OWNER, "--bot-name", RU_NAME)
 
-    language = "Language / "
+    language = f"{russian_text('ask_language')} ["
 
     def choose(provider: bytes) -> Callable[[str, int], bytes | None]:
         """Types ru at the language prompt, then ``provider`` at the Russian provider question."""
@@ -1778,6 +1956,37 @@ def run(release: Path, work: Path) -> bool:
                 f"{BACKUP_TIMER} ({backup}) and {sorted(lacking)} as for claude; a rerun printed "
                 "the line again and changed nothing")
 
+    def emptied() -> str:
+        """An empty connectors.enabled, which enables no connector, keeps the connector runner's
+        unit; an empty connectors.dir, which the runner refuses, leaves the unit out and disables
+        it, the reason being what it lacks and not the profile; the directory back enables it
+        again."""
+        toml_at = chatgpt_full / ".config/paseka/paseka.toml"
+        previous = toml_at.read_text(encoding="utf-8")
+        said = []
+        for key, off in (("enabled", False), ("dir", True)):
+            [line] = re.findall(rf'(?m)^{key} = "[^"]+"$', previous.split("\n[connectors]\n")[1]
+                                .split("\n[")[0])
+            toml_at.write_text(previous.replace(f"\n{line}\n", f'\n{key} = ""\n', 1),
+                               encoding="utf-8")
+            calls = len(bootstrap.calls())
+            done = bootstrap(chatgpt_full, ("--release-dir", str(release)))
+            ok(done)
+            want = [f"--user disable --now {CONNECTOR_UNIT}"] if off else []
+            reason = left_out(done).get(CONNECTOR_UNIT, "")
+            if new_calls(calls) != want or off != (f"lacks connectors.{key} (empty)" in reason) or \
+                    off != (f"disabled and stopped {CONNECTOR_UNIT} {LACKING}" in done.stdout):
+                raise Failure(f"connectors.{key} empty: calls {new_calls(calls)}, want {want}; "
+                              f"left out for {reason!r}: {done.stdout[-1200:]}")
+            said.append(f"connectors.{key} empty: {want}, {reason!r}")
+            toml_at.write_text(previous, encoding="utf-8")
+        calls = len(bootstrap.calls())
+        ok(bootstrap(chatgpt_full, ("--release-dir", str(release))))
+        want = [f"--user enable --now {CONNECTOR_UNIT}"]
+        if new_calls(calls) != want:
+            raise Failure(f"connectors.dir back: calls {new_calls(calls)}, want {want}")
+        return f"{'; '.join(said)}; connectors.dir back: {want}"
+
     def recorded(at: Path) -> list[str]:
         lines = (at / ".config/paseka/bootstrap.record").read_text(encoding="utf-8").splitlines()
         return [line.removeprefix("enabled ") for line in lines if line.startswith("enabled ")]
@@ -1795,6 +2004,8 @@ def run(release: Path, work: Path) -> bool:
                 "profile minimal" not in record or left_out(done):
             raise Failure(f"--profile minimal: calls {new_calls(calls)}, want {down}; recorded "
                           f"{recorded(home)}; record {record}; {done.stdout[-800:]}")
+        if "(not in profile minimal)" not in done.stdout or LACKING in done.stdout:
+            raise Failure(f"--profile minimal gives another reason: {done.stdout[-800:]}")
         before, calls = snapshot(home), len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release)))
         ok(done)
@@ -1831,6 +2042,8 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != off or recorded(home) != [*MINIMAL, *others] or watchdog_env.exists():
             raise Failure(f"without hive-watchdog.env: systemctl calls {new_calls(calls)}, want "
                           f"{off}; recorded {recorded(home)}; written again {watchdog_env.exists()}")
+        if f"disabled and stopped {WATCHDOG_TIMER} {LACKING}" not in done.stdout:
+            raise Failure(f"want {WATCHDOG_TIMER} disabled {LACKING}: {done.stdout[-800:]}")
         watchdog_env.write_text(kept_env, encoding="utf-8")
         calls = len(bootstrap.calls())
         done = bootstrap(home, ("--release-dir", str(release)))
@@ -1863,6 +2076,23 @@ def run(release: Path, work: Path) -> bool:
         if f"/{PLUGINS}/" in done.stdout or "install.manifest" in done.stdout:
             raise Failure(f"without a manifest the uninstall named a plugin file: {done.stdout[-800:]}")
         return f"profile full without restic, then --uninstall without install.manifest: {want}"
+
+    def connectors_uninstalled() -> str:
+        """An untouched install of profile full leaves no connector after --uninstall."""
+        other = work / "home-connectors"
+        other.mkdir()
+        ok(bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers)))
+        files = sorted(p for p in (other / CONNECTOR_DIR).rglob("*") if p.is_file())
+        if not files:
+            raise Failure(f"the install put no file into {other / CONNECTOR_DIR}")
+        done = bootstrap(other, ("--uninstall",))
+        ok(done)
+        lines = done.stdout.splitlines()
+        unnamed = [str(p) for p in (*files, other / CONNECTOR_DIR) if f"removed {p}" not in lines]
+        if (other / CONNECTOR_DIR).exists() or unnamed:
+            raise Failure(f"the uninstall left files under {other / CONNECTOR_DIR} or did not name {unnamed}: "
+                          f"{done.stdout[-800:]}")
+        return f"{len(files)} connector files and their directories removed and named"
 
     def hive_families(other: Path, config: Path) -> str:
         """A rerun over a hive.toml whose ladder has the ids earlier releases wrote: each names its
@@ -2103,13 +2333,81 @@ def run(release: Path, work: Path) -> bool:
             raise Failure("the refused run wrote into HOME or called systemctl")
         return f"an empty releases listing: {message!r}"
 
+    def api_limit() -> str:
+        """GitHub answers 403 once the address has used up its anonymous API requests: the message
+        names --tag, which an install takes and an uninstall does not."""
+        empty = work / "home-limit"
+        empty.mkdir()
+        calls = len(bootstrap.calls())
+        latest, releases = f"/repos{REPO}/releases/latest", f"/repos{REPO}/releases?per_page=30"
+        Fake.errors.update({latest: 403, releases: 403})
+        try:
+            stable = refused(bootstrap(empty, answers, piped=True), "release", latest, "HTTP 403", "--tag")
+            nightly = refused(bootstrap(empty, ("--channel", "nightly", *answers), piped=True),
+                              "release", releases, "HTTP 403", "--tag")
+            removal = refused(bootstrap(empty, ("--uninstall",), piped=True), "release", "HTTP 403")
+            printed = refused(bootstrap(empty, ("--print-tag",), piped=True), "release", "HTTP 403")
+        finally:
+            Fake.errors.clear()
+        if "--tag" in removal + printed:
+            raise Failure(f"--tag helps neither --uninstall nor --print-tag: {removal!r}, {printed!r}")
+        if any(empty.iterdir()) or new_calls(calls):
+            raise Failure("a refused run wrote into HOME or called systemctl")
+        return f"HTTP 403 of the API: {stable!r}; {nightly!r}; with --uninstall {removal!r}"
+
+    def no_exec() -> str:
+        """Profile full with a temporary directory mounted noexec stops before any write and names
+        TMPDIR; profile minimal, which runs nothing from there, installs."""
+        where = noexec_dir()
+        other = work / "home-noexec"
+        other.mkdir()
+        calls = len(bootstrap.calls())
+        try:
+            env = {"TMPDIR": str(where)}
+            message = refused(bootstrap(other, ("--profile", "full", *answers), env=env),
+                              "work", "noexec", "TMPDIR", "nothing was installed")
+            if any(other.iterdir()) or new_calls(calls) or any(where.iterdir()):
+                raise Failure(f"the refused run wrote into HOME or {where} or called systemctl")
+            ok(bootstrap(other, ("--release-dir", str(release), "--profile", "minimal", *answers), env=env))
+        finally:
+            shutil.rmtree(where, ignore_errors=True)
+        return f"TMPDIR on a noexec mount: {message!r}, nothing written; profile minimal installs"
+
+    def additions_named() -> str:
+        """The uninstall names the Claude Code the install added, and does not name one that was
+        there before."""
+        named = {}
+        for had in (False, True):
+            other = work / f"home-claude-{had}"
+            claude, added = other / ".local/bin/claude", other / ".config/paseka/bootstrap.claude"
+            if had:
+                claude.parent.mkdir(parents=True)
+                claude.write_text("#!/bin/sh\necho the owner\'s own\n", encoding="utf-8")
+                claude.chmod(0o755)
+            else:
+                other.mkdir()
+            ok(bootstrap(other, ("--release-dir", str(release), "--profile", "full", *answers)))
+            if added.exists() == had:
+                raise Failure(f"with a claude there before ({had}) {added} exists: {added.exists()}")
+            done = bootstrap(other, ("--uninstall",))
+            ok(done)
+            named[had] = [x for x in done.stdout.splitlines() if x.startswith(f"kept {claude}")]
+            if not claude.exists() or added.exists():
+                raise Failure(f"the uninstall removed {claude} or left {added}")
+        if len(named[False]) != 1 or "Claude Code" not in named[False][0] or named[True]:
+            raise Failure(f"the uninstall names claude as {named}")
+        return f"claude added by the install: {named[False][0]!r}; one that was there before: not named"
+
     def uninstall() -> str:
         listed = [line.partition("  ")[2] for line in
                   (home / MANIFEST).read_text(encoding="utf-8").splitlines()
                   if line and not line.startswith("#")]
         plugin_files = [home / PARTS / rel for rel in listed if rel.startswith("plugins/")]
+        plugin_files += [home / PARTS / rel for rel in listed if rel.startswith("connectors/")]
         edited, own = plugin_files[0], home / PLUGINS / "owners" / "notes.md"
-        edited.write_bytes(edited.read_bytes() + b"\n")
+        connector = next(p for p in plugin_files if p.name == "connector.json")
+        for path in (edited, connector):
+            path.write_bytes(path.read_bytes() + b"\n")
         own.parent.mkdir()
         own.write_text("the owner's own\n", encoding="utf-8")
         backups = (home / ".local/share/paseka-backup", home / ".cache/paseka-backup")
@@ -2122,12 +2420,14 @@ def run(release: Path, work: Path) -> bool:
         if new_calls(calls) != want:
             raise Failure(f"systemctl calls {new_calls(calls)}, want {want}")
         lines = done.stdout.splitlines()
-        gone = [p for p in plugin_files[1:] if p.exists() or f"removed {p}" not in lines]
+        gone = [p for p in plugin_files if p not in (edited, connector)
+                and (p.exists() or f"removed {p}" not in lines)]
         if (gone or (home / MANIFEST).exists() or f"removed {home / MANIFEST}" not in lines
-                or not own.is_file() or not edited.is_file()
-                or not any(x.startswith(f"kept {edited}: ") for x in lines)):
+                or not own.is_file()
+                or not all(p.is_file() and any(x.startswith(f"kept {p}: ") for x in lines)
+                           for p in (edited, connector))):
             raise Failure(f"the uninstall left or did not name {gone}, or the manifest, or did not "
-                          f"keep {edited} (edited, named) and {own}: {done.stdout[-800:]}")
+                          f"keep {edited} and {connector} (edited, named) and {own}: {done.stdout[-800:]}")
         left = [b for b in BINS if (bindir / b).exists()]
         left += [u for u in UNIT_FILES if u != PRESENT_SLICE and (unitdir / u).exists()]
         if sandbox_dir.exists():
@@ -2149,8 +2449,8 @@ def run(release: Path, work: Path) -> bool:
         return (f"{want}; binaries, units, the sandbox drop-in, the garden's model and both records removed; {PRESENT_SLICE} of before, "
                 "paseka.toml, the token file, the state directory and paseka-backup's repository "
                 "and cache kept and named; "
-                f"{len(plugin_files) - 1} plugin files of install.manifest and the manifest removed, "
-                "an edited one kept and named, the owner's file beside them kept")
+                f"{len(plugin_files) - 2} plugin and connector files of install.manifest and the "
+                "manifest removed, an edited one of each kept and named, the owner's file beside them kept")
 
     def uninstall_again() -> str:
         before, calls = snapshot(home), len(bootstrap.calls())
@@ -2172,6 +2472,7 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap outside a checkout runs the release's script", released),
             check("bootstrap idempotent", again),
             check("bootstrap changed bot name", renamed),
+            check("bootstrap after an interrupted or failed run", resumed),
             check("bootstrap rerun offers the stored language", language_kept),
             check("bootstrap replaces a stored language other than ru or en", language_unknown),
             check("bootstrap asks the provider on a fresh install", provider_asked),
@@ -2179,9 +2480,11 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap refuses another provider value", provider_refused),
             check("bootstrap provider chatgpt chosen on a terminal, profile minimal", chatgpt_chosen),
             check("bootstrap provider chatgpt, profile full without the hive", chatgpt_without_hive),
+            check("bootstrap full profile leaves out a unit with an empty key", emptied),
             check("bootstrap --profile minimal kept by a rerun", minimal_kept),
             check("bootstrap full profile leaves out a unit until it is configured", configured),
             check("bootstrap full profile without restic uninstalled", full_uninstall),
+            check("bootstrap uninstall removes the connectors", connectors_uninstalled),
             check("bootstrap backup timer once its tools are there", backup_tools),
             check("bootstrap replication", replication),
             check("bootstrap garden model sources", model_sources),
@@ -2189,10 +2492,15 @@ def run(release: Path, work: Path) -> bool:
             check("bootstrap --sandbox", sandboxed),
             check("bootstrap keeps the owner's paseka.toml", owner_kept),
             check("bootstrap adds the keys a paseka.toml lacks and keeps set ones", keys_kept),
+            check("bootstrap keeps commented answers and two owner ids", answers_kept),
+            check("bootstrap writes paseka.toml only after install.sh succeeded", install_refused),
             check("bootstrap takes install.sh's removed files as a change", removed),
             check("bootstrap restarts the hive's services onto a switched release", hive_switched),
             check("bootstrap corrupted asset", corrupted),
             check("bootstrap no release", no_release),
+            check("bootstrap GitHub's API limit", api_limit),
+            check("bootstrap a noexec temporary directory", no_exec),
+            check("bootstrap uninstall names the Claude Code it added", additions_named),
             check("bootstrap uninstall", uninstall),
             check("bootstrap uninstall again", uninstall_again),
         ]
@@ -2457,6 +2765,26 @@ print(body.decode(errors="replace"))
 """
 
 
+# One call of the tool argv[2] with the arguments argv[3] on the MCP server argv[1] of paseka.toml
+# argv[4], with the bearer of the env_file it names, as the engine sends it; prints the tool's result.
+MCP_CALL = """
+import json, sys, tomllib, urllib.request
+with open(sys.argv[4], "rb") as f:
+    server = tomllib.load(f)["engine"]["mcp"][sys.argv[1]]
+with open(server["env_file"], encoding="utf-8") as f:
+    headers = dict([f.read().strip().split("=", 1)])
+headers |= {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+def post(message):
+    request = urllib.request.Request(server["url"], json.dumps({"jsonrpc": "2.0", **message}).encode(), headers)
+    with urllib.request.urlopen(request, timeout=30) as answer:
+        return answer.headers.get("Mcp-Session-Id"), json.loads(answer.read() or b"{}")
+headers["Mcp-Session-Id"] = post({"id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-11-25", "capabilities": {}}})[0]
+print(json.dumps(post({"id": 2, "method": "tools/call", "params": {
+    "name": sys.argv[2], "arguments": json.loads(sys.argv[3])}})[1]["result"]))
+"""
+
+
 def run_root(release: Path, work: Path, qb: Path) -> bool:
     work.mkdir(parents=True, exist_ok=True)
     for name in (ACCOUNT, CHATGPT_ACCOUNT):
@@ -2487,6 +2815,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     rrecord = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.record")
     chatgpt_rrecord = Path(f"/var/lib/paseka/bootstrap.{CHATGPT_ACCOUNT}.record")
     rsums = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.sha256")
+    rpackages = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.packages")
     kept_locale = Path(f"/var/lib/paseka/bootstrap.{ACCOUNT}.ru.txt")
     linger = Path(f"/var/lib/systemd/linger/{ACCOUNT}")
     github = ("--github", base, "--github-api", base)
@@ -2657,6 +2986,28 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     def apt_calls(log: Path) -> list[str]:
         return log.read_text(encoding="utf-8").splitlines()
 
+    def root_no_exec() -> str:
+        """Profile full as root with a temporary directory mounted noexec stops before any write."""
+        where = noexec_dir()
+        try:
+            done = sudo("env", f"TMPDIR={where}", "sh", str(SCRIPT), "--user", ACCOUNT, "--profile", "full",
+                        "--tag", TAG, *github, *answers)
+            message = refused(done, "work", "noexec", "TMPDIR", "nothing was installed")
+            if any(where.iterdir()):
+                raise Failure(f"the refused run left files in {where}")
+        finally:
+            sudo("rm", "-rf", str(where))
+        try:
+            pwd.getpwnam(ACCOUNT)
+        except KeyError:
+            pass
+        else:
+            raise Failure("the refused run created the account")
+        left = qb_absent() + [str(p) for p in (rrecord, linger) if p.exists()]
+        if left:
+            raise Failure(f"the refused run wrote {left}")
+        return f"TMPDIR on a noexec mount: {message!r}; no account, qb file, group or record made"
+
     def backup_packages() -> str:
         """Profile full as root asks apt-get for exactly the missing one of the backup tools, names
         the universe component when apt has no candidate for it, and with both on PATH calls no
@@ -2725,8 +3076,9 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         absent, _ = apt_full(f"touch {packages}/sqlite3; chmod 0755 {packages}/sqlite3", args=())
         message = refused(absent, "packages", "restic is not on PATH after apt-get install restic")
         diff = changed(before, installed_files())
-        if diff or timer() == "enabled":
-            raise Failure(f"the refused run changed {diff[:5]} or enabled {BACKUP_TIMER}")
+        if diff != [str(rpackages)] or root_read(str(rpackages)) != "sqlite3\n" or timer() == "enabled":
+            raise Failure(f"the refused run changed {diff[:5]}, not only {rpackages} naming sqlite3, or "
+                          f"enabled {BACKUP_TIMER}")
         (packages / "sqlite3").unlink()
         put = " ".join(f"touch {packages}/{c}; chmod 0755 {packages}/{c};" for c in BACKUP_TOOLS)
         done, _ = apt_full(put, args=(), source=("--tag", TAG))
@@ -2765,8 +3117,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"paseka-plugins.service is {host!r}, paseka plugin list: "
                           f"{listing.stdout.strip()} {listing.stderr.strip()}")
         hive = hive_running(home)
-        return (f"apt-get install leaving restic absent: {message!r}, nothing written, "
-                f"{BACKUP_TIMER} not enabled; one putting both on PATH: {line!r}, "
+        return (f"apt-get install leaving restic absent: {message!r}, nothing written "
+                f"but the sqlite3 it added recorded, {BACKUP_TIMER} not enabled; one putting both on PATH: {line!r}, "
                 f"{BACKUP_TIMER} and {NIGHT_TIMER} enabled for {ACCOUNT} in {home}, "
                 f"paseka-plugins.service active with {plugins}; the model asset handed over "
                 f"and installed with [garden.embedder], {dense}; {hive}")
@@ -3172,6 +3524,52 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return ("a rerun without a terminal: qb kept, the login skipped, no file written, no "
                 "systemctl call, which its Russian summary line says")
 
+    def qb_down() -> str:
+        """The install run again starts what is enabled but down, and its summary line names each
+        start: qbd.socket and the gateway stopped by hand, then a qbd.socket that failed with the
+        start limit of a qbd that did not start. Route main is ready after both runs."""
+        rerun = ("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
+
+        def socket_state() -> str:
+            return sudo("systemctl", "is-active", "qbd.socket").stdout.strip()
+
+        def started(done: subprocess.CompletedProcess[str], *calls: str) -> None:
+            ok(done)
+            last = done.stdout.splitlines()[-1]
+            missing = [x for x in calls if x not in last]
+            gateway = as_account("systemctl", "--user", "is-active", "qb-gateway.service").stdout.strip()
+            if missing or socket_state() != "active" or gateway != "active":
+                raise Failure(f"qbd.socket is {socket_state()}, the gateway {gateway}, and the "
+                              f"summary line lacks {missing}: {last}")
+            signed_in()
+
+        if sudo("systemctl", "stop", "qbd.socket").returncode != 0 or \
+                as_account("systemctl", "--user", "stop", "qb-gateway.service").returncode != 0:
+            raise Failure("cannot stop qbd.socket and the gateway")
+        started(sudo(*rerun), "started qbd.socket", f"started qb-gateway.service of {ACCOUNT}")
+
+        broken = "/run/systemd/system/qbd.service.d"
+        try:
+            made = [sudo("systemctl", "stop", "qbd.service"), sudo("mkdir", "-p", broken),
+                    sudo("tee", f"{broken}/99-broken.conf", stdin=b"[Service]\nExecStart=\nExecStart=/bin/false\n"),
+                    sudo("systemctl", "daemon-reload")]
+            if any(x.returncode != 0 for x in made):
+                raise Failure(f"cannot break qbd.service: {[x.stderr.strip() for x in made]}")
+            for _ in range(40):
+                if socket_state() == "failed":
+                    break
+                # A connection starts qbd, which fails and is restarted up to its start limit.
+                sudo("curl", "--silent", "--max-time", "1", "--unix-socket", "/run/qb/qb.sock", "http://qb/v1/state")
+                time.sleep(0.5)
+            else:
+                raise Failure(f"qbd.socket is {socket_state()}, not failed, with a qbd that does not start")
+        finally:
+            sudo("rm", "-rf", broken)
+            sudo("systemctl", "daemon-reload")
+        started(sudo(*rerun), "started qbd.socket")
+        return ("qbd.socket and qb-gateway.service stopped, then qbd.socket failed by qbd's start "
+                "limit: each rerun started them, named that in its summary line, and route main is ready")
+
     def root_provider() -> str:
         """The root record of the claude install names no provider and reads as claude: a rerun
         with --provider chatgpt fails naming both before any write, and --provider claude, which
@@ -3488,9 +3886,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     def qb_uninstall() -> str:
         _, home = account()
         paths = qb_paths(home)
-        done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
+        # backup_installed left the two packages its apt-get installed on this PATH.
+        done = sudo("env", f"PATH={packages}:{farm}", "sh", str(SCRIPT), "--user", ACCOUNT, "--uninstall")
         ok(done)
-        lines_of(done, f"removed {paths['usage']}")
+        lines_of(done, f"removed {paths['usage']}", f"removed {rpackages}",
+                 f"kept the Ubuntu packages {' '.join(BACKUP_TOOLS)}, which bootstrap.sh installed")
         listed = entries(str(home))
         left = qb_absent() + [p for p in (paths["gateway"], paths["unit"], paths["dropin"], paths["usage"])
                               if p in listed]
@@ -3507,7 +3907,24 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 "credential and "
                 f"{ACCOUNT} kept and named")
 
+    def engine_answers(when: str) -> str:
+        """The owner session's line of ``paseka status``, for which the system engine answers a C6
+        request, once the unit is active; a Failure after 20 s."""
+        _, home = account()
+        for _ in range(40):
+            state = sudo("systemctl", "is-active", "paseka-engine.service").stdout.strip()
+            lines = as_account(f"{home}/.local/bin/paseka", "status").stdout.splitlines()
+            session = [x for x in lines if x.startswith("session: ") and not x.startswith("session: unknown")]
+            if state == "active" and session:
+                return session[0]
+            time.sleep(0.5)
+        said = sudo("journalctl", "--no-pager", "-o", "cat", "-n", "12", "-u", "paseka-engine.service")
+        raise Failure(f"{when} the system paseka-engine.service is {state} and paseka status says {lines}; "
+                      f"journal: {' | '.join(said.stdout.splitlines())}")
+
     def system() -> str:
+        # As on a new account: the plugins' host writes its bearer file during this install.
+        sudo("rm", "-f", f"{account()[1]}/.local/state/paseka/plugins/mcp.env")
         done = sudo("sh", "-s", "--", "--user", ACCOUNT, "--profile", "system", "--sandbox", "--deny", DENY,
                     *github, *answers, stdin=SCRIPT.read_bytes(), cwd=cwd)
         ok(done)
@@ -3573,6 +3990,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                                  capture_output=True, text=True, check=False, timeout=30)
         if enabled.stdout.strip() != "enabled":
             raise Failure(f"the system paseka-engine.service is {enabled.stdout.strip()}")
+        session = engine_answers("after the install")
         found.update(installed_files())
         return (f"from a pipe, --profile system on {ACCOUNT} (uid {uid}): bot_name Buzz of --bot-name, linger on, "
                 f"user@{uid}.service active, {len(listed)} entries of the home its own, binaries "
@@ -3581,7 +3999,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 f"{CLIENT_SOURCE.name}; paseka.toml, the token and the qb files 0600; user "
                 f"units {dict(zip(MINIMAL, units))}, qb-gateway.service active with the kept "
                 f"credential; system units with drop-ins {dropins} accepted by systemd-analyze "
-                "verify, paseka-engine.service enabled")
+                f"verify, paseka-engine.service enabled and answering: {session}")
 
     def reloads() -> str:
         """What keeps the system manager's daemon-reloads safe under a live sshd: no unit file or
@@ -3611,20 +4029,74 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         return (f"{len(files)} system files of the bootstrap, no link or Alias= among them; "
                 f"{len(units)} services of the system manager, none inactive or failed with a main process")
 
+    def healthy_doctor(where: str) -> str:
+        """The sockets line of ``paseka doctor`` as the account once it exits 0, which names the
+        garden's and the archive's sockets as off; a Failure after 20 s."""
+        _, home = account()
+        lines: list[str] = []
+        for _ in range(40):
+            done = as_account(f"{home}/.local/bin/paseka", "doctor")
+            lines = done.stdout.splitlines()
+            if done.returncode == 0:
+                break
+            time.sleep(0.5)
+        else:
+            raise Failure(f"paseka doctor {where} does not exit 0: "
+                          f"{[x for x in lines if not x.startswith('ok ')]}")
+        sockets = [x for x in lines if x.startswith("ok sockets: ")]
+        if not sockets or not sockets[0].endswith("; garden.socket, memory.socket off in profile minimal"):
+            raise Failure(f"paseka doctor {where} does not name the daemons that are off: {sockets}")
+        return sockets[0]
+
+    def full_to_minimal() -> str:
+        """The install of profile full moved to minimal, whose paseka.toml keeps [garden] and
+        [memory]: paseka doctor exits 0."""
+        done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--profile", "minimal", "--tag", TAG, *github)
+        ok(done)
+        active = as_account("systemctl", "--user", "is-active", "paseka-garden.service",
+                            "paseka-memory.service").stdout.split()
+        if active != ["inactive", "inactive"]:
+            raise Failure(f"profile minimal left the garden and the archive {active}")
+        return f"exit 0 after profile full: {healthy_doctor('after the move to profile minimal')}"
+
+    def system_plugin() -> str:
+        """A tool of plugin nutrition called from inside the mount namespace of the sandboxed
+        engine, with its paseka.toml and the env_file that one names; the plugin off again after."""
+        uid, home = account()
+        gid = pwd.getpwnam(ACCOUNT).pw_gid
+        pid = subprocess.run(["systemctl", "show", "--property=MainPID", "--value", "paseka-engine.service"],
+                             capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+        if pid == "0":
+            raise Failure("the system paseka-engine.service has no main process")
+        paseka = f"{home}/.local/bin/paseka"
+        ok(as_account(paseka, "plugin", "enable", "nutrition"))
+        try:
+            done = sudo("nsenter", f"--target={pid}", "--mount", f"--setuid={uid}", f"--setgid={gid}", "--wdns=/",
+                        "python3", "-c", MCP_CALL, "plugins", "nutrition_find", '{"query": "synthetic"}',
+                        f"{home}/.config/paseka/paseka.toml")
+            if done.returncode != 0 or json.loads(done.stdout).get("isError") is not False:
+                raise Failure(f"nutrition_find in the engine's namespace: exit {done.returncode} "
+                              f"{done.stdout.strip()[-300:]} {done.stderr.strip()[-300:]}")
+        finally:
+            ok(as_account(paseka, "plugin", "disable", "nutrition"))
+        return ("nutrition_find answered with the bearer file the sandboxed engine sees, written "
+                "during the install")
+
     def system_doctor() -> str:
-        """The system engine stopped: doctor fails the units check naming it as a system unit
+        """The install healthy: doctor exits 0. The system engine stopped: doctor fails the units check naming it as a system unit
         with its system journal; a socket file at engine.c6_socket that nobody listens on fails
-        the sockets check; the engine is started again after."""
+        the sockets check; the engine started again after answers."""
         _, home = account()
         c6 = tomllib.loads(root_read(f"{home}/.config/paseka/paseka.toml"))["engine"]["c6_socket"]
         paseka = f"{home}/.local/bin/paseka"
+        healthy = healthy_doctor("of profile system")
         if sudo("systemctl", "stop", "paseka-engine.service").returncode != 0:
             raise Failure("sudo systemctl stop paseka-engine.service failed")
         try:
             done = as_account(paseka, "doctor")
             units = [x for x in done.stdout.splitlines() if x.startswith(("ok units:", "FAIL units:"))]
             if done.returncode != 1 or not units or \
-                    not re.search(r"^FAIL units: .*system paseka-engine\.service \((inactive|failed)\)",
+                    not re.search(r"^FAIL units: .*system paseka-engine\.service \(inactive\)",
                                   units[0]) or \
                     "journalctl -u paseka-engine.service" not in units[0]:
                 raise Failure(f"with the system engine stopped paseka doctor exited {done.returncode} "
@@ -3642,9 +4114,11 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                               f"{stale.returncode} with {stale.stdout.splitlines()}")
         finally:
             as_account("rm", "-f", c6)
-            sudo("systemctl", "start", "paseka-engine.service")
-        return (f"the system engine stopped: {units[0]}; a socket file left at {c6}: {sockets[0]}; "
-                "the engine started again")
+            started = sudo("systemctl", "start", "paseka-engine.service")
+        ok(started)
+        session = engine_answers("started again")
+        return (f"exit 0: {healthy}; the system engine stopped: {units[0]}; a socket file left at {c6}: {sockets[0]}; "
+                f"the engine started again and answering: {session}")
 
     def again() -> str:
         done = sudo("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
@@ -3661,6 +4135,69 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             raise Failure(f"the rerun changed {diff[:5]}")
         return "a rerun without answers from --release-dir: no file written, no systemctl call, says so"
 
+    def resumed() -> str:
+        """qbd.service of an earlier release, the account out of the group qb-clients, and a drop-in
+        that keeps qbd from starting: the run that replaces the unit fails at qbd's restart. The same
+        command again finds every file as it should be, restarts the account's manager for the group
+        and fails at the engine's restart. The third restarts qbd, the gateway and the system engine
+        all the same, and the manager not again."""
+        uid, _ = account()
+        unit = SYSTEM_DIR / "qbd.service"
+        pending = f"/var/lib/paseka/bootstrap.{ACCOUNT}.pending"
+        args = ("sh", str(SCRIPT), "--user", ACCOUNT, "--release-dir", str(release))
+        now = unit.read_bytes()
+
+        def manager() -> str:
+            shown = sudo("systemctl", "show", "--property=InvocationID", "--value", f"user@{uid}.service")
+            ok(shown)
+            return shown.stdout.strip()
+
+        def fails_at(service: str, call: str, marker: str) -> None:
+            """A run while SERVICE cannot start: it fails at CALL and leaves MARKER in the pending file."""
+            dropin = f"/run/systemd/system/{service}.d/fail.conf"
+            ok(sudo("install", "-D", "-m", "0644", "/dev/stdin", dropin,
+                    stdin=b"[Service]\nExecStartPre=/bin/false\n"))
+            try:
+                failed = sudo(*args)
+            finally:
+                sudo("rm", "-r", "-f", str(Path(dropin).parent))
+                sudo("systemctl", "daemon-reload")
+                sudo("systemctl", "reset-failed", service)
+            if failed.returncode != 1 or call not in failed.stderr:
+                raise Failure(f"want exit 1 at {call!r}, got {failed.returncode}: {failed.stderr!r}")
+            left = sudo("cat", pending)
+            if left.returncode != 0 or left.stdout != marker:
+                raise Failure(f"the run that failed at {call!r} left {left.stdout!r} in {pending}, "
+                              f"want {marker!r}: {left.stderr!r}")
+
+        ok(sudo("systemctl", "start", "qbd.service"))
+        ok(sudo("tee", str(unit), stdin=now + b"# of an earlier release\n"))
+        ok(sudo("gpasswd", "-d", ACCOUNT, QB_GROUP))
+        # A GitHub runner gives every login its own XDG_RUNTIME_DIR: the sockets of this account's
+        # manager then ask the wrong manager and hold its restart up until it times out.
+        ok(sudo("sed", "-i", "/^XDG_RUNTIME_DIR=/d", "/etc/environment"))
+        first = manager()
+        fails_at("qbd.service", "systemctl try-restart qbd.service", "regroup\n")
+        if unit.read_bytes() != now or manager() != first:
+            raise Failure(f"the failed run did not replace {unit} or restarted user@{uid}.service")
+        fails_at("paseka-engine.service", "systemctl restart paseka-qb-proxy.socket paseka-engine.service", "")
+        second = manager()
+        if second == first:
+            raise Failure(f"the run after the failed one did not restart user@{uid}.service")
+        done = sudo(*args)
+        ok(done)
+        if manager() != second:
+            raise Failure(f"the third run restarted user@{uid}.service again: {done.stdout[-1500:]}")
+        for call in ("restarted qbd.service", f"restarted qb-gateway.service of {ACCOUNT}",
+                     "restarted paseka-qb-proxy.socket paseka-engine.service"):
+            if call not in done.stdout:
+                raise Failure(f"the run after the failed one did not say {call!r}: {done.stdout[-1500:]}")
+        if sudo("test", "-e", pending).returncode == 0:
+            raise Failure(f"{pending} is left")
+        found.update(installed_files())
+        return (f"qbd's failed restart leaves {pending}; the next run restarts user@{uid}.service and fails at the "
+                f"engine; the one after it restarts qbd, the gateway and the engine only; then: {again()}")
+
     def uninstall() -> str:
         uid, home = account()
         paths = qb_paths(home)
@@ -3675,6 +4212,8 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
             p.startswith(units) and listed[p].split()[2] == "f") or p == paths["usage"])
         if left:
             raise Failure(f"the uninstall left {left[:5]}")
+        if "Ubuntu packages" in done.stdout:
+            raise Failure("the uninstall names packages this install did not add")
         keep = (f"{home}/.config/paseka/paseka.toml", f"{home}/.config/paseka/telegram.token",
                 f"{home}/.local/state/paseka")
         for path in keep:
@@ -3981,6 +4520,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
     try:
         results = [notices.check(qb_fold, "root without --user", no_user),
                    notices.check(qb_fold, "corrupted qb download", corrupted_qb),
+                   notices.check(qb_fold, "a noexec temporary directory", root_no_exec),
                    notices.check(qb_fold, "backup packages", backup_packages)]
         made = notices.check(qb_fold, "symbolic link and foreign owner refused", account_files)
         results.append(made)
@@ -3994,6 +4534,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                 notices.check(qb_fold, "paseka doctor", doctor),
                 notices.check(qb_fold, "qb login skipped or failed", skipped_login),
                 notices.check(qb_fold, "idempotent", qb_again),
+                notices.check(qb_fold, "a stopped or failed qb started again", qb_down),
                 notices.check(qb_fold, "the recorded provider", root_provider),
             ]
             upgraded = notices.check(upgrade_fold, "qb's config of the baseline upgraded around a drained engine",
@@ -4007,6 +4548,7 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
                                                  qb_models_kept))
             results += [
                 notices.check(qb_fold, "profile full installs the backup packages", backup_installed),
+                notices.check(qb_fold, "paseka doctor after profile full moved to minimal", full_to_minimal),
                 notices.check(qb_fold, "uninstall", qb_uninstall),
             ]
         else:
@@ -4014,8 +4556,10 @@ def run_root(release: Path, work: Path, qb: Path) -> bool:
         if results[-1] and notices.check(system_fold, "profile system", system):
             results += [
                 notices.check(system_fold, "the system manager's reloads under sshd", reloads),
+                notices.check(system_fold, "a plugin's tool from the sandboxed engine", system_plugin),
                 notices.check(system_fold, "paseka doctor of the system engine", system_doctor),
                 notices.check(system_fold, "idempotent", again),
+                notices.check(system_fold, "a run after one that failed at a restart", resumed),
                 notices.check(system_fold, "uninstall", uninstall),
                 notices.check(system_fold, "uninstall again", uninstall_again),
             ]

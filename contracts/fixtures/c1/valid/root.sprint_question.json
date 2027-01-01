@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "sprint_question",
+  "id": "core:sprint_question:46c2abf21303285f2b99e6da6b625f47f6e1ea326cbfbfa89bd671b8a58b1e2d",
+  "payload": "{\"source\":\"ummanu\",\"card\":\"shop-12\",\"card_kind\":\"decision\",\"title\":\"Which payment provider?\",\"sprint\":\"sprint:14\",\"handover_event\":\"evt_01\",\"reason\":\"Provider A is cheaper, B is faster to set up. I recommend A.\"}",
+  "source_ts": 1767236400,
+  "trust": "untrusted-source-data",
+  "mac": "96ad6799e0b5dcaf203229ad2c3c16952d7c6605ec3885aa8216ebccb7e1ea12"
+}

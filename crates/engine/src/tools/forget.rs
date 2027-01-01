@@ -10,7 +10,8 @@ use paseka_contracts::generated::{c4g, c7, c10};
 use serde_json::{Map, Value, json};
 
 use super::{
-    Args, Context, FORGET, Output, json_array, json_object, json_str, object_schema, record_id,
+    Args, Context, FORGET, Output, flag_arg, json_array, json_object, json_str, object_schema,
+    record_id, text_arg,
 };
 use crate::journal::marks::{Target, provenance};
 use crate::journal::search::{Hit, Search, Sort};
@@ -142,6 +143,7 @@ impl Forget {
     }
 
     /// The history candidates of `query` within the filters of `args`, then the seedbed's.
+    #[cold]
     fn candidates(&self, args: &Args<'_>, query: &str) -> Result<Output, String> {
         let search = Search {
             query,
@@ -363,6 +365,7 @@ impl Forget {
     /// Sends the seedbed refs of `refs`, each once, then `c8:<n>` of each of `messages`, to C7 `forget`
     /// with `reason`, or with `undo` when `reason` is `None`, in requests of at most
     /// [`MAX_REFS`]. A failure before the seedbed refs were taken refuses the call.
+    #[cold]
     fn send(&self, refs: &[Ref], messages: &[u64], reason: Option<&str>) -> Result<Sent, String> {
         let mut seen = HashSet::new();
         let seeds: Vec<String> = refs
@@ -491,36 +494,18 @@ impl super::Tool for Forget {
             description: DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "query": {
-                        "type": "string",
-                        "description": "Words to look for in the history, the seedbed and the forest; answers candidate refs and marks nothing."
-                    },
-                    "session_id": {
-                        "type": "string",
-                        "description": "With query: only history messages of this session, its id as a candidate shows it."
-                    },
-                    "since": {
-                        "type": "string",
-                        "description": "With query: only history messages not before this UTC time, RFC 3339 or YYYY-MM-DD."
-                    },
-                    "until": {
-                        "type": "string",
-                        "description": "With query: only history messages not after this UTC time, RFC 3339 or YYYY-MM-DD."
-                    },
+                    "query": text_arg("Words to look for in the history, the seedbed and the forest; answers candidate refs and marks nothing."),
+                    "session_id": text_arg("With query: only history messages of this session, its id as a candidate shows it."),
+                    "since": text_arg("With query: only history messages not before this UTC time, RFC 3339 or YYYY-MM-DD."),
+                    "until": text_arg("With query: only history messages not after this UTC time, RFC 3339 or YYYY-MM-DD."),
                     "refs": {
                         "type": "array",
                         "items": {"type": "string"},
                         "maxItems": MAX_REFS,
                         "description": "Records to mark, or with undo to bring back: c8:<n>, c8:session:<id>, seed:<seq> or forest:<id>."
                     },
-                    "reason": {
-                        "type": "string",
-                        "description": "Why the owner wants them forgotten; required to mark."
-                    },
-                    "undo": {
-                        "type": "boolean",
-                        "description": "Lift the marks of refs instead of marking them."
-                    }
+                    "reason": text_arg("Why the owner wants them forgotten; required to mark."),
+                    "undo": flag_arg("Lift the marks of refs instead of marking them.")
                 }),
                 &[],
             ),

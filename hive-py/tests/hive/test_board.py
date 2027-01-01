@@ -63,11 +63,18 @@ def test_running_worker_with_a_live_process_is_in_progress(env, status):
     assert place(conn, cid, probe(rid)) == IN_PROGRESS
 
 
-def test_running_card_whose_process_is_gone_before_the_reaper_waits_for_a_slot(env):
+@pytest.mark.parametrize('state, role', [('running', 'worker'), ('review', 'reviewer')])
+def test_an_exited_head_is_in_progress_until_the_dispatcher_handled_its_end(env, state, role):
     _, conn, _ = env
-    cid = mk(conn, 'crashed head')
-    set_state(conn, cid, 'running')
-    add_run(conn, cid)
+    cid = mk(conn, 'head exited', review=True)
+    set_state(conn, cid, state)
+    rid = add_run(conn, cid, role=role)
+    [(column, entry)] = places(conn, cid)
+    # No head works any more, and the card waits for no slot either.
+    assert (column, entry['working']) == ('in_progress', False)
+    conn.execute("UPDATE runs SET status='exited' WHERE id=?", (rid,))
+    assert place(conn, cid) == IN_PROGRESS
+    conn.execute('UPDATE runs SET handled=1 WHERE id=?', (rid,))
     assert place(conn, cid) == SLOT
 
 
@@ -103,7 +110,8 @@ def test_review_is_in_progress_only_while_its_reviewer_lives(env):
     _, conn, _ = env
     cid = mk(conn, 'reviewed', review=True)
     set_state(conn, cid, 'review')
-    add_run(conn, cid, status='exited')
+    worker = add_run(conn, cid, status='exited')
+    conn.execute('UPDATE runs SET handled=1 WHERE id=?', (worker,))
     assert place(conn, cid) == SLOT
     reviewer = add_run(conn, cid, role='reviewer')
     assert place(conn, cid, probe(reviewer)) == IN_PROGRESS
@@ -118,6 +126,21 @@ def test_check_is_in_progress_while_its_gate_job_runs(env):
     assert place(conn, cid) == IN_PROGRESS
 
 
+def test_check_is_in_progress_while_only_its_judge_is_left(env):
+    _, conn, _ = env
+    cid = mk(conn, 'judged')
+    set_state(conn, cid, 'check', round=2)
+    gate = """INSERT INTO gates(card_id,round,command,exit_code,passed,output,at,duration_s)
+              VALUES(?,?,'true',0,1,'',?,1)"""
+    conn.execute(gate, (cid, 1, NOW - 900))
+    assert place(conn, cid) == SLOT  # the gate of an earlier round says nothing of this one
+    conn.execute(gate, (cid, 2, NOW - 5))
+    [(column, entry)] = places(conn, cid)
+    assert (column, entry['working']) == ('in_progress', False)
+    set_state(conn, cid, 'check', retry_at=NOW + 600)
+    assert place(conn, cid) == ('waiting', 'external', 'retry', NOW + 600)
+
+
 def test_real_probe_counts_a_missing_unit_as_gone_and_refuses_without_the_user_manager(env, tmp_path):
     _, conn, _ = env
     cid = mk(conn, 'unit gone')
@@ -126,8 +149,8 @@ def test_real_probe_counts_a_missing_unit_as_gone_and_refuses_without_the_user_m
     with pytest.raises(FileNotFoundError, match='user manager'):
         api.board(conn, NOW, cgroup_root=tmp_path)
     manager(tmp_path)
-    [entry] = api.board(conn, NOW, cgroup_root=tmp_path)['columns']['waiting']
-    assert (entry['id'], entry['badge']) == (cid, 'slot')
+    [entry] = api.board(conn, NOW, cgroup_root=tmp_path)['columns']['in_progress']
+    assert (entry['id'], entry['working']) == (cid, False)
 
 
 def dependency(conn, d):

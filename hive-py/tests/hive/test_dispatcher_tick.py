@@ -149,12 +149,22 @@ def fake_program(tmp_path, monkeypatch, name, body):
     monkeypatch.setenv('PATH', f"{program.parent}:{os.environ['PATH']}")
 
 
-def test_kill_stops_the_unit_of_the_run_and_prints_nothing_of_systemctl(env, tmp_path, monkeypatch, capfd):  # noqa: F811
+def test_kill_queues_the_stop_of_the_runs_unit_and_prints_nothing_of_systemctl(env, tmp_path, monkeypatch, capfd):  # noqa: F811
     _, _, d = env
     fake_program(tmp_path, monkeypatch, 'systemctl', 'echo to stdout\necho to stderr >&2')
     d.kill({'unit': 'hive-run-7', 'pid': None})
     out, err = capfd.readouterr()
-    assert ((tmp_path / 'argv').read_text(), out, err) == ('--user stop hive-run-7\n', '', '')
+    assert ((tmp_path / 'argv').read_text(), out, err) == ('--user stop --no-block hive-run-7\n', '', '')
+
+
+@pytest.mark.parametrize('error,alive,signalled', [(None, True, False), ('bus gone', True, True), ('bus gone', False, False)])
+def test_kill_signals_the_runner_of_a_unit_only_when_its_stop_was_refused(env, monkeypatch, error, alive, signalled):  # noqa: F811
+    _, _, d = env
+    sent = []
+    monkeypatch.setattr(os, 'killpg', lambda *args: sent.append(args))
+    d.stop_unit, d.alive = lambda r: error, lambda r: alive
+    d.kill({'unit': 'hive-run-7', 'pid': 4000})
+    assert sent == ([(4000, signal.SIGTERM)] if signalled else [])
 
 
 # ── what each step of a pass counts ──────────────────────────────────────
@@ -361,9 +371,10 @@ def test_a_period_whose_key_another_card_holds_fails_naming_both(env, monkeypatc
     now = fake_time(monkeypatch, d)
     sid = mk_series(conn, every=60, max_runs=2)
     other = mk(conn, '[ok] holds the key', idem_key=f'series:{sid}:1')
-    with pytest.raises(RuntimeError) as error:
-        d.advance_series(now[0])
-    assert str(error.value) == f'idem_key of period 1 of series {sid} is held by card {other}'
+    assert d.advance_series(now[0]) == 0
+    [error] = events_of(conn, sid, 'card_error')
+    assert error['data'] == {
+        'part': 'series', 'error': f'RuntimeError: idem_key of period 1 of series {sid} is held by card {other}'}
     assert (instance_ids(conn, sid), api.card_row(conn, sid)['series_next']) == ([], 1)
 
 

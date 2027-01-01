@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use paseka_contracts::generated::c6::{
     Ack, AnswerDetachedRequest, DetachedTurn, DetachedTurnRequest, DetachedTurnState,
-    Error as WireError, InterruptRequest, InterruptResponse, SteerTurnRequest, TurnOutcome,
+    InterruptRequest, InterruptResponse, SteerTurnRequest, TurnOutcome,
 };
 use serde_json::{Value, json};
 
-use crate::gateway::{self, MAX_BODY};
+use crate::{c6, gateway};
 
 /// Exit status of `get` while the turn runs.
 pub const RUNNING: u8 = 2;
@@ -205,23 +205,6 @@ impl Client {
 
     /// The `200` answer of C6 `method` with `input`, or the error it was refused with.
     fn call(&self, method: &str, input: &Value) -> Result<Value, String> {
-        let body = serde_json::to_vec(input).map_err(|e| format!("{method}: {e}"))?;
-        let (status, answer) = self
-            .0
-            .exchange(&format!("POST /v1/{method}"), Some(&body), None, MAX_BODY)
-            .map_err(|e| format!("{method}: {e}"))?;
-        if status == 200 {
-            return serde_json::from_slice(&answer)
-                .map_err(|_| format!("{method}: answer off the contract"));
-        }
-        match serde_json::from_slice::<WireError>(&answer) {
-            Ok(error) => Err(format!(
-                "{method}: {} {}: {}",
-                status,
-                error.code.as_str(),
-                error.message
-            )),
-            Err(_) => Err(format!("{method}: status {status} without a C6 error")),
-        }
+        c6::call(&self.0, method, input, None).map_err(|e| format!("{method}: {e}"))
     }
 }

@@ -29,6 +29,7 @@ use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufReader, Read as _, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -68,6 +69,8 @@ const LIMIT: u64 = 100;
 const MAX_CONFLICT_IDS: usize = 16;
 /// Longest broker socket path in bytes: `sun_path` holds 108 bytes with the trailing NUL.
 const MAX_SOCKET_PATH: usize = 107;
+/// Exit status of `systemctl stop` for a unit the manager does not know, such as one that ended.
+const NOT_LOADED: i32 = 5;
 
 /// The places a run uses besides the connector's own directory.
 #[derive(Debug, Clone)]
@@ -199,6 +202,7 @@ pub fn run(
                 state_dir: &prepared.state_dir,
                 archive: &paths.archive,
                 uid,
+                runs,
                 tally: &mut tally,
             };
             let end = drive(&prepared, &mut sink, runs);
@@ -321,7 +325,15 @@ impl Runs {
             in_flight.stopping = true;
             in_flight.units.clone()
         };
-        units.iter().filter_map(|unit| stop(unit).err()).collect()
+        // Each stop may take the unit's whole `TimeoutStopSec=`; together they take one.
+        thread::scope(|scope| {
+            let stops: Vec<_> = (units.iter())
+                .map(|unit| scope.spawn(move || stop(unit)))
+                .collect();
+            (stops.into_iter())
+                .filter_map(|stop| stop.join().ok()?.err())
+                .collect()
+        })
     }
 }
 
@@ -439,6 +451,7 @@ fn begin(
             });
         }
     };
+    sweep(&paths.run_dir, &connector.name)?;
     let stored = cursor::read(&state_dir).map_err(|reason| Refusal {
         code: "state_unreadable",
         reason,
@@ -473,6 +486,52 @@ fn begin(
         .map(|key| KeyFile::write(&key))
         .transpose()?;
     Ok(Some((lock, key_file, prepared)))
+}
+
+/// Ends what a killed runner left of earlier runs of `name`: its key files and broker sockets in
+/// `run_dir` are removed and its units, found by their names, are stopped. The caller holds the
+/// connector's lock, so no runner drives them any more.
+fn sweep(run_dir: &Path, name: &str) -> Result<(), Refusal> {
+    // No directory yet, no files; the run itself fails on a directory it cannot use.
+    for entry in fs::read_dir(run_dir).into_iter().flatten().flatten() {
+        let left = entry.file_name();
+        if (left.to_str()).is_some_and(|file| unit::is_file_of(file, name))
+            && let Err(e) = fs::remove_file(entry.path())
+        {
+            say(&format!("{}: {e}", entry.path().display()));
+        }
+    }
+    let listed = Command::new("systemctl")
+        .args(["--user", "list-units", "--plain", "--no-legend"])
+        .arg(format!("paseka-connector-{name}-*.service"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let listed = match listed {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        // Without a manager to ask, `systemd-run` fails too and says why.
+        Err(e) => {
+            say(&format!("systemctl --user list-units: {e}"));
+            return Ok(());
+        }
+    };
+    for unit in (listed.lines())
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|unit| unit::is_unit_of(unit, name))
+    {
+        say(&format!("{name}: stopping {unit}, left by a killed runner"));
+        match systemctl_stop(unit) {
+            Ok(status) if status.success() || status.code() == Some(NOT_LOADED) => {}
+            ended => {
+                let why = ended.map_or_else(|e| e.to_string(), |status| status.to_string());
+                return Err(Refusal {
+                    code: "leftover_unit",
+                    reason: format!("{unit} of an earlier run still runs; its stop: {why}"),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The request without its cursor, the unit and the launch of a run of `connector` under the
@@ -887,6 +946,8 @@ struct Sink<'a> {
     state_dir: &'a Path,
     archive: &'a Path,
     uid: u32,
+    /// Whose shutdown ends the wait for an archive that does not answer.
+    runs: &'a Runs,
     tally: &'a mut Tally,
 }
 
@@ -933,9 +994,11 @@ impl Sink<'_> {
         if len > MAX_BODY {
             return Ok(None);
         }
-        put::put(self.archive, self.uid, request, len)
-            .map(Some)
-            .map_err(failed)
+        put::put((self.archive, self.uid), request, len, &|| {
+            self.runs.stopping()
+        })
+        .map(Some)
+        .map_err(failed)
     }
 
     /// Stores `cursor`, which every item before it was answered for.
@@ -1036,7 +1099,11 @@ fn drive(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
 /// of `runs` stops the unit once it started.
 fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
     let direct = prepared.launch.direct.is_some();
+    let began = Instant::now();
+    // In a process group of its own: Ctrl-C ends this runner's run through `Runs::stop_all`, and
+    // must not kill `systemd-run` before the unit is stopped.
     let spawned = Command::new("systemd-run")
+        .process_group(0)
         .args(unit::systemd_run(
             &prepared.unit,
             prepared.timeout,
@@ -1078,6 +1145,7 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
         Transport::Stdio => feed(&mut child, &prepared.request, sink),
         Transport::Mcp => mcp::feed(&mut child, &prepared.request, sink),
     };
+    let gave_up = began.elapsed();
     let mut seen = None;
     let stopped = match stop {
         Stop::Protocol(_) | Stop::Archive(_) => stop_unit(&mut child, &prepared.unit),
@@ -1103,7 +1171,11 @@ fn run_unit(prepared: &Prepared, sink: &mut Sink<'_>, runs: &Runs) -> End {
         }
         _ => None,
     };
-    let (outcome, code, reason) = outcome(stop, status, &seen, prepared.timeout);
+    let ran = match stop {
+        Stop::Protocol(_) => gave_up,
+        _ => began.elapsed(),
+    };
+    let (outcome, code, reason) = outcome(stop, status, &seen, (prepared.timeout, ran));
     let shutdown = runs
         .stopping()
         .then(|| "stopped at the runner's shutdown".to_owned());
@@ -1135,28 +1207,35 @@ fn stop_unit(child: &mut Child, unit: &str) -> Option<String> {
 /// # Errors
 /// The stop failed; the text names the unit and why.
 fn stop(unit: &str) -> Result<(), String> {
-    match Command::new("systemctl")
-        .args(["--user", "stop", unit])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
+    match systemctl_stop(unit) {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("systemctl --user stop {unit}: {status}")),
         Err(e) => Err(format!("systemctl --user stop {unit}: {e}")),
     }
 }
 
+/// The exit status of `systemctl --user stop unit`, which returns once the unit ended.
+fn systemctl_stop(unit: &str) -> io::Result<ExitStatus> {
+    Command::new("systemctl")
+        .args(["--user", "stop", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
 /// The outcome, code and reason of a run that stopped as `stop`, whose `systemd-run` exited with
-/// `status` after its stderr showed `seen`, under its `timeout` seconds.
+/// `status` after its stderr showed `seen`, under its `timeout` seconds; it `ran` until its end,
+/// or until the runner gave up on it. A unit that outlives the runner's own stop also has the
+/// result `timeout`, so that result counts only for a run that lasted its timeout.
 fn outcome(
     stop: Stop,
     status: io::Result<ExitStatus>,
     seen: &Seen,
-    timeout: u64,
+    (timeout, ran): (u64, Duration),
 ) -> (RunOutcome, Option<String>, Option<String>) {
-    let timed_out = seen.result.as_deref() == Some("timeout");
+    let timed_out =
+        seen.result.as_deref() == Some("timeout") && ran >= Duration::from_secs(timeout);
     match (stop, status) {
         (Stop::Done, _) => (RunOutcome::Ok, None, None),
         (Stop::Error(code, message, _), _) => (RunOutcome::Error, Some(code), Some(message)),

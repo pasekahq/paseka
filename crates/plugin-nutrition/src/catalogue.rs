@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::russian::text;
 use crate::tools::{Ctx, Fail, internal, invalid, json_text};
 use crate::values::{self, SEVEN, Values};
 
@@ -143,6 +144,90 @@ pub(crate) fn resolve_product(conn: &Connection, name: &str) -> Result<Option<Pr
         .into_iter()
         .filter(|p| !p.archived && rank(p, &query) == Some(0))
         .min_by_key(|p| preference(p, &query)))
+}
+
+/// The words of `text`, lower case.
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Words of a description or a name that tell nothing about the food.
+const ARTICLES: [&str; 4] = ["a", "an", "the", "of"];
+/// The English units an amount is told in; the Russian ones are `amount.units` of the locale.
+const UNITS: [&str; 10] = [
+    "g", "gr", "gram", "grams", "kg", "ml", "l", "pcs", "piece", "pieces",
+];
+
+/// `words` without the articles.
+fn no_articles(words: Vec<String>) -> Vec<String> {
+    let mut words = words;
+    words.retain(|w| !ARTICLES.contains(&w.as_str()));
+    words
+}
+
+/// `words` without the amounts: a number with its unit, apart ("150 g") or in one word ("150g").
+/// Another number stays, since it can tell the food ("milk 0.5%").
+fn no_amounts(words: &[String]) -> Vec<String> {
+    let russian = text("amount.units");
+    let unit = |w: &str| UNITS.contains(&w) || russian.split(' ').any(|u| u == w);
+    let mut left: Vec<String> = Vec::new();
+    for word in words {
+        let digits = word.trim_start_matches(char::is_numeric);
+        if digits.len() < word.len() && unit(digits) {
+            continue;
+        }
+        let number = |w: &String| w.chars().all(char::is_numeric);
+        if unit(word) && left.last().is_some_and(number) {
+            left.pop();
+            continue;
+        }
+        left.push(word.clone());
+    }
+    left
+}
+
+/// How many words of `name` a description of the words `described` holds when it tells nothing
+/// but the name and an amount, or holds every word of a name with two words that say something.
+/// One such word ("milk") is in too many descriptions of another food.
+fn named_in(name: &str, described: &[String]) -> Option<usize> {
+    let name = no_articles(words(name));
+    if !name.is_empty() && name == no_amounts(described) {
+        return Some(name.len());
+    }
+    let telling = |w: &&String| w.chars().count() > 2 && w.chars().any(char::is_alphabetic);
+    (name.iter().filter(telling).count() >= 2 && name.iter().all(|w| described.contains(w)))
+        .then_some(name.len())
+}
+
+/// The current, not archived products a free `description` names, each with the name or alias it
+/// holds: one of exactly that name first, then by the longest name found.
+pub(crate) fn described(
+    conn: &Connection,
+    description: &str,
+) -> Result<Vec<(Product, String)>, Fail> {
+    let query = description.trim().to_lowercase();
+    let in_it = no_articles(words(description));
+    let mut hits: Vec<(usize, String, Product)> = current_products(conn)?
+        .into_iter()
+        .filter(|p| !p.archived)
+        .filter_map(|p| {
+            let (length, name) = if rank(&p, &query) == Some(0) {
+                (usize::MAX, query.clone())
+            } else {
+                std::iter::once(&p.name)
+                    .chain(&p.aliases)
+                    .filter_map(|name| Some((named_in(name, &in_it)?, name.clone())))
+                    .max_by_key(|(length, _)| *length)?
+            };
+            Some((length, name, p))
+        })
+        .collect();
+    hits.sort_by_key(|(length, _, p)| (std::cmp::Reverse(*length), !p.own));
+    Ok(hits.into_iter().map(|(_, name, p)| (p, name)).collect())
 }
 
 #[derive(Debug, Deserialize)]

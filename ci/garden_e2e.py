@@ -38,12 +38,14 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -70,6 +72,10 @@ SEARCH_K_MAX = 50
 DENSE_BEFORE_MAX = 62
 SCORE_EPS = 2e-8
 CUTOFFS = (1, 7, 20, 50)
+# helper_kills: the kills while indexing and during queries. The supervisor's pause before a restart
+# doubles from 1 s to 60 s (embed/supervisor.rs MAX_PAUSE), then the helper loads its model.
+HELPER_KILLS, QUERY_KILLS, BACK_WITHIN_S = 8, 10, 90
+DAEMON_KILLS = 15
 
 
 class Ctx:
@@ -147,8 +153,9 @@ class Sampler(threading.Thread):
                               "mem_available_kb": C.meminfo().get("MemAvailable")})
             self.stop_.wait(self.period)
 
-    def peak(self, who: str, key: str) -> int:
-        return max((r[who][key] for r in self.rows if r[who]), default=0)
+    def peak(self, who: str, key: str) -> int | None:
+        """The highest sample, None without one: a process never seen has no peak."""
+        return max((r[who][key] for r in self.rows if r[who]), default=None)
 
 
 class Load(threading.Thread):
@@ -174,6 +181,24 @@ class Load(threading.Thread):
 
     def lat(self, op: str, cls: str | None = None) -> list[float]:
         return [x["ms"] for x in self.rows if x["op"] == op and not x["err"] and (cls is None or x["class"] == cls)]
+
+
+class Requests(threading.Thread):
+    """Calls ``send`` over and over until one call fails, at the monotonic time ``failed_at``."""
+
+    def __init__(self, send: Callable[[], None]):
+        super().__init__(daemon=True)
+        self.send, self.answered, self.error, self.failed_at = send, 0, None, 0.0
+        self.stop_ = threading.Event()
+
+    def run(self) -> None:
+        while not self.stop_.is_set():
+            try:
+                self.send()
+            except Exception as e:  # any failure is the scenario's to judge
+                self.failed_at, self.error = time.monotonic(), e
+                return
+            self.answered += 1
 
 
 def wait_indexed(root: Path, timeout: float, d: C.Daemon) -> float | None:
@@ -233,6 +258,26 @@ def blob_offset(path: Path, want: str = "encoder.layer.0.") -> int:
         if t["name"].startswith(want) and t["dtype"] == "i8":
             return start + t["offset"] + 7
     raise C.Failure("no int8 blob of layer 0")
+
+
+def memory_checks(res: C.Result, sampler: Sampler, budget: dict) -> None:
+    """The helper's memory while it embeds; without one sample of it both checks fail."""
+    for what, key in (("dirty", "dirty_kb"), ("clean", "clean_kb")):
+        peak = sampler.peak("helper", key)
+        res.check(f"helper {what} memory while embedding", peak is not None and peak <= budget[key], peak, budget[key])
+
+
+def idle_checks(res: C.Result, before: tuple, after: tuple, budget: dict) -> None:
+    """The daemon and the helper, each a sample before and after the idle: neither woke, the
+    helper gave its memory back. Without both samples of one helper process its checks fail."""
+    res.check("daemon idle wake-ups over 600 s", after[0]["switches"] == before[0]["switches"],
+              after[0]["switches"] - before[0]["switches"], 0)
+    helper = before[1] and after[1]
+    woke = after[1]["switches"] - before[1]["switches"] if helper else None
+    res.check("helper idle wake-ups over 600 s", woke == 0, woke, 0)
+    dirty = after[1]["dirty_kb"] if helper else None
+    res.check("helper dirty memory after 10 min idle", dirty is not None and dirty <= budget["idle_dirty_kb"],
+              dirty, budget["idle_dirty_kb"])
 
 
 def kill9(pid: int) -> bool:
@@ -311,10 +356,7 @@ def index_query(ctx: Ctx) -> C.Result:
         res.check("no failed query", not errs, len(errs), 0)
         res.check("no lexical-only answer while the helper was up", not any(x["lexical_only"] for x in load.rows),
                   sum(x["lexical_only"] for x in load.rows), 0)
-        res.check("helper dirty memory while embedding", sampler.peak("helper", "dirty_kb") <= BUDGET[E5]["dirty_kb"],
-                  sampler.peak("helper", "dirty_kb"), BUDGET[E5]["dirty_kb"])
-        res.check("helper clean memory while embedding", sampler.peak("helper", "clean_kb") <= BUDGET[E5]["clean_kb"],
-                  sampler.peak("helper", "clean_kb"), BUDGET[E5]["clean_kb"])
+        memory_checks(res, sampler, BUDGET[E5])
         res.metrics["helper_peak"] = {k: sampler.peak("helper", k) for k in ("dirty_kb", "anon_kb", "clean_kb", "hwm_kb")}
         res.metrics["daemon_peak"] = {k: sampler.peak("daemon", k) for k in ("rss_kb", "dirty_kb", "hwm_kb")}
         res.metrics["indexing_rate_per_s"] = 3000 / took if took else None
@@ -345,13 +387,7 @@ def index_query(ctx: Ctx) -> C.Result:
         before = (C.proc_sample(d.proc.pid), C.safe_sample(hp))
         time.sleep(600)
         after = (C.proc_sample(d.proc.pid), C.safe_sample(hp))
-        res.check("daemon idle wake-ups over 600 s", after[0]["switches"] == before[0]["switches"],
-                  after[0]["switches"] - before[0]["switches"], 0)
-        if before[1] and after[1]:
-            res.check("helper idle wake-ups over 600 s", after[1]["switches"] == before[1]["switches"],
-                      after[1]["switches"] - before[1]["switches"], 0)
-            res.check("helper dirty memory after 10 min idle", after[1]["dirty_kb"] <= BUDGET[E5]["idle_dirty_kb"],
-                      after[1]["dirty_kb"], BUDGET[E5]["idle_dirty_kb"])
+        idle_checks(res, before, after, BUDGET[E5])
         res.metrics["idle"] = {"before": before, "after": after}
         # Recall: quiescent searches against the reference neighbours, over every fact once the
         # judge let it in.
@@ -636,32 +672,34 @@ def helper_kills(ctx: Ctx) -> C.Result:
         load = Load(d, ctx.queries, every=3.0, seed=ctx.seed + 2)
         load.start()
         kills, back = 0, []
-        for _ in range(20):
+        for _ in range(HELPER_KILLS):
             time.sleep(r.uniform(3, 15))
             pid = d.helper_pid()
             if pid and kill9(pid):
                 kills += 1
-                back.append(d.wait_dense("ready", 90))
+                back.append(d.wait_helper_back(pid, BACK_WITHIN_S))
         # During queries: start a search, kill the helper 0 to 30 ms later.
         during = []
-        for _ in range(10):
-            d.wait_dense("ready", 90)
+        for _ in range(QUERY_KILLS):
             pid = d.helper_pid()
             out = {}
             t = threading.Thread(target=lambda: out.update(zip(("a", "s", "e"),
                                  C.timed_search(d.sock, "search", r.choice(ctx.queries)["text"]))))
             t.start()
             time.sleep(r.uniform(0, 0.03))
-            if pid:
-                kill9(pid)
+            if pid and kill9(pid):
+                kills += 1
+                back.append(d.wait_helper_back(pid, BACK_WITHIN_S))
             t.join(20)
             during.append({"err": out.get("e"), "ms": (out.get("s") or 0) * 1000,
                            "lexical_only": bool(out.get("a") and out["a"].get("lexical_only"))})
         load.stop_.set()
         load.join()
         res.check("daemon alive after all kills", d.alive(), d.alive(), True)
-        res.check("dense back after every kill (90 s)", all(b is not None for b in back),
-                  [round(b, 1) if b else None for b in back], "<= 90 s")
+        res.check("every kill hit a running helper", kills == HELPER_KILLS + QUERY_KILLS, kills,
+                  HELPER_KILLS + QUERY_KILLS)
+        res.check(f"a new helper ready after every kill ({BACK_WITHIN_S} s)", all(b is not None for b in back),
+                  [None if b is None else round(b, 1) for b in back], f"<= {BACK_WITHIN_S} s")
         errs = [x for x in load.rows if x["err"]] + [x for x in during if x["err"]]
         res.check("every query answered (200)", not errs, errs[:5], 0)
         res.check("a query killed mid-call answers within the call deadline (5 s) + 1 s",
@@ -680,9 +718,32 @@ def helper_kills(ctx: Ctx) -> C.Result:
     return res
 
 
+def kill_during(d: C.Daemon, send: Callable[[], None], seconds: float) -> dict:
+    """Kills the daemon after ``seconds`` of ``send`` in a thread, sooner when a call fails:
+    whether it was the kill that ended the daemon, whether a call failed before it, and whether
+    the kill took the answer of a call already connected to the daemon's socket."""
+    requests = Requests(send)
+    requests.start()
+    requests.join(seconds)
+    ran = d.alive()
+    at = time.monotonic()
+    d.kill()
+    requests.stop_.set()
+    requests.join(60)
+    killed = ran and d.proc.returncode == -signal.SIGKILL
+    failed, early = requests.error is not None, requests.failed_at < at
+    # A call made after the kill finds nobody at the socket: refused, not interrupted.
+    refused = isinstance(requests.error, (ConnectionRefusedError, FileNotFoundError))
+    return {"killed": killed, "exit": d.proc.returncode, "failed_before": failed and early,
+            "in_request": killed and failed and not early and not refused,
+            "answered": requests.answered, "error": repr(requests.error) if failed else None}
+
+
 def daemon_kills(ctx: Ctx) -> C.Result:
     """kill -9 of the daemon at random moments of proposes, the night's seedbed_done, the
-    worker's vector writes; restart each time. At the end the store is consistent: integrity,
+    worker's vector writes; restart each time. A thread of its own sends the requests, so a kill
+    can hit one before its answer; one at least must. A daemon that ends by itself or fails a
+    request before its kill fails the scenario. At the end the store is consistent: integrity,
     every record processed exactly once, one fact per accepted record, every vector exact."""
     res = C.Result("daemon_kills")
     r = C.rng(ctx.seed + 3)
@@ -691,27 +752,30 @@ def daemon_kills(ctx: Ctx) -> C.Result:
     rows = ctx.passages[3000:4000]
     sent = 0
     kills = []
-    for round_ in range(15):
+
+    def propose() -> None:
+        nonlocal sent
+        # Past the last row the first ones again: the repeat of a stored row writes no second fact.
+        row = rows[sent % len(rows)]
+        C.propose(d.sock, row["entity"], row["text"])
+        sent += 1
+
+    sends = {"propose": propose, "night": lambda: C.night(d.sock, batch=25), "index": lambda: time.sleep(0.05)}
+    for round_ in range(DAEMON_KILLS):
         d.start()
-        stop = time.time() + r.uniform(0.3, 8.0)
+        seconds = r.uniform(0.3, 8.0)
         what = r.choice(["propose", "night", "index"])
-        try:
-            while time.time() < stop:
-                if what == "propose" and sent < len(rows):
-                    C.propose(d.sock, rows[sent]["entity"], rows[sent]["text"])
-                    sent += 1
-                elif what == "night":
-                    C.night(d.sock, batch=25)
-                else:
-                    time.sleep(0.05)
-        except (C.Failure, OSError):
-            pass
-        d.kill()
-        kills.append(what)
+        kills.append({"what": what, **kill_during(d, sends[what], seconds)})
         db = C.store_copy(d.root, d.root / f"k{round_}.sqlite3")
         integ = C.integrity(db)
         res.check(f"integrity after kill {round_} ({what})", integ["integrity_check"] == "ok"
                   and integ["foreign_key_violations"] == 0, integ, "ok")
+    own = [k for k in kills if not k["killed"]]
+    res.check("the daemon ran until every kill", not own, own, "none ended by itself")
+    early = [k for k in kills if k["failed_before"]]
+    res.check("no request failed before its kill", not early, early, "none")
+    hit = sum(k["in_request"] for k in kills)
+    res.check("a kill hit a request before its answer", hit >= 1, hit, ">= 1")
     d.start()
     try:
         # Every row once more: a propose killed after its commit but before its answer is
@@ -826,11 +890,19 @@ def truncate_inplace(ctx: Ctx) -> C.Result:
         os.truncate(f, f.stat().st_size - 4096)
         load = Load(d, ctx.queries, every=1.0, seed=ctx.seed + 4)
         load.start()
-        down = d.wait_dense("down", 4 * interval + 60)
+        # Dense goes down as soon as the helper dies of the cut file; the sound file must not be
+        # put back before the content check has looked at the truncated one.
+        down = d.wait_corrupted(4 * interval + 60)
+        try:
+            h = d.health()
+        except (C.Failure, OSError) as e:  # the checks below name what is wrong
+            h = {"dense": repr(e)}
         load.stop_.set()
         load.join()
         res.check("daemon alive", d.alive(), d.alive(), True)
-        res.check("dense down", down is not None, down, 4 * interval + 60)
+        res.check("the content check finds the file corrupted, dense down", down is not None,
+                  {"seconds": down, **{k: h.get(k) for k in ("dense", "dense_error", "model_check")}},
+                  4 * interval + 60)
         res.check("every query answered", not [x for x in load.rows if x["err"]],
                   len([x for x in load.rows if x["err"]]), 0)
         tmp = md / "model.paseka-infer.new"
@@ -1047,8 +1119,8 @@ def upgrade(ctx: Ctx) -> C.Result:
     copy = C.store_copy(d.root, d.root / "after.sqlite3")
     after = C.integrity(copy)
     kept = {k: v[:2] for k, v in C.store_vectors(copy).items()}
-    res.check("schema 17 upgraded to 25", before["user_version"] == 17 and after["user_version"] == 25,
-              [before["user_version"], after["user_version"]], "17 -> 25")
+    res.check("schema 17 upgraded to 32", before["user_version"] == 17 and after["user_version"] == 32,
+              [before["user_version"], after["user_version"]], "17 -> 32")
     res.check("dense side ready on the release's model", up is not None, up, 300)
     res.check("every query answered from the start", bool(load.rows) and not errors,
               {"queries": len(load.rows), "errors": len(errors), "first": errors[:3]}, 0)

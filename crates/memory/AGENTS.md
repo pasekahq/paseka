@@ -36,7 +36,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   and upgrades a file of version 5 to the schema a new file gets, in the open transaction.
 - An entry's `seq` (`entry_seq`, ADR-0078) is given by trigger in the transaction of its insert
   and never given twice; `list` walks a source by it, reads only and never pulls.
-- The forest (ADR-0079) only adds rows: a newer record of a session supersedes the records it
+- The forest (ADR-0079) only adds rows: a newer record supersedes the records of its source it
   overlaps, which stay in the file; a forget mark is only ever lifted, never removed. Its
   triggers refuse every other update and delete; keep them. A record's links must name stored
   entries of its source. Only the night (`paseka-engine night`) calls `forest_put`; no engine tool

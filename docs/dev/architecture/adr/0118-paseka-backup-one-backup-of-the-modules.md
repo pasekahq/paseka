@@ -42,7 +42,7 @@ ADR-0057's own commands (its section 1 names `init` and `restore`) are named apa
 | Command | What it does |
 |---|---|
 | `paseka-backup backup` | The nightly run of section 6. The unit's `ExecStart`. |
-| `paseka-backup plan` | The plan of section 6 step 5 without running anything: every state with its kind, the path restic gets and its excludes, each optional state skipped and each required one missing, the preparation commands, the repositories, the retention and the `ReadWritePaths=` lines of section 12 the unit lacks. Reads metadata and, under `scan_sqlite`, the first 16 bytes of files; opens no database, runs no restic, writes nothing. Exit 1 when a required state is missing. |
+| `paseka-backup plan` | The plan of section 6 step 5 without running anything: every state with its kind, the path restic gets and its excludes, each optional state skipped and each required one missing, the preparation commands, the repositories, the retention and the `ReadWritePaths=` lines of section 12 the unit lacks. Reads metadata and, under `scan_sqlite`, the first 16 bytes of files; opens no database, runs no restic, writes nothing. Exit 1 when a required state is missing or any state is there and cannot be used. |
 | `paseka-backup init` | Writes the password file and the age key of section 16 when they are absent (section 8), then for each repository runs `restic cat config` and, unless it answers 0, `restic init`, with `--copy-chunker-params` from its `copy_from` repository; restic refuses an existing one (restic 0.16 has no exit 10). One line per repository. Run by hand, outside the unit, it also records an sftp host's key. |
 | `paseka-backup snapshots [REPO]` | `restic snapshots` of one repository, by default the first. |
 | `paseka-backup restore REPO TARGET [SNAPSHOT]` | Section 10. |
@@ -171,7 +171,7 @@ the manifest of the module whose state it prepares.
 | `module` | string | required | `[a-z][a-z0-9-]{0,31}`; `paseka` and `qb` belong to the built-in manifest and are refused under `backup.d` while `core = true` |
 | `path` | path | required | absolute or `~/...` (`~` is `$HOME`), no newline or NUL, normalised; for `command` it is the state's label. A `dir` of `/` or of a path holding the home is refused. The same path twice across all manifests is refused naming both files |
 | `kind` | string | required | `dir`, `file`, `sqlite` or `command`; else `kind must be one of dir, file, sqlite, command` |
-| `optional` | bool | `false` | `false`: a missing path is a failure of the run, the rest is still backed up; `true`: one line and the state is skipped |
+| `optional` | bool | `false` | `false`: a missing path is a failure of the run, the rest is still backed up; `true`: one line and the state is skipped. Only a path that is not found is missing: one that is there and cannot be used (another file type, a link nothing follows, a link to nothing), or whose metadata cannot be read, is a failure either way |
 
 Keys of one kind; a key of another kind, or any other key, is refused with `unknown keys for
 kind=<kind>: <keys>; the keys are <the keys of that kind>`:
@@ -206,7 +206,8 @@ No placeholder is expanded in an `argv`; a manifest on the host names its progra
 
 #### 4.4 The core's manifest
 
-Built into the binary, shown by `plan`, every state `optional = true` and `scan_sqlite = true`:
+Built into the binary, shown by `plan`, every state `optional = true`, `follow = true` (a directory
+moved to another disk and linked is backed up at its target) and `scan_sqlite = true`:
 module `paseka` with the `dir` states `$XDG_STATE_HOME/paseka`, `$XDG_CONFIG_HOME/paseka` and
 `~/.local/share/paseka`; module `qb` with the `dir` state `~/.config/qb` and one `dir` state for
 the directory of each file its `gateway.toml` names under the keys of ADR-0115 section 4
@@ -234,7 +235,8 @@ may not be pushed). `inbox` and the hive's texts are under `$XDG_CONFIG_HOME/pas
   inside another hive directory gives it its excludes under its path; one inside or around a
   directory of `paseka` or `qb` stays a state of its own (restic takes nested paths once). A
   `scan_sqlite` walk does not enter a hive directory unless a scanned tree lies inside it, so card
-  workspaces' databases are not copied. A manifest under `backup.d` naming the path or spool name
+  workspaces' databases are not copied. A `dir` state inside a linked state is taken under the
+  link's target, its excludes too. A manifest under `backup.d` naming the path or spool name
   of a hive state keeps it, and the core's manifest leaves it out.
 
 ### 5. Example
@@ -322,8 +324,8 @@ follow, scan_sqlite`.
    is one line before any restic call.
 4. Run every `[[pre]]` with its timeout, stdin `/dev/null`, its output into the run's; a non-zero
    exit, timeout, exec error or unreadable output is a warning line, a failure when `fatal`.
-5. Plan from metadata: each `dir`, `file` and `sqlite` state present, skipped (optional) or
-   missing (a failure); each `command` due or skipped by `requires`; the excludes: each state's
+5. Plan from metadata: each `dir`, `file` and `sqlite` state present, skipped (optional and absent)
+   or a failure (4.3); each `command` due or skipped by `requires`; the excludes: each state's
    patterns prefixed with its resolved path, and each database's path with `-wal`, `-shm` and
    `-journal`, escaped for restic. `scan_sqlite` trees are walked here; an unreadable file or
    directory is a failure (7.3) and the walk goes on. A replicated database (section 16) is neither
@@ -420,8 +422,8 @@ in `manifest.json` and go to restic: an unreadable subtree never removes its cop
 #### 7.4 Free space
 
 Before the first copy, the spool's file system must have free blocks for this run's copies: over
-the databases to copy, the size of the database and its `-wal`, twice that for a rows copy (its
-text holds each blob in hex), plus `max_mb` MiB of each due command state; the files removed before
+the databases to copy, the size of the database and its `-wal`, three times that for a rows
+copy (its text holds each blob in hex, and a database is built from it, 7.5), plus `max_mb` MiB of each due command state; the files removed before
 the copies (7.1) count as free. With fewer, the run stops before any copy and restic call with
 `paseka-backup: spool: <spool> has <free> MiB free, the copies of this run need up to <need> MiB`,
 exit 1, rather than leave a half-written copy.
@@ -446,21 +448,28 @@ The text is a script that `sqlite3 new.db < copy` also runs:
   tables: its `CREATE TABLE`, then its rows read `NOT INDEXED`, one `INSERT` each; a rowid table
   without an `INTEGER PRIMARY KEY` keeps each rowid under the first of `rowid`, `_rowid_` and
   `oid` no column takes (as the shell's `--preserve-rowids`); generated columns are left to SQLite;
-- `sqlite_sequence`'s rows, then the indexes, views and triggers in `rowid` order, so indexes are
+- `sqlite_sequence`'s rows when a table has `AUTOINCREMENT` (2026-12-29; the table outlives the
+  last such one, but the rebuild has none then), then the indexes, views and triggers in `rowid` order, so indexes are
   built once and triggers do not fire on the rows;
 - `user_version`, `application_id` and `COMMIT;`.
 
 Values keep their storage class and bits: an INTEGER in decimal; a REAL as Rust's shortest text
 that reads back to the same bits (always with a `.` or an exponent), infinities as `9.0e999`
 (SQLite stores no NaN); TEXT in single quotes with each line break as `'||char(10)||'`, TEXT that
-is not UTF-8 or holds NUL as `CAST(X'..' AS TEXT)`; a BLOB as `X'..'`. A schema statement that
+is not UTF-8, holds NUL or has more than 400 line breaks (2026-12-29) as `CAST(X'..' AS TEXT)`,
+since each break adds two levels to the expression and SQLite refuses a depth above 1000; a BLOB as `X'..'`. A schema statement that
 spans lines follows the line `-- next statement bytes <n>`, so the rebuild reads it without parsing
 SQL. A database whose encoding is not UTF-8, or that holds a virtual table (its shadow tables would
 not rebuild it), is refused at copy time naming the reason and `copy = "pages"`, keeps the previous
 copy and fails the run. The journal mode is not written: the rebuilt database is in rollback mode.
 
-A rows copy gets no check at copy time: corrupt table pages fail the read, and restore rebuilds
-the indexes and runs `integrity_check` (section 10). Reuse (7.2), gone databases (7.3) and the
+Before the text replaces the previous copy, a database is built from it into
+`.<name>.sql.tmp-<pid>-check` and removed (2026-12-29): a copy that restore could not build again is
+the failure `the copy cannot be rebuilt: line <n>: <reason>` of the run and keeps the previous copy.
+Until then a rows copy had no check at copy time, and a store with a text of 500 line breaks was
+copied every night into a text SQLite refuses. The build writes the database once more, in the order
+of its tables; it runs no `integrity_check`: corrupt table pages fail the read, and restore rebuilds
+the indexes and runs it (section 10). Reuse (7.2), gone databases (7.3) and the
 removal of a previous copy above 1 GiB (7.1) apply as to a pages copy. A database found by
 `scan_sqlite` is always copied as pages.
 
@@ -522,9 +531,14 @@ process group SIGKILL 10 s later.
   TARGET, checks it with `PRAGMA integrity_check`, renames it to the source path and removes the
   text (`rebuilt <copy> -> <path>: integrity_check ok`). A text that is not a rows copy, ends before
   its `COMMIT` or holds a statement SQLite refuses is a failure naming its line; the text stays and
-  no database is put in place. Another `copy` value is the failure `its copy <value> is unknown`.
+  no database is put in place. A quoted text of more than 400 line breaks, and the clearing of a
+  `sqlite_sequence` that is not there, both from copies before 2026-12-29, are read as 7.5 writes
+  them now. Another `copy` value is the failure `its copy <value> is unknown`.
 - That `integrity_check` (2026-12-17) stops at the copies' budget of 1800 s (7.1); a moved
   database then stays at its path, a rebuilt one is not put in place.
+- restic restores a symbolic link as it was, so a linked directory with an absolute target leads
+  from TARGET to the live files. A copy whose directory under TARGET, links followed, lies outside
+  TARGET is a failure naming both paths (2026-12-29); it stays in the restored spool.
 - `restore-test REPO PATH DEST`: PATH an absolute file path inside the snapshot, DEST absent or
   empty. It restores PATH alone from the latest snapshot of the host and tag, prints the sha256 and
   compares it with the live PATH: equal is `restore-test: ok`, exit 0; different is exit 1 naming
@@ -721,20 +735,31 @@ daily change), Litestream ships only the WAL frames written since its last sync.
   gets the same signal and ships its last WAL segments. Amended 2026-12-24 (issue #943): it
   replaced itself with Litestream before, and Litestream 0.3.14 exits 1 when its closing
   checkpoint is cancelled at a stop, which failed the unit on every planned stop.
-- `replica-watch` runs once. A database's lag is the newer modification time of it and its `-wal`
-  minus the latest `end` of `litestream generations` (0 when later; that output must be the header
-  `name generation lag start end` and five columns per generation with RFC 3339 times). A check is
-  bad when a lag exceeds `lag_alert`, a replica has no generation, `paseka-backup-replicate.service`
-  is not `active` or its `NRestarts` (`ActiveState` and `NRestarts` of `systemctl --user show`) is
-  above the previous run's; a lower one (a start by hand) is the new base. The first bad check
-  prints its causes, exit 0; the second in a row starts an episode, one stderr line `paseka-backup:
+- `replica-watch` runs once. A database's lag is the age of the oldest change seen by a check that
+  its replica lacks, 0 when it lacks none. A change's time is when Litestream last wrote the newest
+  shadow WAL of the current generation, if the live `-wal` has the same header and no commit after
+  the shadow's end; otherwise the newer modification time of the database and its `-wal`. The
+  replica lacks a change more than 10 s later than the latest `end` of `litestream generations`
+  (that output must be the header `name generation lag start end` and five columns per generation
+  with RFC 3339 times): the bucket's clock stamps the `end`. So a last change within those 10 s, or
+  one made while the last segment was uploaded, counts as shipped until the next change. While the
+  replica does not pass the oldest change a check saw, the next check keeps that time, so a database
+  written all the time has a lag too, counted from the first check after its replica stopped.
+  Amended 2026-12-30 (issue #1506): the lag was the modification time minus the `end`, which called
+  an idle period before a write, or a checkpoint without new data, a lag. A check is bad when a lag
+  exceeds `lag_alert`, a replica has no generation, `paseka-backup-replicate.service` is not
+  `active` or its `NRestarts` (`ActiveState` and `NRestarts` of `systemctl --user show`) is above
+  the previous run's; a lower one (a start by hand) is the new base. The first bad check prints its
+  causes, exit 0; the second in a row starts an episode, one stderr line `paseka-backup:
   replica-watch: <cause>` per cause and exit 1, which `OnFailure=` turns into the one notice; later
   bad checks print that the episode goes on, exit 0; a good check prints one line, after an episode
   that it ended. The bad count and `NRestarts` are
-  `$XDG_CACHE_HOME/paseka-backup/replica-watch.state` (`bad <n>`, `nrestarts <n>`), written through
-  a temporary file and a rename. A watch that cannot run (Litestream missing or of another version,
-  an unreadable `generations` output or state file, `systemctl` failing) exits 1 with one line,
-  which alerts too, and leaves the state as it was.
+  `$XDG_CACHE_HOME/paseka-backup/replica-watch.state` (`bad <n>`, `nrestarts <n>`), the oldest
+  changes not shipped `replica-watch.unshipped` beside it (`<seconds since 1970> <module>/<name>`;
+  its own file, since earlier releases refuse another line in the first), each written through a
+  temporary file and a rename. A watch that cannot run (Litestream missing or of another version, an
+  unreadable `generations` output or state file, `systemctl` failing) exits 1 with one line, which
+  alerts too, and leaves the state as it was.
 - `replica-check` runs once. It takes the spool's lock of section 6, waiting while the nightly run
   holds it, so the two heavy jobs never share background.slice's IO (a nightly run started meanwhile
   stops with its line of section 6). In a fresh `$XDG_CACHE_HOME/paseka-backup/replica-check` it

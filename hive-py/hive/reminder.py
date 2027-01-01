@@ -4,6 +4,7 @@ through `paseka-tg notify`. A reminder is delivered only with a Telegram receipt
 import contextlib
 import fcntl
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -22,7 +23,19 @@ FALLBACK_NOTE = ('The hive sent this reminder to the owner directly, word for wo
 
 
 class SendFailed(Exception):
-    """`paseka-tg notify` sent nothing provable: no receipt."""
+    """`paseka-tg notify` sent nothing provable: no receipt. `unsent` when no message can have gone out."""
+
+    def __init__(self, message, unsent=False):
+        super().__init__(message)
+        self.unsent = unsent
+
+
+def nothing_went_out(code, line):
+    """Whether a failed `paseka-tg notify`, by its exit code and stderr line, sent no message: a refusal, or a first
+    message that failed other than by a response timeout, which Telegram may have accepted (its `may_have_arrived`)."""
+    first = re.match(r'paseka-tg notify: sent 0 of \d+ messages, then telegram (\w+)', line)
+    return code in (2, 3) or code == 1 and first is not None and (
+        first[1] == 'ConnectTimeout' or first[1] != 'Timeout' and 'timed out' not in line.lower())
 
 
 def config(table):
@@ -119,10 +132,11 @@ def notify(rc, text):
     except subprocess.TimeoutExpired as e:
         raise SendFailed(f"paseka-tg notify: no answer within {rc['notify_timeout_s']} s") from e
     except OSError as e:
-        raise SendFailed(f'paseka-tg notify: {e}') from e
+        raise SendFailed(f'paseka-tg notify: {e}', unsent=True) from e
     if p.returncode != 0:
         lines = p.stderr.decode(errors='replace').strip().splitlines()
-        raise SendFailed(f'paseka-tg notify: exit {p.returncode}' + (f': {lines[-1][:300]}' if lines else ''))
+        raise SendFailed(f'paseka-tg notify: exit {p.returncode}' + (f': {lines[-1][:300]}' if lines else ''),
+                         unsent=nothing_went_out(p.returncode, lines[-1] if lines else ''))
     try:
         receipt = json.loads(p.stdout)
     except ValueError:

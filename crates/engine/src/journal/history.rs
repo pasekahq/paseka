@@ -5,12 +5,12 @@
 use paseka_contracts::generated::c4g::Message;
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::search::MessageRole;
-use super::{Error, Journal};
+use super::search::{MessageRole, ROLE};
+use super::{Error, Journal, Turn};
 
 /// Joins and filters of a visible history row `m` with its index row `f`.
 const VISIBLE: &str = "FROM messages m JOIN messages_fts f ON f.rowid = m.n WHERE m.origin = 'turn' AND NOT EXISTS (SELECT 1 FROM marks k WHERE k.n = m.n AND k.lifted_at IS NULL)";
-const ENTRY: &str = "SELECT m.n, f.role, f.content, f.tool_name, f.tool_calls, m.at";
+const ENTRY: &str = "SELECT m.n, f.content, f.tool_name, f.tool_calls, m.at";
 
 /// A visible message with its index text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +40,23 @@ pub struct Around {
     pub after: usize,
 }
 
+/// Where a message lies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    /// Its turn.
+    pub turn: Turn,
+    /// Whether it is live.
+    pub live: bool,
+}
+
+impl Placement {
+    /// Whether the request of `turn`, one of the same session, started with the message: a live
+    /// one of a turn after it was written while `turn` ran in the background.
+    pub fn precedes(self, turn: Turn) -> bool {
+        self.live && self.turn.number <= turn.number
+    }
+}
+
 /// A session with visible messages, as a browse lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -53,7 +70,7 @@ pub struct Listed {
     pub last_active: Option<u64>,
     /// Its visible messages.
     pub count: u64,
-    /// The text of its first visible user message, if any.
+    /// The text of the owner's first visible message, if any.
     pub opening: Option<String>,
 }
 
@@ -73,30 +90,64 @@ impl Journal {
             .optional()?)
     }
 
-    /// The session of message `n` and whether it is live; `None` when no message has `n`.
+    /// The turn of message `n` and whether it is live; `None` when no message has `n`.
     ///
     /// # Errors
     /// [`Error::Sqlite`].
-    pub fn placement(&self, n: u64) -> Result<Option<(u64, bool)>, Error> {
+    pub fn placement(&self, n: u64) -> Result<Option<Placement>, Error> {
         Ok(self
             .conn
             .query_row(
-                "SELECT session, active FROM messages WHERE n = ?1",
+                "SELECT session, turn, active FROM messages WHERE n = ?1",
                 [n.cast_signed()],
-                |r| Ok((r.get::<_, i64>(0)?.cast_unsigned(), r.get(1)?)),
+                |r| {
+                    Ok(Placement {
+                        turn: Turn {
+                            session: r.get::<_, i64>(0)?.cast_unsigned(),
+                            number: r.get::<_, i64>(1)?.cast_unsigned(),
+                        },
+                        live: r.get(2)?,
+                    })
+                },
             )
             .optional()?)
     }
 
-    /// The visible messages of session `session` in order.
+    /// The number of visible messages of session `session`, and the messages in order: all of
+    /// them when there are at most `head` and `tail` together, else its first `head` and its last
+    /// `tail`. Only the messages given are read.
     ///
     /// # Errors
     /// [`Error::Sqlite`].
-    pub fn history(&self, session: u64) -> Result<Vec<Entry>, Error> {
-        self.entries(
-            &format!("{ENTRY} {VISIBLE} AND m.session = ?1 ORDER BY m.n"),
-            params![session.cast_signed()],
-        )
+    pub fn ends(
+        &self,
+        session: u64,
+        head: usize,
+        tail: usize,
+    ) -> Result<(usize, Vec<Entry>), Error> {
+        let _snapshot = self.conn.unchecked_transaction()?;
+        let count: i64 = self.conn.query_row(
+            &format!("SELECT count(*) {VISIBLE} AND m.session = ?1"),
+            [session.cast_signed()],
+            |r| r.get(0),
+        )?;
+        let count = usize::try_from(count).unwrap_or(0);
+        let side = |order: &str, limit: usize| {
+            self.entries(
+                &format!(
+                    "{ENTRY}, {ROLE} {VISIBLE} AND m.session = ?1 ORDER BY m.n {order} LIMIT ?2"
+                ),
+                params![
+                    session.cast_signed(),
+                    i64::try_from(limit).unwrap_or(i64::MAX)
+                ],
+            )
+        };
+        let mut last = side("DESC", tail.min(count.saturating_sub(head)))?;
+        last.reverse();
+        let mut messages = side("ASC", head)?;
+        messages.append(&mut last);
+        Ok((count, messages))
     }
 
     /// The visible messages of session `session` around its visible message `n`, at most
@@ -120,7 +171,7 @@ impl Journal {
         let side = |cmp: &str, order: &str, limit: usize| {
             self.entries(
                 &format!(
-                    "{ENTRY} {VISIBLE} AND m.session = ?1 AND m.n {cmp} ?2 ORDER BY m.n {order} LIMIT ?3"
+                    "{ENTRY}, {ROLE} {VISIBLE} AND m.session = ?1 AND m.n {cmp} ?2 ORDER BY m.n {order} LIMIT ?3"
                 ),
                 params![session, n, i64::try_from(limit).unwrap_or(i64::MAX)],
             )
@@ -138,8 +189,9 @@ impl Journal {
         })
     }
 
-    /// The first `count` visible user and assistant messages of session `session` with text
-    /// before message `first`, and the last `count` such messages after message `last`.
+    /// The first `count` visible messages of the owner, the assistant and events of session
+    /// `session` with text before message `first`, and the last `count` such messages after
+    /// message `last`.
     ///
     /// # Errors
     /// [`Error::Sqlite`].
@@ -154,7 +206,7 @@ impl Journal {
         let side = |cmp: &str, order: &str, bound: u64| {
             self.entries(
                 &format!(
-                    "{ENTRY} {VISIBLE} AND m.session = ?1 AND m.n {cmp} ?2 AND f.role IN ('user', 'assistant') AND length(f.content) > 0 ORDER BY m.n {order} LIMIT ?3"
+                    "{ENTRY}, {ROLE} {VISIBLE} AND m.session = ?1 AND m.n {cmp} ?2 AND {ROLE} IN ('user', 'assistant', 'event') AND length(f.content) > 0 ORDER BY m.n {order} LIMIT ?3"
                 ),
                 params![session.cast_signed(), bound.cast_signed(), limit],
             )
@@ -187,7 +239,7 @@ impl Journal {
     /// [`Error::Sqlite`].
     pub fn recent(&self, except: u64, limit: usize) -> Result<Vec<Listed>, Error> {
         let sql = format!(
-            "SELECT s.id, s.key, min(v.at), max(v.at), count(*), (SELECT f.content {VISIBLE} AND m.session = s.id AND f.role = 'user' ORDER BY m.n LIMIT 1) FROM sessions s JOIN (SELECT m.session, m.at {VISIBLE}) v ON v.session = s.id WHERE s.id != ?1 AND s.parent IS NULL GROUP BY s.id ORDER BY max(v.at) DESC, min(v.at) DESC, s.id DESC LIMIT ?2"
+            "SELECT s.id, s.key, min(v.at), max(v.at), count(*), (SELECT f.content {VISIBLE} AND m.session = s.id AND {ROLE} = 'user' ORDER BY m.n LIMIT 1) FROM sessions s JOIN (SELECT m.session, m.at {VISIBLE}) v ON v.session = s.id WHERE s.id != ?1 AND s.parent IS NULL GROUP BY s.id ORDER BY max(v.at) DESC, min(v.at) DESC, s.id DESC LIMIT ?2"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
@@ -251,10 +303,10 @@ impl Journal {
 fn entry(r: &Row<'_>) -> rusqlite::Result<Entry> {
     Ok(Entry {
         n: r.get::<_, i64>(0)?.cast_unsigned(),
-        role: r.get(1)?,
-        content: r.get(2)?,
-        tool_name: r.get(3)?,
-        tool_calls: r.get(4)?,
-        at: r.get::<_, Option<i64>>(5)?.map(i64::cast_unsigned),
+        content: r.get(1)?,
+        tool_name: r.get(2)?,
+        tool_calls: r.get(3)?,
+        at: r.get::<_, Option<i64>>(4)?.map(i64::cast_unsigned),
+        role: r.get(5)?,
     })
 }

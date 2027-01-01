@@ -575,7 +575,7 @@ fn result_hash(result: &str) -> [u8; 32] {
 }
 
 /// Writes `value` as compact JSON with the keys of every object sorted.
-fn canonical(value: &Value, out: &mut String) {
+pub(crate) fn canonical(value: &Value, out: &mut String) {
     match value {
         Value::Object(map) => canonical_object(map, out),
         Value::Array(items) => {

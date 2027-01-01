@@ -18,7 +18,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use agent_setup::{DenyTool, agent};
-use fake_gateway::{FakeGateway, Scratch, call, request, text_step, tool_step, turns, unframed};
+use fake_gateway::{
+    FakeGateway, Scratch, call, request, run, text_step, tool_step, turns, unframed,
+};
 use fake_mcp::{FakeMcp, Reply, SESSION_ID, Spec, session_id};
 use paseka_engine::agent::{Template, text_message};
 use paseka_engine::config::Config;
@@ -202,20 +204,6 @@ fn close_to(got: &[f64], want: &[f64]) -> bool {
 
 fn names(registry: &Registry) -> Vec<String> {
     registry.definitions().into_iter().map(|d| d.name).collect()
-}
-
-fn run(registry: &Registry, name: &str, input: Value) -> Output {
-    let Value::Object(input) = input else {
-        panic!("input must be an object")
-    };
-    registry.execute(
-        name,
-        &input,
-        Context {
-            cwd: Path::new("."),
-            interrupt: &Interrupt::new(),
-        },
-    )
 }
 
 fn echo_tool() -> Value {

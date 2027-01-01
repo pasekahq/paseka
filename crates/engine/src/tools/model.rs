@@ -11,7 +11,10 @@ use std::time::Duration;
 use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
 
-use super::{Args, Context, Output, SET_MODEL, json_array, json_object, json_str, object_schema};
+use super::{
+    Args, Context, Output, SET_MODEL, flag_arg, json_array, json_object, json_str, object_schema,
+    text_arg,
+};
 use crate::gateway;
 use crate::journal::{Journal, Writer};
 use crate::policy::Origin;
@@ -66,6 +69,7 @@ impl SetModel {
         }
     }
 
+    #[cold]
     fn call(&self, args: &Args<'_>) -> Result<Output, String> {
         let current = self.current()?;
         let routes = self.gateway.routes().map_err(|e| {
@@ -140,14 +144,8 @@ impl super::Tool for SetModel {
             description: DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "model": {
-                        "type": "string",
-                        "description": "Route alias to switch to, e.g. opus, sonnet or haiku; omit to list the aliases and the current one."
-                    },
-                    "global": {
-                        "type": "boolean",
-                        "description": "Also make the alias the default model for new sessions and after a restart, as `/model <alias> --global`. Default false: this session only."
-                    }
+                    "model": text_arg("Route alias to switch to, e.g. opus, sonnet or haiku; omit to list the aliases and the current one."),
+                    "global": flag_arg("Also make the alias the default model for new sessions and after a restart, as `/model <alias> --global`. Default false: this session only.")
                 }),
                 &[],
             ),

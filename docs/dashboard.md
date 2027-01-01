@@ -221,10 +221,31 @@ off. "Connect" opens the connector's page; "Disconnect" asks first, then turns t
 keeps its key in the stash.
 
 General → "Time" shows the zone and the day start (read-only, from `paseka.toml`), the quiet window,
-the evening summary's time and the morning summary's time. The morning summary is one message a
-day, at 09:00 unless changed, with the reminders of the owner's own goals that are due then; a line
+the evening summary's time and who writes it, and the morning summary's time. The morning summary is one
+message a day, at 09:00 unless changed, with the owner's plans for the day, when they named them to the
+assistant, and the reminders of the owner's own goals that are due then; a line
 already given in a reply that day is left out, and a line it gave is not offered in a reply again
-that day. Nothing due sends nothing, and an empty time turns it off.
+that day. No plans and nothing due sends nothing, and an empty time turns it off.
+
+### The evening summary
+
+One message a day at the time you set ("Evening summary at", `summary_time`; empty sends none). "Who
+writes the evening summary" (`summary_style`) has two values:
+
+- **Short** (`brief`, the default): the line of each plugin that is on, in order, with its numbers. A
+  day on which no plugin has a line sends nothing.
+- **By the assistant** (`assistant`): the assistant looks at the day's conversation, your goals, the
+  calendar and the tasks of the hive, whatever of these the install has, and writes a short message
+  itself: what moved, what is stuck or waits for you, and only the numbers worth a word. It goes out on
+  a quiet day too. A number that nothing was logged for is never told as a zero.
+
+In the same message the assistant asks what you ate or spent when it is not logged, only while the
+plugin Nutrition or Finances is on, and what you plan for tomorrow. Nothing is stored before you answer.
+Your plans come back in the morning summary of that day, so leave its time set. After "good night" or
+a request for quiet no summary comes, and a question you turned down is not asked again.
+
+An install keeps "Short" until you choose the other one. In the chat you can change neither: the time
+and the style are set here.
 
 The block "Goal nudges" (ADR-0143 section 4) says how the assistant blends what is still missing
 for the owner's goals into its replies: on or off, how often, which plugins with goals it never

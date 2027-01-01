@@ -12,7 +12,7 @@ Amended by: ADR-0194 (sections 2, 3, 12 and 13: the assistant's and the plugins'
   call's body, the Calendar and Gmail writes told apart by it, and the owner's one-time gate);
   the amendment of 2026-12-19 below (release and install wiring: the release ships the
   connectors, their manifests, the holder and the custom wrapper; profile full runs Gmail and
-  Calendar on the google grant)
+  Calendar on the google grant); the amendment of 2026-12-27 (section 3: `outcome_unknown`)
 Relates to: ADR-0056 (C11, the runner, the broker of section 5.3 and the key of section 5.4),
 ADR-0159 (the registry's `google` connector, sections 4 and 6), ADR-0160 (data connectors and
 their `rights.secrets`), ADR-0189 (the core's goals, which read a connector's archive source,
@@ -138,6 +138,7 @@ A refusal answers one C11 `BrokerCallReply` line with a `BrokerCallError`:
 | `key_unreadable` | a secret of the grant is missing or is not a client or a grant |
 | `auth_failed` | the token endpoint refused the grant, or the grant lacks the service's scope |
 | `source_unavailable` | the refresh or the call failed in transport, HTTP 429 or a 5xx at the token endpoint |
+| `outcome_unknown` | a call other than `GET` and `HEAD` was sent and no whole answer came: it may have been done, so it is checked before it is made again |
 | `too_large` | the response is over 16 MiB |
 | `internal` | the holder cannot start or answers out of contract |
 
@@ -186,11 +187,13 @@ no key, refresh, TLS or guard: every request is a `BrokerCall`. A Gmail run:
    `bad_request`.
 2. The list, `gmail.messages.list`: `GET /gmail/v1/users/me/messages?maxResults=500&q=<search>
    [&pageToken=]`, newest first, page after page until the cursor's message or the last page.
-   The search is `after:<cursor seconds - 1>`, or `newer_than:30d` on a first run.
+   The search is `after:<cursor seconds - 1>`, or `newer_than:30d` on a first run, each with
+   `-in:drafts` (amended 2026-12-29): Gmail lists unsent drafts among the messages.
 3. Oldest first, at most `limit` of them, `gmail.messages.get` with `format=raw`, then the
    message's `item` line and a `checkpoint` at its cursor. The rest waits for the next run. An
    item whose line is over C11's `max_line_bytes` (1,052,672 B) is a `too_large` line instead,
-   in either connector.
+   in either connector. A listed message that is gone by then (404) is passed over (amended
+   2026-12-29).
 4. A message whose answer is over 16 MiB (`too_large` from the broker) is fetched again with
    `format=minimal` for its `internalDate`, and is a C11 `too_large` line with its id followed by
    a `checkpoint` at its cursor: the runner counts it as one `too_large` record, the run goes on,
@@ -218,7 +221,7 @@ An item is:
 | `at` | `internalDate` in seconds |
 | `who` | the `From` header, its encoded words decoded |
 | `kind` | `message/rfc822` |
-| `text` | the subject, an empty line and the plain-text body: the first `text/plain` part that is not an attachment, quoted-printable or base64 decoded, UTF-8, US-ASCII or ISO-8859-1 to text; Gmail's `snippet` when the message has no such part |
+| `text` | the subject, an empty line and the plain-text body: the first `text/plain` part that is not an attachment, quoted-printable or base64 decoded, UTF-8, US-ASCII, ISO-8859-1, windows-1251 (`cp1251`), KOI8-R or KOI8-U to text and any other charset read as UTF-8 with replacement characters; Gmail's `snippet`, its HTML entities decoded, when the message has no such part or that part is blank |
 | `bytes_b64` | the original message as Gmail's `raw` gives it |
 
 ### 7. C11 0.4.0

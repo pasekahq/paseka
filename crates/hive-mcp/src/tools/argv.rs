@@ -37,6 +37,7 @@ pub fn argv(call: &Call, settings: &Settings) -> Vec<String> {
             args.extend([
                 "show".into(),
                 "--json".into(),
+                "--brief".into(),
                 "--".into(),
                 s.card_id.clone(),
             ]);
@@ -225,6 +226,9 @@ fn register_turn_argv(t: &HiveRegisterTurnInput, settings: &Settings, args: &mut
         ("created-by", &settings.actor),
     ] {
         args.push(format!("--{name}={value}"));
+    }
+    if let Some(event) = &t.event_id {
+        args.push(format!("--event={event}"));
     }
 }
 

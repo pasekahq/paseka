@@ -642,6 +642,22 @@ pub const STASH_DIR: Setting = Setting {
     env: "PASEKA_STASH_DIR",
 };
 
+/// The loopback `http://` URL of ummanu's MCP server for product owners (ADR-0204); unset, the
+/// integration is off.
+pub const UMMANU_URL: Setting = Setting {
+    key: "ummanu.url",
+    env: "PASEKA_UMMANU_URL",
+};
+
+/// The name of the stash entry with ummanu's token; unset, [`DEFAULT_UMMANU_SECRET`].
+pub const UMMANU_SECRET: Setting = Setting {
+    key: "ummanu.secret",
+    env: "PASEKA_UMMANU_SECRET",
+};
+
+/// The stash entry that holds ummanu's token when [`UMMANU_SECRET`] is unset.
+pub const DEFAULT_UMMANU_SECRET: &str = "UMMANU_TOKEN";
+
 /// Why the settings could not be resolved.
 #[derive(Debug)]
 pub enum Error {
@@ -825,7 +841,7 @@ pub enum Fault {
 
 impl Fault {
     /// The error of `setting` with this fault.
-    fn of(self, setting: Setting) -> Error {
+    pub(crate) fn of(self, setting: Setting) -> Error {
         match self {
             Self::Missing => Error::Missing(setting),
             Self::Empty => Error::Empty(setting),

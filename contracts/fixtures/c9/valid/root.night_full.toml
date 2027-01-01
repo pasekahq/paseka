@@ -18,3 +18,4 @@ message_chars = 3000
 judge_max_usd = "0.5"
 judge_batch = 25
 summary_min_facts = 5
+assistant_entity = "example-butler"

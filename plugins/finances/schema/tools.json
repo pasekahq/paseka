@@ -191,7 +191,7 @@
     },
     "at": {
      "type": "string",
-     "description": "Local HH:MM or YYYY-MM-DD HH:MM; now by default."
+     "description": "The right local time: HH:MM of the record's own day, or YYYY-MM-DD HH:MM."
     },
     "items": {
      "type": "array",
@@ -413,7 +413,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary"
+   "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary, and whose no_records names the numbers of it that nothing was logged for"
   }
  },
  "finances_category": {
@@ -679,7 +679,7 @@
        },
        "at": {
         "type": "string",
-        "description": "Local HH:MM or YYYY-MM-DD HH:MM."
+        "description": "The right local time: HH:MM of the line's own day, or YYYY-MM-DD HH:MM."
        },
        "force": {
         "type": "boolean",

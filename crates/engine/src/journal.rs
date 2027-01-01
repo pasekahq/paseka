@@ -376,8 +376,11 @@ impl Journal {
             SCHEMA_VERSION => {}
             found => return Err(Error::SchemaVersion(path.to_owned(), found)),
         }
-        detached::add_unanswered_rerun(&tx)?;
+        detached::add_columns(&tx)?;
         tx.commit()?;
+        // The writer lives as long as the process, and the pages of a schema just created would
+        // stay in its cache (about 90 KiB of the idle budget of ADR-0010 section 4).
+        conn.execute_batch("PRAGMA shrink_memory;")?;
         Ok(Self { conn, busy })
     }
 
@@ -529,30 +532,17 @@ impl Journal {
         insert_session(&self.conn, key)
     }
 
-    /// Starts the background session of `turn`, the detached turn `detached`, in one
+    /// Starts the background session of `turn`, the detached turn `detached.turn`, in one
     /// transaction: a child of the turn's session with its key, system prompt and route, never the
     /// key's current session, whose turn 1 is a copy of the parent's live set with origin
-    /// `compaction`.
+    /// `compaction`. In the same transaction, `turn` itself is appended to its session as `input`
+    /// and the assistant message `hand_off` at Unix time `at`, with no step, and the record of
+    /// `detached` (C8 `Detached`) is kept; the marks made under `turn` stay unsigned for the
+    /// background turn's append.
     ///
     /// # Errors
     /// [`Error::UnknownSession`], [`Error::StaleTurn`] when `turn` is no longer its session's
-    /// next turn, or [`Error::Sqlite`].
-    pub fn background_session(&mut self, turn: Turn, detached: &str) -> Result<Session, Error> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let child = background(&tx, turn, detached)?;
-        tx.commit()?;
-        self.session_by_id(child)
-    }
-
-    /// [`Journal::background_session`] of `turn` for `detached` and, in the same transaction,
-    /// `turn` itself appended to its session as `input` and the assistant message `hand_off` at
-    /// Unix time `at`, with no step, and the record of `detached` (C8 `Detached`); the marks made
-    /// under `turn` stay unsigned for the background turn's append.
-    ///
-    /// # Errors
-    /// Those of [`Journal::background_session`], [`Error::Json`] or [`Error::Sqlite`].
+    /// next turn, [`Error::Json`] or [`Error::Sqlite`].
     pub fn detach(
         &mut self,
         turn: Turn,
@@ -677,35 +667,38 @@ impl Journal {
         .collect()
     }
 
-    /// The usage the last step of session `session` reported; `None` without one, or when the
-    /// live set ends in a compaction row, which a compaction after that step wrote.
+    /// The usage the last step of session `session` reported; `None` without one, or when a
+    /// compaction after that step replaced the prompt it measured.
     ///
     /// # Errors
     /// [`Error::UnknownSession`], [`Error::Json`] for a stored usage that is not a C4G `Usage`,
     /// or [`Error::Sqlite`].
     pub fn last_usage(&self, session: u64) -> Result<Option<Usage>, Error> {
         self.known(session)?;
-        let compacted_last = self
+        let last = self
             .conn
             .query_row(
-                "SELECT origin FROM messages WHERE session=?1 AND active=1 ORDER BY seq DESC LIMIT 1",
+                "SELECT turn, usage FROM steps WHERE session=?1 ORDER BY turn DESC, step DESC LIMIT 1",
                 [session.cast_signed()],
-                |r| r.get::<_, String>(0),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
             )
-            .optional()?
-            .is_some_and(|origin| origin == MessageOrigin::Compaction.as_str());
-        if compacted_last {
+            .optional()?;
+        let Some((turn, usage)) = last else {
+            return Ok(None);
+        };
+        // A compaction archives what it read and its rows open the live set, so a step it did not
+        // follow has messages of its turn there.
+        let live = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM messages WHERE session=?1 AND active=1 AND turn=?2 AND origin=?3 ORDER BY seq DESC LIMIT 1",
+                params![session.cast_signed(), turn, MessageOrigin::Turn.as_str()],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if live.is_none() {
             return Ok(None);
         }
-        let usage = self
-            .conn
-            .query_row(
-                "SELECT usage FROM steps WHERE session=?1 ORDER BY turn DESC, step DESC LIMIT 1",
-                [session.cast_signed()],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()?
-            .flatten();
         Ok(usage
             .as_deref()
             .map(|text| serde_json::from_slice(text.as_bytes()))
@@ -775,7 +768,8 @@ impl Journal {
     /// `turn` and its history index row. The marks and lifts the turn made gain the `n` of the
     /// first message of `input`, its prompt, in their provenance. A turn of a detached turn's
     /// background session also ends its record with `outcome` (C8 `Detached`), so no start finds
-    /// it running after its answer. On any failure the journal is left as it was.
+    /// it running after its answer, and its copy of the request gets the live marks of the
+    /// parent's. On any failure the journal is left as it was.
     ///
     /// # Errors
     /// [`Error::UnknownSession`], [`Error::StaleTurn`] when `turn` is not the session's next
@@ -870,6 +864,7 @@ impl Journal {
             }
         }
         if !input.is_empty() {
+            marks::follow(&tx, turn.session, prompt, input.len())?;
             marks::sign(&tx, start, turn, prompt)?;
         }
         detached::end_run(&tx, turn.session, outcome, at)?;
@@ -1115,7 +1110,7 @@ fn background(tx: &Connection, turn: Turn, detached: &str) -> Result<u64, Error>
 }
 
 /// Where a running turn writes in the journal: the turn it took at its start, until
-/// [`Home::rehome`] moves it to a background child session. A write and a re-home never
+/// [`Home::detach`] moves it to a background child session. A write and a re-home never
 /// interleave; clones share the target.
 #[derive(Debug, Clone)]
 pub struct Home(Arc<Mutex<Homes>>);
@@ -1141,22 +1136,10 @@ impl Home {
     }
 
     /// Moves every later write to a new background session of the target's session holding the
-    /// detached turn `detached` ([`Journal::background_session`]), under that session's next
-    /// turn; returns the new session.
-    ///
-    /// # Errors
-    /// Those of [`Journal::background_session`] and [`Journal::next_turn`]; the target is then
-    /// unchanged.
-    pub fn rehome(&self, journal: &mut Journal, detached: &str) -> Result<Session, Error> {
-        let mut homes = self.lock();
-        let child = journal.background_session(homes.target, detached)?;
-        homes.target = journal.next_turn(child.id)?;
-        Ok(child)
-    }
-
-    /// [`Home::rehome`] that also appends the turn's start, in the same transaction, as `input`
-    /// and the assistant message `hand_off` and records `detached` ([`Journal::detach`]): the
-    /// session the turn started in gets the request and its hand-off as one completed turn.
+    /// detached turn `detached`, under that session's next turn, and appends the turn's start, in
+    /// the same transaction, as `input` and the assistant message `hand_off` and records
+    /// `detached` ([`Journal::detach`]): the session the turn started in gets the request and its
+    /// hand-off as one completed turn. Returns the new session.
     ///
     /// # Errors
     /// Those of [`Journal::detach`] and [`Journal::next_turn`]; the target is then unchanged.
@@ -1243,6 +1226,22 @@ pub fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     drop(file);
     std::fs::rename(&temporary, dir.join(name))?;
     std::fs::File::open(dir)?.sync_all()
+}
+
+/// The JSON of the state file at `path`, whose member `version` has to be `version`; none when the
+/// file is absent.
+pub(crate) fn read_state(path: &Path, version: u64) -> Result<Option<Value>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let state: Value =
+        serde_json::from_slice(&bytes).map_err(|_| format!("{}: not JSON", path.display()))?;
+    if state.get("version").and_then(Value::as_u64) != Some(version) {
+        return Err(format!("{}: not version {version}", path.display()));
+    }
+    Ok(Some(state))
 }
 
 /// Checks that `key` is a session key: 1 to [`MAX_KEY_CHARS`] chars.

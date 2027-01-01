@@ -40,7 +40,8 @@ names a mutant twice, or has an entry without a reason or whose ``code`` is not 
 (the strong tests) with the first: the mutants still missed are the survivors to triage by hand,
 written to ``OUT/survivors.txt`` and the summary. A mutant of the first pass whose second-pass outcome
 is CaughtMutant is counted as caught; one with any other outcome (timeout, unviable) is counted
-apart; only a mutant without any second-pass outcome is "not re-tested".
+apart; only a mutant without any second-pass outcome is "not re-tested". A second pass whose
+tests failed on the tree without a mutant tested nothing: exit 1 and no summary.
 """
 
 from __future__ import annotations
@@ -258,7 +259,18 @@ def merge(src: Path, out: Path, root: Path = ROOT) -> int:
     return 0
 
 
+def baselines(path: Path) -> list[str]:
+    """The summaries of the runs without a mutant in one outcomes.json."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    return [o.get("summary", "Unknown") for o in doc.get("outcomes", []) if o.get("scenario") == "Baseline"]
+
+
 def survivors(missed_file: Path, second: Path, out: Path) -> int:
+    broken = [b for p in second.rglob("outcomes.json") for b in baselines(p) if b != "Success"]
+    if broken:
+        print(f"::error title=mutant survivors::the strong tests fail without a mutant ({broken[0]}), "
+              "so the second pass tested none")
+        return 1
     out.mkdir(parents=True, exist_ok=True)
     first = set(names_from_txt(missed_file))
     again = set()

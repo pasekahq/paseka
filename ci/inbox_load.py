@@ -20,6 +20,7 @@ import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import IO
 
 CYCLES = 10_000
 # The publish p99 budget compares the lowest round, so one noisy round of a shared runner does not
@@ -123,14 +124,16 @@ def write_config(root: Path, path: str, engine: str | None) -> Path:
 
 
 def spawn(
-    inbox: str, root: Path, path: str, engine: str | None = None, extra: tuple[str, ...] = ()
+    inbox: str, root: Path, path: str, engine: str | None = None, extra: tuple[str, ...] = (),
+    log: IO[bytes] | None = None,
 ) -> tuple[subprocess.Popen, float]:
-    """A running ``serve`` of the config of :func:`write_config` with the arguments ``extra`` and
-    the seconds from spawn to the first 200 of `health`."""
+    """A running ``serve`` of the config of :func:`write_config` with the arguments ``extra``, its
+    stderr in ``log`` when given, and the seconds from spawn to the first 200 of `health`."""
     config = write_config(root, path, engine)
     spawned = time.perf_counter()
     daemon = subprocess.Popen(
-        [inbox, "serve", "--config", str(config), *extra], stdout=subprocess.DEVNULL
+        [inbox, "serve", "--config", str(config), *extra], stdout=subprocess.DEVNULL,
+        stderr=log,
     )
     try:
         while True:

@@ -138,10 +138,14 @@ pub struct Settings {
     pub endpoint: Option<Endpoint>,
     /// `feedback.issue_link`.
     pub issue_link: bool,
-    /// The names the owner chose: the MCP servers of `engine.mcp.<name>` and the route aliases of
-    /// `engine.routes.<alias>` but paseka's own; the guard removes them by exact match.
+    /// The names the owner chose: the MCP servers of `engine.mcp.<name>` but paseka's own two and the
+    /// route aliases of `engine.routes.<alias>` but paseka's own; the guard removes them by exact
+    /// match.
     pub owner_names: Vec<String>,
 }
+
+/// The names under which paseka's installer puts its own servers in `engine.mcp.<name>`.
+const OWN_SERVERS: [&str; 2] = ["hive", "plugins"];
 
 /// The default `feedback.negative_reactions`.
 pub const NEGATIVE: &str = "👎 💩 🤬 😡 🤮 🙈";
@@ -203,36 +207,10 @@ impl Settings {
             config::Language::Ru => Language::Ru,
             config::Language::En => Language::En,
         };
-        if let Some(e) = config.get("engine.events_file")
-            && let Value::String(v) = &e.value
-            && !v.is_empty()
-        {
-            s.events = Some(PathBuf::from(v));
-        }
-        if let Some(e) = config.get("inbox.root")
-            && let Value::String(v) = &e.value
-            && !v.is_empty()
-        {
-            s.inbox = Some(PathBuf::from(v));
-        }
-        if let Some(e) = config.get("engine.c6_socket")
-            && let Value::String(v) = &e.value
-            && !v.is_empty()
-        {
-            s.c6_socket = Some(PathBuf::from(v));
-        }
-        for entry in &config.entries {
-            let name = ["engine.mcp.", "engine.routes."]
-                .iter()
-                .find_map(|p| entry.key.strip_prefix(p))
-                .and_then(|rest| rest.split('.').next());
-            if let Some(name) = name
-                && !routes::ALL.contains(&name)
-                && !s.owner_names.iter().any(|n| n == name)
-            {
-                s.owner_names.push(name.to_owned());
-            }
-        }
+        s.events = path_of(config, "engine.events_file");
+        s.inbox = path_of(config, "inbox.root");
+        s.c6_socket = path_of(config, "engine.c6_socket");
+        s.owner_names = owner_names(config);
         for entry in config
             .entries
             .iter()
@@ -323,6 +301,36 @@ impl Settings {
     pub fn out(&self) -> PathBuf {
         self.dir.join("out")
     }
+}
+
+/// The path under `key` of `config`; none when it is unset, empty or no string.
+fn path_of(config: &Config, key: &str) -> Option<PathBuf> {
+    match &config.get(key)?.value {
+        Value::String(path) if !path.is_empty() => Some(PathBuf::from(path)),
+        _ => None,
+    }
+}
+
+/// The names the owner gave their MCP servers and routes in `config`, in its order; paseka's own
+/// names are not among them.
+fn owner_names(config: &Config) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for entry in &config.entries {
+        let (rest, own) = if let Some(rest) = entry.key.strip_prefix("engine.mcp.") {
+            (rest, OWN_SERVERS.as_slice())
+        } else if let Some(rest) = entry.key.strip_prefix("engine.routes.") {
+            (rest, routes::ALL.as_slice())
+        } else {
+            continue;
+        };
+        if let Some(name) = rest.split('.').next()
+            && !own.contains(&name)
+            && !names.iter().any(|n| n == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
 }
 
 /// `$XDG_STATE_HOME/paseka/feedback`, else `$HOME/.local/state/paseka/feedback`.

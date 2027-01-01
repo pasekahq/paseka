@@ -47,8 +47,9 @@ The wire stays ADR-0008: one `POST /v1/<name>` per connection, `Content-Length` 
   Otherwise it holds the answer, the connection open, until the turn's thread appends an event,
   and answers then. The page carries the events after `after` in order, as many as fit the
   512 KiB body limit and at least one. One event's text is one model reply, bounded by the
-  route's `max_tokens` (16384 by default), far below the limit; an event that does not fit
-  alone is a server failure (`500 internal`) and leaves the turn running.
+  route's `max_tokens` (16384 by default), or one that the output limit cut and up to three more
+  steps continued, none of them from 128 KiB on (ADR-0016 section 7), below the limit; an event
+  that does not fit alone is a server failure (`500 internal`) and leaves the turn running.
 - A caller follows its turn by calling again with the `seq` of the last event it got, until it
   gets `end` or `dropped`, or reads `unknown`. A caller that bounds its own wait closes and calls
   again with the same `after`; a new request for a turn whose earlier request is still held
@@ -93,7 +94,8 @@ The wire stays ADR-0008: one `POST /v1/<name>` per connection, `Content-Length` 
   data the channel renders; the engine writes no owner text for it. `refusal` when the turn's last
   step stopped with reason `refusal`, its outcome `completed` as for any stop; `model_switch` when
   the model of the last step's C4G `route` event differs from the model the gateway's
-  `GET /v1/model/routes` lists for the turn's route alias, both taken without a trailing
+  `GET /v1/model/routes` lists for the turn's route alias, read again before a switch is told
+  (amended 2026-12-29), both taken without a trailing
   `-YYYYMMDD`; a route that lists no model, a ladder route among them, has none. A turn without a
   signal carries no `signals`.
 - Interrupted turn (ADR-0028 section 3): once its interrupt handle fires, no `interim` and no

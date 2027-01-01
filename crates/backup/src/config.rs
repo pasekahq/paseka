@@ -583,6 +583,14 @@ fn inbox(
     })
 }
 
+/// The stash directory of `paseka.toml`.
+///
+/// # Errors
+/// `paseka.toml` cannot be read or its `stash.dir` is no string.
+pub(crate) fn stash(dirs: &Dirs) -> Result<PathBuf, String> {
+    stash_dir(dirs, &load_paseka_toml(&dirs.paseka_toml)).map_err(Option::unwrap_or_default)
+}
+
 /// The stash of `paseka.toml`: its `stash.dir`, else the default under the state home, also
 /// while `paseka.toml` does not exist.
 fn stash_dir(
@@ -1487,7 +1495,7 @@ fn decode_command(cx: &Ctx<'_>, table: &Table) -> Result<Kind, Error> {
 }
 
 /// The core's manifest (ADR-0118 section 4.4): paseka's three directories, `$HOME/.config/qb` and the
-/// directory of each file qb's `gateway.toml` names, every one optional with `scan_sqlite`, a
+/// directory of each file qb's `gateway.toml` names, every one optional with `follow` and `scan_sqlite`, a
 /// directory held by another dropped; then the hive's states of `hive.toml`, with the failure
 /// lines of the values it cannot take.
 fn core_manifest(dirs: &Dirs) -> Result<(Manifest, Vec<String>), Error> {
@@ -1521,7 +1529,7 @@ fn core_manifest(dirs: &Dirs) -> Result<(Manifest, Vec<String>), Error> {
             optional: true,
             kind: Kind::Dir {
                 exclude: Vec::new(),
-                follow: false,
+                follow: true,
                 scan_sqlite: true,
             },
             line: None,

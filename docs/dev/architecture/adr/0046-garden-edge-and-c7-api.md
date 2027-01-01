@@ -5,7 +5,8 @@ Date: 2026-11-20
 Affects: crates/garden, contract:C7
 Amended by: ADR-0055 (the seedbed is the one way in), ADR-0096 (section 2: top-k reconciliation by
 a cosine threshold is gone; the night judges related facts), ADR-0156 (section 2: no candidate is
-refused for looking like a secret), ADR-0178 (entities that are one are merged at night).
+refused for looking like a secret), ADR-0178 (entities that are one are merged at night;
+section 2: a Telegram user id names its person before `entity` does).
 
 ## Context
 
@@ -46,19 +47,23 @@ bare `propose`.
      the three levels below resolves to `owner` first, whatever its kind, a kind a name does
      not identify included. Without the table the garden knows no owner by name; the id
      `owner`, which the night names for every fact about the owner (C7 0.21.0), then creates
-     that entity, named `owner`, on first use like any unknown id. Otherwise
-     `entity` names an entity by id (a merged one stands for its survivor), else by
-     name. A kind a name does not identify (event, visit, preference) always gets a new
-     entity; a person, place or item, or a candidate without a kind, is looked up among the
-     entities of its kind (of those three kinds without one), on the first of three levels
-     that finds any: a name or alias equal after case folding and whitespace collapse, an
-     equal transliteration (`ulei_garden::translit::key`: tokens of letters and digits,
-     Russian and Serbian Cyrillic spelled in ASCII, Latin diacritics folded), or, for a
-     transliteration of five characters or more, one insertion, deletion or substitution
-     away from one of five or more. One entity found takes the fact, none creates a new
-     one. Two or more go to the digest as `ambiguous_entity` with their ids, names and
-     kinds in `entity_candidates`, and the processing answers `queued` with that reason; nothing
-     is written until `resolve`, unless the candidate would be refused for any of them.
+     that entity, named `owner`, on first use like any unknown id. Otherwise a `telegram_user`
+     among the candidate's `identifiers` (ADR-0178 section 11) names the live person who holds
+     it, whatever `entity` says; ids of two people make the candidate `ambiguous_entity`.
+     Otherwise `entity` names an entity by id (a merged one stands for its survivor; with
+     `identifiers`, a text that is also like a name of that entity counts as a name), else by
+     name, which with a `telegram_user` never finds a person who holds other ids only: when the
+     level found nobody else, a new person is created. A kind a name does not identify (event,
+     visit, preference) always gets a new entity; a person, place or item, or a candidate
+     without a kind, is looked up among the entities of its kind (of those three kinds without
+     one), on the first of three levels that finds any: a name or alias equal after case folding
+     and whitespace collapse, an equal transliteration (`ulei_garden::translit::key`: tokens of
+     letters and digits, Russian and Serbian Cyrillic spelled in ASCII, Latin diacritics
+     folded), or, for a transliteration of five characters or more, one insertion, deletion or
+     substitution away from one of five or more. One entity found takes the fact, none creates a
+     new one. Two or more go to the digest as `ambiguous_entity` with their ids, names and kinds
+     in `entity_candidates`, and the processing answers `queued` with that reason; nothing is
+     written until `resolve`, unless the candidate would be refused for any of them.
    - placement: the candidate holds over [`valid_from`, `valid_to`); without `valid_from` it
      starts at its `observed_at`, else the record's write time, or where the equal statement it
      repeats starts. `valid_from`, `valid_to` and `observed_at` of `ProposeRequest` and `Fact`
@@ -69,10 +74,12 @@ bare `propose`.
      version of any source (the store clips it the same way) and for one with an end of its own
      from a source below `owner`; the owner's own end stands, and a later version it passes is a
      rival.
-   - `duplicate`: a version the garden believes now has the same normalised text
-     (case-folded, whitespace collapsed, trailing punctuation dropped), starts no later and
-     ends at the same time. Its `source_ref` stays on the proposal row, and it raises the
-     fact's proof count (section 5).
+   - `duplicate`: a version the garden believes now has the same normalised text (case-folded,
+     whitespace collapsed, trailing punctuation dropped), starts no later and ends at the same
+     time, unless the candidate names a day that is still ahead when it is told and that version
+     another one (an event that moved or happens again, ADR-0096 section 2). Its `source_ref`,
+     the kind of its source and its mark `takes_back` stay on the proposal row, and it raises
+     the fact's proof count and its statements (section 5).
    - reconciliation: the rivals are the versions believed now whose valid interval overlaps
      the candidate's and that set the same `attribute` (the versions the store closes) or
      say the same text (a new interval for the same statement is an update). The candidate
@@ -84,7 +91,12 @@ bare `propose`.
      (`superseded_by`), through `Store::supersede_by`, which keeps copies over the slices
      outside the candidate's interval: the time before it always, the time after it unless
      the candidate took its start from the rival (then it only moves the end). A
-     restatement therefore never removes the present or earlier history.
+     restatement therefore never removes the present or earlier history. Of two birthdays given
+     as a date (ADR-0044 decision 2) at most one is right, so they are rivals whatever their
+     intervals: at an equal rank the one observed later wins, whichever day is the earlier, and
+     the loser keeps no slice, in a merge of two people too. One the owner accepted ranks as the
+     owner's here. A candidate that would lose to the same day is its `duplicate`, and an end given
+     with a birth date is left out.
    - `low_confidence`: `confidence` below `EdgeConfig::min_confidence` (default 0.6) goes to
      the digest; it wins over `contradiction` as the reason and keeps the conflicting id.
    - otherwise `accepted`: written with provenance and the lifetime of its `ttl_kind` from
@@ -101,7 +113,10 @@ bare `propose`.
      top-k reconciliation `reject` retracts the new fact in favour of its rival
      (`superseded_by`), `accept` retracts the rival in favour of the new fact and keeps it
      outside the new fact's valid interval, and `replace` writes the replacement as below and
-     retracts the new fact in favour of it; an `as_of` before the decision answers as before. A replacement passes
+     retracts the new fact in favour of it; an `as_of` before the decision answers as before.
+     `accept` and `replace` are one statement of the owner for the fact they write, repeat or
+     keep (section 5): the decision itself, whatever kind of source the candidate has, or a
+     replacement of the kind `owner`, which the decision adds nothing to. A replacement passes
      the same refusal checks; a refused one, an ambiguous name included, is the error
      `ReplacementRefused` and the item stays open. `accept` of an `ambiguous_entity` item
      needs `entity`, one of its `entity_candidates`, and writes the fact to that entity;
@@ -132,10 +147,22 @@ bare `propose`.
    acknowledgement) is not searched and yields no miss, on both tiers. A returned fact carries
    `proof_count`: 1 plus the `duplicate` proposals that named it or a version a merge of
    entities copied into it (ADR-0044), so a merge carries the count to the copy on the
-   survivor; every other new version starts at 1.
+   survivor; every other new version starts at 1. It also carries `statements` (C7 0.38.0): the
+   kind of the source that stated it `first`, by the time it was said and then by the order of
+   recording, and how many observations the `owner`, `agents`, `other` sources (`raw` and
+   `internet`) and `unknown` ones made. One observation is one `source_ref` of one kind, and for
+   a ref that is no item of the archive one such ref on one UTC day of what was said, since a
+   model writes these refs freely. The owner's `accept` of an item or `replace` by a statement of
+   another kind is one observation of the owner besides that statement; a `replace` by the owner's
+   own statement is that one observation. Counted together are the fact, the versions it is a copy of,
+   the versions that gave way to one of these with the same normalised text and the facts a
+   judge merged into one of these, each with its own repetitions, unless the change was undone;
+   a version superseded because it says something else is not. A repetition stored before the
+   garden kept the kind of its source is `unknown`, and `first` is absent when that one was the
+   first. `ulei_garden::statements` reads them by key per fact.
 6. Deviations from the research the garden follows, deliberate for this sketch:
-   - A confirmation counts only in `proof_count`; facts carry no trust or helpfulness
-     counters, C7 has no feedback method, and no quotes are derived from the duplicates,
+   - A confirmation counts only in `proof_count` and `statements`; facts carry no trust or
+     helpfulness counters, C7 has no feedback method, and no quotes are derived from the duplicates,
      whose `source_ref` stays on their proposal rows.
    - The memory query rewrite of the reference agent is not ported: it asks a model, and the
      garden reaches no model (models only through the gateway; the passive tier uses none).

@@ -37,7 +37,7 @@ from upgrade_run import OWNER, TOKEN, BotApi, poll
 
 TITLE = "answer-latency"
 FIGURE = "answer_latency_ms"
-LIMIT_S = 10.0
+LIMIT_S = 3.0
 DETACH_AFTER_S = 1
 # The hive's poll of a turn card's run and the daemon's pass interval: longer than the run.
 POLL_S = 3600
@@ -158,12 +158,14 @@ urgent_sources = []
 enabled = false
 """
 
-# Only the owner's turn on the main channel, paseka-tg's `telegram`, is seated for a detach.
+# The main channel is paseka-tg's `telegram`: only the owner's turn on it is seated for a detach and
+# may act for the owner.
 ENGINE_SETTINGS = """c6_socket = "{c6}"
 owner_session = "{owner}"
 default_route = "main"
 main_channel = "telegram"
-detach_after = {detach_after}
+"""
+HIVE_SETTINGS = """detach_after = {detach_after}
 mcp_servers = "hive"
 
 [engine.mcp.hive]
@@ -175,10 +177,37 @@ connect_timeout = 10
 
 
 class Exited(Exception):
-    """A daemon of the run exited."""
+    """A daemon of the run exited, or the run cannot go on for another reason."""
 
 
-class Gateway:
+class Listener:
+    """A fake C4G gateway on ``path``: ``answer`` gets each connection on a thread of its own and
+    closes it. ``stop`` takes no more of them."""
+
+    def __init__(self, path: Path) -> None:
+        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.listener.bind(str(path))
+        self.listener.listen(16)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self) -> None:
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.answer, args=(conn,), daemon=True).start()
+
+    def answer(self, conn: socket.socket) -> None:
+        raise NotImplementedError
+
+    def stop(self) -> None:
+        # A close alone leaves the thread in accept().
+        self.listener.shutdown(socket.SHUT_RDWR)
+        self.listener.close()
+
+
+class Gateway(Listener):
     """The fake C4G gateway on ``path``: the owner's turn gets FINAL once ``release`` is set, an
     inbox turn ANSWER and any other turn OTHER. It keeps the time it sent FINAL and the time an
     inbox turn's request arrived."""
@@ -190,19 +219,11 @@ class Gateway:
         self.end_at: float | None = None
         self.inbox_at: float | None = None
         self.counts: Counter[str] = Counter()
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.listener.bind(str(path))
-        self.listener.listen(16)
-        threading.Thread(target=self.accept, daemon=True).start()
+        super().__init__(path)
 
     def count(self, name: str) -> None:
         with self.lock:
             self.counts[name] += 1
-
-    def accept(self) -> None:
-        while True:
-            conn, _ = self.listener.accept()
-            threading.Thread(target=self.answer, args=(conn,), daemon=True).start()
 
     def answer(self, conn: socket.socket) -> None:
         with conn:
@@ -240,13 +261,12 @@ class Gateway:
                 self.ended.set()
 
 
-class Harness:
-    """The daemons of one scratch root, the fakes and the run's figures."""
+class Daemons:
+    """The engine, the inbox and the Telegram front of ``release`` on the scratch root ``root``, the
+    engine's gateway at ``qb``, and the fake Bot API."""
 
-    def __init__(self, release: Path, root: Path) -> None:
-        self.release, self.root = release, root
-        self.hive_dir = root / "hive"
-        self.hive_db = self.hive_dir / "hive.db"
+    def __init__(self, release: Path, root: Path, qb: Path) -> None:
+        self.release, self.root, self.qb = release, root, qb
         self.store = root / "inbox"
         self.inbox_sock = str(root / "inbox.sock")
         self.engine_sock = root / "c6" / "engine.sock"
@@ -255,7 +275,6 @@ class Harness:
         self.logs: dict[str, Path] = {}
         self.api = BotApi()
         threading.Thread(target=self.api.serve_forever, daemon=True).start()
-        self.gateway = Gateway(root / "qb.sock")
 
     def binary(self, name: str) -> str:
         return str(self.release / name)
@@ -279,6 +298,86 @@ class Harness:
         for name, proc in self.procs.items():
             if proc.poll() is not None:
                 raise Exited(f"{name} exited with status {proc.returncode}")
+
+    def start_engine(self, settings: str) -> Path:
+        """Starts ``paseka-engine serve`` with ``settings``, TOML that goes on in its table `engine`;
+        its config."""
+        work = self.root / "engine"
+        skills = work / "skills"
+        skills.mkdir(parents=True, exist_ok=True)
+        self.engine_sock.parent.mkdir(mode=0o700)
+        config = write_config(work, self.qb, skills)
+        self.engine_config = config
+        with config.open("a", encoding="utf-8") as f:
+            f.write(ENGINE_SETTINGS.format(c6=self.engine_sock, owner=OWNER_SESSION) + settings)
+        env = scrubbed_env()
+        engine = subprocess.Popen(
+            [self.binary("paseka-engine"), "serve", "--config", str(config)],
+            cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.procs["paseka-engine"] = engine
+        ready(engine)
+        self.drain("paseka-engine", engine.stderr)
+        return config
+
+    def start_inbox(self, log: IO[bytes] | None = None) -> None:
+        """Starts ``paseka-inbox serve``, its stderr in ``log`` or, without one, this process's."""
+        self.store.mkdir(mode=0o700)
+        (self.store / "ENABLED").touch(mode=0o600)
+        self.procs["paseka-inbox"], _ = spawn(self.binary("paseka-inbox"), self.store,
+                                              self.inbox_sock, str(self.engine_sock), log=log)
+
+    def start_tg(self) -> None:
+        """Starts ``paseka-tg`` on the fake Bot API and waits for its first poll."""
+        work = self.root / "tg"
+        work.mkdir()
+        token = work / "token"
+        secret(token, TOKEN + "\n")
+        config = work / "paseka.toml"
+        config.write_text(
+            f'[telegram]\ntoken_file = "{token}"\n'
+            f'base_url = "http://127.0.0.1:{self.api.server_port}/bot"\n'
+            f'owner_ids = {OWNER}\nattachments_dir = "{work / "attachments"}"\n\n'
+            f'[engine]\nc6_socket = "{self.engine_sock}"\n',
+            encoding="utf-8",
+        )
+        with self.log("paseka-tg") as out:
+            self.procs["paseka-tg"] = subprocess.Popen(
+                [self.binary("paseka-tg"), "--config", str(config)],
+                cwd=work, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=out,
+            )
+
+        def polled() -> str:
+            self.alive()
+            if not self.api.polls:
+                raise Failure("no getUpdates yet")
+            return "polled"
+
+        poll("paseka-tg's first getUpdates", READY_TIMEOUT, polled)
+
+    def dump_logs(self) -> None:
+        for name, path in self.logs.items():
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            print(f"::group::{name}: last {LOG_LINES} of {len(lines)} lines", flush=True)
+            print("\n".join(lines[-LOG_LINES:]), flush=True)
+            print("::endgroup::", flush=True)
+
+    def stop(self) -> None:
+        for proc in self.procs.values():
+            stop(proc)
+        self.api.shutdown()
+        self.api.server_close()
+
+
+class Harness(Daemons):
+    """The daemons with the hive, its gateway and the run's figures."""
+
+    def __init__(self, release: Path, root: Path) -> None:
+        super().__init__(release, root, root / "qb.sock")
+        self.hive_dir = root / "hive"
+        self.hive_db = self.hive_dir / "hive.db"
+        self.gateway = Gateway(self.qb)
 
     def hive_rows(self, query: str, args: tuple = ()) -> list[tuple]:
         """The rows of ``query`` on the hive's store opened read-only."""
@@ -328,37 +427,6 @@ class Harness:
         self.drain("paseka-hive-mcp", proc.stderr)
         return int(line.removeprefix(prefix).rsplit(":", 1)[1])
 
-    def start_engine(self, port: int) -> Path:
-        """Starts ``paseka-engine serve`` with the hive's tools on ``port``; its config."""
-        work = self.root / "engine"
-        skills = work / "skills"
-        skills.mkdir(parents=True)
-        self.engine_sock.parent.mkdir(mode=0o700)
-        env_file = self.root / "hive-mcp.env"
-        secret(env_file, f"Authorization=Bearer {MCP_TOKEN}\n")
-        config = write_config(work, self.root / "qb.sock", skills)
-        self.engine_config = config
-        with config.open("a", encoding="utf-8") as f:
-            f.write(ENGINE_SETTINGS.format(c6=self.engine_sock, owner=OWNER_SESSION,
-                                           detach_after=DETACH_AFTER_S, port=port,
-                                           env_file=env_file))
-        env = scrubbed_env()
-        engine = subprocess.Popen(
-            [self.binary("paseka-engine"), "serve", "--config", str(config)],
-            cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        self.procs["paseka-engine"] = engine
-        ready(engine)
-        self.drain("paseka-engine", engine.stderr)
-        return config
-
-    def start_inbox(self) -> None:
-        self.store.mkdir(mode=0o700)
-        (self.store / "ENABLED").touch(mode=0o600)
-        self.procs["paseka-inbox"], _ = spawn(self.binary("paseka-inbox"), self.store,
-                                              self.inbox_sock, str(self.engine_sock))
-
     def start_daemon(self, command: Path, config: Path) -> None:
         """Starts ``hive.py daemon`` and waits for its first pass."""
         env = {**base_env(self.root), "HIVE_CONFIG": str(config)}
@@ -379,34 +447,6 @@ class Harness:
 
         poll("the hive daemon's first pass", READY_TIMEOUT, ticked)
 
-    def start_tg(self) -> None:
-        """Starts ``paseka-tg`` on the fake Bot API and waits for its first poll."""
-        work = self.root / "tg"
-        work.mkdir()
-        token = work / "token"
-        secret(token, TOKEN + "\n")
-        config = work / "paseka.toml"
-        config.write_text(
-            f'[telegram]\ntoken_file = "{token}"\n'
-            f'base_url = "http://127.0.0.1:{self.api.server_port}/bot"\n'
-            f'owner_ids = {OWNER}\nattachments_dir = "{work / "attachments"}"\n\n'
-            f'[engine]\nc6_socket = "{self.engine_sock}"\n',
-            encoding="utf-8",
-        )
-        with self.log("paseka-tg") as out:
-            self.procs["paseka-tg"] = subprocess.Popen(
-                [self.binary("paseka-tg"), "--config", str(config)],
-                cwd=work, env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=out,
-            )
-
-        def polled() -> str:
-            self.alive()
-            if not self.api.polls:
-                raise Failure("no getUpdates yet")
-            return "polled"
-
-        poll("paseka-tg's first getUpdates", READY_TIMEOUT, polled)
-
     def setup(self) -> None:
         self.hive_dir.mkdir()
         for name in ("cards", "out", "steward"):
@@ -414,7 +454,10 @@ class Harness:
         command = self.hive_command()
         hive_config = self.hive_dir / "config.toml"
         port = self.start_hive_mcp(command, hive_config)
-        engine_config = self.start_engine(port)
+        env_file = self.root / "hive-mcp.env"
+        secret(env_file, f"Authorization=Bearer {MCP_TOKEN}\n")
+        engine_config = self.start_engine(HIVE_SETTINGS.format(
+            detach_after=DETACH_AFTER_S, port=port, env_file=env_file))
         self.start_inbox()
         hive_config.write_text(HIVE_CONFIG.format(
             hive=self.hive_dir, inbox_socket=self.inbox_sock,
@@ -510,19 +553,6 @@ class Harness:
         except (Failure, OSError) as e:
             parts.append(f"owner session status failed: {e}")
         return "; ".join(parts)
-
-    def dump_logs(self) -> None:
-        for name, path in self.logs.items():
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            print(f"::group::{name}: last {LOG_LINES} of {len(lines)} lines", flush=True)
-            print("\n".join(lines[-LOG_LINES:]), flush=True)
-            print("::endgroup::", flush=True)
-
-    def stop(self) -> None:
-        for proc in self.procs.values():
-            stop(proc)
-        self.api.shutdown()
-        self.api.server_close()
 
 
 def secret(path: Path, text: str) -> None:

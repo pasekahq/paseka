@@ -116,6 +116,8 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::Kind>("c1/valid/Kind.quota_dead.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_due.json");
     roundtrip::<c::Kind>("c1/valid/Kind.reminder_fallback.json");
+    roundtrip::<c::Kind>("c1/valid/Kind.sprint_question.json");
+    roundtrip::<c::Kind>("c1/valid/Kind.sprint_state.json");
     roundtrip::<c::Kind>("c1/valid/Kind.unit_failed.json");
     roundtrip::<c::Kind>("c1/valid/Kind.watchdog_alert.json");
     roundtrip::<c::Lease>("c1/valid/Lease.hex.json");
@@ -143,6 +145,8 @@ fn c1_fixtures_match_the_types() {
     roundtrip::<c::Event>("c1/valid/root.plugin_notify.json");
     roundtrip::<c::Event>("c1/valid/root.plugin_notify_folded.json");
     roundtrip::<c::Event>("c1/valid/root.reminder_due.json");
+    roundtrip::<c::Event>("c1/valid/root.sprint_question.json");
+    roundtrip::<c::Event>("c1/valid/root.sprint_state.json");
     roundtrip::<c::Event>("c1/valid/root.task_result.json");
     roundtrip::<c::Event>("c1/valid/root.unit_failed.json");
     roundtrip::<c::Event>("c1/valid/root.watchdog_alert.json");
@@ -183,6 +187,7 @@ fn c2_fixtures_match_the_types() {
     roundtrip::<c::HiveListInput>("c2/valid/HiveListInput.turn.json");
     roundtrip::<c::HiveListOutput>("c2/valid/HiveListOutput.two.json");
     roundtrip::<c::HiveRegisterTurnInput>("c2/valid/HiveRegisterTurnInput.basic.json");
+    roundtrip::<c::HiveRegisterTurnInput>("c2/valid/HiveRegisterTurnInput.event.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.claim.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.send_edited.json");
     roundtrip::<c::HiveReminderInput>("c2/valid/HiveReminderInput.withdraw.json");
@@ -360,6 +365,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::RouteSet>("c6/valid/RouteSet.alias.json");
     roundtrip::<c::RouteSet>("c6/valid/RouteSet.global.json");
     roundtrip::<c::SessionKey>("c6/valid/SessionKey.owner.json");
+    roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.background_events.json");
     roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.fresh.json");
     roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.quota_exhausted.json");
     roundtrip::<c::SessionStatus>("c6/valid/SessionStatus.running_with_turn.json");
@@ -372,6 +378,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.images.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.message_id.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.new_session.json");
+    roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.own_words.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.prompt.json");
     roundtrip::<c::SubmitTurnRequest>("c6/valid/SubmitTurnRequest.received_at.json");
     roundtrip::<c::SubmitTurnResponse>("c6/valid/SubmitTurnResponse.queue_full.json");
@@ -404,6 +411,7 @@ fn c6_fixtures_match_the_types() {
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.running.json");
     roundtrip::<c::TurnReport>("c6/valid/TurnReport.unknown.json");
     roundtrip::<c::TurnState>("c6/valid/TurnState.dropped.json");
+    refused::<c::BackgroundEvent>("c6/invalid/BackgroundEvent.extra_card.json");
     refused::<c::CorePromptRestoreRequest>("c6/invalid/CorePromptRestoreRequest.extra_text.json");
     refused::<c::DayMeetingsRequest>("c6/invalid/DayMeetingsRequest.extra_query.json");
     refused::<c::DetachedTurnRequest>("c6/invalid/DetachedTurnRequest.extra_session.json");
@@ -418,6 +426,21 @@ fn c6_fixtures_match_the_types() {
 #[test]
 fn c7_fixtures_match_the_types() {
     use paseka_contracts::generated::c7 as c;
+    roundtrip::<c::CardAnswerRequest>("c7/valid/CardAnswerRequest.first.json");
+    roundtrip::<c::CardAnswerRequest>("c7/valid/CardAnswerRequest.move.json");
+    roundtrip::<c::CardAnswerResponse>("c7/valid/CardAnswerResponse.moved.json");
+    roundtrip::<c::CardDoneRequest>("c7/valid/CardDoneRequest.clean.json");
+    roundtrip::<c::CardDoneRequest>("c7/valid/CardDoneRequest.found.json");
+    roundtrip::<c::CardDoneRequest>("c7/valid/CardDoneRequest.homes.json");
+    roundtrip::<c::CardDoneResponse>("c7/valid/CardDoneResponse.mixed.json");
+    roundtrip::<c::CardQuestionRequest>("c7/valid/CardQuestionRequest.next.json");
+    roundtrip::<c::CardQuestionResponse>("c7/valid/CardQuestionResponse.none.json");
+    roundtrip::<c::CardQuestionResponse>("c7/valid/CardQuestionResponse.one.json");
+    roundtrip::<c::CardTakeRequest>("c7/valid/CardTakeRequest.first.json");
+    roundtrip::<c::CardTakeRequest>("c7/valid/CardTakeRequest.skipping.json");
+    roundtrip::<c::CardTakeResponse>("c7/valid/CardTakeResponse.homes.json");
+    roundtrip::<c::CardTakeResponse>("c7/valid/CardTakeResponse.none.json");
+    roundtrip::<c::CardTakeResponse>("c7/valid/CardTakeResponse.one.json");
     roundtrip::<c::DatedRequest>("c7/valid/DatedRequest.week.json");
     roundtrip::<c::DatedResponse>("c7/valid/DatedResponse.empty.json");
     roundtrip::<c::DatedResponse>("c7/valid/DatedResponse.two.json");
@@ -439,6 +462,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::ForgetTakeRequest>("c7/valid/ForgetTakeRequest.empty.json");
     roundtrip::<c::ForgetTakeResponse>("c7/valid/ForgetTakeResponse.two.json");
     roundtrip::<c::Health>("c7/valid/Health.down.json");
+    roundtrip::<c::Health>("c7/valid/Health.merges_refused.json");
     roundtrip::<c::Health>("c7/valid/Health.partial.json");
     roundtrip::<c::Health>("c7/valid/Health.ready.json");
     roundtrip::<c::Health>("c7/valid/Health.reconcile.json");
@@ -455,9 +479,12 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::MergeTakeRequest>("c7/valid/MergeTakeRequest.limit.json");
     roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.empty.json");
     roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.one.json");
+    roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.refused.json");
+    roundtrip::<c::MergeTakeResponse>("c7/valid/MergeTakeResponse.shared_identifier.json");
     roundtrip::<c::MergeUndoRequest>("c7/valid/MergeUndoRequest.one.json");
     roundtrip::<c::MergeUndoResponse>("c7/valid/MergeUndoResponse.undone.json");
     roundtrip::<c::PeopleNamedRequest>("c7/valid/PeopleNamedRequest.two.json");
+    roundtrip::<c::PeopleNamedResponse>("c7/valid/PeopleNamedResponse.accounts.json");
     roundtrip::<c::PeopleNamedResponse>("c7/valid/PeopleNamedResponse.mixed.json");
     roundtrip::<c::PeopleNowRequest>("c7/valid/PeopleNowRequest.two.json");
     roundtrip::<c::PeopleNowResponse>("c7/valid/PeopleNowResponse.mixed.json");
@@ -471,6 +498,8 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::PersonFactsRequest>("c7/valid/PersonFactsRequest.part.json");
     roundtrip::<c::PersonFactsResponse>("c7/valid/PersonFactsResponse.empty.json");
     roundtrip::<c::PersonFactsResponse>("c7/valid/PersonFactsResponse.one.json");
+    roundtrip::<c::PersonIdentifierRequest>("c7/valid/PersonIdentifierRequest.chat.json");
+    roundtrip::<c::PersonIdentifierResponse>("c7/valid/PersonIdentifierResponse.written.json");
     roundtrip::<c::PersonImportantRequest>("c7/valid/PersonImportantRequest.set.json");
     roundtrip::<c::PersonImportantResponse>("c7/valid/PersonImportantResponse.cleared.json");
     roundtrip::<c::PersonRequest>("c7/valid/PersonRequest.one.json");
@@ -498,9 +527,11 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::PointersResponse>("c7/valid/PointersResponse.unprocessed.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.before_epoch.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.full.json");
+    roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.identifiers.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.no_entity.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.owner.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.pin.json");
+    roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.takes_back.json");
     roundtrip::<c::ProposeRequest>("c7/valid/ProposeRequest.unpin.json");
     roundtrip::<c::ProposeResponse>("c7/valid/ProposeResponse.accepted.json");
     roundtrip::<c::ProposeResponse>("c7/valid/ProposeResponse.ambiguous_entity.json");
@@ -514,6 +545,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::ReconcileDoneResponse>("c7/valid/ReconcileDoneResponse.mixed.json");
     roundtrip::<c::ReconcileItem>("c7/valid/ReconcileItem.lexical.json");
     roundtrip::<c::ReconcileItem>("c7/valid/ReconcileItem.namesake.json");
+    roundtrip::<c::ReconcileItem>("c7/valid/ReconcileItem.takes_back.json");
     roundtrip::<c::ReconcileReviewRequest>("c7/valid/ReconcileReviewRequest.empty.json");
     roundtrip::<c::ReconcileReviewRequest>("c7/valid/ReconcileReviewRequest.filters.json");
     roundtrip::<c::ReconcileReviewResponse>("c7/valid/ReconcileReviewResponse.two.json");
@@ -534,6 +566,7 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.lexical_only.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.one.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.passage.json");
+    roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.statements.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.unprocessed.json");
     roundtrip::<c::SearchResponse>("c7/valid/SearchResponse.with_ids.json");
     roundtrip::<c::SeedbedDoneRequest>("c7/valid/SeedbedDoneRequest.mixed.json");
@@ -556,16 +589,31 @@ fn c7_fixtures_match_the_types() {
     roundtrip::<c::SummaryTakeRequest>("c7/valid/SummaryTakeRequest.skipping.json");
     roundtrip::<c::SummaryTakeResponse>("c7/valid/SummaryTakeResponse.none.json");
     roundtrip::<c::SummaryTakeResponse>("c7/valid/SummaryTakeResponse.one.json");
+    roundtrip::<c::WhoAnswerRequest>("c7/valid/WhoAnswerRequest.name.json");
+    roundtrip::<c::WhoAnswerRequest>("c7/valid/WhoAnswerRequest.person.json");
+    roundtrip::<c::WhoAnswerRequest>("c7/valid/WhoAnswerRequest.same.json");
+    roundtrip::<c::WhoAnswerResponse>("c7/valid/WhoAnswerResponse.kept.json");
+    roundtrip::<c::WhoAnswerResponse>("c7/valid/WhoAnswerResponse.merged.json");
+    roundtrip::<c::WhoQuestionRequest>("c7/valid/WhoQuestionRequest.next.json");
+    roundtrip::<c::WhoQuestionResponse>("c7/valid/WhoQuestionResponse.accounts.json");
+    roundtrip::<c::WhoQuestionResponse>("c7/valid/WhoQuestionResponse.none.json");
+    roundtrip::<c::WhoQuestionResponse>("c7/valid/WhoQuestionResponse.pair.json");
+    roundtrip::<c::WhoQuestionResponse>("c7/valid/WhoQuestionResponse.unnamed.json");
+    roundtrip::<c::WhoUndoRequest>("c7/valid/WhoUndoRequest.one.json");
+    roundtrip::<c::WhoUndoResponse>("c7/valid/WhoUndoResponse.undone.json");
+    refused::<c::CardTakeRequest>("c7/invalid/CardTakeRequest.extra_view.json");
     refused::<c::DatedRequest>("c7/invalid/DatedRequest.extra_view.json");
     refused::<c::DigestRequest>("c7/invalid/DigestRequest.extra_view.json");
     refused::<c::PeopleNamedRequest>("c7/invalid/PeopleNamedRequest.extra_view.json");
     refused::<c::PeopleNowRequest>("c7/invalid/PeopleNowRequest.extra_view.json");
     refused::<c::PeopleRequest>("c7/invalid/PeopleRequest.extra_view.json");
     refused::<c::PersonFactsRequest>("c7/invalid/PersonFactsRequest.extra_view.json");
+    refused::<c::PersonIdentifierRequest>("c7/invalid/PersonIdentifierRequest.extra_view.json");
     refused::<c::PersonRequest>("c7/invalid/PersonRequest.extra_view.json");
     refused::<c::SplitRequest>("c7/invalid/SplitRequest.extra_view.json");
     refused::<c::SummaryDoneRequest>("c7/invalid/SummaryDoneRequest.extra_view.json");
     refused::<c::SummaryTakeRequest>("c7/invalid/SummaryTakeRequest.extra_view.json");
+    refused::<c::WhoQuestionRequest>("c7/invalid/WhoQuestionRequest.extra_view.json");
 }
 
 #[test]
@@ -678,6 +726,7 @@ fn c11_fixtures_match_the_types() {
     roundtrip::<c::BrokerCall>("c11/valid/BrokerCall.list.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.gated_confirm.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.ok.json");
+    roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.outcome_unknown.json");
     roundtrip::<c::BrokerCallReply>("c11/valid/BrokerCallReply.refused.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.not_allowed.json");
     roundtrip::<c::BrokerReply>("c11/valid/BrokerReply.ok.json");
@@ -760,6 +809,8 @@ fn c12_fixtures_match_the_types() {
     roundtrip::<c::Meal>("c12/valid/Meal.basic.json");
     roundtrip::<c::Meal>("c12/valid/Meal.deleted.json");
     roundtrip::<c::MealPayload>("c12/valid/MealPayload.one.json");
+    roundtrip::<c::NotifyPayload>("c12/valid/NotifyPayload.every_number_logged.json");
+    roundtrip::<c::NotifyPayload>("c12/valid/NotifyPayload.no_records.json");
     roundtrip::<c::NotifyPayload>("c12/valid/NotifyPayload.ref.json");
     roundtrip::<c::NotifyPayload>("c12/valid/NotifyPayload.text.json");
     roundtrip::<c::OptionLabels>("c12/valid/OptionLabels.ru.json");

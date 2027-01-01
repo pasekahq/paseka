@@ -68,3 +68,8 @@ pub fn check(kind: Kind, body: &[u8]) -> Result<Checked, String> {
 pub fn is_install_id(id: &str) -> bool {
     hex32(id)
 }
+
+/// Whether `id` has the form of a document's id: 16 lowercase hex digits.
+pub fn is_doc_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}

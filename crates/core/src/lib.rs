@@ -20,6 +20,7 @@ pub mod reconcile;
 #[cfg(test)]
 mod scratch;
 pub mod serve;
+pub mod sprint_event;
 pub mod status;
 pub mod unit_failed;
 

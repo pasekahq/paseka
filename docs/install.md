@@ -67,19 +67,22 @@ keeps the provider, a rerun takes it unasked, and a `--provider` other than the 
 fails before any write: an installed provider is not switched. To install
 something other than a published release, `--release-dir <release-dir>` takes an unpacked release
 directory, such as the CI artifact below, from a checkout: `deploy/bootstrap.sh --release-dir <release-dir>`. A second run with the
-same answers changes nothing and says so. A rerun keeps every section, key and value of the
+same answers changes nothing and says so. After a run that was interrupted or failed, the same
+command again finishes its restarts, also when every file is already in place. A rerun keeps every section, key and value of the
 current `paseka.toml`, offers its `engine.language` as the language's default (a value other than `ru` or `en` is
 named and `LANG` gives the default), rewrites only the
-keys of the answers, adds the template's keys it lacks (`api.qbd_bearer_file` only once root mode
-below made the qbd bearer),
-and keeps a replaced file as `paseka.toml.bak.<UTC time>`. `--uninstall` stops and disables the
-units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin
-files its list `install.manifest` names with the bytes it names, that list and the garden's model,
+keys of the answers, and of these only a line whose value changes, adds the template's keys it lacks
+(`api.qbd_bearer_file` only once root mode below made the qbd bearer),
+and keeps a replaced file as `paseka.toml.bak.<UTC time>`. It replaces the file and the token only once
+the release is in place, so an upgrade that fails there leaves both as they were. Several owner ids in
+`telegram.owner_ids` stay; `--owner-id` takes such a list too, separated by commas. `--uninstall` stops and disables the
+units it enabled, removes the binaries, units and install record `install.sh` wrote, the plugin and
+connector files its list `install.manifest` names with the bytes it names, that list and the garden's model,
 and keeps
 `paseka.toml`, the token file, the state directory and the directories of `paseka-backup`,
 `~/.local/share/paseka-backup` and `~/.cache/paseka-backup`, naming each: the local backup
 repository there holds copies of `paseka.toml` and the bot token, so remove it by hand when no
-copy may stay. The engine still needs the qb gateway,
+copy may stay. Claude Code stays too, and is named when the install added it for the hive. The engine still needs the qb gateway,
 which root mode below sets up; without its socket the account install says so in one line.
 
 As root, with `--user <account>`, it creates the account with its home (or takes an existing
@@ -117,10 +120,11 @@ Before a ChatGPT sign-in the install prints one `warning:` line: qb signs in as 
 CLI client (the Codex CLI), which OpenAI's terms may not allow for other software; OpenAI's
 documented route for self-hosted machines is Sign in with ChatGPT, which qb does not offer; the
 owner decides whether to sign in this way. A Claude sign-in prints no such line.
-With `--lang ru`, or `ru` at the language prompt, the sign-in's instructions and warnings and the
-summary line are in Russian, from `deploy/bootstrap.ru.txt`; the root record keeps that file
-beside its copy of the script as `/var/lib/paseka/bootstrap.<account>.ru.txt`, and
-`--qb-code-file` speaks the account's `engine.language`.
+With `--lang ru`, or `ru` at the language prompt, the install's questions, the sign-in's
+instructions and warnings and the summary line are in Russian, from `deploy/bootstrap.ru.txt`; the
+root record keeps that file beside its copy of the script as
+`/var/lib/paseka/bootstrap.<account>.ru.txt`, and `--qb-code-file` speaks the account's
+`engine.language`.
 
 Without a terminal, as when an agent runs the install over ssh, the sign-in takes two steps and
 nobody needs a shell on the host. The install starts `qb login` as the account in the transient
@@ -167,7 +171,8 @@ system` are refused. `sudo sh -s -- --user <account> --uninstall` removes the sy
 binary, qbd files, group and gateway files it installed new and the usage ledger, runs the
 account's uninstall and
 turns linger off when it turned it on; it keeps the account, its home, `paseka.toml`, the token,
-the state, the qb credentials and a qb or qbd that was there before, and names them. The record
+the state, the qb credentials, a qb or qbd that was there before and the Ubuntu packages `restic` and
+`sqlite3` when it installed them, and names them. The record
 is `/var/lib/paseka/bootstrap.<account>.record` (ADR-0114 section 2).
 
 Verify and install the release `<tag>`, as the account that owns the deployment, from a checkout of
@@ -216,7 +221,9 @@ profile, has none, and `/secret`, `/bug` and the rest work without it. Either pr
 the plugin host `paseka-plugins`, with every plugin off until the owner turns it on, and the
 dashboard `paseka-api` (`paseka plugin enable nutrition`, [plugins](plugins.md); `paseka-api
 login`, [dashboard](dashboard.md)). To save a secret, open the form of `/secret` on a phone or in
-Telegram Desktop, not Telegram Web ([secrets](secrets.md)).
+Telegram Desktop, not Telegram Web ([secrets](secrets.md)). For the assistant to read PDF files
+directly, install `pdftotext`: `sudo apt-get install poppler-utils`. It is optional, no install step
+does it, and nothing has to be restarted.
 
 After the install and `systemctl --user enable --now` of the units (see
 [systemd user units](systemd.md)), `paseka doctor [--config PATH]` checks the host in one
@@ -230,7 +237,8 @@ enabled paseka system unit of this install: `--profile system`'s engine and qb p
 whose engine names this `paseka.toml`, and the root helper `paseka-priv` (a dead one is `system
 <unit> (inactive)` with its `systemctl status` and `journalctl -u`), every socket `paseka.toml`
 names exists and takes a connection (a socket file left by a dead daemon is `connect: Connection
-refused`), the qb gateway answers C4G `health` and the routes the turns run on
+refused`; after a move from profile full to `minimal` or `system` those of the garden and the
+archive, which that profile leaves off, are named as off), the qb gateway answers C4G `health` and the routes the turns run on
 (`engine.default_route`, and `engine.compression.route` and `engine.no_ask_guard.route` when set)
 are `ready` or `degraded` in its `GET /v1/model/routes` (an unknown or `unavailable` route names the
 login command below), and
@@ -446,7 +454,8 @@ An install of v0.1.0-alpha.9 has no such file yet; its qb files count as untouch
 have the bytes alpha.9's script wrote. When qbd, the gateway or the account's user manager has to
 restart, the upgrade first waits for the owner's running turn as before, then stops the engine,
 which finishes or hands back its turns (ADR-0170), restarts qb, and starts the engine again,
-also when the run fails after the stop.
+also when the run fails after the stop. The run also starts an enabled `qbd.socket` or
+`qb-gateway.service` that is stopped or failed, and its last line names the start.
 
 ### Models
 
@@ -551,8 +560,8 @@ paseka-hive board
 On an upgrade, `install.sh` stages the new release's hive and venv before it writes any binary,
 and runs that release's `paseka-hive migrate` on `hive.toml`. The migrate checks the config with
 the new code, makes the store when there is none and otherwise checks that it holds the new
-release's schema. The store changes only additively, so the dispatcher still running keeps working on
-it until its restart. A store made before v0.1.0-alpha.9 is refused naming the file: run
+release's schema. The store changes only in ways the previous release works with, so the dispatcher
+still running keeps working on it until its restart. A store made before v0.1.0-alpha.9 is refused naming the file: run
 v0.1.0-alpha.9's `paseka-hive migrate` on it first, or remove it to start a new store. A refused
 config or store fails the install with one `install.sh: hive: ...` line before any file in use
 changes. Then it points `current` at the new release and `previous` at the old one, and removes
@@ -586,4 +595,6 @@ gives a head `sudo`.
 `paseka-hive tick` and `daemon`, so `paseka-hive.service`, refuse to start with one line naming the cause
 when the kernel has no Landlock or does not enable it. Landlock needs Linux 5.13 or later with `landlock`
 among the security modules of `/sys/kernel/security/lsm`, as on Ubuntu 24.04. Enable it, or set
-`enabled = false` to run every head without isolation.
+`enabled = false` to run every head without isolation. Before Linux 5.19 Landlock also refuses to rename or
+hard-link a file into another directory ("Invalid cross-device link"), so `cargo` and a `git push` to a
+repository on the same host fail in an isolated head there.

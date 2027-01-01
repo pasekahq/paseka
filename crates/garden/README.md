@@ -38,8 +38,8 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
   wait in the digest until the owner settles them with `resolve`. A new fact without an
   attribute gets as hints the five earlier facts of its entity nearest to it, which the night's
   judge weighs it against (ADR-0096): duplicates are merged into the earlier fact and supersedes
-  applied silently, by source rank or, for a later dated `raw` or `owner` fact, over an
-  open-ended earlier one; contradictions wait in the digest; `reconcile_review` lists these
+  applied silently, by source rank, for a later dated `raw` or `owner` fact over an open-ended
+  earlier one, or for a fact told later over one that was still ahead; contradictions wait in the digest; `reconcile_review` lists these
   changes on demand and `reconcile_undo` reverses one. The garden offers pairs of entities that
   may be one to a judge (`merge_take`) and merges a pair judged `same` (`merge_done`,
   ADR-0178); the night's stage e calls both. `merge_review` lists the merges on demand and
@@ -49,6 +49,14 @@ binaries are in the release and run under the user unit `paseka-garden.service` 
   with the facts it may rest on, `summary_done` stores a summary whose every statement cites such
   facts, and `people` and `person` show it while all of them stand. No caller in this repository
   writes one.
+- Whole cards (ADR-0202): `card_take` offers a person's card with facts no check has read,
+  `card_done` applies what a check found by the rules of the judge, `card_question` answers the one
+  question to ask the owner next and `card_answer` closes it. The night's stage h and the engine's
+  tools call them.
+- Who a person is (ADR-0202 section 4): `who_question` answers the next question, about two people
+  the merge judge could not settle or is not offered because each has a Telegram account, or one
+  without a name, the biggest card first; `who_answer` applies the owner's answer and `who_undo`
+  reverses it.
 - The places bed (ADR-0080): places as `place` entities with a status (`candidate`, `active`,
   `gone`) and the source that found them, typed attributes each with its own `checked_at`,
   `source`, `confidence` and a due time from the TTL of its key, the replaced and older values
@@ -99,13 +107,14 @@ In `pointers` its hint is `there is an unprocessed record about <entity> (<kind>
 disputed)`, one pointer per entity and none for a record without an entity. A `search` that finds
 only records is no miss.
 
-Once settled, a record from a curated document (a `source_ref` that names no conversation,
-archive item, session, import or internet page) stays in the lexical index as a passage, so an
-identifier the night's facts dropped (a URL, a path, a phone) is still found (ADR-0055,
-amendment of 2026-12-13). A passage answers a request at any valid time known at or after its
-processing, while it is not forgotten and, when private, only with `private`. In `search` it is
-a fact `seed:<seq>` with `passage: true` and the document's `source_ref`, ranked in the same
-list as facts; `pointers` never returns it.
+Once settled, a record from a curated document (a `source_ref` that is the path of a file, with
+or without a `#section`; free text about a message is none) stays in the lexical index as a
+passage, so an identifier the night's facts dropped (a URL, a path, a phone) is still found
+(ADR-0055, amendments of 2026-12-13 and 2026-12-28). A passage answers a request at any valid time
+known at or after its processing, while it is not forgotten, while one of the facts it gave, if any,
+is not refuted and, when private, only with `private`. In `search` it is a fact `seed:<seq>` with
+`passage: true` and the document's `source_ref`, ranked in the same list as facts; `pointers` never
+returns it.
 
 ## Running the daemon
 
@@ -267,31 +276,39 @@ ADR-0047 section 2.
 | `propose` | a candidate into the seedbed: `seeded` with its ref `seed:<seq>` and `conflicts_with` when disputed, or `rejected` by the refusal screen; a repeat of a stored record answers that record |
 | `digest` | the items waiting for the owner |
 | `resolve` | the owner's decision on a digest item |
-| `health` | version, state of the dense side, failed proposes (`propose` calls and `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done` items the store rolled back), unpublished misses, the judge's anonymous counters |
+| `health` | version, state of the dense side, failed proposes (`propose` calls and `seedbed_done`, `forget_done`, `reconcile_done` and `merge_done` items the store rolled back), unpublished misses, the judge's anonymous counters, the count of pairs judged `same` and not merged |
 | `seedbed_take` | the night stage's batch: up to `limit` unprocessed seedbed records not forgotten written at or before `until` and after the record `after` by `seq`, oldest first; leases nothing |
 | `seedbed_done` | hands each record, or the candidates given for it, to the edge and marks it processed; an unknown or forgotten ref is `404 not_found` before any item |
 | `forget` | the owner's forget of `refs` with `reason` and `provenance`, or with `undo` its undo: marks or lifts seedbed records and queues or unqueues the facts the refs reach for the night |
 | `forget_take` | the night stage's batch of the forget queue: up to `limit` rows not taken with an `id` after `after`, by `id`; leases nothing |
 | `forget_done` | clears each row of `ids`: closes its fact if still current, with no new version, and marks the row taken; an unknown id is `404 not_found` before any row |
 | `reconcile_take` | the night judge's batch: up to `limit` facts with their hints after `after` by queue place; leases nothing |
-| `reconcile_done` | applies the judge's verdicts per fact: merges a duplicate into the earlier fact, applies a supersede by source rank or, for a later dated `raw` or `owner` fact, over an open-ended earlier one, records a contradiction for the digest; an unknown fact is `404 not_found` and a hint of another fact `400 invalid_request` before any item |
+| `reconcile_done` | applies the judge's verdicts per fact: merges a duplicate into the earlier fact, applies a supersede by source rank, for a later dated `raw` or `owner` fact over an open-ended earlier one, or for a fact told later over one that was still ahead, records a contradiction for the digest; an unknown fact is `404 not_found` and a hint of another fact `400 invalid_request` before any item |
 | `reconcile_review` | the judge's changes, newest first, by entity, relation and open contradictions only |
 | `reconcile_undo` | reverses one change and keeps its pair from the judge |
-| `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, each side with its newest current non-secret facts; reads only |
+| `merge_take` | the night's batch of entity pairs that may be one: up to `limit` pairs without a verdict, people with a phone or an email in common first, then those judged `same` last and not merged, each side with its newest current non-secret facts; reads only |
 | `merge_done` | applies the judge's verdict per pair: merges a pair of one kind judged `same` into the entity with more current facts and one of two kinds into the entity of its `into_kind`, first retracting clashing facts by the rank order of the judge's supersede rule, and records every verdict; an unknown entity is `404 not_found` and a pair of one entity, of two kinds without `into_kind`, or with an `into_kind` neither has or that would merge the owner's entity away `400 invalid_request` before any pair; a pair of two kinds is `refused`, with nothing retracted, while an attribute of another entity takes only the kind of the entity merged away or that entity is a place of the bed |
 | `merge_review` | the entity merges, newest first, up to `limit` (at most 50) before `before`, each with both entities' names, the kind merged away and the survivor's when it is another, who asked, the judge, the reason and whether it is undone; reads only |
 | `merge_undo` | reverses one merge as the owner and keeps its pair from the judge; an unknown merge is `404 not_found`, one already undone or whose surviving entity was merged away since `400 invalid_request` |
 | `split` | moves up to 1000 current facts of an entity to `into`, an existing `entity` of the same kind or a new one by `name` and `aliases`; answers the split's id, the target, the new fact ids and the entities whose attributes name the entity split; its pair is not offered for a merge until the split is undone; an unknown entity or fact is `404 not_found`, a fact of another entity or no longer current, a target merged away or of another kind, a place of the places bed on either side, or an attribute both sides set (every pair named) `400 invalid_request` |
 | `split_undo` | reverses one split as the owner: the facts still on the target go back, and a new entity left with nothing is `gone` from every answer; an unknown split is `404 not_found`, one already undone, with a side merged away since or whose fact clashes with one the entity got since `400 invalid_request` |
 | `people` | a page of the live person entities, up to `limit` (at most 200) after `offset`, all or those whose name or an alias holds `q`: names, the count and last time of the facts the owner's readers see, `important`, `owner` and the `summary` that stands; important first, then by facts, last fact, name and id; at most 512 KiB; reads only |
-| `people_named` | who each of 1 to 50 `names` is, in order: `known` with the one live person who has it as name or alias, whatever its case and whitespace, else in an equal transliteration; `ambiguous` for two or more people, `unknown` for nobody; never by a likeness, an entity's id or an entity of another kind; at most 512 KiB; reads only |
+| `people_named` | who each of 1 to 50 `names` is, in order: `known` with the one live person who has it as name or alias, whatever its case and whitespace, else in an equal transliteration; `ambiguous` for two or more people, `unknown` for nobody; never by a likeness, an entity's id or an entity of another kind; the person with `has_account`, whether they hold a Telegram id; at most 512 KiB; reads only |
 | `people_now` | whom each of 1 to 200 `entities` stands for after merges, their undo and splits, in order: a live `person`, `unknown` or `not_person`; and those people, each once, with name, `owner` and every id merged into them; at most 512 KiB, `400 invalid_request` when the ids alone take more; reads only |
 | `dated` | the current facts that fall on the days `from` to `to` (at most 62): the dated events and the birthdays; reads only |
 | `person` | one person's card: names, `owner`, `important`, the counts of the current, past and upcoming facts, the value each attribute has now with `stated_at`, `unconfirmed` and the other candidates, the open contradictions and the `summary` that stands; at most 512 KiB, a list that does not fit is cut under its `_cut` flag; an unknown entity is `404 not_found`, one that is not a person `400 invalid_request`; reads only |
 | `person_facts` | a page of a person's `current`, `past` or `upcoming` facts, up to `limit` (at most 200) after `offset`, with the part's total: newest first, the upcoming ones soonest first; at most 512 KiB; refuses an entity as `person` does; reads only |
 | `person_important` | sets or clears the owner's mark on a person, kept over merges and their undo; answers the live entity; an unknown entity is `404 not_found`, one that is not a person `400 invalid_request` |
+| `person_identifier` | writes the Telegram id `identifier` of the person `entity`, who holds none, when a current fact of theirs came from `source_ref` and no other live person holds it: `written`, else `has_account`, `other_holder` or `no_fact` with nothing changed; an unknown entity is `404 not_found`, the owner, an entity that is not a person, another type of identifier or a value that does not fit `400 invalid_request` |
 | `summary_take` | the night stage's page of people due a summary, up to `limit` (at most 100) without those of `skip`: the owner, important people and those with `min_facts` or more facts to rest on, whose summary is missing or was written from another set of facts; each with names, `owner`, the facts and the `basis` of their set; at most 512 KiB, a person larger than a page is cut under `facts_cut`; reads only |
 | `summary_done` | stores each summary of `items` in place of the person's previous one, or answers it `refused` with its `reason` and keeps that one; no items or a blank `model` or `prompt_version` is `400 invalid_request` before any item |
+| `card_take` | the night stage's next person with facts no check has read, without those of `skip`: the owner, close people (marked important, or the 20 with the most facts, 50 at least), then those with `min_facts` or more; also anyone with two or more current places of residence not compared with each other, named in `homes`; every fact with an attribute and up to `limit` (at most 500) unread ones, each with when it was said; at most 512 KiB; reads only |
+| `card_done` | applies the findings of one card in one unit of work and marks the `checked` facts read and the `homes` compared; each outcome has its `change_id` for `reconcile_undo` and its `question_id`; a fact of somebody else is `400 invalid_request`, an unknown person `404 not_found` |
+| `card_question` | the oldest open question about the owner, else about a close person, with both facts, and how many are open; reads only |
+| `card_answer` | closes a question: `first` or `second` holds, `both` hold, or `move` the first fact to the person of `into`; a question that is not open is `404 not_found` |
+| `who_question` | the open question about the biggest card, a `pair` or an `unnamed` person, with the names, the number of facts, their first and last day, the channel and up to three telling facts of each, and how many are open; no phone, email or account number is told; reads only |
+| `who_answer` | applies `same`, `different`, `person`, `name` or `unknown` to the open question about `people`; a question that is not open or an unknown `person` is `404 not_found`, an answer the question does not take or a `name` another live person bears `400 invalid_request` |
+| `who_undo` | reverses one answer; an unknown one is `404 not_found`, one already undone or whose person was merged or renamed since `400 invalid_request` |
 | `places_search` | places of the bed by status, distance from `near` or the profile's `home`, cuisine, rating and price, without the latest verdict -1 or a banned cuisine, ranked by verdict, vibe, quality with stale demotion, distance and id; each with its attributes' age and staleness, its marks and `maps_url`; `open_now` answers `open: unknown` until `hours` are read |
 | `places_write` | a batch of places of the bed by `id` or `name` with their attributes' observations, one unit of work; answers per place and attribute what was written or the rule that refused it |
 | `places_verdict` | one verdict of the owner on a place of the bed; a repeated `source_ref` answers its row `repeated` |

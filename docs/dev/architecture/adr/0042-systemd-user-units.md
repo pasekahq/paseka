@@ -144,6 +144,18 @@ In a user unit the four namespace options (`ProtectSystem`, `ProtectHome`, `Read
 `PrivateTmp`) apply only where the user manager may create an unprivileged user namespace; the
 other options of the deployment goal always apply.
 
+Amendment 2026-12-30 (issue #1510): the units that report trouble, `paseka-alert@.service`,
+`paseka-uncertain.service`, `paseka-hive-watchdog.service` and `paseka-backup-replica-watch.service`,
+have `InaccessiblePaths=-/tmp -/var/tmp` in place of `PrivateTmp=yes`. The manager makes the
+directories of `PrivateTmp=` on the disk before the process starts. When `/tmp` is full, systemd 255
+turns to `/run/systemd/empty`, which a user manager may not create, so the unit ends with
+`Result=resources` and its `OnFailure=` meets the same end. `InaccessiblePaths=` hides the host's `/tmp`
+as well and needs nothing on the disk; the four units write no temporary file. A `TemporaryFileSystem=`
+would stop them wherever the user manager may not create a user namespace, since systemd leaves out
+`InaccessiblePaths=` there but not a tmpfs. The other units keep `PrivateTmp=yes`: such a start fails there, and the alert
+reports it. `systemd-analyze security` does not count the replacement, so the exposure limits of the four
+units are one tenth higher. `ci/units_run.py` starts the four with a full `/tmp`.
+
 ### 9. CI
 
 Job `systemd-units`, parallel to the others:
@@ -155,7 +167,8 @@ Job `systemd-units`, parallel to the others:
   (amendment 2026-12-06: this job builds `ci/release.sh` with a faster profile, LTO off and 16
   codegen units through `CARGO_PROFILE_RELEASE_LTO=false` and
   `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` in its environment, in place of the fat-LTO build of
-  about 4 minutes, and runs its checks in four matrix shards (amendment 2026-12-07: `default`,
+  about 4 minutes (amendment 2026-12-30, issue #880: and with a constant `SOURCE_DATE_EPOCH`, so that
+  the cached build of the bundled C code serves the next commit), and runs its checks in four matrix shards (amendment 2026-12-07: `default`,
   `connectors`, `sandbox` and `root`, in place of two), each with its own user manager and all but
   `connectors`, whose connector runs take the debug binaries, with their own build and install; the
   units therefore run on bytes that differ from the shipped ones, and the shipped bytes are checked
@@ -188,8 +201,8 @@ The release is the five static `x86_64-unknown-linux-musl` binaries the units an
 ADR-0001 section 8 and ADR-0027.
 
 - Reproducibility: `ci/release.sh` builds with `--locked`, `CARGO_INCREMENTAL=0`,
-  `SOURCE_DATE_EPOCH` set to the commit time, and the checkout, `CARGO_HOME` and the target
-  directory remapped to `/ulei`, `/cargo` and `/target` by `--remap-path-prefix` for Rust code and
+  `SOURCE_DATE_EPOCH` set to the commit time (a build with a rebuild refuses another), and the
+  checkout, `CARGO_HOME` and the target directory remapped to `/ulei`, `/cargo` and `/target` by `--remap-path-prefix` for Rust code and
   `-ffile-prefix-map` (through `TARGET_CFLAGS`) for the bundled C code, so neither the checkout path
   nor the target directory reaches a binary. The same commit and toolchain give the same
   `SHA256SUMS`.
@@ -252,8 +265,8 @@ mode never removes, and the directory of `--connector` stay as they were.
 
 - **The manifest.** A user install keeps `${XDG_DATA_HOME:-$HOME/.local/share}/paseka/install.manifest`,
   one line `<sha256>  <path>` per file it put in place, by path: `bin/<name>` in
-  `$HOME/.local/bin`, `plugins/<name>/...` in `${XDG_DATA_HOME:-$HOME/.local/share}/paseka` and
-  `units/<name>`, units and class slices, in the user unit directory. A path is read against these
+  `$HOME/.local/bin`, `plugins/<name>/...` and `connectors/<name>/...` (ADR-0191) in
+  `${XDG_DATA_HOME:-$HOME/.local/share}/paseka` and `units/<name>`, units and class slices, in the user unit directory. A path is read against these
   three directories only, and one of another form, with an empty component or one that starts with
   a dot fails the install with one `manifest` line before anything is written, as it fails
   `--verify`. The drop-ins, which the owner adds or keeps (ADR-0117), the install record, the hive
@@ -264,7 +277,7 @@ mode never removes, and the directory of `--connector` stay as they were.
   manifest, the install record (the binaries), and `deploy/install-alpha9.manifest` beside the
   script, the files v0.1.0-alpha.9's install put in place with that release's sha256, for an install
   without a manifest (ADR-0173). It names each removed file in one line `removed <path>`, and each
-  directory under the plugins' directory it leaves empty. A listed file with other bytes is the
+  directory under the plugins' and the connectors' directory it leaves empty. A listed file with other bytes is the
   owner's now and stays, named once when the manifest or the record lists it; a file no list names
   is never touched. A unit that a link of a `*.wants`, `*.requires` or `*.upholds` directory there
   still enables, itself, an instance of it or a timer, socket or path unit of its name, stays,
@@ -288,8 +301,9 @@ mode never removes, and the directory of `--connector` stay as they were.
 - **The bootstrap.** `deploy/bootstrap.sh` takes each `removed` line of the install as a change, as
   it takes `installed` and `replaced`, and one under the user unit directory as a change of a unit,
   after which it reloads the account's user manager; it never reloads the system manager for it.
-  Its `--uninstall` also removes the plugin files the manifest names while they have the listed
-  bytes, naming an edited one it keeps, the plugin directories that leaves empty and the manifest.
+  Its `--uninstall` also removes the plugin and connector files the manifest names while they have
+  the listed bytes, naming an edited one it keeps, the directories that leaves empty and the
+  manifest.
   An install of alpha.9 that no release has upgraded has no manifest, and its plugin files stay
   as before. `ci/bootstrap_run.py` checks both.
 

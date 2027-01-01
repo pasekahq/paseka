@@ -21,6 +21,13 @@ nights, every weigh-in; - after the type went unread: from its last fetched day,
 most `history_days` back, in steps requests of at most 28 days, Garmin's pages of workouts and one
 nights request per date.
 
+The nights older than the sync's days are read last, newest first, because each is a request of its
+own and the host ends a run at 30 s: a run starts such a request only in its first 10 s, keeps the
+dates it did not reach (`night_left`, migration `0008-nights-left.sql`; `nights_left` in the answers
+and the status) and the next runs go on from there. So a long history of nights arrives over some
+hours, after the steps, the workouts and the last days' nights. A date Garmin fails to answer is
+asked again by the next run, before the older ones.
+
 The owner's import reads the history of the subscribed types only; each other type reads its own on
 its first subscription. While the history is declined or not yet answered, a new type reads only the
 sync's days. `garmin_replay {type, from?}` sends the stored records of a type again; the host calls

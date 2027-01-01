@@ -47,19 +47,31 @@ The first two pre-releases, `v0.1.0-alpha` and `v0.1.0-alpha.2`, came out before
 and carry instead cosign signatures `<asset>.sigstore.json` of the archive and of its line, made
 after the fact; both are older than v0.1.0-alpha.9, which an upgrade starts from (ADR-0173).
 
-Also after publishing, job `metrics` (`ci/release_metrics.py`) appends the eval metrics table
-under "Eval metrics" to the release notes and attaches the release metrics file
-`paseka-evals-release-metrics.json` (ADR-0125). The pinned `./paseka-evals table` builds both
-from this release's profile reports, the artifact `evals-fast` of the newest successful `ci.yml` run
-and the artifact `evals-long` of the newest successful `assurance.yml` run of the tagged commit or
-an ancestor, against the metrics file of the previous release: the newest earlier stable
-release for a stable tag, the newest earlier release of any kind for a pre-release. A profile
-without a report this release keeps its previous figures and shows the date and release of its last
-run; a previous release without the file means no comparison. The same job attaches
-`paseka-metrics.jsonl` (ADR-0180 section 5 item 4): the `paseka-metric` records of the newest
-artifacts `metrics-evals-snapshot` and `metrics-night-replay` of a run of the tagged commit or an
-ancestor, one record per line; with no such artifact there is no file. A failure of the job leaves the
-release and its notes as published.
+Also after publishing, job `metrics` (`ci/release_metrics.py`) appends the eval metrics table under
+"Eval metrics" to the release notes and attaches the release metrics file
+`paseka-evals-release-metrics.json` (ADR-0125). The pinned `./paseka-evals table` builds both from
+this release's profile reports, the artifact `evals-fast` of the newest successful `ci.yml` run and
+the artifact `evals-long` of the newest successful `assurance.yml` run of the tagged commit or an
+ancestor (`ci.yml` runs on a push only to `main`, so a tag on `release/*` takes the run of its
+release pull request or of the commit it was cut from), against the metrics file of the previous
+release: the newest earlier stable release for a stable tag, the newest earlier release of any kind
+for a pre-release. A profile without a report this release keeps its previous figures and shows the
+date and release of its last run, and so does one whose newest run is an ancestor's and no newer
+than the run in the previous release's file; a line under the table names the date and commit of an
+ancestor's run that is taken. A previous release without the file means no comparison. The same job
+attaches `paseka-metrics.jsonl` (ADR-0180 section 5 item 4): the `paseka-metric` records of the
+newest artifacts `metrics-evals-fast`, `metrics-evals-long`, `metrics-evals-snapshot` and
+`metrics-night-replay` of a run of the tagged commit or an ancestor, one record per line (one without a `subject.commit` gets the run's), and the records
+of runs outside CI: those of `results/metrics/` in paseka-evals at `ci/paseka-evals.pin` that were
+not there at the pin of the previous release (the newest one with a metrics file, so a failed job
+loses none) and whose `subject.commit` is the tagged commit or an ancestor. A run merged into
+paseka-evals reaches a release only once the pin has moved past it, and after a pre-release goes out
+once more with the next stable release; the files the pin held before this rule (up to 2026-12-18)
+are in no asset. A line of a CI artifact or of a new or changed paseka-evals file that is no record
+of version 1.x fails the job; one in paseka-evals fails that of every release until the pin moves to
+a corrected commit; a rerun does not help. With no record at all there is no file. A failure of the
+job leaves the notes as published, and the release too unless an upload or the change of the notes
+is what failed.
 
 ## Installing a commit without a tag
 
@@ -70,5 +82,5 @@ also the `SHA256SUMS` notice of the `release` job, readable without a login, bes
 notice with the `rustc` and `cargo` versions the build used.
 `unzip paseka-x86_64-unknown-linux-musl.zip -d <release-dir>` replaces the download, its `.sha256`
 check and `tar` of the release's install commands in [`docs/install.md`](../install.md), from a checkout of `<commit>`. `ci/release.sh <out-dir>` in a checkout of a
-tag or commit, with that toolchain, its musl target and `musl-tools`, builds the same files and
-`SHA256SUMS`.
+tag or commit, with that toolchain, its musl target and `musl-tools` and without `SOURCE_DATE_EPOCH`
+in the environment, builds the same files and `SHA256SUMS`.

@@ -3,7 +3,8 @@
 ``python3 ci/backup_run.py round-trip WORKDIR`` needs a user manager with
 ``paseka-backup.service`` and the binary ``~/.local/bin/paseka-backup`` that ``deploy/install.sh``
 installs, restic on PATH, and no default repository directory, spool, ``backup.toml``,
-``backup.d``, ``backup.env`` or drop-in of the unit yet. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
+``backup.d``, ``backup.env`` or drop-in of the unit yet. It masks the unit's failure alert while it
+runs, so that the starts that must fail send nothing. Under WORKDIR it fills a synthetic paseka state, config and model directory and a qb
 config and data directory, names them as ``dir`` states with ``scan_sqlite`` and one optional
 ``sqlite`` state in a module manifest under ``backup.d``, beside a ``backup.toml`` that leaves the
 core's manifest out and names a local repository and a second one by ``copy_from`` with the keep
@@ -81,6 +82,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -98,6 +100,8 @@ from litestream_pin import unpack as litestream_unpack
 from units_run import journal_cause, show, systemctl
 
 UNIT = "paseka-backup.service"
+# Its failure alert, which the starts that must fail here would run too.
+ALERT = f"paseka-alert@{UNIT}"
 HOME = Path.home()
 BINARY = HOME / ".local/bin/paseka-backup"
 BACKUP_DIR = HOME / ".local/share/paseka-backup"
@@ -493,6 +497,18 @@ def preconditions() -> str:
     if not versions[0].startswith("paseka-backup "):
         raise Failure(f"{BINARY} --version answers {versions[0]!r}")
     return "; ".join(versions)
+
+
+def alert_masked() -> str:
+    """Masks the unit's failure alert until `cleanup`, so that a start that must fail sends no
+    notice through whatever config the account has. A drop-in cannot do it: systemd resets no
+    ``OnFailure=``. ``ci/units_run.py`` checks the alert itself."""
+    done = systemctl("mask", "--runtime", ALERT)
+    state = show(ALERT, "LoadState", "ActiveState")
+    if done.returncode != 0 or state != {"LoadState": "masked", "ActiveState": "inactive"}:
+        raise Failure(f"systemctl --user mask --runtime {ALERT}: exit {done.returncode} "
+                      f"{done.stderr.strip()}; {state}")
+    return f"{ALERT} {state['LoadState']}"
 
 
 def paths_dropin(dbs: dict[str, Path]) -> str:
@@ -984,7 +1000,7 @@ def replication(work: Path) -> str:
     env = {**os.environ, **UNIT_ENV, "PATH": path, **extra}
     with log.open("wb") as out:
         replicate = subprocess.Popen([str(BINARY), "replicate"], stdout=out,
-                                     stderr=subprocess.STDOUT, env=env)
+                                     stderr=subprocess.STDOUT, env=env, start_new_session=True)
     stamper = Stamper(list(dbs.values()))
     try:
         time.sleep(2 * SYNC_S)
@@ -1022,14 +1038,10 @@ def replication(work: Path) -> str:
                 raise Failure(f"{key}: the restore at {at} holds {len(early)} rows, "
                               f"{len(late)} of them after it")
             counts.append(f"{key} {len(latest)}/{len(live)} latest, {len(early)} at {at}")
+        stop(replicate)
     finally:
         stamper.halt()
-        replicate.terminate()
-        try:
-            replicate.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            replicate.kill()
-            replicate.wait(timeout=30)
+        kill_group(replicate)
     return (f"litestream v{LITESTREAM_VERSION} sha256 ok; {'; '.join(counts)}; "
             "integrity_check ok")
 
@@ -1065,25 +1077,46 @@ def on_host(env: dict[str, str], *args: str) -> str:
 
 
 def start_replicator(env: dict[str, str], log: Path) -> subprocess.Popen:
-    """``paseka-backup replicate`` on the host of ``env``, still running after two sync intervals."""
+    """``paseka-backup replicate`` on the host of ``env``, still running after two sync intervals,
+    in a process group of its own with the Litestream it starts."""
     with log.open("wb") as out:
         replicator = subprocess.Popen([str(BINARY), "replicate"], stdout=out,
-                                      stderr=subprocess.STDOUT, env=env)
+                                      stderr=subprocess.STDOUT, env=env, start_new_session=True)
     time.sleep(2 * SYNC_S)
     if replicator.poll() is not None:
+        kill_group(replicator)
         raise Failure(f"replicate on {env['HOME']} exited {replicator.returncode}: "
                       f"{log.read_text(errors='replace')[-2000:]}")
     return replicator
 
 
-def stop(replicator: subprocess.Popen | None) -> None:
-    if replicator is None or replicator.poll() is not None:
-        return
-    replicator.terminate()
+def signalled(replicator: subprocess.Popen, signum: int) -> bool:
+    """Whether a process of ``replicator``'s group was there to get ``signum`` (0 only asks)."""
+    replicator.poll()  # reaps the leader, which would count as there
     try:
-        replicator.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        replicator.kill()
+        os.killpg(replicator.pid, signum)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def stop(replicator: subprocess.Popen, timeout: float = 30) -> None:
+    """Ends ``replicator`` with every process it started, as systemd ends the unit's: SIGTERM to
+    the whole group. ``paseka-backup`` alone would leave its Litestream replicating. A Failure when
+    one is left after ``timeout`` seconds."""
+    signalled(replicator, signal.SIGTERM)
+    deadline = time.monotonic() + timeout
+    while signalled(replicator, 0):
+        if time.monotonic() > deadline:
+            kill_group(replicator)
+            raise Failure(f"the replicator still ran {timeout:g} s after SIGTERM to its group")
+        time.sleep(0.1)
+
+
+def kill_group(replicator: subprocess.Popen | None) -> None:
+    """SIGKILL to whatever is left of ``replicator``'s group."""
+    if replicator is not None:
+        signalled(replicator, signal.SIGKILL)
         replicator.wait(timeout=30)
 
 
@@ -1192,7 +1225,7 @@ def fresh_host(work: Path) -> str:
     finally:
         if stamper is not None:
             stamper.halt()
-        stop(replicator)
+        kill_group(replicator)
     # Step 1: what is kept off the host.
     for src in (key, age_key, home / ".config/paseka/backup.toml"):
         keep(src, kept / src.name)
@@ -1386,6 +1419,7 @@ def rows_increment(work: Path) -> str:
 
 
 def cleanup() -> None:
+    systemctl("unmask", "--runtime", ALERT)
     for path in (ENV_FILE, BACKUP_TOML, MANIFEST_DIR / "round-trip.toml",
                  MANIFEST_DIR / "host-states.toml", DROPIN, CLIENT_DROPIN):
         path.unlink(missing_ok=True)
@@ -1400,7 +1434,8 @@ def cleanup() -> None:
 def round_trip(notices: Notices, work: Path) -> bool:
     dirs, files, dbs = synthetic(work)
     configure(dirs, dbs["sessions"])
-    ok = notices.check(FOLD, "drop-in from plan", lambda: paths_dropin(dbs))
+    ok = notices.check(FOLD, "failure alert", alert_masked)
+    ok = ok and notices.check(FOLD, "drop-in from plan", lambda: paths_dropin(dbs))
     ok = ok and notices.check(FOLD, "unit properties", lambda: unit_properties(dbs))
     seen: dict = {}
     writer = Writer(dbs["garden"])
@@ -1617,6 +1652,8 @@ def host_states(notices: Notices, work: Path, release: Path, seen: dict) -> bool
                          lambda: install_priv(work, release, seen)):
         return False
     configure_host_states()
+    if not notices.check(HOST_FOLD, "failure alert", alert_masked):
+        return False
     ok = True
     restricted = restrict_userns("1")
     said = (restricted.stdout + restricted.stderr).strip()

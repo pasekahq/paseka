@@ -183,6 +183,19 @@ check(row('hosting').querySelector('ol.conn-guide') === null, 'connected: no gui
   check(r.querySelector('.conn-how').textContent === 'To connect it, send the bot /secret SEARCHER_API_KEY', 'an entry without a guide keeps its /secret line');
 }
 
+// A package's connector whose check the host does not make: its state in words and the host's reason, no key to send.
+routes['GET /api/connectors'] = function () { return { body: [
+  { name: 'notes', title: 'Notes', capabilities: ['tools'], secret: 'NOTES_KEY', state: 'unchecked', observed: 'in the stash: NOTES_KEY; not checked: the plugin is off', guide: GUIDE },
+] }; };
+again.click();
+await settle();
+{
+  const r = row('notes');
+  check(r.querySelector('.conn-state').textContent === 'Not checked', 'unchecked: its state in words, got «' + r.querySelector('.conn-state').textContent + '»');
+  check(r.querySelector('.conn-observed').textContent === 'in the stash: NOTES_KEY; not checked: the plugin is off', 'unchecked: the host\'s reason shows');
+  check(r.querySelector('ol.conn-guide') === null && r.querySelector('.conn-how') === null, 'unchecked: neither a guide nor a /secret line');
+}
+
 // A host failure is the page's error, never an empty list.
 routes['GET /api/connectors'] = function () { return { status: 503, body: { refusal: { code: 'unavailable', message: 'the host is busy' } } }; };
 again.click();

@@ -27,7 +27,7 @@ heartbeat_stale_s = 120    # a script run this long (at least 120 s) past its sc
 spawn_grace_s = 90         # 'starting' run with no process after this long -> crashed
 gate_timeout_s = 300
 held_long_s = 259200       # observer alert after a created hold exceeds three days
-pick_window = 12           # recent runs considered by the weighted head pick
+pick_window = 12           # recent head runs considered by the weighted head pick
 live_steer_grace_s = 90    # a running head that has not taken a steer from its live input this long is stopped and its round resumed
 launcher = "systemd"       # "systemd" (systemd-run --user, survives dispatcher restarts) | "popen"
 
@@ -111,6 +111,7 @@ command_timeout_s = 30     # one run of escalations_command or journal_command
 lock_wait_s = 150          # wait this long for the dispatcher's lock before the fallback sends without it
 finished_wait_s = 600      # a head still waits on a PR or workflow run that finished this long ago
 gh_command = ["gh"]        # reads those PRs and runs: `pr view N --json ...`, `run view N --json ...`
+disk_free_mb = 2048        # /, /var, the home or the store's directory has less left; above [resources] min_free_mb
 
 [watchdog.cooldown_s]
 queue_stalled = 3600
@@ -122,6 +123,7 @@ bridge_token_refused = 3600
 model_changed = 21600
 vendor_auth = 3600
 wait_on_finished = 3600
+disk_free = 21600
 
 # A failed worker round waits base_s doubled per consecutive retry, capped at max_s.
 # A judge rework is not a failure and takes no backoff: its next round starts on the next tick. Neither does a
@@ -211,7 +213,7 @@ cooldown_s = 3600          # no send after exit 3
 refuse_task_types = ["код", "code"]
 
 # The engine's client: the executor of a `turn` card, an owner turn the engine detached and registered with
-# `register-turn`; its run holds a head slot (urgent lane) and its job is the turn's id. The dispatcher never sends it:
+# `register-turn`; its run holds a head slot (urgent lane; the turn of an inbox event none) and its job is the turn's id. The dispatcher never sends it:
 # `get JOB --json` polls it as above (exit 2 = still running, a JSON {text, files, failed} = the turn's final answer),
 # `status JOB --json` answers {state, step, elapsed_s, last_tool} for inspect, `cancel JOB` stops the turn (cancel, the
 # overload stop and timeout_s; exit 0 = stopped), `rerun JOB` runs a turn the overload stop ended again (exit 0 =
@@ -253,6 +255,13 @@ text = "You have been waiting for a command for {minutes} minutes: {command}\nAr
 # gets one head_quiet nudge; still none this long after it, its unit is stopped and the round ends crashed.
 # 0 = off. A head of the popen launcher ends only when its process is gone.
 quiet_s = 1200
+
+[start_latency]
+# `hive.py observe` lists a start_latency anomaly when, of at least 10 head starts of the last 24 h, the 95th percentile
+# is above the limit, in seconds; 0 = never. bring_up: from the claim to the head process; slot_wait: from the moment
+# the card could start to the claim. With few slots a long slot wait is ordinary queueing, so its limit is off.
+bring_up_p95_s = 60
+slot_wait_p95_s = 0
 
 [head_isolation]
 # Heads of cards not created --privileged run with no_new_privs (no sudo) under a Landlock ruleset that refuses listing

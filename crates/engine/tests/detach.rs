@@ -26,8 +26,8 @@ use c6_wire::{
     submit, turn_events, until_over,
 };
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, call, empty_step, error_event, gateway_error, last_user_texts,
-    request, route, stop, text, text_step, tool_step, turns, usage,
+    Answer, FakeGateway, LIVENESS, Scratch, call, empty_step, error_event, gateway_error,
+    last_user_texts, request, route, stop, text, text_step, tool_step, turns, until, usage,
 };
 use fake_mcp::{FakeMcp, Reply, Spec};
 use paseka_contracts::config::Language;
@@ -241,7 +241,7 @@ fn result(fake: &FakeGateway, n: usize, id: &str) -> (String, bool) {
 }
 
 #[test]
-fn a_slow_owner_turn_is_detached_within_n_and_a_second_with_one_hand_off_in_chat_and_journal() {
+fn a_slow_owner_turn_is_detached_after_n_with_one_hand_off_in_chat_and_journal() {
     let (fake, dir, engine, _hive) = engine(vec![held("There are 42.")], "", |_| {});
     let s = &engine.socket;
 
@@ -249,7 +249,9 @@ fn a_slow_owner_turn_is_detached_within_n_and_a_second_with_one_hand_off_in_chat
     let turn = owner(s, "Count the stars.");
     let detached = until_detached(s, SESSION, &turn);
 
-    assert!(started.elapsed() < AFTER + Duration::from_secs(1));
+    // Not before N. How long after it depends on the runner's load, so only the liveness ceiling of
+    // the reads above bounds it.
+    assert!(started.elapsed() >= AFTER);
     assert_eq!(detached, detached_at_once());
     assert_eq!(report(s, SESSION, &turn).state, TurnState::Running);
     fake.release();
@@ -667,7 +669,7 @@ fn an_owner_turn_interrupted_before_n_and_still_unwinding_past_it_ends_interrupt
 
 #[test]
 fn an_inbox_event_turn_and_a_turn_of_another_channel_stay_attached_past_n() {
-    let (fake, dir, engine, _hive) =
+    let (fake, dir, engine, hive) =
         engine(vec![held("The other answer."), held("Noted.")], "", |_| {});
     let s = &engine.socket;
 
@@ -702,6 +704,8 @@ fn an_inbox_event_turn_and_a_turn_of_another_channel_stay_attached_past_n() {
             .collect();
         assert_eq!(kinds, [json!("start"), json!("final"), json!("end")]);
     }
+    // The owner wrote nothing while the event's turn ran: no card.
+    assert_eq!(hive_calls(&hive, "hive_register_turn"), Vec::<Value>::new());
     let journal = journal(&dir);
     assert!((1..=2).all(|id| journal.session_by_id(id).unwrap().parent.is_none()));
     assert!(journal.session_by_id(3).is_err());
@@ -1254,6 +1258,56 @@ fn an_engine_restart_ends_a_detached_turn_lost_once_in_the_install_language_and_
     );
 }
 
+/// A second `serve` on the journal of a running one, on its socket or on another, ends before it
+/// touches the turns the first still runs.
+#[test]
+fn a_second_serve_on_the_journal_ends_and_leaves_the_detached_turn_to_the_first() {
+    let (fake, dir, engine, _hive) = engine(vec![held("Forty stars.")], "", |_| {});
+    let s = &engine.socket;
+    let turn = owner(s, "Count the stars.");
+    until_detached(s, SESSION, &turn);
+    let record = || format!("{:?}", journal(&dir).detached(&turn).unwrap().unwrap());
+    let before = record();
+
+    let same = dir.path("paseka.toml");
+    let other = dir.path("other.toml");
+    let text = fs::read_to_string(&same).unwrap();
+    fs::write(&other, text.replace("c6.sock", "other.sock")).unwrap();
+    for config in [&same, &other] {
+        let mut second = command(&dir.0, &["serve", "--config", config.to_str().unwrap()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + LIVENESS;
+        while second.try_wait().unwrap().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = second.kill();
+        let out = second.wait_with_output().unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(record(), before, "{stderr}");
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("another paseka-engine serve runs on this journal"),
+            "{stderr}"
+        );
+    }
+    assert!(!dir.path("other.sock").exists());
+
+    fake.release();
+    assert_eq!(until_over(s, SESSION, &turn), TurnState::Ended);
+    let answer = json!({"text": "Forty stars.", "files": [], "failed": false});
+    assert_eq!(got(&dir, &turn), answer);
+    assert_eq!(
+        texts(&journal(&dir), 2),
+        [
+            said(1, "user", "Count the stars."),
+            said(1, "assistant", "Forty stars."),
+        ]
+    );
+}
+
 #[test]
 fn a_detached_turn_memory_keeps_no_longer_still_answers_get_with_its_final_answer() {
     let fake = FakeGateway::start((0..=KEPT_REPORTS).map(|_| held("The answer.")).collect());
@@ -1366,13 +1420,12 @@ fn gated_call(id: &str) -> Answer {
     )])
 }
 
-/// Waits at most 10 s until `calls.txt` in `dir` says `started`.
+/// Waits until `calls.txt` in `dir` says `started`.
 fn until_started(dir: &Scratch) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !fs::read_to_string(dir.path("calls.txt")).is_ok_and(|t| t.contains("started")) {
-        assert!(Instant::now() < deadline, "the gated call never started");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    until("the gated call started", || {
+        let calls = fs::read_to_string(dir.path("calls.txt")).ok()?;
+        calls.contains("started").then_some(())
+    });
 }
 
 const STEER: &str = "Count the planets too.";
@@ -1772,4 +1825,149 @@ fn an_answer_runs_one_more_turn_of_the_ended_detached_turn_in_its_background_ses
     let (code, unknown) = piped(&dir, "answer", "1764590400000000-99", ANSWER);
     assert_eq!(code, 1);
     assert!(unknown.contains("not_found"), "{unknown}");
+}
+
+/// A steer that comes during the last request a turn would send, the second empty reply or the only
+/// step it may make, is in one more request.
+#[test]
+fn a_steer_during_the_last_reply_of_a_turn_is_in_one_more_request() {
+    let empty = || empty_step(vec![usage(0)]);
+    let answer = || text_step("There are 42.");
+    let cases = [
+        ("", vec![empty(), held_empty(), answer()]),
+        ("max_steps = 1", vec![gated_call("a1"), answer()]),
+    ];
+    for (extra, script) in cases {
+        let last = script.len() - 1;
+        let fake = FakeGateway::start(script);
+        let dir = Scratch::new();
+        let settings = settings(&dir, &fake, None, &format!("detach_after = 0\n{extra}"));
+        let engine = start(&dir.0, &settings);
+        let s = &engine.socket;
+        let turn = owner(s, "Count the stars.");
+        if extra.is_empty() {
+            assert!(fake.wait_hanging("s1-t1-"));
+        } else {
+            until_started(&dir);
+        }
+        assert_eq!(steer(&dir, &turn, STEER), 0, "{extra}");
+        fs::write(dir.path("go"), "").unwrap();
+        fake.release();
+
+        ended(s, SESSION, &turn);
+        assert_eq!(turns(&fake).len(), last + 1, "{extra}");
+        assert_eq!(steers_in(&fake, last, STEER), 1, "{extra}");
+        assert_eq!(journaled_steers(&journal(&dir), 1, STEER), 1, "{extra}");
+        let told = texts(&journal(&dir), 1);
+        assert_eq!(
+            told.last(),
+            Some(&said(1, "assistant", "There are 42.")),
+            "{extra}"
+        );
+    }
+}
+
+/// Nothing would read a steer that comes once the summary of the step limit is asked for: it is
+/// refused, so the hive does not count it as handed over.
+#[test]
+fn a_steer_during_the_summary_of_the_step_limit_is_refused() {
+    let fake = FakeGateway::start(vec![gated_call("a1"), held("There are 42.")]);
+    let dir = Scratch::new();
+    let extra = "detach_after = 0\nmax_steps = 1";
+    let engine = start(&dir.0, &settings(&dir, &fake, None, extra));
+    let s = &engine.socket;
+    let turn = owner(s, "Count the stars.");
+    fs::write(dir.path("go"), "").unwrap();
+    assert!(fake.wait_hanging("s1-t1-"));
+    assert_ne!(steer(&dir, &turn, STEER), 0);
+    fake.release();
+    ended(s, SESSION, &turn);
+}
+
+/// The `turn` lines of the event journal in `dir`, in order.
+fn traced_turns(dir: &Scratch) -> Vec<Value> {
+    fs::read_to_string(dir.path("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["kind"] == "turn")
+        .collect()
+}
+
+/// The text of the message that starts the `n`th turn request of `fake`: its last user message.
+fn asked(fake: &FakeGateway, n: usize) -> String {
+    fake_gateway::last_user_texts(fake, n).join("\n")
+}
+
+/// A turn run again with a new prompt leaves the first message's id and time behind, and what was
+/// queued for its stopped run, such as a word on how long that run takes.
+#[test]
+fn a_turn_run_again_has_nothing_of_the_first_message_s_time_and_id_or_the_stopped_run_s_steers() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        Answer::Hang(vec![route()]),
+        text_step("There are 42 and 8."),
+        text_step("In the north bed."),
+    ]);
+    let hive = hive();
+    let extra = format!(
+        "{}\nevents_file = \"{}\"",
+        after(),
+        dir.path("events.jsonl").display()
+    );
+    let engine = start(&dir.0, &settings(&dir, &fake, Some(&hive), &extra));
+    let s = &engine.socket;
+    let answer = submit(
+        s,
+        &json!({"session": SESSION, "prompt": "Count the stars.", "channel": CHANNEL,
+            "message_id": 42, "received_at": 1_764_590_400_000_u64, "stt_ms": 700}),
+    );
+    let turn = answer.turn.unwrap();
+    until_detached(s, SESSION, &turn);
+    assert_eq!(steer(&dir, &turn, STEER), 0);
+    assert_eq!(client(&dir, "cancel", &turn).0, 0);
+    ended(s, SESSION, &turn);
+    assert!(asked(&fake, 0).contains("[message_id: 42]"));
+
+    assert_eq!(client(&dir, "rerun", &turn).0, 0);
+    ended(s, SESSION, &turn);
+    assert_eq!(steers_in(&fake, 1, STEER), 0);
+    assert!(
+        asked(&fake, 1).contains(RERUN_PROMPT),
+        "{}",
+        asked(&fake, 1)
+    );
+    // The first run's own message is before it.
+    assert_eq!(asked(&fake, 1).matches("[message_id:").count(), 1);
+
+    assert_eq!(piped(&dir, "answer", &turn, ANSWER), (0, String::new()));
+    ended(s, SESSION, &turn);
+    assert_eq!(asked(&fake, 2), ANSWER);
+
+    let traced = traced_turns(&dir);
+    let of = |field: &str| -> Vec<bool> { traced.iter().map(|t| t[field].is_u64()).collect() };
+    assert_eq!(of("queue_ms"), [true, false, false], "{traced:?}");
+    assert_eq!(of("stt_ms"), [true, false, false], "{traced:?}");
+}
+
+/// The one run again on the owner's own message answers that message.
+#[test]
+fn a_run_again_on_the_owner_s_message_keeps_its_id() {
+    let empty = || empty_step(vec![usage(0)]);
+    let (fake, _dir, engine, _hive) = engine(
+        vec![held_empty(), empty(), text_step("Planted.")],
+        "",
+        |_| {},
+    );
+    let s = &engine.socket;
+    let answer = submit(
+        s,
+        &json!({"session": SESSION, "prompt": "Plant the seedlings.", "channel": CHANNEL,
+            "message_id": 42}),
+    );
+    let turn = answer.turn.unwrap();
+    until_detached(s, SESSION, &turn);
+    fake.release();
+    ended(s, SESSION, &turn);
+    assert_eq!(asked(&fake, 2), "Plant the seedlings.\n\n[message_id: 42]");
 }

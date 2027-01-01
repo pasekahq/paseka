@@ -9,10 +9,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use paseka_contracts::generated::c4g::{Role, StopReason};
+use paseka_contracts::generated::c4g::{Role, StopReason, TurnRequest};
 use paseka_contracts::generated::c6::{
     Ack, IdleStatus, InboxTurns, InjectResponse, InterruptResponse, RouteSet, SessionStatus,
     SubmitTurnResponse, TurnEvent, TurnEventsPage, TurnOutcome, TurnReport, TurnState,
@@ -23,7 +23,7 @@ use paseka_engine::serve::{Ending, Runner, Server};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
-use crate::fake_gateway::{Answer, FakeGateway, LIVENESS, Scratch};
+use crate::fake_gateway::{self, Answer, FakeGateway, LIVENESS, Scratch, turns};
 
 const BIN: &str = env!("CARGO_BIN_EXE_paseka-engine");
 pub(crate) const OWNER: &str = "owner";
@@ -137,25 +137,56 @@ pub(crate) fn start_with(dir: &Path, config: &Path, vars: &[(&str, &str)]) -> En
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let mut stderr = String::new();
-    if line.is_empty() {
-        child
-            .stderr
-            .take()
-            .unwrap()
-            .read_to_string(&mut stderr)
-            .unwrap();
-    }
+    let line = first_line(&mut child, LIVENESS);
+    let said = if line.as_ref().is_ok_and(|line| !line.is_empty()) {
+        String::new()
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        // Bounded too: a process that `serve` started may keep its stderr open.
+        let mut stderr = child.stderr.take().unwrap();
+        let read = within(Duration::from_secs(5), move || {
+            let mut said = String::new();
+            let _ = stderr.read_to_string(&mut said);
+            said
+        });
+        read.unwrap_or_default()
+    };
+    let line = line.unwrap_or_else(|e| panic!("serve: {e}: {said}"));
     let socket = line
         .strip_prefix("paseka-engine ready ")
-        .unwrap_or_else(|| panic!("no ready line: {stderr}"))
+        .unwrap_or_else(|| panic!("no ready line: {said}"))
         .trim_end()
         .into();
     Engine { child, socket }
+}
+
+/// The first line `child` writes to its piped stdout, empty when it closes it without one; a child
+/// that does neither within `ceiling` is killed.
+pub(crate) fn first_line(child: &mut Child, ceiling: Duration) -> Result<String, String> {
+    let stdout = child.stdout.take().unwrap();
+    let line = within(ceiling, move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        line
+    });
+    line.ok_or_else(|| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("no line on stdout within {ceiling:?}")
+    })
+}
+
+/// What `read` returns on a thread of its own, none past `ceiling`.
+fn within<T: Send + 'static>(
+    ceiling: Duration,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(read());
+    });
+    receiver.recv_timeout(ceiling).ok()
 }
 
 /// Appends to the session of `key` one turn per pair of `(question, answer)`, without steps.
@@ -193,10 +224,15 @@ pub(crate) struct Response {
 
 /// Sends `raw` on a fresh connection and reads the answer up to the end of the stream.
 pub(crate) fn exchange(socket: &Path, raw: &[u8]) -> Response {
+    parse(&answer(connect(socket, raw), &named(raw)))
+}
+
+/// The request line and the body of the request `raw`, as a failure names it.
+fn named(raw: &[u8]) -> String {
     let request = String::from_utf8_lossy(raw);
     let call = request.lines().next().unwrap_or_default();
     let body = request.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-    parse(&answer(connect(socket, raw), &format!("{call} {body}")))
+    format!("{call} {body}")
 }
 
 /// Sends `raw` on a fresh connection whose reads wait at most [`LIVENESS`].
@@ -308,29 +344,73 @@ pub(crate) fn is_idle(socket: &Path) -> IdleStatus {
     serde_json::from_slice(ok(&post(socket, "is_idle", &json!({})))).unwrap()
 }
 
-/// The report of `turn` once it has ended, waiting at most 10 s.
+/// The report of `turn` once it has ended, waited for as [`until_over`] waits: its last event is
+/// read then.
 pub(crate) fn ended(socket: &Path, session: &str, turn: &str) -> TurnReport {
-    until_ended(turn, || report(socket, session, turn))
+    until_over(socket, session, turn);
+    let report = report(socket, session, turn);
+    assert_eq!(report.state, TurnState::Ended, "{report:?}");
+    report
 }
 
-/// The first report `read` gives of `turn` in state `ended`, polling at most 10 s.
-pub(crate) fn until_ended(turn: &str, mut read: impl FnMut() -> TurnReport) -> TurnReport {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let report = read();
-        if report.state == TurnState::Ended {
-            return report;
-        }
-        assert!(Instant::now() < deadline, "{turn} did not end: {report:?}");
-        std::thread::sleep(Duration::from_millis(1));
+/// `serve` against `fake` in `dir` with `engine.main_channel = "telegram"` and the config text
+/// `more` after it.
+pub(crate) fn serve(fake: &FakeGateway, dir: &Scratch, more: &str) -> Engine {
+    let path = config(&dir.0, fake.socket(), &dir.path("c6.sock"));
+    let base = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{base}main_channel = \"telegram\"\n{more}")).unwrap();
+    start(&dir.0, &path)
+}
+
+/// The owner's `prompt` on `channel`, run to its end.
+pub(crate) fn owner_turn(engine: &Engine, prompt: &str, channel: &str) -> TurnReport {
+    let body = json!({"session": OWNER, "prompt": prompt, "channel": channel});
+    let submitted = submit(&engine.socket, &body);
+    assert!(submitted.accepted);
+    ended(&engine.socket, OWNER, &submitted.turn.unwrap())
+}
+
+/// The `submit_turn` body of the owner's message `id` on the main channel of [`serve`], sent at the
+/// Unix second `at`: its `prompt`, of which `own_words` are the owner's own.
+pub(crate) fn owner_message((id, at): (u64, i64), prompt: &str, own_words: Option<&str>) -> Value {
+    let mut body = json!({"session": OWNER, "prompt": prompt, "channel": "telegram",
+                          "message_id": id, "received_at": at * 1_000});
+    if let Some(words) = own_words {
+        body["own_words"] = words.into();
     }
+    body
+}
+
+/// The `n`-th model request.
+pub(crate) fn sent(fake: &FakeGateway, n: usize) -> TurnRequest {
+    fake_gateway::request(&turns(fake)[n])
+}
+
+/// The names of the tools the request offered.
+pub(crate) fn tool_names(request: &TurnRequest) -> Vec<String> {
+    request
+        .tools
+        .iter()
+        .flatten()
+        .map(|t| t.name.clone())
+        .collect()
 }
 
 pub(crate) fn inject(socket: &Path, event_id: &str, attempt: u64) -> InjectResponse {
+    inject_prompt(socket, event_id, attempt, &format!("RESULT of {event_id}."))
+}
+
+/// [`inject`] of the event's `prompt`.
+pub(crate) fn inject_prompt(
+    socket: &Path,
+    event_id: &str,
+    attempt: u64,
+    prompt: &str,
+) -> InjectResponse {
     let body = json!({
         "event_id": event_id,
         "kind": "task_result",
-        "prompt": format!("RESULT of {event_id}."),
+        "prompt": prompt,
         "lease": "0123abcd",
         "attempt": attempt,
     });
@@ -362,9 +442,14 @@ pub(crate) fn read_page(stream: UnixStream) -> TurnEventsPage {
 /// The state of `turn` of `session` once it is over (`ended`, `dropped` or `unknown`), read on
 /// `turn_events`, which answers as the turn appends an event or ends.
 pub(crate) fn until_over(socket: &Path, session: &str, turn: &str) -> TurnState {
+    over(|after| turn_events(socket, session, turn, after))
+}
+
+/// The state of a turn once it is over, `page` reading its events after a number of them.
+fn over(page: impl Fn(u64) -> TurnEventsPage) -> TurnState {
     let mut after = 0;
     loop {
-        let page = turn_events(socket, session, turn, after);
+        let page = page(after);
         if matches!(
             page.state,
             TurnState::Ended | TurnState::Dropped | TurnState::Unknown
@@ -452,13 +537,11 @@ pub(crate) fn server_with(
 /// long serving took.
 pub(crate) fn serve_pair(server: &Server, sent: &[u8]) -> (Vec<u8>, Duration) {
     let (mut client, end) = UnixStream::pair().unwrap();
+    client.set_read_timeout(Some(LIVENESS)).unwrap();
     client.write_all(sent).unwrap();
+    let call = named(sent);
     std::thread::scope(|scope| {
-        let reader = scope.spawn(move || {
-            let mut answer = Vec::new();
-            client.read_to_end(&mut answer).unwrap();
-            answer
-        });
+        let reader = scope.spawn(move || answer(client, &call));
         let started = Instant::now();
         server.serve(&end);
         let elapsed = started.elapsed();
@@ -471,4 +554,24 @@ pub(crate) fn serve_pair(server: &Server, sent: &[u8]) -> (Vec<u8>, Duration) {
 pub(crate) fn call_server(server: &Server, method: &str, body: &Value) -> Response {
     let (raw, _) = serve_pair(server, &request(method, body.to_string().as_bytes()));
     parse(&raw)
+}
+
+/// The report `server` gives of `turn` of `session` now.
+pub(crate) fn report_of(server: &Server, session: &str, turn: &str) -> TurnReport {
+    let body = json!({"session": session, "turn": turn});
+    let status: SessionStatus =
+        serde_json::from_slice(ok(&call_server(server, "status", &body))).unwrap();
+    status.turn.unwrap()
+}
+
+/// The report `server` gives of `turn` of `session` once it has ended, waited for on `turn_events`
+/// as [`ended`] waits.
+pub(crate) fn ended_in(server: &Server, session: &str, turn: &str) -> TurnReport {
+    over(|after| {
+        let body = json!({"session": session, "turn": turn, "after": after});
+        serde_json::from_slice(ok(&call_server(server, "turn_events", &body))).unwrap()
+    });
+    let report = report_of(server, session, turn);
+    assert_eq!(report.state, TurnState::Ended, "{report:?}");
+    report
 }

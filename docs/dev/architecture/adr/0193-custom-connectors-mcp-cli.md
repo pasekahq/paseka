@@ -39,7 +39,9 @@ PATH as a recipe of the kind (section 12).
 
 The wrapper serves `paseka_pull`. For `mcp` its first call starts PROGRAM as a child over stdio,
 initializes it and reads its whole `tools/list` (following `nextCursor`, at most 64 pages); each
-call then calls the recipe's tool with the cursor and limit. For `cli` each call runs PROGRAM with
+call then calls the recipe's tool with the cursor and limit. The cursor's argument is left out when
+there is no cursor, as on a first run, and is a number when the tool's `inputSchema` declares it
+`integer` or `number` and not `string`. For `cli` each call runs PROGRAM with
 its ARGs, the recipe's `after` flag and the cursor when there is one, and the recipe's `limit` flag
 and the request's limit when the recipe names one, and reads the one JSON document it prints
 (at most 64 MiB). Both children get a cleared environment holding only `PATH`, `HOME`, `TMPDIR` and

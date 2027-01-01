@@ -19,37 +19,34 @@ use crate::wire::c7;
 /// night lifted from past conversations rather than what the owner curated.
 pub const HISTORY_REF_PREFIX: &str = "archive:";
 
-/// The `source_ref` prefixes of evidence that is no curated document: the history archive, the
-/// session journal, the seedbed, a message, a chat, an import and an internet page.
-const NOT_DOCUMENT_PREFIXES: [&str; 8] = [
-    HISTORY_REF_PREFIX,
-    "c8:",
-    "seed:",
-    "msg:",
-    "chat:",
-    "import:",
-    "http:",
-    "https:",
-];
-
-/// SQL over the seedbed record alias `s`: true when its candidate comes from a curated document,
-/// a `source_ref` that starts with none of `NOT_DOCUMENT_PREFIXES`.
-pub(super) fn document_record() -> String {
-    NOT_DOCUMENT_PREFIXES.map(evidence_outside).join(" AND ")
+/// SQL over the seedbed record alias `s`: true when its candidate's `source_ref` names a curated
+/// document. What stands before the first `#`, which opens a section, is then the path of a file:
+/// its first segment holds no space, colon or backslash, and its file name has an extension of
+/// ASCII letters and digits that starts with a letter.
+pub(super) fn document_record() -> &'static str {
+    // SQLite is built without JSON functions; serde writes the candidate's field as
+    // `"source_ref":"<ref>"`, which a quote escaped inside another string never forms. The
+    // innermost query drops the escaped quotes, so the next one ends the ref. Each `LIMIT` keeps
+    // SQLite from flattening its query, which copies the nested expressions into every use and
+    // multiplies the memory a statement compiles in.
+    r#"EXISTS (SELECT 1 FROM (
+        SELECT path, rtrim(path, replace(path, '.', '')) AS stem FROM (
+            SELECT substr(ref, 1, instr(ref || '#', '#') - 1) AS path FROM (
+                SELECT substr(said, 1, instr(said, '"') - 1) AS ref FROM (
+                    SELECT replace(substr(s.candidate,
+                        instr(s.candidate, '"source_ref":"') + 14), '\"', '') AS said
+                    LIMIT 1) LIMIT 1) LIMIT 1) LIMIT 1)
+        WHERE substr(path, 1, instr(path || '/', '/') - 1) NOT GLOB '*[ :\]*'
+          AND stem GLOB '*[^/].'
+          AND substr(path, length(stem) + 1) GLOB '[A-Za-z]*'
+          AND substr(path, length(stem) + 1) NOT GLOB '*[^A-Za-z0-9]*')"#
 }
 
 /// SQL over the seedbed record alias `s`: true when its evidence is no item of the history
 /// archive.
 pub(super) fn day_record() -> String {
-    evidence_outside(HISTORY_REF_PREFIX)
-}
-
-/// SQL over the seedbed record alias `s`: true when its candidate's `source_ref` does not start
-/// with `prefix`.
-fn evidence_outside(prefix: &str) -> String {
-    // SQLite is built without JSON functions; serde writes the candidate's field as
-    // `"source_ref":"<ref>`, which a quote escaped inside another string never forms.
-    format!("instr(s.candidate, '\"source_ref\":\"{prefix}') = 0")
+    // The candidate's field as `document_record` finds it.
+    format!("instr(s.candidate, '\"source_ref\":\"{HISTORY_REF_PREFIX}') = 0")
 }
 
 /// What a row of `fact_fts` indexes.
@@ -112,7 +109,8 @@ impl SeedRecord {
 }
 
 /// A ref `forget` takes (ADR-0051 section 5). Each reaches the current facts whose
-/// `source_ref` is its text; a record also reaches those its accepted proposals wrote.
+/// `source_ref` is its text; a record also reaches those its accepted proposals wrote, and the
+/// current copies of all those facts (an entity merge gives a moved fact a new id).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ForgetRef {
     /// The seedbed record with this `seq`, which the garden marks.
@@ -490,11 +488,17 @@ impl Store {
             };
             let queue = tx.execute(
                 "INSERT OR IGNORE INTO forget_queue (fact_id, ref, marked_at, reason, queued_at)
+                 WITH reached(id) AS MATERIALIZED (
+                   SELECT id FROM facts WHERE source_ref = ?1
+                   UNION
+                   SELECT p.fact_id FROM edge_proposal p WHERE p.seed = ?5 AND p.status = 'accepted')
                  SELECT f.id, ?1, ?2, ?3, ?4 FROM facts f
                  WHERE f.superseded_at IS NULL
-                   AND (f.source_ref = ?1
-                     OR f.id IN (SELECT p.fact_id FROM edge_proposal p
-                                 WHERE p.seed = ?5 AND p.status = 'accepted'))
+                   AND f.id IN (
+                     SELECT id FROM reached
+                     UNION
+                     SELECT c.id FROM reached r CROSS JOIN facts c
+                     ON c.id > r.id || '~' AND c.id < r.id || char(127))
                  ORDER BY f.seq",
                 params![r.text(), marked_at, why, at, r.seed()],
             )?;

@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use c6_wire::{Engine, OWNER, ended, start, submit, turn_events};
+use c6_wire::{Engine, OWNER, ended, submit, turn_events};
 use fake_gateway::{
     FakeGateway, Scratch, call, last_user_texts, text, text_step, tool_step, turns,
 };
@@ -85,14 +85,15 @@ fn nudged(asked: &Value) -> Value {
 /// `serve` against `fake` in `dir` with `engine.main_channel = "telegram"` and, when given, the
 /// host's socket as `plugins.socket`.
 fn serve(fake: &FakeGateway, dir: &Scratch, host: Option<&Path>) -> Engine {
-    let config = c6_wire::config(&dir.0, fake.socket(), &dir.path("c6.sock"));
-    let mut text = fs::read_to_string(&config).unwrap();
-    text.push_str("main_channel = \"telegram\"\n");
-    if let Some(socket) = host {
-        text = format!("{text}\n[plugins]\nsocket = \"{}\"\n", socket.display());
-    }
-    fs::write(&config, text).unwrap();
-    start(&dir.0, &config)
+    serve_with(fake, dir, host, "")
+}
+
+/// [`serve`] with the sections `more` at the end of the config.
+fn serve_with(fake: &FakeGateway, dir: &Scratch, host: Option<&Path>, more: &str) -> Engine {
+    let plugins = host.map_or_else(String::new, |socket| {
+        format!("\n[plugins]\nsocket = \"{}\"\n", socket.display())
+    });
+    c6_wire::serve(fake, dir, &format!("{plugins}{more}"))
 }
 
 /// The owner's `prompt` on `channel`, run to its end; its interim and final texts.
@@ -523,4 +524,50 @@ fn a_host_that_is_down_or_slow_leaves_the_turn_without_the_block_and_one_stderr_
         line.starts_with("paseka-engine: goals context: plugins socket: "),
         "{line}"
     );
+}
+
+/// The no-ask guard holds the first reply back, so the owner never gets its goal line: only the
+/// line of the next reply is kept and counts.
+#[test]
+fn the_goal_line_of_a_reply_the_guard_held_back_is_neither_kept_nor_counted() {
+    const LINE: &str = "15 g of protein to go.";
+    for (again, want) in [
+        (true, format!("Started.\n{LINE}")),
+        (false, "Started.".into()),
+    ] {
+        let marked = format!("\n{MARKER} {LINE}");
+        let next = if again { marked.as_str() } else { "" };
+        let fake = FakeGateway::start(vec![
+            text_step(&format!("Shall I start?{marked}")),
+            text_step("{\"verdict\": \"extra\"}"),
+            text_step(&format!("Started.{next}")),
+            text_step("Fine."),
+        ]);
+        let dir = Scratch::new();
+        fs::write(dir.path("note.txt"), "[synthetic {chain}] Do it yourself.").unwrap();
+        let rules = "Rules.\n{tag}{owner}{tag}\n{tag}{reply}{tag}";
+        fs::write(dir.path("rules.txt"), rules).unwrap();
+        let guard = format!(
+            "\n[engine.no_ask_guard]\nroute = \"judge\"\nnote_file = \"{}\"\n\
+             instructions_file = \"{}\"\nlog = \"{}\"\n",
+            dir.path("note.txt").display(),
+            dir.path("rules.txt").display(),
+            dir.path("guard.jsonl").display()
+        );
+        let host = limited(&dir.0);
+        let engine = serve_with(&fake, &dir, Some(&host.socket), &guard);
+
+        let (_, reply) = owner_turn(&engine, "Sort the photos.", "telegram");
+        assert_eq!(reply, Some(want));
+        assert_eq!(
+            reports(&host),
+            [json!({"op": "goals_nudged", "offer_id": "o-1", "used": again})]
+        );
+
+        owner_turn(&engine, "Thanks.", "telegram");
+        let body = sent_body(&fake, 3);
+        assert!(body.contains("Shall I start?"), "{body}");
+        assert!(!body.contains(&format!("{MARKER} {LINE}")), "{body}");
+        assert_eq!(body.matches(LINE).count(), usize::from(again), "{body}");
+    }
 }

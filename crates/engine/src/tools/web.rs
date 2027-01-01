@@ -6,7 +6,7 @@
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,7 +17,8 @@ use serde_json::{Map, Value, json};
 
 use super::terminal::{End, Event, spawn_waiter, terminate, wait_for_end};
 use super::{
-    Context, Interrupt, Output, Tool, json_object, json_str, object_schema, py_int, untrusted,
+    Context, Interrupt, Output, Tool, arg_with, integer_arg, json_object, json_str, object_schema,
+    py_int, text_arg, untrusted,
 };
 
 /// Name of the web search tool.
@@ -112,6 +113,7 @@ impl Request {
     /// # Errors
     /// A directory whose path is not UTF-8, which JSON cannot carry unchanged. The settings
     /// refuse such a `stash.dir` or `engine.web_store` at load.
+    #[cold]
     pub fn to_json(&self) -> Result<Value, String> {
         let timeout_ms = u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX);
         let mut out = json!({
@@ -208,12 +210,11 @@ impl Tool for WebSearch {
             WEB_SEARCH,
             SEARCH_DESCRIPTION,
             json!({
-                "query": {
-                    "type": "string",
-                    "description": "The search query to look up on the web. You may include \
-                        backend-supported operators such as site:example.com, filetype:pdf, \
-                        intitle:word, -term, or \"exact phrase\"."
-                },
+                "query": text_arg(
+                    "The search query to look up on the web. You may include \
+                     backend-supported operators such as site:example.com, filetype:pdf, \
+                     intitle:word, -term, or \"exact phrase\"."
+                ),
                 "limit": {
                     "type": "integer",
                     "description": "Maximum number of results to return. Defaults to 5.",
@@ -253,14 +254,16 @@ impl Tool for WebExtract {
                     "description": "List of URLs to extract content from (max 5 URLs per call)",
                     "maxItems": 5
                 },
-                "char_limit": {
-                    "type": "integer",
-                    "description": "Optional per-page character budget sent back (default \
-                        15000). Pages larger than this are head+tail truncated with the full \
-                        text stored to disk. Raise it when you need more of a long page \
-                        inline.",
-                    "minimum": 2000
-                }
+                "char_limit": arg_with(
+                    integer_arg(
+                        "Optional per-page character budget sent back (default \
+                         15000). Pages larger than this are head+tail truncated with the full \
+                         text stored to disk. Raise it when you need more of a long page \
+                         inline."
+                    ),
+                    "minimum",
+                    2000.into()
+                )
             }),
             "urls",
         )
@@ -299,13 +302,14 @@ fn utf8(dir: &Path) -> Result<&str, String> {
 }
 
 /// Why a helper run gave no reply.
-enum Failure {
+pub(super) enum Failure {
     Interrupted,
     TimedOut(Duration),
     Io(io::Error),
 }
 
 /// Runs the helper on `op`; a failure of the run is a tool error after `prefix`.
+#[cold]
 fn call(web: &Web, op: Op, interrupt: &Interrupt, prefix: &str) -> Output {
     let request = Request {
         base_url: web.base_url.clone(),
@@ -319,7 +323,15 @@ fn call(web: &Web, op: Op, interrupt: &Interrupt, prefix: &str) -> Output {
         Ok(json) => json.to_string(),
         Err(e) => return Output::error(format!("{prefix}: {e}")),
     };
-    match run_helper(web, &request, deadline, interrupt) {
+    let read = |stdout: ChildStdout| -> io::Result<Vec<u8>> {
+        let mut reply = Vec::new();
+        let limit = u64::try_from(MAX_HELPER_REPLY).unwrap_or(u64::MAX) + 1;
+        stdout.take(limit).read_to_end(&mut reply)?;
+        Ok(reply)
+    };
+    let mut helper = Command::new(&web.helper);
+    // At most one byte past `MAX_HELPER_REPLY` is read.
+    match supervise(&mut helper, request, deadline, interrupt, read) {
         Ok((reply, _)) if reply.len() > MAX_HELPER_REPLY => Output::error(format!(
             "{prefix}: the web helper reply exceeds {MAX_HELPER_REPLY} bytes"
         )),
@@ -347,14 +359,17 @@ fn call(web: &Web, op: Op, interrupt: &Interrupt, prefix: &str) -> Output {
     }
 }
 
-/// The helper's stdout, at most one byte past [`MAX_HELPER_REPLY`], and its exit status.
-fn run_helper(
-    web: &Web,
-    request: &str,
+/// What `read` makes of the stdout of `helper` and its exit status. The helper runs in a process
+/// group of its own with an empty environment, gets `request` on its stdin and ends `within` that
+/// time or at an interrupt.
+pub(super) fn supervise<T: Send + 'static>(
+    helper: &mut Command,
+    request: String,
     within: Duration,
     interrupt: &Interrupt,
-) -> Result<(Vec<u8>, ExitStatus), Failure> {
-    let mut child = Command::new(&web.helper)
+    read: impl FnOnce(ChildStdout) -> io::Result<T> + Send + 'static,
+) -> Result<(T, ExitStatus), Failure> {
+    let mut child = helper
         .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -372,7 +387,6 @@ fn run_helper(
     };
     let (events, inbox) = mpsc::channel();
     let deadline = Instant::now() + within;
-    let request = request.to_owned();
     let eof = events.clone();
     let started = thread::Builder::new()
         .name("web-helper-io".into())
@@ -380,11 +394,9 @@ fn run_helper(
             // A helper that exits without reading its request still answers on stdout.
             let _ = stdin.write_all(request.as_bytes());
             drop(stdin);
-            let mut reply = Vec::new();
-            let limit = u64::try_from(MAX_HELPER_REPLY).unwrap_or(u64::MAX) + 1;
-            let read = stdout.take(limit).read_to_end(&mut reply);
+            let reply = read(stdout);
             let _ = eof.send(Event::Eof);
-            read.map(|_| reply)
+            reply
         })
         .and_then(|io| spawn_waiter(group, &events).map(|waiter| (io, waiter)));
     let (io, waiter) = match started {

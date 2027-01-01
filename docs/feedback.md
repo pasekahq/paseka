@@ -9,11 +9,11 @@ the exact bytes.** The model cannot approve or send anything. It is on by defaul
 
 | You send | What happens |
 |---|---|
-| `/bug [what went wrong]` | the assistant drafts a bug report of the last finished turn (or of the bot's message you reply with `/bug`) and shows it to you |
+| `/bug [what went wrong]` | the assistant drafts a bug report of its turn on your last message (or of the answer you reply to with `/bug`) and shows it to you, with the time that turn began; a report of an older turn has your words and the numbers, but no description by the model |
 | a 👎 reaction on a bot message | marks that answer as bad; 👍 marks a good one |
 | `/feedback` | shows the statistics waiting for your answer and the reports of failed paseka services |
 | `/feedback send <hash>` | approves exactly the document with that hash and sends it to the developers' intake; repeat it after a failure |
-| `/feedback no <hash>` | rejects it |
+| `/feedback no <hash>` | rejects it, also after a `/feedback send` that could not deliver it; a send that got no answer may have arrived all the same |
 | `/insights [days]` | a local report: answers, slow turns, errors; it is not sent anywhere |
 
 ## The summary and the approval
@@ -22,7 +22,8 @@ When you send `/feedback`, and only if there is something to say, the bot shows 
 the finished days (UTC) since the last one you answered: how many answers, how many slow or failed, your 👎. It
 contains numbers and classes only, no text of yours, no names, links or paths. You send
 `/feedback send <hash>` to approve it, `/feedback no <hash>` to reject it; silence is no, and an
-old summary expires after 7 days. A bug report, which does contain words, is approved on its own
+old summary expires after 7 days. After many weeks without an answer a summary covers only the oldest
+of them, and the next `/feedback` goes on from there. A bug report, which does contain words, is approved on its own
 and never goes with a summary.
 
 When a paseka service fails, `/feedback` also offers an anonymous report of it: the paseka
@@ -41,5 +42,5 @@ bot gives you the file to forward by hand.
 ## Turning it down
 
 - `feedback.share = "off"`: nothing is offered or sent; local insights still work.
-- `feedback.collect = false`: nothing is collected either.
+- `feedback.collect = false`: nothing is collected either, and `/bug` only says that collection is off.
 - `feedback.endpoint = "off"`: no upload; you get files to forward yourself.

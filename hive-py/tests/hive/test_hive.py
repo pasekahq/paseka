@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from hive import api, liveness, store, heads, dispatcher  # noqa: E402
-from fake_head import CREDIT_400, POISONED, QUOTE_REPORTS, STEER, WORK_401, head_stream  # noqa: E402
+from fake_head import CREDIT_400, POISONED, QUOTE_REPORTS, REFUSED, STEER, WORK_401, head_stream  # noqa: E402
 
 REAL_SCHEDULE_GATE = dispatcher.Dispatcher.schedule_gate
 
@@ -530,6 +530,56 @@ def test_a_log_without_a_terminal_event_is_classified_by_its_lines_outside_the_s
     assert heads.provider_failure(vendor, 'exited', 1, '\n'.join(work + ['HTTP 429: too many requests']), 3) == 'http_429'
 
 
+def test_a_refusal_is_read_from_the_stop_reason_of_the_last_error_never_from_its_text():
+    refusal = head_stream('claude', WORK_401, REFUSED, stop_reason='refusal')
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(refusal), 3) == heads.REFUSAL
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(refusal), 3, stopped=True) is None
+    nudged = refusal + head_stream('claude', WORK_401, None)  # a live session's turn after a nudge; it exits 1
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(nudged), 3) == heads.REFUSAL
+    assert heads.refusal('claude', '\n'.join(nudged)) == REFUSED
+    failed = refusal + head_stream('claude', WORK_401, CREDIT_400)
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(failed), 3) == 'usage_limit'
+    said = head_stream('claude', 'stop_reason: refusal', REFUSED, stop_reason='end_turn')
+    assert heads.provider_failure('claude', 'exited', 1, '\n'.join(said), 3) is None
+    answered = head_stream('claude', WORK_401, None, stop_reason='end_turn')  # its turn after a clarification
+    assert heads.provider_failure('claude', 'exited', 0, '\n'.join(refusal + answered), 3) is None
+
+
+def test_a_refused_head_leaves_its_card_waiting_after_one_run(env):
+    cfg, conn, d = env
+    run_heads_inline(cfg, d)
+    cid = mk(conn, '[ok] [refused] the policy forbids it', assignee='claude', executors=EXECUTORS)
+    for _ in range(3):
+        d.tick()
+    c = api.get(conn, cid)
+    [run] = workers(c)
+    assert (run['provider_failure'], run['exit_code']) == (heads.REFUSAL, 1)
+    reason = f"worker: the vendor {run['vendor']} refused to answer: {REFUSED}"
+    assert (c['state'], c['block_reason']) == ('blocked', reason)
+    column, wait = api.placement(conn, api.card_row(conn, cid), time.time(), alive=lambda r: False)
+    assert (column, wait['cause'], wait['reason']) == ('waiting', 'failure', reason)
+    assert conn.execute("SELECT key FROM meta WHERE key LIKE 'provider_cooldown:%'").fetchall() == []
+    assert not {'retry', 'provider_failover', 'provider_outage_wait', 'assignee_provider_wait'} & set(kinds(conn, cid))
+    [told] = c['outbox']
+    assert (told['kind'], json.loads(told['payload'])['reason']) == ('task_blocked', reason)
+
+
+def test_a_refused_reviewer_leaves_its_card_waiting_and_other_failures_of_a_reviewer_have_no_class(env):
+    cfg, conn, d = env
+    cfg['review_same_vendor_fallback'] = True
+    cfg['vendors']['codex']['disabled'] = True  # only Claude names a refusal
+    run_heads_inline(cfg, d)
+    classes = []
+    for token in ('[review-refused]', '[review-exit1]'):
+        cid = mk(conn, f'[ok] {token} reviewed', review=True)
+        tick_until_terminal(d, conn, cid)
+        c = api.get(conn, cid)
+        classes.append([r['provider_failure'] for r in c['runs'] if r['role'] == 'reviewer'])
+        if token == '[review-refused]':
+            assert c['block_reason'] == f'reviewer: the vendor claude refused to answer: {REFUSED}'
+    assert classes == [[heads.REFUSAL], [None, None]]
+
+
 def test_a_poisoned_session_is_retried_at_once_without_cooldown_or_failover(env):
     cfg, conn, d = env
     cfg['retry_backoff'] = {'base_s': 600, 'max_s': 3600}
@@ -1010,6 +1060,19 @@ def test_runner_duplicate_launch_loses(env):
 
 
 # ── head pick / budget ──────────────────────────────────────────────────────
+
+def test_script_and_external_runs_leave_the_weighted_pick_alone(env):
+    cfg, conn, d = env
+    record_spawns(d)
+    for vendor in ('codex', 'codex', *['script'] * 12, 'dots'):
+        cid = mk(conn, f'[ok] by {vendor}', not_before=time.time() + 3600)
+        conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at,handled)
+                        VALUES(?,1,'worker',?,'','',1,'','exited',?,1)""", (cid, vendor, time.time()))
+    assert heads.recent_vendors(conn, cfg['pick_window']) == ['codex', 'codex']
+    cards = [mk(conn, f'[ok] head {n}') for n in range(2)]
+    d.tick()
+    assert [run_of(conn, cid, 1)['vendor'] for cid in cards] == ['claude', 'claude']
+
 
 def test_weighted_pick_alternates():
     seq = []
@@ -1600,6 +1663,31 @@ def mk_epic(conn, title, acceptance='true', **kw):
 
 def counts(conn):
     return tuple(conn.execute(f'SELECT count(*) FROM {t}').fetchone()[0] for t in ('cards', 'links', 'events', 'outbox'))
+
+
+def test_a_required_child_never_waits_for_its_epic(env):
+    _, conn, _ = env
+    epic = mk_epic(conn, '[ok] epic')
+    with pytest.raises(api.CardError, match='close a cycle'):
+        mk(conn, '[ok] both links', parent=epic, blocked_by=[epic], **HELD)
+    child = mk(conn, '[ok] child', parent=epic, **HELD)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_blocker(conn, child, epic)
+    after = mk(conn, '[ok] after the epic', blocked_by=[epic], **HELD)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_blocker(conn, child, after)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_child(conn, after, epic)
+    assert api.get(conn, child)['blocked_by'] == [] and api.get(conn, after)['parent'] is None
+
+
+def test_an_optional_child_may_wait_for_its_epic_until_it_becomes_required(env):
+    _, conn, _ = env
+    epic = mk_epic(conn, '[ok] epic')
+    extra = mk(conn, '[ok] nice to have', parent=epic, optional=True, blocked_by=[epic], **HELD)
+    with pytest.raises(api.CardError, match='close a cycle'):
+        api.add_child(conn, extra, epic, optional=False)
+    assert api.get(conn, extra)['parent']['optional'] is True
 
 
 def test_epic_finishes_only_after_last_required_child_and_its_gate(env):

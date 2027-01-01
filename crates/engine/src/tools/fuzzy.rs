@@ -117,6 +117,7 @@ fn format_match_locations(content: &str, matches: &[Span]) -> String {
 
 /// `content` with `old` replaced by `new` through the first strategy that matches; the error
 /// text the model sees when no edit is made.
+#[cold]
 pub(super) fn fuzzy_find_and_replace(
     content: &str,
     old: &str,

@@ -20,7 +20,9 @@ use std::time::{Duration, Instant};
 
 use agent_setup::agent;
 use fake_exa::{Answer, FakeExa, KEY, pages};
-use fake_gateway::{FakeGateway, Recorder, Request, Scratch, call, text_step, tool_step, unframed};
+use fake_gateway::{
+    FakeGateway, Recorder, Request, Scratch, call, json_of, text_step, tool_step, unframed,
+};
 use paseka_engine::agent::Template;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
@@ -88,10 +90,6 @@ fn run_with(web: &Web, interrupt: &Interrupt, tool: &str, args: Value) -> Output
 
 fn run(web: &Web, tool: &str, args: Value) -> Output {
     run_with(web, &Interrupt::new(), tool, args)
-}
-
-fn json_of(tool: &str, out: &Output) -> Value {
-    serde_json::from_str(unframed(tool, &out.content)).unwrap()
 }
 
 fn body(request: &Request) -> Value {

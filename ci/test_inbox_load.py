@@ -2,6 +2,8 @@
 
 import unittest
 
+# ci.yml names each test module it runs; the garden's scenarios drive C7 with this client.
+from ci.test_garden_e2e import CorruptedFile, DaemonKills, HelperKills, HelperMemory, TruncateInPlace  # noqa: E501, F401
 from ci.inbox_load import PUBLISH_ROUNDS, Failure, percentile_us, publish_p99, rounds_until
 
 BUDGET_US = 50_000

@@ -17,3 +17,8 @@ paths:
     ignore:
       # The docs' deploy/*.sh paths match [A-Za-z0-9_.-] only, so word splitting is safe.
       - 'SC2013:info:'
+  .github/workflows/ummanu.yml:
+    ignore:
+      # False positive: GitHub documents the concurrency key `queue` (`single` or `max`);
+      # actionlint 1.7.12 does not know it.
+      - 'unexpected key "queue" for "concurrency" section'

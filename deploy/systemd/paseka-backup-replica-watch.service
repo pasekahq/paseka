@@ -26,7 +26,8 @@ CacheDirectoryMode=0700
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
-PrivateTmp=yes
+# Not PrivateTmp=yes: with a full /tmp a user unit that has it does not start (ADR-0042 section 8).
+InaccessiblePaths=-/tmp -/var/tmp
 # R2's S3 API and the user manager's socket; the resolver's address check uses netlink.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallFilter=@system-service

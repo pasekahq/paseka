@@ -107,7 +107,7 @@ Item. An item is the original bytes of one record of one source and its metadata
 | `id` | Lowercase hex SHA-256 of the original bytes; the dedup key. |
 | `source` | The putter: `dialogue` for the C8 dialogue (section 3), a connector's manifest name for d9; `^[a-z][a-z0-9_-]{0,63}$`. |
 | `external_id` | The source's id of the record, at most 512 bytes. |
-| `who` | Author as the source names it (the C4G role for the dialogue); optional. |
+| `who` | Author as the source names it (the role of section 4 for the dialogue, `event` for a background event; an event pulled by a release without that role stays `user`, and its reader tells it by its text); optional. |
 | `at` | Unix time of the original record; optional, absent when the source has none. |
 | `kind` | Media type of the original bytes (`application/vnd.ulei.c4g-message+json` for the dialogue). |
 | `text` | The extracted text for FTS5, given by the putter; the archive parses no format. |
@@ -274,13 +274,22 @@ Rejected:
   functions here.
 - A contentless table: no `snippet()` (section 2).
 
+Role. The index stores the role of the message, `user` for the input of any turn. Every read of
+the index, `session_search` and `raw_sessions` alike, takes it from one SQL expression
+(`journal::search::ROLE`): `event` for a stored `user` whose content begins with `[INTERNAL
+BACKGROUND EVENT`, else the stored role. `event` is never written, so an engine that does not know
+it still reads the journal, and events stored by any release have it without a migration. A message
+of the owner that begins with that header counts as an event: it loses rank and never gains it.
+
 The tool. `session_search` in the engine with the reference's name, four shapes and parameters
 (`query`, `limit`, `sort`, `detail`, `session_id`, `around_message_id`, `window`, `role_filter`),
 its defaults, clamps, per-message bounds, `snippet(..., '>>>', '<<<', '...', 40)` and its rule
-that the current session's live rows are skipped while its archived rows are found. Differences:
+that the current session's live rows are skipped while its archived rows are found; for a turn in
+the background, those of later turns are found too. Differences:
 
 | Reference | Engine | Why |
 |---|---|---|
+| Roles `user`, `assistant`, `tool`, `system`; `role_filter` defaults to user and assistant | also `event`, in the default filter, the windows and the bookends; `user` finds the owner's messages only, and a session's preview is the owner's first one | The result of a card is found by default and is never read as the owner's words. |
 | No time filter | optional `since` and `until` (RFC 3339 or `YYYY-MM-DD`, UTC) in the discovery shape | d4 scope 1: filters by time. |
 | `session_id` without an anchor reads the session and ignores `query` | `session_id` with `query` is a discovery inside that session; without `query` it reads | d4 scope 1: a filter by session. |
 | `profile` and the `@session:<profile>/<id>` link | not ported | One journal; the channel renders no link. |
@@ -358,6 +367,13 @@ the forest exists). The `archive_search` filter follows from d10's check that a 
 is found by no retrieval handle while its original stays in the archive. Garden facts are not
 marked: the garden clears them at the night reconciliation (12:39).
 
+Since 2026-12-29 the tool leaves no searchable copy of its own. A history index row keeps of a
+`forget` call its name and an empty input, and of its result the name of the call and no text, since
+the call holds the words of the query and the reason and the result the snippets of the candidates.
+C6 `raw_sessions` hands the archive that text, so its index does not hold them either; the stored
+message keeps both. A stub of such a result carries no `session_search` pointer. A row written
+before is not rewritten: its message is forgotten by its own ref.
+
 The night reconciliation queue. C7 gains `forget` (`refs`, `reason`, `provenance`, `undo`), which
 the engine's tool calls with every ref it marks or lifts: the `seed:<seq>` refs first, then
 `c8:<n>` of every message its journal refs name (a session ref expanded, since facts carry
@@ -408,28 +424,34 @@ decision.
 - The garden tier is C7 `search` with `k` the limit and `private`, without `no_miss`: a query
   that finds nothing there is an ordinary garden miss, unlike the candidates of `forget`. An
   unset `garden.socket` or a failed call is named in the answer's `garden_error` line and counts
-  as no hits.
+  as no hits. A fact only the assistant concluded has the field `unconfirmed` of `garden_search`
+  (ADR-0077 section 3).
 - The history tier is `Journal::search` over every role, ranked, narrowed by `since` and `until`;
-  the current session's live messages are left out, as in `session_search`, and forgotten ones
+  the current session's live messages up to the turn are left out, as in `session_search`, and forgotten ones
   never appear.
 - The archive tier is C10 `search` with the query, the limit and every filter; `source`, `who`
-  and `kind` narrow only this tier. Its hits pass the forget filter of section 5. An answer with
+  and `kind` narrow only this tier. Its hits pass the forget filter of section 5. An entry shows
+  its author by `night::inventory::author`: a background event is `event`, also one stored as
+  `user`, and `who` `user` leaves such an event out, a hit left with no entry being neither shown
+  nor lifted; `who` `event` finds only events stored under that name. An answer with
   `synced: false` carries a line saying that recent dialogue may be missing. An unset
   `memory.socket` or a failed call fails the tool call, naming why and that the garden and the
   history found nothing.
 
-`archive_read` (input: `id`) returns an item's original through C10 `read` with its kind, length
-and entries: a text kind (`text/*`, JSON, XML, `+json` and `+xml` types) whose bytes are UTF-8
-as text, cut at the 100,000 characters of `read_file` with `text_truncated`; any other as its
-length and media type only. An unset `memory.socket` or a failed call fails the tool call naming
-why.
+`archive_read` (input: `id`) returns an item's original through C10 `read` with its kind, length and
+entries: a text kind (`text/*`, JSON, XML, `+json` and `+xml` types) whose bytes are UTF-8 as text,
+cut at the 100,000 characters of `read_file` with `text_truncated`; any other as its length and
+media type only. The entries of a text show their authors as the archive tier's do, those of any
+other original the stored `who`. An unset `memory.socket` or a failed call fails the tool call
+naming why.
 
 The two tools and their texts are owner-designed additions, not ports (ADR-0016 section 15).
 
 Lifting: every archive hit `archive_search` returns is written into the seedbed through the
-seedbed's write method, C7 `propose` (ADR-0055 sections 2 and 6), with `source_kind` `raw`,
-`source_ref` `archive:<id>`, `observed_at` the item's `at`, `fact` its text bounded to 1,200
-characters (the reference's bookend bound) and no `entity`. The seedbed's storage, idempotence
+seedbed's write method, C7 `propose` (ADR-0055 sections 2 and 6), with `source_kind` `agent` when
+every entry shown for it is by the assistant or an event, else `raw`, `source_ref`
+`archive:<id>`, `observed_at` the item's `at`, `fact` its text bounded to 1,200 characters (the
+reference's bookend bound) and no `entity`. The seedbed's storage, idempotence
 and processing are ADR-0055's. A hit dropped by the forget filter is not lifted. The answer gives
 each lifted hit its record's ref `seed:<seq>`, the ref `forget` takes. A hit the garden refuses,
 a failed call (which leaves the hits after it unlifted too) or an unset `garden.socket` keeps the

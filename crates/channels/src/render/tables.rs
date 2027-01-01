@@ -40,12 +40,28 @@ fn is_table_row(line: &str) -> bool {
     !stripped.is_empty() && stripped.contains('|')
 }
 
-/// `| a | b |` -> `["a", "b"]`: one outer pipe trimmed on each side, cells stripped.
+/// `| a | b |` -> `["a", "b"]`: one outer pipe trimmed on each side, cells stripped. `\|` is a
+/// pipe of its cell, as in GFM; the reference splits there too (ADR-0019, item 4).
 fn split_row(row: &str) -> Vec<String> {
+    const ESCAPED: &str = "\\|";
     let s = strip(row);
     let s = s.strip_prefix('|').unwrap_or(s);
-    let s = s.strip_suffix('|').unwrap_or(s);
-    s.split('|').map(|c| strip(c).to_owned()).collect()
+    let s = match s.strip_suffix('|') {
+        Some(inner) if !s.ends_with(ESCAPED) => inner,
+        _ => s,
+    };
+    let mut cells = vec![String::new()];
+    for (i, part) in s.split(ESCAPED).enumerate() {
+        let mut pieces = part.split('|');
+        if let (Some(cell), Some(first)) = (cells.last_mut(), pieces.next()) {
+            if i > 0 {
+                cell.push('|');
+            }
+            cell.push_str(first);
+        }
+        cells.extend(pieces.map(str::to_owned));
+    }
+    cells.iter().map(|c| strip(c).to_owned()).collect()
 }
 
 /// Delimiter row: optional outer pipes, at least two `:?-+:?` cells separated by `|`.

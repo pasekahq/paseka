@@ -4,7 +4,8 @@ Status: accepted
 Date: 2026-12-01
 Affects: crates/core, crates/engine, crates/api, plugins/nutrition, plugins/activity, contract:C12, contract:C1
 Amended by: the amendments of 2026-12-01 and 2026-12-06 below; among them "no tone of its own"
-replaces what sections 4, 5, 6, 8 and 10 say about a tone.
+replaces what sections 4, 5, 6, 8 and 10 say about a tone. ADR-0203 ("Core goals in the channel",
+item 8: the morning summary carries the owner's plans for the day).
 Relates to: ADR-0126 (product plugins; section 6 promised quiet hours as a core setting),
 ADR-0129 (C12 and the host, its amendment of 2026-11-30: schedules as hive series), ADR-0139
 (the core's settings and the one evening summary), ADR-0141 (the activity plugin; this record
@@ -336,7 +337,8 @@ Phase 2 (`paseka-engine`, `src/goals.rs`) fits sections 5 and 6 to the engine:
    line that begins with the marker is dropped, so the quiet window, the limits and a pause are
    the gate's decision alone.
 4. **`used`** is true when the turn kept a marked line, interim or final; a turn that ends without
-   a reply reports false.
+   a reply reports false. A reply the owner never gets, held back by a stop policy or followed by a
+   steer, is neither: its marked line is dropped and counts nothing (amended 2026-12-29).
 5. **The prompt.** `goal_nudges` is a guidance text of the store (C6 kind `guidance`) that never
    reaches the system prompt (`prompt::core::TURN_ONLY`); the block takes its text in force when a
    turn has an offer. The web labels it in the secretary's settings (`core_goal_nudges`).
@@ -524,7 +526,8 @@ repeated in that day's morning summary, nor a morning summary's line in a reply 
 4. **Only a used reminder moves a goal on.** A goal not offered, or whose offer is skipped or
    unreported, stays due. The report settling an offer as used (a late one included) moves each
    goal it held: the step cadence to its first reminder after the use, that day's due reminder
-   spent, the newest entry seen, the use's time kept for `silence`, a `still_needed` ask counted
+   spent, the newest entry of the time of the offer seen (one added before the report is the next
+   news, unless a goal tool wrote it in the owner's turn: 2026-12-29, #1310), the use's time kept for `silence`, a `still_needed` ask counted
    with its time, a `closed` report's revision kept as reported. A new step or journal entry starts
    the step cadence again.
 5. **Settings.** Core settings beside section 4's, in the block "Goal nudges" (the switch, the
@@ -578,7 +581,9 @@ repeated in that day's morning summary, nor a morning summary's line in a reply 
    event: id `core:goals:<day>:morning`, the payload of item 7 with `summary` `morning` and `items`
    every such line as `kind` `aim`, its last items left out while the payload is over 60,000 bytes;
    C1 is unchanged, and the inbox's `goal_nudge` policy writes one short morning message, a line per
-   goal by its `why`. The evening summary of ADR-0139, `summary_time` and the lone message of
+   goal by its `why`. While an offer is `pending` this message and the due-day message wait for
+   its report or its 10 minutes (2026-12-29, #1310). The evening summary of ADR-0139, `summary_time` and the lone message of
    section 8 do not change. A published summary is a used offer of the day with its items: it
    counts toward N and M, moves each goal it carried on as a used reply offer does, and
-   `goals_context` leaves those goals out for the rest of the day.
+   `goals_context` leaves those goals out for the rest of the day. Since ADR-0203 it also carries the
+   `plan` the user named for that day, which is enough for it with no goal due.

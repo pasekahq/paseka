@@ -6,16 +6,21 @@
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
+mod agent_setup;
 mod compaction_setup;
 mod fake_gateway;
 
 use std::path::Path;
 
+use agent_setup::agent;
 use compaction_setup::{block, compressor_with, settings, summary_of, user};
-use fake_gateway::{FakeGateway, Scratch, request, text_block, text_step, turns};
-use paseka_engine::agent::{Ended, Outcome, Step};
+use fake_gateway::{
+    FakeGateway, Recorder, Scratch, call, request, text_block, text_step, tool_step, turns,
+};
+use paseka_engine::agent::{Ended, Outcome, Step, Template};
 use paseka_engine::compress::{Compression, Compressor, Settings, Summary, Superseded, Window};
 use paseka_engine::journal::{Home, Journal, Turn};
+use paseka_engine::policy::Chain;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, SessionSearch};
 use paseka_engine::wire::c4g::{BlockType, Message, Role, StopReason};
 use paseka_engine::wire::c8::MessageOrigin;
@@ -70,6 +75,23 @@ fn prompt_of(n: usize) -> String {
 /// Appends turn `n`: its prompt, a step with thinking and a `terminal` call, its result and a
 /// closing reply.
 fn append_turn(journal: &mut Journal, session: u64, n: usize) {
+    append_prompted(journal, session, n, &prompt_of(n));
+}
+
+/// [`append_turn`] with the prompt `prompt`.
+fn append_prompted(journal: &mut Journal, session: u64, n: usize, prompt: &str) {
+    let command = json!({"command": format!("make step{n}")});
+    append_called(journal, session, (n, prompt), "terminal", &command);
+}
+
+/// The turn `n` with the prompt `prompt`, whose call is one of tool `name` with `input`.
+fn append_called(
+    journal: &mut Journal,
+    session: u64,
+    (n, prompt): (usize, &str),
+    name: &str,
+    input: &Value,
+) {
     let turn = journal.next_turn(session).unwrap();
     let id = format!("c{n}");
     let messages = vec![
@@ -80,9 +102,7 @@ fn append_turn(journal: &mut Journal, session: u64, n: usize) {
                     json!({"type": "thinking", "vendor": "anthropic", "opaque": format!("{{\"signature\":\"sig{n}\"}}")}),
                 ),
                 text_block(&format!("Running step {n}.")),
-                block(
-                    json!({"type": "tool_use", "id": id, "name": "terminal", "input": {"command": format!("make step{n}")}}),
-                ),
+                block(json!({"type": "tool_use", "id": id, "name": name, "input": input})),
             ],
         },
         Message {
@@ -109,7 +129,7 @@ fn append_turn(journal: &mut Journal, session: u64, n: usize) {
         compacted: None,
     };
     journal
-        .append(turn, &[user(&prompt_of(n))], &outcome, NOW)
+        .append(turn, &[user(prompt)], &outcome, NOW)
         .unwrap();
 }
 
@@ -171,7 +191,9 @@ fn pointer(n: u64) -> String {
 
 /// Runs `session_search` with `input` over the journal at `path` from a turn of `session`.
 fn search(path: &Path, session: u64, superseded: Option<&Superseded>, input: Value) -> Output {
-    let mut tool = SessionSearch::new(path.to_path_buf(), session);
+    let journal = Journal::open_read_only(path).unwrap();
+    let turn = journal.next_turn(session).unwrap();
+    let mut tool = SessionSearch::new(path.to_path_buf(), turn);
     if let Some(superseded) = superseded {
         tool = tool.superseding(superseded.clone());
     }
@@ -343,6 +365,42 @@ fn a_compaction_stubs_old_tail_outputs_and_hive_events_with_pointers_search_open
     );
 }
 
+#[test]
+fn no_stub_or_summary_points_at_a_forget_answer() {
+    let dir = Scratch::new();
+    let path = dir.path("journal.sqlite3");
+    let query = json!({"query": "step"});
+    let (mut journal, session) = long_session(&path, 1, 2);
+    append_called(&mut journal, session, (3, "Forget it."), "forget", &query);
+    for n in 4..=7 {
+        append_turn(&mut journal, session, n);
+    }
+    append_called(&mut journal, session, (8, "Forget it."), "forget", &query);
+    for n in 9..=TURNS {
+        append_turn(&mut journal, session, n);
+    }
+    let live = journal.messages(session).unwrap();
+    let fake = FakeGateway::start(vec![text_step(NARRATIVE)]);
+    let mut compressor = compressor(&fake, true).with_journal(path.clone(), Superseded::default());
+    compressor.bind(session);
+    let Some(Compression::Compacted { messages, .. }) =
+        compressor.compress(&live, WINDOW, NOW, &Interrupt::new())
+    else {
+        panic!("not compacted")
+    };
+    let stub = |id: &str| result_of(&messages, id).unwrap();
+    assert!(stub("c7").contains("session_search("), "{}", stub("c7"));
+    assert!(stub("c8").starts_with("[forget]"), "{}", stub("c8"));
+    assert!(!stub("c8").contains("session_search("), "{}", stub("c8"));
+    let summary = summary_of(&messages);
+    let c2 = result_id(&journal, session, "c2");
+    assert!(
+        summary.contains(&format!("\n- [#{c2}] [terminal]")),
+        "{summary}"
+    );
+    assert!(!summary.contains("[forget]"), "{summary}");
+}
+
 fn sessions_found(out: &Output) -> usize {
     answer(out)["results"].as_array().unwrap().len()
 }
@@ -436,6 +494,108 @@ fn the_structured_summary_keeps_owner_messages_anchors_and_narratives_across_com
         "\n## Owner Messages (verbatim, oldest first)\n[#{one}] Please run step 1.\n[#{rule}] {RULE}\n[#{three}] Please run step 3.\n"
     )), "{second}");
     assert_eq!(second.matches("## Lookup").count(), 1);
+}
+
+/// Images the owner sent outside the protected head, the second one under a caption longer than
+/// the owner message limit, still open by `view_image` after one compaction and after the next.
+#[test]
+fn view_image_opens_the_owners_images_of_compacted_messages() {
+    let dir = Scratch::new();
+    let path = dir.path("journal.sqlite3");
+    let png = |name: &str| {
+        let bytes = format!("\u{0}{name}");
+        let file = dir.path(name);
+        std::fs::write(&file, [b"\x89PNG\r\n\x1a\n", bytes.as_bytes()].concat()).unwrap();
+        let base64 = std::fs::read(&file).map(|b| paseka_engine::images::base64(&b));
+        (file.display().to_string(), base64.unwrap())
+    };
+    let (receipt, long) = (png("receipt.png"), png("long.png"));
+    let caption = "word ".repeat(400);
+    let (mut journal, session) = long_session(&path, 1, 1);
+    for n in 2..=TURNS {
+        let prompt = match n {
+            2 => format!(
+                "Look at this receipt.\n\n[Image attached at: {}]\n\n[message_id: 7]",
+                receipt.0
+            ),
+            3 => format!("{caption}\n\n[Image attached at: {}]", long.0),
+            _ => prompt_of(n),
+        };
+        append_prompted(&mut journal, session, n, &prompt);
+    }
+    let fake = FakeGateway::start(vec![text_step(NARRATIVE), text_step(NARRATIVE)]);
+    let home = Home::new(Turn { session, number: 1 });
+    for round in 1..=2 {
+        let compression = compressor(&fake, true)
+            .with_journal(path.clone(), Superseded::default())
+            .compact(&mut journal, &home, WINDOW, NOW, &Interrupt::new())
+            .unwrap();
+        let Compression::Compacted { messages, .. } = compression else {
+            panic!("not compacted: {compression:?}")
+        };
+        let summary = summary_of(&messages);
+        assert!(
+            summary.contains(&format!(
+                "] Look at this receipt. [message_id: 7]\n[Image attached at: {}]\n[#",
+                receipt.0
+            )),
+            "{summary}"
+        );
+        assert!(
+            summary.contains(&format!(
+                " ...[truncated]\n[Image attached at: {}]\n",
+                long.0
+            )),
+            "{summary}"
+        );
+
+        let shown = view_images(messages, &["img1", "img2"]);
+        assert_eq!(shown[0]["content"], "Image img1 is attached below.");
+        assert_eq!(shown[1]["content"], "Image img2 is attached below.");
+        assert_eq!(shown[2]["base64"], json!(receipt.1), "round {round}");
+        assert_eq!(shown[3]["base64"], json!(long.1), "round {round}");
+        for n in TURNS * round + 1..=TURNS * round + 8 {
+            append_turn(&mut journal, session, n);
+        }
+    }
+}
+
+/// What the model gets back in a turn over `history` that calls `view_image` for each of `ids`.
+fn view_images(mut history: Vec<Message>, ids: &[&str]) -> Value {
+    history.push(user("What was in those photos?"));
+    let calls = ids
+        .iter()
+        .map(|id| call(id, "view_image", json!({"id": id})))
+        .collect();
+    let fake = FakeGateway::start(vec![tool_step(calls), text_step("Seen.")]);
+    let cwd = Scratch::new();
+    let slow = std::time::Duration::from_secs(5);
+    let client = paseka_engine::gateway::Client::new(fake.socket(), slow, slow);
+    let mut tools = Registry::new();
+    let view_image = tools.view_image();
+    tools.register(Box::new(view_image)).unwrap();
+    let mut chain = Chain::default();
+    let template = Template {
+        route: "chat".into(),
+        system: None,
+        max_tokens: 1024,
+        effort: None,
+        session_key: None,
+        cache: None,
+    };
+    let out = agent(&client, &tools, &mut chain, &cwd.0, &template).run(
+        history,
+        &|step| format!("req-{step}"),
+        &Interrupt::new(),
+        4,
+        &mut Recorder::default(),
+    );
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    let last: Value = serde_json::from_slice(&turns(&fake)[1]).unwrap();
+    last["messages"].as_array().unwrap().last().unwrap()["content"].clone()
 }
 
 #[test]

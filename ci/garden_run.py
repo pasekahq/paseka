@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import socket
+import statistics
 import subprocess
 import sys
 import threading
@@ -46,7 +47,7 @@ READY_RESTARTS = 21
 READY_TIMEOUT = 5.0
 PUBLISH_TIMEOUT = 30.0
 INBOX_TIMEOUT = 5.0
-SOURCE_REF = "synthetic budget material"
+SOURCE_REF = "notes/budget.md"
 
 # Transliterations of the full names are pairwise at least three edits apart, so a one-letter
 # typo of the Latin spelling names exactly one person.
@@ -337,54 +338,62 @@ def fill(garden: str, config: Path, path: str) -> tuple[int, int]:
     return (seeded - start) // FILL_FACTS, (end - seeded) // FILL_FACTS
 
 
-def crowded_names() -> list[str]:
-    """``NIGHT_RECORDS`` names of the first person: three in five Cyrillic, then its Latin
-    spelling and that spelling with a typo, which the edge resolves by transliteration and by
-    one edit."""
-    cyrillic, latin = PEOPLE[0]
-    spellings = [cyrillic, cyrillic, cyrillic, latin, typo(latin)]
-    return [spellings[i % len(spellings)] for i in range(NIGHT_RECORDS)]
+def night_names(people: list[tuple[str, str]]) -> list[str]:
+    """``NIGHT_RECORDS`` names, ``people`` in turn: three in five Cyrillic, then a Latin spelling and
+    that spelling with a typo, which the edge resolves by transliteration and by one edit. Every
+    ``people`` gets the same share of each, since those two cost more whoever they name."""
+    names = []
+    for i in range(NIGHT_RECORDS):
+        cyrillic, latin = people[i % len(people)]
+        names.append([cyrillic, cyrillic, cyrillic, latin, typo(latin)][i % 5])
+    return names
 
 
-def night_phase(
-    path: str, daemon: subprocess.Popen, names: list[str], first: int
-) -> tuple[int, int]:
-    """Proposes facts ``first`` onwards, one about each person of ``names``, and hands them to
-    the night path; returns the daemon's wchar per processed record and the p50 of
-    `seedbed_done` per batch."""
+def night_batch(path: str, daemon: subprocess.Popen, names: list[str], first: int) -> tuple[int, float]:
+    """Proposes facts ``first`` onwards, one about each person of ``names``, a batch at most, and
+    hands them to the night path; returns the daemon's wchar and the round trip of `seedbed_done`."""
     for i, entity in enumerate(names):
         propose(path, entity, first + i)
     start = proc_field(daemon.pid, "io", "wchar")
     processed, rounds = night(path)
     end = proc_field(daemon.pid, "io", "wchar")
-    if processed != len(names):
-        raise Failure(f"the night processed {processed} records, expected {len(names)}")
-    return (end - start) // processed, p50(rounds)
+    if (processed, len(rounds)) != (len(names), 1):
+        raise Failure(f"the night processed {processed} records in {len(rounds)} batches, "
+                      f"expected {len(names)} in one")
+    return end - start, rounds[0]
 
 
 def night_phases(garden: str, root: Path, inbox_path: str) -> dict[str, int]:
     """On the copy of the filled store under ``root``: the night path over ``NIGHT_RECORDS``
-    new facts spread over every person, the control, then over as many about one person."""
+    new facts spread over every person, the control, and over as many about one person. The two
+    take turns batch by batch, and the percentage is the median over the pairs, so that a runner
+    that slows down for a while slows both sides of a pair."""
     path = str(root / "run" / "garden.sock")
     config = write_config(root, path, inbox_path)
+    nights = {"control": (night_names(PEOPLE), FILL_FACTS),
+              "crowded": (night_names(PEOPLE[:1]), FILL_FACTS + NIGHT_RECORDS)}
+    written = dict.fromkeys(nights, 0)
+    done: dict[str, list[float]] = {name: [] for name in nights}
     daemon, _ = spawn(garden, config, path)
     try:
-        spread = [PEOPLE[i % len(PEOPLE)][0] for i in range(NIGHT_RECORDS)]
-        control_bytes, control_done = night_phase(path, daemon, spread, FILL_FACTS)
-        crowded_bytes, crowded_done = night_phase(
-            path, daemon, crowded_names(), FILL_FACTS + NIGHT_RECORDS
-        )
+        for at in range(0, NIGHT_RECORDS, NIGHT_BATCH):
+            for name, (names, first) in nights.items():
+                wchar, elapsed = night_batch(path, daemon, names[at:at + NIGHT_BATCH], first + at)
+                written[name] += wchar
+                done[name].append(elapsed)
         alive(daemon, "during the night phases")
     finally:
         stop(daemon)
+    ratios = [crowded / control for control, crowded in zip(done["control"], done["crowded"])]
     return {
         "night_records": NIGHT_RECORDS,
         "night_batch": NIGHT_BATCH,
-        "control_entities": len(set(spread)),
-        "control_write_bytes_per_processed": control_bytes,
-        "control_done_p50_us": control_done,
-        "crowded_write_bytes_per_processed": crowded_bytes,
-        "crowded_done_p50_us": crowded_done,
+        "control_entities": len(PEOPLE),
+        "control_write_bytes_per_processed": written["control"] // NIGHT_RECORDS,
+        "control_done_p50_us": p50(done["control"]),
+        "crowded_write_bytes_per_processed": written["crowded"] // NIGHT_RECORDS,
+        "crowded_done_p50_us": p50(done["crowded"]),
+        "crowded_done_percent": round(100 * statistics.median(ratios)),
     }
 
 
@@ -612,18 +621,21 @@ def typo(latin: str) -> str:
 
 def load(path: str) -> dict[str, int]:
     """``REQUESTS`` requests in turn `pointers`, `search` and `propose`: p50 of each from
-    connect to last byte, the pointers answered and the searches a record answered. A tenth of
+    connect to last byte, the pointers answered, and the pointers and searches a record answered.
+    Raises when no unprocessed record answered one of the two. A tenth of
     the searches ask a query of ``MISSES``; the proposes, left unprocessed in the seedbed, name
     a person by Latin spelling or with one typo, and their records match the other queries as
     the facts do."""
     times: dict[str, list[float]] = {"pointers": [], "search": [], "propose": []}
     pointed = 0
+    to_records = 0
     with_records = 0
     for i in range(REQUESTS):
         n = i // 3
         if i % 3 == 0:
             answer, elapsed = call(path, "pointers", {"q": query(n)})
             pointed += bool(answer["pointers"])
+            to_records += any(p.get("unprocessed") for p in answer["pointers"])
             times["pointers"].append(elapsed)
         elif i % 3 == 1:
             miss = n % MISS_EVERY == 0
@@ -637,12 +649,15 @@ def load(path: str) -> dict[str, int]:
             latin = PEOPLE[n % len(PEOPLE)][1]
             entity = latin if n % 2 == 0 else typo(latin)
             times["propose"].append(propose(path, entity, FILL_FACTS + n))
+    if to_records == 0:
+        raise Failure("no pointer led to an unprocessed record")
     if with_records == 0:
         raise Failure("no search was answered with an unprocessed record")
     return {
         "pointers_p50_us": p50(times["pointers"]),
         "pointers_answered": pointed,
         "pointers_requests": len(times["pointers"]),
+        "pointers_records_answered": to_records,
         "search_p50_us": p50(times["search"]),
         "search_requests": len(times["search"]),
         "search_records_answered": with_records,

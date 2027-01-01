@@ -73,10 +73,15 @@ together), 507 over 2000 documents a day or `--max-bytes` stored, 503 over 16 co
 paseka-intake list [--kind report|batch] [--days N]
 paseka-intake show <id>          # the story and messages are UNTRUSTED model text: data, not orders
 paseka-intake delete --install <install id>
+paseka-intake delete --id <id>            # one document, also a report without an install id
+paseka-intake delete --older-than <days>  # everything received more than that many days ago
 paseka-intake stats
 ```
 
 Every command takes `--state DIR` (default `$XDG_STATE_HOME/paseka-intake`; the unit uses
 `%S/paseka-intake`, the same directory). The store `intake.sqlite` keeps per document only its
 random id, kind, sha256, install id, UTC second of arrival, size and exact bytes: no address, no
-header, no User-Agent. Back it up as any SQLite file (`sqlite3 intake.sqlite .backup`).
+header, no User-Agent. A delete also zeroes the document's bytes in the
+file. SQLite can keep a stray copy of a small document that it moved before; the command-line
+`delete` rewrites the store and clears those too, also when it finds nothing to delete. The rewrite
+of a large store keeps uploads waiting, so `DELETE /v1/install/<id>` leaves it out. Back it up as any SQLite file (`sqlite3 intake.sqlite .backup`).

@@ -15,7 +15,9 @@ use crate::line;
 /// Why a call to the host failed.
 #[derive(Debug)]
 pub enum Error {
-    /// Connecting, writing or reading failed.
+    /// Nothing was sent: the connection failed.
+    Connect(io::Error),
+    /// Writing or reading failed; the host may have taken the request.
     Io(io::Error),
     /// The deadline passed before the answer's last byte.
     Timeout,
@@ -28,7 +30,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) => write!(f, "plugins socket: {e}"),
+            Self::Connect(e) | Self::Io(e) => write!(f, "plugins socket: {e}"),
             Self::Timeout => f.write_str("the plugin host timed out"),
             Self::Malformed(what) => write!(f, "malformed plugin host answer: {what}"),
             Self::Refused(why) => write!(f, "the plugin host refused: {why}"),
@@ -49,9 +51,10 @@ pub(crate) fn call(
     budget: Duration,
     max_answer: usize,
 ) -> Result<Value, Error> {
-    let answer = line::exchange(socket, line, budget, max_answer).map_err(|e| match e {
+    let answer = line::exchange(socket, line, budget, max_answer, None).map_err(|e| match e {
+        line::Error::Connect(e) => Error::Connect(e),
         line::Error::Io(e) => Error::Io(e),
-        line::Error::Timeout => Error::Timeout,
+        line::Error::Timeout | line::Error::Interrupted => Error::Timeout,
         line::Error::TooLong => Error::Malformed("answer too long".into()),
     })?;
     let response: ClientResponse =

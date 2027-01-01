@@ -88,7 +88,8 @@
      "type": "string"
     },
     "at": {
-     "type": "string"
+     "type": "string",
+     "description": "The right local time: HH:MM of the entry's own day, or YYYY-MM-DD HH:MM."
     },
     "words": {
      "type": "string"
@@ -97,7 +98,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{entry?: {...}, progress?: {...}, deleted?: id}"
+   "description": "{entry?: {...}, progress?: {...}, deleted?: id, asked?: {id}, note?}; asked: the entry now meets one of a watch, and the open question is which to keep"
   }
  },
  "activity_kinds": {
@@ -289,7 +290,7 @@
   },
   "output": {
    "type": "object",
-   "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary"
+   "description": "{} with one notify event whose text, at most 280 characters in the request's language, is the day's line of the core's evening summary, and whose no_records names the numbers of it that nothing was logged for"
   }
  },
  "activity_period": {
@@ -724,7 +725,7 @@
   },
   "output": {
    "type": "object",
-   "description": "C12 Days (ADR-0187): {from, to, layers: [steps (the built-in Steps kind against its day goal; lines: the day's other kinds), sleep (the day's night in hours, text h:mm, against sleep_goal_hours; line: bed – waking), weight (the day's last weigh-in in kg, text with one decimal, against the ceiling weight_goal_kg)], each {id, label, unit, days: [{day, state: met|missed|no_data|open, value?, text?, goal?: {min?, max?, text} in force that day, lines?}], total: {sum? (steps only), sum_text?, average?, average_text?, met, judged} of the days before today}}"
+   "description": "C12 Days (ADR-0187): {from, to, layers: [steps (the built-in Steps kind against its day goal; lines: the day's other kinds), sleep (the day's night in hours, text h:mm, against the range sleep_goal_hours; lines: bed – waking, below or above the goal), weight (the day's last weigh-in in kg, text with one decimal; the mean of the 7 days up to it against the range weight_goal_kg; lines with a goal: that mean, below or above the goal)], each {id, label, unit, days: [{day, state: met|missed|no_data|open, value?, text?, goal?: {min?, max?, text} in force that day, lines?}], total: {sum? (steps only), sum_text?, average?, average_text?, met, judged} of the days before today}}"
   }
  }
 }

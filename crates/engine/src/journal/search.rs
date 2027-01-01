@@ -21,12 +21,34 @@ const SPECIAL: &[char] = &[
 ];
 const OPERATORS: [&str; 3] = ["AND", "OR", "NOT"];
 
-/// Role of a message as the reference stores it: a user message carrying a tool result is a
-/// `tool` message.
+macro_rules! event_prefix {
+    () => {
+        "[INTERNAL BACKGROUND EVENT"
+    };
+}
+
+/// Opens the text of a background event of the owner's session, which the journal and older
+/// archive entries keep as a message of role `user`.
+pub const EVENT_PREFIX: &str = event_prefix!();
+/// The [`MessageRole`] of the index row `f` in SQL. The journal itself never stores `event`: an
+/// engine that does not know the role could not read it.
+pub(super) const ROLE: &str = concat!(
+    "CASE WHEN f.role = 'user' AND substr(f.content, 1, length('",
+    event_prefix!(),
+    "')) = '",
+    event_prefix!(),
+    "' THEN 'event' ELSE f.role END"
+);
+
+/// Role of a message as the reference stores it, a user message carrying a tool result being a
+/// `tool` message, but for [`MessageRole::Event`], which only a read tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MessageRole {
-    /// The owner or an event.
+    /// The owner.
     User,
+    /// A background event of the owner's session: a `user` message that begins with
+    /// [`EVENT_PREFIX`].
+    Event,
     /// The model.
     Assistant,
     /// Tool output.
@@ -36,11 +58,12 @@ pub enum MessageRole {
 }
 
 impl MessageRole {
-    /// The stored and reported name.
+    /// The reported name, for every role but [`MessageRole::Event`] also the stored one.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::User => "user",
+            Self::Event => "event",
             Self::Assistant => "assistant",
             Self::Tool => "tool",
             Self::System => "system",
@@ -52,6 +75,7 @@ impl FromSql for MessageRole {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         match value.as_str()? {
             "user" => Ok(Self::User),
+            "event" => Ok(Self::Event),
             "assistant" => Ok(Self::Assistant),
             "tool" => Ok(Self::Tool),
             "system" => Ok(Self::System),
@@ -119,13 +143,13 @@ impl Journal {
         if query.is_empty() {
             return Ok(Vec::new());
         }
-        let mut sql = String::from(
-            "SELECT m.session, m.n, m.at, messages_fts.role, snippet(messages_fts, -1, '>>>', '<<<', '...', 40) FROM messages_fts JOIN messages m ON m.n = messages_fts.rowid WHERE messages_fts MATCH ? AND (m.active = 1 OR m.compacted = 1) AND NOT EXISTS (SELECT 1 FROM marks WHERE marks.n = m.n AND marks.lifted_at IS NULL)",
+        let mut sql = format!(
+            "SELECT m.session, m.n, m.at, {ROLE}, snippet(messages_fts, -1, '>>>', '<<<', '...', 40) FROM messages_fts f JOIN messages m ON m.n = f.rowid WHERE messages_fts MATCH ? AND (m.active = 1 OR m.compacted = 1) AND NOT EXISTS (SELECT 1 FROM marks WHERE marks.n = m.n AND marks.lifted_at IS NULL)",
         );
         let mut values = vec![rusqlite::types::Value::Text(query)];
         if !search.roles.is_empty() {
             let marks = vec!["?"; search.roles.len()].join(",");
-            let _ = write!(sql, " AND messages_fts.role IN ({marks})");
+            let _ = write!(sql, " AND {ROLE} IN ({marks})");
             values.extend(
                 search
                     .roles

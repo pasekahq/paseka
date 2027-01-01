@@ -69,7 +69,7 @@ Records with `secret_ref` or `pin` go to `seedbed_done` without candidates: the 
 own candidate, and no model sees a secret pointer or changes the owner's pin. The rest go in
 batches of `night.seed_batch` records (default 20, see the amendment), cut earlier when the estimated prompt passes
 `night.max_prompt_tokens`, one model call per batch. The answer names every record of the batch
-once with its candidates (empty: the record is dropped as noise or a duplicate). Each candidate
+once with its candidates, or with an empty list and the reason in `none` (section 3). Each candidate
 keeps the record's `source_ref`, `source_kind`, `observed_at` and `private`, so its provenance is
 the record's evidence (ADR-0055 section 6); the model gives entity, kind, attribute, fact, valid
 time, TTL kind and confidence. `seedbed_done` with those candidates lets the edge decide: low
@@ -86,7 +86,8 @@ is cut at `night.message_chars` (default 3,000) because many user messages of an
 long injected prompts, and the lines of a call are numbered `[1]`, `[2]` and so on. One model call
 per unit, or per pack of small units (ADR-0186 section 7). The answer holds the candidates, each
 naming the number of the message that states it, and a short summary. Each candidate is proposed
-with `source_kind` `raw` (`agent` for a retold one, ADR-0186 section 5), `source_ref`
+with `source_kind` `raw` (`agent` for a retold one or one of an assistant's line, ADR-0186
+section 5), `source_ref`
 `archive:<id>` of that message's item and `observed_at` its `at` (ADR-0055 section 6), and the
 seeded records are handed to `seedbed_done` at once without candidates, so the edge decides them
 the same night and stage a never sends them to the model again. The summary goes to the forest with
@@ -145,8 +146,8 @@ alias of the example config), with `night.max_tokens` output tokens (default 8,1
 cache mode, within `night.timeout` seconds (default 600). The system prompt fixes a strict JSON
 answer: an object with exactly the keys of its stage, candidates with exactly `entity`, `kind`,
 `fact`, `about` and the optional `attribute`, `valid_from`, `valid_to` (dates `YYYY-MM-DD`, a date
-before 1970 proposed as a negative Unix time, C7 0.22.0), `ttl_kind`, `confidence` and, in stage c,
-`message`. A code fence around the object is accepted. The answer is malformed when it is no JSON
+before 1970 proposed as a negative Unix time, C7 0.22.0), `ttl_kind`, `confidence`, `takes_back` and,
+in stage c, `message`. A code fence around the object is accepted. The answer is malformed when it is no JSON
 object, has another top-level key, lacks its summary, gives `records` or `candidates` that is not a
 list, names a record ref that is missing, unknown or repeated, or stops at `max_tokens`. A
 candidate that breaks its own schema (another key, a wrong type, a missing required key, an unknown
@@ -161,7 +162,28 @@ candidate. A malformed answer is asked once more with the same system prompt and
 extended by one line that names the parse error and asks for an answer in the schema (stage g asks
 once, section 2); a second malformed answer leaves the batch or the call's units as they are: its records stay unprocessed, its
 units stay in the queue for the next night, and the run goes on with the next. No record is marked
-done without an outcome.
+done without an outcome. An answer the model refuses (`stop_reason` `refusal`) is not asked again: the
+batch is left the same way, and a unit of stage c is recorded as refused (ADR-0186 section 6).
+
+`takes_back: true` says that the record or line takes a statement back: something held true or said
+before is not so, was not said or was a guess. Such a record is never an empty list; its entity is
+the one the refuted statement is about, its fact never claims the opposite, and what the record keeps
+of the statement is a candidate of its own. The night proposes a marked candidate with C7
+`takes_back` and without the model's attribute, dates and TTL kind, and never ages it: an attribute
+would keep it from the judge, and an end would let the refuted fact hold again after it. In stage a
+its text is the record's own, cut as any fact, so no wording of the model turns it into the opposite
+claim. What becomes of the refuted fact is the judge's verdict (ADR-0096 section 2). The `total` line
+counts the marked candidates in `takes_back`.
+
+An empty list of stage a names its reason in the record's key `none`: `greeting`, `remark`,
+`question`, `errand`, `repeat` or `secret`. A record of source `owner` whose list is empty without
+one of these words, or whose candidates all broke their schema, is asked about once more, alone,
+after the rest of its batch is done. When that gives neither a candidate nor a reason, the record's
+own words go to the edge with confidence 0, on the record's entity or else the owner's, and wait in
+the digest. When the budget does not cover that call, the record waits for the next night. Records of
+other sources are done with their empty list, whatever `none` says. A `seedbed` line lists in `none`
+the owner's records done with an empty list, each with its ref and reason, and the `total` line counts
+the records asked again in `asked_again` and those sent in their own words in `own_words`.
 
 `about` says whom or what the fact is about: `owner`, the owner themself; `person`, someone in
 the owner's life named by the entity; `world`, a place, item, event or other thing of the owner's
@@ -237,6 +259,9 @@ digest <n> refused <n> malformed <n> dropped <n> cleared <n> sessions <n> waitin
 tokens <in>/<out> usd <x> [repeated <n>] in <s> s`, then `: <error>` when the run failed,
 `; <n> facts deferred to the next night` when stage d left any, or that their count could not be
 read (ADR-0186 section 8),
+`; the model refused <n> calls` when it did (`model_refused` in the `total` line; `refused` counts
+the proposals the garden refused),
+`; <n> pairs judged same not merged` when the garden refused merges of stage e (ADR-0178 section 6),
 `; summaries written <n> refused <n> left <n> calls <n> usd <x>` when stage g ran,
 `; archive pull failed: <error>` when the pull before stage c failed (section 2),
 `; hint wait timed out after <s> s with <n> waiting` when the wait for hints before stage d ran
@@ -257,7 +282,8 @@ The reasons:
   text and the like);
 - `earlier`: an earlier run sent it;
 - `not_reached`: a unit of it is left in the queue, because the run stopped before it (session
-  limit, spend limit, failure) or its answer was malformed.
+  limit, spend limit, failure) or its answer was malformed;
+- `model_refused`: the model refused a unit of it, now or on an earlier night (ADR-0186 section 6).
 
 A dry run prints the same segments, counting as taken the units it would send. The `total` line's
 `sources` holds the same per source: `source`, `state` (`walked`, `empty`, `stopped` or
@@ -334,8 +360,11 @@ own, after a dry run; `ci/units_run.py` starts the service once on its synthetic
 
 Section `night`: `route`, `state`, `max_usd`, `weekly_share` (section 6), the four prices,
 `max_prompt_tokens` (1,000 to 100,000, default 60,000), `max_tokens`, `timeout`, `seed_batch` (1
-to 100), `sources`, `separator`, `roles`, `message_chars` (200 to 16,384) and `summary_min_facts` (1
-to 100, default 5). `separator` and
+to 100), `sources`, `separator`, `roles`, `message_chars` (200 to 16,384) `summary_min_facts` (1
+to 100, default 5) and `assistant_entity` (default `Paseka assistant`): the id or the name of the
+garden's entity that is this install's assistant. A rule of the assistant's own work, which the model
+names on the owner or on `this assistant`, is written there; the garden may hold another assistant
+under a plain name, such as an old project of the owner's. `separator` and
 `roles` have no effect: the engine does not read them, and a file that sets them loads. It also
 reads `qb.socket`, `garden.socket`, `memory.socket`, `api.qbd_socket` and `api.qbd_bearer_file`;
 stage c needs the archive only when `sources` names one.

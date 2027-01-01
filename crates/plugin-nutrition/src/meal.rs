@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::catalogue::{Product, product_by_id, resolve_product, valid_source};
+use crate::catalogue::{Product, described, product_by_id, resolve_product, valid_source};
 use crate::report::day_view;
 use crate::tools::{Ctx, Done, Fail, internal, invalid, json_text, not_found};
 use crate::values::{self, Total, Values};
@@ -30,6 +30,20 @@ pub(crate) struct ItemArgs {
     #[serde(default)]
     estimates: Vec<String>,
     source: Option<String>,
+    #[serde(default)]
+    free: bool,
+}
+
+impl ItemArgs {
+    /// The description of a free item whose values are a guess, not the owner's or a label's.
+    fn guessed(&self) -> Option<&str> {
+        let named = self.product.is_some() || self.product_id.is_some() || self.dish_id.is_some();
+        let guess = match self.source.as_deref() {
+            None => self.estimate || !self.estimates.is_empty(),
+            Some(source) => source == "estimate",
+        };
+        self.description.as_deref().filter(|_| !named && guess)
+    }
 }
 
 /// One resolved item of a meal or a dish.
@@ -47,6 +61,9 @@ pub(crate) struct Item {
     pub(crate) source: String,
     fingerprint: String,
 }
+
+/// The most products one refused free item names.
+const CANDIDATES: usize = 5;
 
 /// The grams of `amount` `unit` of `product`.
 fn grams_of(
@@ -275,10 +292,39 @@ pub(crate) fn resolve_all(conn: &Connection, args: &[ItemArgs]) -> Result<Vec<It
     if args.is_empty() {
         return Err(invalid("a meal needs at least one item"));
     }
-    args.iter()
+    let items = args
+        .iter()
         .enumerate()
         .map(|(i, arg)| resolve(conn, i + 1, arg))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    known_products(conn, args)?;
+    Ok(items)
+}
+
+/// Refuses the guessed free items whose description names a product of the catalogue, all of them
+/// at once with their candidates; an item with `free` is not looked up.
+fn known_products(conn: &Connection, args: &[ItemArgs]) -> Result<(), Fail> {
+    let mut known = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        let Some(description) = arg.guessed().filter(|_| !arg.free) else {
+            continue;
+        };
+        let candidates: Vec<String> = described(conn, description)?
+            .iter()
+            .take(CANDIDATES)
+            .map(|(p, name)| format!("product_id {} {:?} (by {name:?})", p.id, p.name))
+            .collect();
+        if !candidates.is_empty() {
+            known.push(format!("item {}: {}", i + 1, candidates.join(", ")));
+        }
+    }
+    if known.is_empty() {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "nothing was stored: the catalogue has what is described as a guess; {}. Give the item its product_id and amount, or, when it is another food or the product is only a part of it, the same item with free true",
+        known.join("; ")
+    )))
 }
 
 fn fingerprint(items: &[Item]) -> String {
@@ -561,7 +607,9 @@ pub(crate) fn correct(conn: &mut Connection, ctx: &Ctx, args: &CorrectArgs) -> R
         close_questions(&tx, ctx, args.meal_id)?;
     } else {
         if let Some(at) = args.at.as_deref() {
-            let when = time::when(Some(at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;
+            let at = time::at_on_day(at, &old_day, ctx.day_start);
+            let when =
+                time::when(Some(&at), ctx.now, ctx.offset, ctx.day_start).map_err(invalid)?;
             tx.execute(
                 "UPDATE meal SET at = ?1, local_at = ?2, day = ?3 WHERE id = ?4",
                 params![when.at, when.local, when.day, args.meal_id],

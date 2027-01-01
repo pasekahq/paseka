@@ -30,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::inbox::{inbox_event, serve_inbox};
-use common::packages::{settings_in, write_package};
+use common::packages::{self, settings_in, write_package};
 use common::{client_request, day_start_before, turned_on_before_today, waking_at};
 use paseka_contracts::generated::c12::{DataType, Face, RefusalCode, SettingType, ViewKind};
 use paseka_contracts::plugin_client::{
@@ -1147,7 +1147,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
         .to_owned();
 
     let on = cli(&config, &["enable", "nutrition"]);
-    assert!(on.starts_with("nutrition 0.3.5 on"), "{on}");
+    assert!(on.starts_with("nutrition 0.3.8 on"), "{on}");
 
     let init = post(
         port,
@@ -1279,7 +1279,7 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     );
 
     let off = cli(&config, &["disable", "nutrition"]);
-    assert!(off.starts_with("nutrition 0.3.5 off"), "{off}");
+    assert!(off.starts_with("nutrition 0.3.8 off"), "{off}");
     assert!(!tool_names(port, &token, &session).contains(&"nutrition_log".to_owned()));
     let answer = client::send(&settings.socket, &day).unwrap();
     assert!(!answer.ok);
@@ -1290,13 +1290,33 @@ fn the_daemon_serves_the_same_totals_over_mcp_and_the_client_socket() {
     assert_eq!(energy(&answer.result.unwrap()), json!(658.5));
     let listed = cli(&config, &["list"]);
     assert!(
-        listed.lines().any(|l| l.starts_with("nutrition 0.3.5 on")),
+        listed.lines().any(|l| l.starts_with("nutrition 0.3.8 on")),
         "{listed}"
     );
     assert!(
         listed.lines().any(|l| l.starts_with("fake 0.1.0 off")),
         "{listed}"
     );
+}
+
+/// The daemon writes the core's skills before its ready line.
+#[test]
+fn a_start_with_ummanu_set_brings_its_skill_and_one_without_takes_it_away() {
+    let scratch = common::Scratch::new();
+    let config = packages::config(&scratch);
+    let core = scratch.0.join("skills/core");
+    let off = format!(
+        "{}listen = \"127.0.0.1:0\"\n\n[engine]\nskills_dir = \"{}\"\n",
+        fs::read_to_string(&config).unwrap(),
+        scratch.0.join("skills").display()
+    );
+    let on = format!("{off}\n[ummanu]\nurl = \"http://127.0.0.1:8078/mcp\"\n");
+    for (text, shipped) in [(&on, true), (&off, false)] {
+        fs::write(&config, text).unwrap();
+        let _daemon = serve_daemon(&config);
+        assert_eq!(core.join("ummanu-sprints").exists(), shipped);
+        assert!(core.join("outbound-writing/SKILL.md").exists());
+    }
 }
 
 /// A stand-in for the hive's CLI: it appends its arguments to `$HIVE_CONFIG.log`, answers
@@ -1652,6 +1672,20 @@ fn a_package_named_core_is_refused_as_the_data_layers_name() {
     ] {
         assert!(error.contains("name \"core\" is reserved"), "{error}");
     }
+}
+
+#[test]
+fn a_package_named_own_is_refused_as_the_directory_of_the_own_plugins_records() {
+    let scratch = Scratch::new("own-name");
+    let settings = settings_in(&scratch.0);
+    let source = scratch.0.join("package/own");
+    fs::create_dir_all(&source).unwrap();
+    let toml = FAKE_TOML.replace("name = \"fake\"", "name = \"own\"");
+    fs::write(source.join("plugin.toml"), toml).unwrap();
+    let error = paseka_core::plugins::install::install(&settings, &source).unwrap_err();
+    assert!(error.contains("name \"own\" is reserved"), "{error}");
+    assert!(!settings.dir.join("own").exists());
+    assert!(Package::load(&source).unwrap_err().contains("reserved"));
 }
 
 /// The package `net` in `scratch` asking for the `rights.network` items `network`, loaded.
@@ -2674,7 +2708,9 @@ fn activity_logs_corrects_and_reads_weight_through_the_data_layer() {
         .iter()
         .map(|s| s.source_ref.as_str())
         .collect();
-    assert_eq!(morning_refs, ["garmin:weight:7010", "activity:hand:1"]);
+    assert_eq!(morning_refs.len(), 2);
+    assert_eq!(morning_refs[0], "garmin:weight:7010");
+    assert!(morning_refs[1].starts_with(HAND_REF));
     assert_eq!(
         morning.sources[1].delivered["words"],
         json!("78,1 после пробежки")
@@ -2738,6 +2774,55 @@ fn activity_logs_corrects_and_reads_weight_through_the_data_layer() {
     assert_eq!(last["detail"], json!("Garmin, весы + вручную"));
     assert_eq!(last["change_30d_kg"], json!(-1.9));
     drop(scratch);
+}
+
+/// Removing activity keeps the weigh-ins in the core's layer, so one logged after the plugin is
+/// installed again is a record of its own and changes none of them.
+#[test]
+fn a_weigh_in_after_a_reinstall_of_activity_replaces_no_old_one() {
+    let (_scratch, settings) = install("activity-again");
+    let state = settings.state.clone();
+    let package = settings.dir.join("activity");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/activity");
+    copy_tree(&source, &package);
+    let host = Host::open(settings).unwrap();
+    let log = |kg: f64, at: &str| {
+        host.call(
+            "activity",
+            "activity_weight_log",
+            args(json!({"weight_kg": kg, "at": at})),
+            Face::Agent,
+            "en",
+        )
+        .unwrap();
+        host.deliver_due(now() + 1);
+    };
+    host.enable("activity", "en").unwrap();
+    log(80.0, "2026-01-12 07:30");
+
+    host.disable("activity", "en").unwrap();
+    let asked = host.plugin_remove("activity", None).unwrap();
+    let removal = host
+        .plugin_remove("activity", asked.confirm.as_deref())
+        .unwrap();
+    assert!(removal.removed && !package.exists());
+    copy_tree(&source, &package);
+    host.enable("activity", "en").unwrap();
+    log(78.0, "2026-01-16 07:30");
+
+    let mut weights: Vec<(String, Value)> = layer_weights(&state)
+        .1
+        .into_iter()
+        .map(|r| (r.day, r.value["weight_g"].clone()))
+        .collect();
+    weights.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        weights,
+        [
+            ("2026-01-12".to_owned(), json!(80_000)),
+            ("2026-01-16".to_owned(), json!(78_000))
+        ]
+    );
 }
 
 /// Nutrition shows the day's weight from the data layer (ADR-0167 section 10), with the real
@@ -2838,6 +2923,9 @@ fn layer_sleeps(state: &Path) -> Vec<(layer::Record, String, String)> {
         .collect()
 }
 
+/// How the `source_ref` of activity's entry by hand starts; a random id follows.
+const HAND_REF: &str = "activity:hand:";
+
 /// The source refs of a layer record, in the order they were linked.
 fn refs_of(r: &layer::Record) -> Vec<&str> {
     r.sources.iter().map(|s| s.source_ref.as_str()).collect()
@@ -2897,10 +2985,10 @@ fn the_owners_sleep_by_hand_joins_garmins_night_and_shows_his_interval() {
     let sleeps = layer_sleeps(&state);
     assert_eq!(sleeps.len(), 1);
     let (night, start, end) = &sleeps[0];
-    assert_eq!(
-        refs_of(night),
-        ["garmin:sleep:2026-01-14", "activity:hand:1"]
-    );
+    let night_refs = refs_of(night);
+    assert_eq!(night_refs.len(), 2);
+    assert_eq!(night_refs[0], "garmin:sleep:2026-01-14");
+    assert!(night_refs[1].starts_with(HAND_REF));
     assert_eq!(
         (start.as_str(), end.as_str(), night.day.as_str()),
         ("2026-01-14 01:30", "2026-01-14 09:00", "2026-01-14")
@@ -2923,10 +3011,10 @@ fn the_owners_sleep_by_hand_joins_garmins_night_and_shows_his_interval() {
     send(garmin_night("2026-01-12", "23:55", "07:00", 75));
     let sleeps = layer_sleeps(&state);
     let (early, start, end) = sleeps.iter().find(|(r, ..)| r.day == "2026-01-12").unwrap();
-    assert_eq!(
-        refs_of(early),
-        ["activity:hand:2", "garmin:sleep:2026-01-12"]
-    );
+    let early_refs = refs_of(early);
+    assert_eq!(early_refs.len(), 2);
+    assert!(early_refs[0].starts_with(HAND_REF));
+    assert_eq!(early_refs[1], "garmin:sleep:2026-01-12");
     assert_eq!(
         (start.as_str(), end.as_str()),
         ("2026-01-11 23:40", "2026-01-12 07:10")
@@ -2941,7 +3029,9 @@ fn the_owners_sleep_by_hand_joins_garmins_night_and_shows_his_interval() {
         .iter()
         .find(|(r, ..)| r.value["kind"] == json!("nap"))
         .unwrap();
-    assert_eq!(refs_of(nap), ["activity:hand:3"]);
+    let nap_refs = refs_of(nap);
+    assert_eq!(nap_refs.len(), 1);
+    assert!(nap_refs[0].starts_with(HAND_REF));
     let nap_id = nap.id;
 
     // The view: last night by time and the day's nap.

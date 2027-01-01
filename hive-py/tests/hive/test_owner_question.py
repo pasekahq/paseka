@@ -43,6 +43,39 @@ def end_run(conn, rid, report):
                  (time.time(), report, rid))
 
 
+def test_an_answered_card_whose_head_ended_waits_for_a_blocker_added_meanwhile(env):
+    cfg, conn, d = env
+    cid, rid = running_head(cfg, conn, d)
+    d.ask(cid, QUESTION, 'worker')
+    end_run(conn, rid, 'RESULT: needs-owner')
+    d.tick()
+    blocker = mk(conn, '[ok] first', not_before=time.time() + 3600)
+    assert api.add_blocker(conn, cid, blocker)
+    assert d.answer(cid, ANSWER) == 'queued'
+    d.tick()
+    card = api.card_row(conn, cid)
+    assert (card['wait_reason'], card['round']) == ('dependency', 1) and ANSWER in card['feedback']
+    conn.execute("UPDATE cards SET state='done' WHERE id=?", (blocker,))
+    d.tick()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['round']) == ('running', 2)
+    assert ANSWER in run_of(conn, cid, 2)['prompt']
+
+
+def test_the_next_round_of_a_head_that_got_its_answer_waits_for_a_blocker_added_while_it_asked(env):
+    cfg, conn, d = env
+    cid, rid = running_head(cfg, conn, d)
+    d.ask(cid, QUESTION, 'worker')
+    blocker = mk(conn, '[ok] first', not_before=time.time() + 3600)
+    assert api.add_blocker(conn, cid, blocker)
+    assert d.answer(cid, ANSWER) == 'running'
+    conn.execute("UPDATE runs SET status='exited', exit_code=1, ended_at=?, report='RESULT: partial' WHERE id=?",
+                 (time.time(), rid))
+    d.tick()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['wait_reason'], card['round']) == ('blocked', 'dependency', 1)
+
+
 def test_a_running_head_asks_and_its_card_waits_for_the_owner_with_one_inbox_event(env, monkeypatch, capsys):
     cfg, conn, d = env
     cid, rid = running_head(cfg, conn, d)

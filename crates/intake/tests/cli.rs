@@ -39,6 +39,10 @@ const NOT_UNDERSTOOD: &[&[&str]] = &[
     &["delete", INSTALL],
     &["delete", "--install"],
     &["delete", "--install", INSTALL, "extra"],
+    &["delete", "--id"],
+    &["delete", "--older-than"],
+    &["delete", "--older-than", "30", "--install", INSTALL],
+    &["delete", "--kind", "report"],
     &["stats", "extra"],
 ];
 
@@ -64,6 +68,18 @@ const REFUSED_VALUES: &[(&[&str], &str)] = &[
     (
         &["delete", "--install", "0011"],
         "an install id is 32 lowercase hex digits",
+    ),
+    (
+        &["delete", "--id", INSTALL],
+        "a document id is 16 lowercase hex digits",
+    ),
+    (
+        &["delete", "--older-than", "0"],
+        "--older-than must be a positive number of days",
+    ),
+    (
+        &["delete", "--older-than", "-1"],
+        "--older-than must be a positive number of days",
     ),
 ];
 
@@ -161,6 +177,8 @@ fn the_version_and_the_help_go_to_stdout() {
             "\n  list [--kind report|batch] [--days N]\n",
             "\n  show ID ",
             "\n  delete --install ID ",
+            "\n  delete --id ID ",
+            "\n  delete --older-than N ",
             "\n  stats ",
             "--state DIR",
         ] {
@@ -323,6 +341,95 @@ fn delete_removes_the_documents_of_one_install_id() {
     let left = "batch: 1 documents, 5 B, 1 install ids, 1 in the last 24 h\n";
     assert_output(&dir.run(&["stats"]), 0, left, "");
     assert_output(&dir.run(&delete), 0, "deleted 0 documents\n", "");
+}
+
+#[test]
+fn delete_removes_one_document_by_its_id() {
+    let dir = Dir::new("delete-id");
+    let now = time::now_s();
+    let id = put(&dir.state(), Kind::Report, "", "one", now);
+    put(&dir.state(), Kind::Report, "", "three", now);
+    let delete = ["delete", "--id", &id];
+    assert_output(&dir.run(&delete), 0, "deleted 1 documents\n", "");
+    let left = "report: 1 documents, 5 B, 1 install ids, 1 in the last 24 h\n";
+    assert_output(&dir.run(&["stats"]), 0, left, "");
+    assert_output(&dir.run(&delete), 0, "deleted 0 documents\n", "");
+}
+
+#[test]
+fn delete_removes_the_documents_older_than_the_days_given() {
+    let dir = Dir::new("delete-old");
+    let now = time::now_s();
+    put(&dir.state(), Kind::Report, "", "one", now - 40 * DAY_S);
+    put(
+        &dir.state(),
+        Kind::Batch,
+        OTHER,
+        "two",
+        now - 30 * DAY_S - HOUR_S,
+    );
+    put(
+        &dir.state(),
+        Kind::Report,
+        INSTALL,
+        "three",
+        now - 30 * DAY_S + HOUR_S,
+    );
+    let delete = ["delete", "--older-than", "30"];
+    assert_output(&dir.run(&delete), 0, "deleted 2 documents\n", "");
+    let left = "report: 1 documents, 5 B, 1 install ids, 0 in the last 24 h\n";
+    assert_output(&dir.run(&["stats"]), 0, left, "");
+}
+
+#[test]
+fn a_deleted_document_is_in_no_file_of_the_state() {
+    let dir = Dir::new("delete-bytes");
+    let now = time::now_s();
+    // The open store keeps the WAL, as a running `serve` does.
+    let serving = Store::open(&dir.state()).unwrap();
+    let mut ids = Vec::new();
+    for n in 0..6 {
+        let size = if n % 2 == 0 { 20 } else { 2000 };
+        let body = format!("marker-{n} ").repeat(size);
+        ids.push(put(&dir.state(), Kind::Report, INSTALL, &body, now));
+    }
+    let kept = put(&dir.state(), Kind::Report, OTHER, "another-word", now);
+    let holds = |word: &str| {
+        let mut files = fs::read_dir(dir.state()).unwrap();
+        files.any(|file| {
+            let bytes = fs::read(file.unwrap().path()).unwrap();
+            bytes.windows(word.len()).any(|w| w == word.as_bytes())
+        })
+    };
+    assert!(holds("marker-0"));
+    let one = ["delete", "--id", &ids[0]];
+    assert_output(&dir.run(&one), 0, "deleted 1 documents\n", "");
+    assert!(!holds("marker-0"));
+    assert!(holds("marker-1") && holds(&ids[1]));
+    let rest = ["delete", "--install", INSTALL];
+    assert_output(&dir.run(&rest), 0, "deleted 5 documents\n", "");
+    assert!(!holds("marker-"));
+    assert!(!holds(INSTALL) && !holds(&ids[1]));
+    assert!(holds("another-word") && holds(&kept));
+    drop(serving);
+}
+
+#[test]
+fn a_delete_says_when_the_text_is_still_in_the_wal() {
+    let dir = Dir::new("delete-busy");
+    let now = time::now_s();
+    let reader = Store::open(&dir.state()).unwrap();
+    put(&dir.state(), Kind::Report, INSTALL, "one", now);
+    reader.conn().execute_batch("BEGIN").unwrap();
+    assert_eq!(reader.list(None, 0).unwrap().len(), 1);
+    let delete = ["delete", "--install", INSTALL];
+    let line = "paseka-intake: deleted 1 documents, but their text can still be in the store's \
+                files: another process is reading it; run the same delete again\n";
+    assert_output(&dir.run(&delete), 1, "", line);
+    reader.conn().execute_batch("COMMIT").unwrap();
+    assert_output(&dir.run(&delete), 0, "deleted 0 documents\n", "");
+    let wal = dir.state().join("intake.sqlite-wal");
+    assert_eq!(fs::metadata(wal).unwrap().len(), 0);
 }
 
 #[test]

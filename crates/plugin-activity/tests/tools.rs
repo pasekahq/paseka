@@ -195,6 +195,48 @@ fn a_new_kind_is_a_question_until_the_owner_says_yes() {
 }
 
 #[test]
+fn a_second_yes_about_one_new_kind_logs_into_the_kind_the_first_made() {
+    let s = Store::new("new-kind-twice");
+    let ask = |words: &str, amount: u32, unit: &str| {
+        s.ok(
+            "activity_log",
+            json!({"words": words, "kind": "планка", "amount": amount, "unit": unit}),
+        )["asked"]["id"]
+            .clone()
+    };
+    let first = ask("планка 3 минуты", 3, "min");
+    let second = ask("ещё планка 2 минуты", 2, "min");
+    let third = s.ok(
+        "activity_log",
+        json!({"words": "планка 4", "kind": "планка", "amount": 4}),
+    )["asked"]["id"]
+        .clone();
+    let yes = "Создать и записать";
+    for id in [first, second] {
+        let answered = s.ok(
+            "activity_waiting",
+            json!({"answer": {"id": id, "option": yes}}),
+        );
+        assert_eq!(answered["answered"]["logged"]["kind"], json!("планка"));
+    }
+    assert_eq!(s.count("SELECT COUNT(*) FROM kind"), 1);
+    assert_eq!(live_entries(&s), 2);
+
+    // Asked without a unit, the amount was shown in times, not in the kind's minutes.
+    let (code, message) = s.refused(
+        "activity_waiting",
+        json!({"answer": {"id": third, "option": yes}}),
+    );
+    assert_eq!(code, RefusalCode::Invalid, "{message}");
+    assert_eq!(live_entries(&s), 2);
+    s.ok(
+        "activity_waiting",
+        json!({"answer": {"id": third, "option": yes, "amount": 1, "unit": "min"}}),
+    );
+    assert_eq!(live_entries(&s), 3);
+}
+
+#[test]
 fn a_no_to_a_new_kind_stores_nothing() {
     let s = Store::new("new-kind-no");
     let asked = s.ok(
@@ -667,6 +709,38 @@ fn corrections_keep_the_previous_version() {
 }
 
 #[test]
+fn a_corrected_bare_time_stays_on_the_entrys_own_day() {
+    let s = Store::new("correct-time");
+    s.kind("отжимания", "count", "sum");
+    let logged = s.ok(
+        "activity_log",
+        json!({"words": "30 отжиманий", "kind": "отжимания", "amount": 30,
+               "at": "2026-01-10 08:00"}),
+    );
+    let id = logged["logged"]["id"].clone();
+    // The day starts at 02:00: a time before it is the night after the same day.
+    for (at, local) in [
+        ("07:30", "2026-01-10 07:30"),
+        ("01:00", "2026-01-11 01:00"),
+        ("23:00", "2026-01-10 23:00"),
+    ] {
+        let fixed = s.ok(
+            "activity_correct",
+            json!({"id": id, "reason": "время", "at": at}),
+        );
+        assert_eq!(fixed["entry"]["local_at"], json!(local));
+        assert_eq!(fixed["entry"]["day"], json!("2026-01-10"));
+    }
+    // On the day itself a time still to come is refused, not taken for yesterday's.
+    let today = json!({"id": id, "reason": "сегодня", "at": "2026-01-15 08:00"});
+    s.ok("activity_correct", today);
+    let later = json!({"id": id, "reason": "время", "at": "23:00"});
+    let (code, message) = s.refused("activity_correct", later);
+    assert_eq!(code, RefusalCode::Invalid);
+    assert!(message.contains("in the future"), "{message}");
+}
+
+#[test]
 fn the_settings_form_creates_and_edits_kinds_and_goals() {
     let s = Store::new("form");
     let found = s.ok("activity_kinds", json!({"query": "Отжимания"}));
@@ -745,6 +819,54 @@ fn the_settings_form_creates_and_edits_kinds_and_goals() {
         json!({"name": "бег", "aggregate": "average"}),
     );
     assert_eq!(code, RefusalCode::Invalid);
+}
+
+#[test]
+fn the_form_saved_unchanged_keeps_a_goal_with_only_a_maximum() {
+    let s = Store::new("form-max");
+    s.kind("кофе", "count", "sum");
+    let goals = || {
+        s.ok("activity_goals", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    s.ok(
+        "activity_goal_set",
+        json!({"kind": "кофе", "period": "day", "max": 20}),
+    );
+    let before = goals();
+    let save = |goal: Option<Value>| {
+        let mut sent = s.ok("activity_kinds", json!({}))["items"][0].clone();
+        assert_eq!(sent["name"], json!("кофе"));
+        for key in ["labels", "choices", "order"] {
+            sent.as_object_mut().unwrap().remove(key);
+        }
+        if let Some(goal) = goal {
+            sent["goal_day"] = goal;
+        }
+        s.ok("activity_kind_upsert", sent)["saved"]["goal_day"].clone()
+    };
+    let in_force = |min: Value, max: Value| {
+        let conn = rusqlite::Connection::open(s.dir.0.join("store.sqlite")).unwrap();
+        let got: (Option<i64>, Option<i64>) = conn
+            .query_row(
+                "SELECT min_milli, max_milli FROM goal ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((json!(got.0), json!(got.1)), (min, max));
+    };
+    // The form shows the minimum, and there is none.
+    assert_eq!(save(None), Value::Null);
+    assert_eq!(goals(), before);
+    in_force(Value::Null, json!(20_000));
+    assert_eq!(s.count("SELECT COUNT(*) FROM goal"), 1);
+    assert_eq!(save(Some(json!("10"))), json!(10));
+    in_force(json!(10_000), json!(20_000));
+    assert_eq!(save(Some(json!(""))), Value::Null);
+    in_force(Value::Null, json!(20_000));
 }
 
 #[test]
@@ -1038,6 +1160,30 @@ fn the_evening_writes_nothing_and_a_day_without_goals_still_has_its_line() {
     assert_eq!(counter(), before);
     assert_eq!(first, second);
     assert_eq!(first, "Steps: 6400 steps");
+}
+
+#[test]
+fn the_evening_names_the_goals_no_entry_stands_behind() {
+    let s = Store::with_lang("evening-no-records", ContextLang::En);
+    let unlogged = || {
+        let response = s.call("activity_evening", json!({}));
+        response.events.as_deref().unwrap()[0].payload["no_records"].clone()
+    };
+    s.kind("steps", "steps", "sum");
+    assert_eq!(unlogged(), json!(["Steps"]));
+    for name in ["push-ups", "plank"] {
+        s.kind(name, "count", "sum");
+        s.ok(
+            "activity_goal_set",
+            json!({"kind": name, "period": "day", "min": 10}),
+        );
+    }
+    assert_eq!(unlogged(), json!(["Push-ups, day", "Plank, day"]));
+    s.ok(
+        "activity_log",
+        json!({"words": "5 push-ups", "kind": "push-ups", "amount": 5}),
+    );
+    assert_eq!(unlogged(), json!(["Plank, day"]));
 }
 
 #[test]
@@ -1382,6 +1528,178 @@ fn the_days_judge_steps_sleep_and_weight_and_total_the_finished_days() {
     assert_eq!(
         weight["total"],
         json!({"average": 81.6, "average_text": "81,6", "met": 1, "judged": 2})
+    );
+}
+
+/// The lines of a layer's cells, in day order; `null` on a day without one.
+fn day_lines(layer: &Value) -> Vec<Value> {
+    layer["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["lines"].clone())
+        .collect()
+}
+
+#[test]
+fn a_goal_range_judges_both_sides_and_its_bounds_are_met() {
+    let s = Store::with_lang("days-range", ContextLang::En);
+    let mut request = s.request(
+        Op::Call,
+        Some("activity_days"),
+        json!({"from": "2026-01-10", "to": "2026-01-14", "today": "2026-01-15"}),
+    );
+    request.dated = Some(vec![
+        dated("sleep_goal_hours", "2026-01-01", "7.5-9"),
+        dated("sleep_goal_hours", "2026-01-14", "-8"),
+        dated("weight_goal_kg", "2026-01-01", "77-83"),
+        dated("weight_goal_kg", "2026-01-14", "83.5-"),
+    ]);
+    let days = days_answer(
+        &request,
+        &[
+            night(1, "2026-01-10 00:00", "2026-01-10 07:29"),
+            night(2, "2026-01-11 00:00", "2026-01-11 07:30"),
+            night(3, "2026-01-12 00:00", "2026-01-12 09:00"),
+            night(4, "2026-01-13 00:00", "2026-01-13 09:01"),
+            night(5, "2026-01-14 00:00", "2026-01-14 08:01"),
+        ],
+        &[weigh_in(6, "2026-01-10 07:00", 76_900)],
+    );
+    let sleep = day_layer(&days, "sleep");
+    assert_eq!(
+        layer_states(sleep),
+        ["missed", "met", "met", "missed", "missed"]
+    );
+    let range = json!({"min": 7.5, "max": 9, "text": "7:30–9:00"});
+    assert_eq!(
+        day_goals(sleep),
+        [
+            range.clone(),
+            range.clone(),
+            range.clone(),
+            range,
+            json!({"max": 8, "text": "≤8:00"})
+        ]
+    );
+    assert_eq!(
+        day_lines(sleep),
+        [
+            json!(["00:00 – 07:29", "below the goal"]),
+            json!(["00:00 – 07:30"]),
+            json!(["00:00 – 09:00"]),
+            json!(["00:00 – 09:01", "above the goal"]),
+            json!(["00:00 – 08:01", "above the goal"]),
+        ]
+    );
+    let weight = day_layer(&days, "weight");
+    assert_eq!(weight["days"][0]["state"], json!("missed"));
+    assert_eq!(weight["days"][0]["lines"], json!(["below the goal"]));
+    let corridor = json!({"min": 77, "max": 83, "text": "77.0–83.0"});
+    assert_eq!(weight["days"][0]["goal"], corridor);
+    assert_eq!(
+        weight["days"][4]["goal"],
+        json!({"min": 83.5, "text": "≥83.5"})
+    );
+
+    for (grams, state, lines) in [
+        (76_940, "missed", json!(["below the goal"])),
+        (77_000, "met", Value::Null),
+        (80_000, "met", Value::Null),
+        (83_000, "met", Value::Null),
+        (83_060, "missed", json!(["above the goal"])),
+    ] {
+        let days = days_of(
+            &s,
+            json!({"from": "2026-01-10", "to": "2026-01-10", "today": "2026-01-15"}),
+            &[("weight_goal_kg", "77-83")],
+            &[],
+            &[weigh_in(1, "2026-01-10 07:00", grams)],
+        );
+        let cell = &day_layer(&days, "weight")["days"][0];
+        assert_eq!(
+            (&cell["state"], &cell["lines"]),
+            (&json!(state), &lines),
+            "{grams}"
+        );
+    }
+}
+
+#[test]
+fn a_side_of_zero_is_no_bound_and_an_unreadable_one_judges_nothing() {
+    let s = Store::with_lang("days-sides", ContextLang::En);
+    for (value, state, goal) in [
+        ("0-9", "met", json!({"max": 9, "text": "≤9:00"})),
+        ("7.3333-9", "open", Value::Null),
+        ("0-0", "open", Value::Null),
+    ] {
+        let days = days_of(
+            &s,
+            json!({"from": "2026-01-10", "to": "2026-01-10", "today": "2026-01-15"}),
+            &[("sleep_goal_hours", value)],
+            &[night(1, "2026-01-10 00:00", "2026-01-10 04:00")],
+            &[],
+        );
+        let cell = &day_layer(&days, "sleep")["days"][0];
+        assert_eq!(
+            (&cell["state"], &cell["goal"]),
+            (&json!(state), &goal),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn the_mean_weight_is_rounded_once() {
+    let s = Store::with_lang("days-round", ContextLang::En);
+    let days = days_of(
+        &s,
+        json!({"from": "2026-01-11", "to": "2026-01-11", "today": "2026-01-15"}),
+        &[("weight_goal_kg", "77-83")],
+        &[],
+        &[
+            weigh_in(1, "2026-01-10 07:00", 83_049),
+            weigh_in(2, "2026-01-11 07:00", 83_050),
+        ],
+    );
+    let cell = &day_layer(&days, "weight")["days"][0];
+    assert_eq!(cell["state"], json!("met"));
+    assert_eq!(cell["lines"], json!(["mean of 7 days 83.0"]));
+}
+
+#[test]
+fn the_weight_is_judged_by_the_mean_of_the_seven_days_up_to_the_day() {
+    let s = Store::with_lang("days-mean", ContextLang::En);
+    let days = days_of(
+        &s,
+        json!({"from": "2026-01-12", "to": "2026-01-15", "today": "2026-01-15"}),
+        &[("weight_goal_kg", "77-83")],
+        &[],
+        &[
+            // The 5th is seven days before the 12th: out of its mean. The 6th is in it.
+            weigh_in(1, "2026-01-05 07:00", 120_000),
+            weigh_in(2, "2026-01-06 07:00", 82_000),
+            weigh_in(3, "2026-01-10 07:00", 82_000),
+            weigh_in(4, "2026-01-11 07:00", 60_000),
+            weigh_in(5, "2026-01-11 20:00", 82_000),
+            // One odd weigh-in inside a steady week.
+            weigh_in(6, "2026-01-12 07:00", 84_800),
+            weigh_in(7, "2026-01-13 07:00", 90_000),
+            weigh_in(8, "2026-01-15 07:00", 90_000),
+        ],
+    );
+    let weight = day_layer(&days, "weight");
+    assert_eq!(layer_states(weight), ["met", "missed", "no_data", "open"]);
+    assert_eq!(weight["days"][0]["text"], json!("84.8"));
+    assert_eq!(
+        day_lines(weight),
+        [
+            json!(["mean of 7 days 82.7"]),
+            json!(["mean of 7 days 84.7", "above the goal"]),
+            Value::Null,
+            // Today runs and is not judged, so no side is named.
+            json!(["mean of 7 days 85.8"]),
+        ]
     );
 }
 

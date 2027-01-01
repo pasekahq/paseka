@@ -1,7 +1,7 @@
 //! Compaction of a long session on the scripted fake gateway: the summary turn on its alias,
 //! the pruned, kept and stored messages, the request after a restart, the update of an earlier
 //! summary, the fallback summary with its cooldown, the threshold and the emergency limit, and
-//! the turns that compact before a step or after `context_too_long`, and a turn re-homed onto a
+//! the turns that compact before a step or after `context_too_long`, and a turn detached onto a
 //! background session.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -12,15 +12,16 @@ mod fake_gateway;
 
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use agent_setup::agent;
 use compaction_setup::{assistant, block, compressor_with, summary_of, user};
 use fake_gateway::{
-    Answer, FakeGateway, InterruptMidWait, Recorder, Scratch, call, error_event, gateway_error,
-    line, request, route, stop, text, text_block, text_step, tool_step, turns, untagged,
-    untagged_bodies,
+    Answer, FakeGateway, InterruptMidWait, Recorder, STREAM_HEAD, Scratch, call, chunk,
+    error_event, gateway_error, line, request, route, stop, text, text_block, text_step, tool_step,
+    turns, untagged, untagged_bodies,
 };
 use paseka_civil::Zone;
 use paseka_engine::agent::{
@@ -28,18 +29,20 @@ use paseka_engine::agent::{
 };
 use paseka_engine::compress::text::{SUMMARY_END_MARKER, SUMMARY_PREFIX};
 use paseka_engine::compress::{
-    Compaction, Compression, Compressor, Error, Settings, Skip, Summary, Window,
-    estimate_tokens_rough,
+    CACHE_TTL_AUTO, CACHE_TTL_AUTO_1H, Compaction, Compression, Compressor, Error,
+    IDLE_COMPACTION_FLOOR, IDLE_COMPACTION_MARGIN, Settings, Skip, Summary, Window,
+    estimate_tokens_rough, idle_compaction_delay,
 };
 use paseka_engine::gateway::Client;
+use paseka_engine::journal::detached::Start;
 use paseka_engine::journal::{Home, Journal, Turn};
 use paseka_engine::policy::{Chain, Origin};
 use paseka_engine::tools::redact::Redactor;
-use paseka_engine::tools::{Interrupt, Registry};
+use paseka_engine::tools::{Context, Interrupt, Output, Registry, Tool};
 use paseka_engine::wire::c4g::{
-    BlockType, ErrorClass, Message, Role, StopReason, TurnRequest, Usage,
+    BlockType, CacheMode, ErrorClass, Message, Role, StopReason, StreamEvent, TurnRequest, Usage,
 };
-use paseka_engine::wire::c8::Session;
+use paseka_engine::wire::c8::{self, Session};
 use serde_json::json;
 
 const SLOW: Duration = Duration::from_secs(2);
@@ -760,6 +763,15 @@ fn the_threshold_is_the_reference_share_of_the_input_budget_with_its_floors_and_
     }
 }
 
+#[test]
+fn an_idle_compaction_waits_for_the_end_of_the_cache_and_a_floor_without_one() {
+    let ttl = |mode| idle_compaction_delay(Some(mode)) + IDLE_COMPACTION_MARGIN;
+    assert_eq!(ttl(CacheMode::Auto), CACHE_TTL_AUTO);
+    assert_eq!(ttl(CacheMode::Auto1h), CACHE_TTL_AUTO_1H);
+    assert_eq!(idle_compaction_delay(None), IDLE_COMPACTION_FLOOR);
+    assert_eq!(IDLE_COMPACTION_FLOOR, Duration::from_secs(30));
+}
+
 /// A window whose threshold no rough count of these sessions reaches.
 fn wide() -> Window {
     Window::new(200_000, 1024, 0.3, Some(300_000))
@@ -821,9 +833,17 @@ fn compacting_turn(
     )
 }
 
+/// The hand-off a detached turn leaves in its owner session.
+const HAND_OFF: &str = "It goes on.";
+
+/// The assistant message [`HAND_OFF`].
+fn hand_off() -> Message {
+    assistant(vec![text_block(HAND_OFF)])
+}
+
 /// [`compacting_turn`] of the turn `home` writes, journaled through `home`; with `detach`, the
-/// first interim text re-homes it onto a background session holding the turn of that id and
-/// marks it detached, as the server does.
+/// first interim text detaches it onto a background session holding the turn of that id, with
+/// its request and [`HAND_OFF`] journaled in the session it started in, as the server does.
 fn turn_at(
     (journal, home, mut detach): (&mut Journal, &Home, Option<&str>),
     compressor: &mut Compressor,
@@ -859,11 +879,18 @@ fn turn_at(
         cache: None,
     };
     let clock = || NOW;
-    let detached = AtomicBool::new(false);
-    let mut rehome = |_: &str| {
+    let input = [user(prompt)];
+    let answer = hand_off();
+    let mut detach_once = |_: &str| {
         if let Some(id) = detach.take() {
-            detached.store(true, Ordering::SeqCst);
-            home.rehome(journal, id).unwrap();
+            let record = Start {
+                turn: id,
+                card: "h_0000002a",
+                since: 1.0,
+                event: None,
+            };
+            home.detach(journal, record, (&input, &answer), NOW)
+                .unwrap();
         }
     };
     let out = Agent {
@@ -871,13 +898,12 @@ fn turn_at(
             compressor,
             window,
             clock: &clock,
-            detached: Some(&detached),
         }),
-        interim: Some(&mut rehome),
+        interim: Some(&mut detach_once),
         ..agent(&client, &tools, &mut chain, cwd, &template)
     }
     .run(history, &|n| ids.step(n), &Interrupt::new(), 16, sleeper);
-    home.append(journal, &[user(prompt)], &out, NOW).unwrap();
+    home.append(journal, &input, &out, NOW).unwrap();
     out
 }
 
@@ -1032,6 +1058,45 @@ fn a_step_answered_context_too_long_is_compacted_and_retried_once() {
 }
 
 #[test]
+fn a_compaction_between_the_parts_of_a_cut_reply_sends_them_again_and_keeps_one_reply() {
+    let dir = Scratch::new();
+    let cwd = Scratch::new();
+    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 14);
+    append_usage_turn(&mut journal, session, 100);
+    let fake = FakeGateway::start(vec![
+        Answer::Events(vec![route(), text("First, "), stop(StopReason::MaxTokens)]),
+        too_long(),
+        text_step(MODEL_SUMMARY),
+        text_step("second."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+
+    let out = compacting_turn(
+        &mut journal,
+        &mut compressor,
+        &fake,
+        Some(wide()),
+        "What next?",
+        &cwd.0,
+        &mut Recorder::default(),
+    );
+
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::End)));
+    let sent = turns(&fake);
+    assert_eq!(sent.len(), 4);
+    let live = out.compacted.clone().unwrap().live;
+    let resumed = request(&sent[3]).messages;
+    assert_eq!(resumed[..live.len()], live);
+    assert_eq!(resumed.len(), live.len() + 2);
+    assert_eq!(resumed[live.len()], assistant(vec![text_block("First, ")]));
+    assert!(text_of(&resumed[live.len() + 1]).contains("Continue exactly where you left off"));
+    assert_eq!(
+        out.messages,
+        [assistant(vec![text_block("First, second.")])]
+    );
+}
+
+#[test]
 fn a_compacted_turn_sends_its_image_after_the_input_again_and_its_context_last() {
     let dir = Scratch::new();
     let cwd = Scratch::new();
@@ -1055,7 +1120,6 @@ fn a_compacted_turn_sends_its_image_after_the_input_again_and_its_context_last()
             compressor: &mut compressor,
             window: Some(wide()),
             clock: &clock,
-            detached: None,
         }),
         context: Some("Synthetic context."),
         images: vec![image.clone()],
@@ -1552,6 +1616,83 @@ fn a_step_whose_usage_fits_after_a_compaction_lets_a_later_overflow_compact_and_
     }
 }
 
+/// The routes asked by a turn whose first summary turn is cut short after `took` seconds.
+fn routes_after_a_cut_summary(took: i64) -> Vec<String> {
+    let cwd = Scratch::new();
+    let dir = Scratch::new();
+    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 14);
+    append_usage_turn(&mut journal, session, WINDOW.emergency_tokens());
+    let full = || interim_step_of("Looking.", WINDOW.emergency_tokens());
+    let fake = FakeGateway::start(vec![
+        Answer::Chunks(vec![line(&route())]),
+        full(),
+        full(),
+        full(),
+        text_step(MODEL_SUMMARY),
+        text_step("Done."),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+    compressor.bind(session);
+    compressor.observe(&journal.last_usage(session).unwrap().unwrap(), Some(WINDOW));
+    let mut history = journal.messages(session).unwrap();
+    history.push(user("Write it."));
+    let client = Client::new(fake.socket(), SLOW, SLOW);
+    let tools = Registry::builtin(
+        &cwd.0,
+        Redactor { enabled: true },
+        None,
+        &fake_gateway::skills(&cwd.0),
+        None,
+    );
+    let template = Template {
+        route: "chat".into(),
+        system: None,
+        max_tokens: 1024,
+        effort: None,
+        session_key: None,
+        cache: None,
+    };
+    // Each reading is 10 s later, the third, after the first summary turn, `took` more.
+    let read = std::cell::Cell::new((0, NOW));
+    let clock = || {
+        let (count, at) = read.get();
+        let at = at + 10 + if count == 2 { took } else { 0 };
+        read.set((count + 1, at));
+        at
+    };
+
+    let out = Agent {
+        compaction: Some(Compaction {
+            compressor: &mut compressor,
+            window: Some(WINDOW),
+            clock: &clock,
+        }),
+        ..agent(&client, &tools, &mut Chain::default(), &cwd.0, &template)
+    }
+    .run(
+        history,
+        &|n| format!("step-{n}"),
+        &Interrupt::new(),
+        16,
+        &mut Recorder::default(),
+    );
+
+    assert!(out.compacted.is_some());
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::End)));
+    turns(&fake).iter().map(|t| request(t).route).collect()
+}
+
+#[test]
+fn a_summary_turn_cut_short_leaves_the_turn_its_compaction_after_the_wait_from_its_end() {
+    for took in [0, 450] {
+        assert_eq!(
+            routes_after_a_cut_summary(took),
+            ["compact", "chat", "chat", "chat", "compact", "chat"],
+            "{took}"
+        );
+    }
+}
+
 /// A step that hands `interim` to the listener and lists the working directory.
 fn interim_step(interim: &str) -> Answer {
     tool_step(vec![
@@ -1565,8 +1706,8 @@ fn interim_step(interim: &str) -> Answer {
 }
 
 /// A step that hands `interim` to the listener, lists the working directory and reports a
-/// prompt at the threshold of [`WINDOW`].
-fn interim_step_at_threshold(interim: &str) -> Answer {
+/// prompt of `tokens`.
+fn interim_step_of(interim: &str, tokens: u64) -> Answer {
     tool_step(vec![
         text(interim),
         call(
@@ -1574,23 +1715,42 @@ fn interim_step_at_threshold(interim: &str) -> Answer {
             "search_files",
             json!({"pattern": "*", "target": "files"}),
         ),
-        fake_gateway::usage_of(THRESHOLD, 5),
+        fake_gateway::usage_of(tokens, 5),
     ])
 }
 
 #[test]
-fn only_a_rehomed_turn_compacts_between_its_steps_from_the_threshold() {
+fn a_rehomed_turn_as_any_other_compacts_between_its_steps_only_from_the_emergency_limit() {
     let cwd = Scratch::new();
-    for (detach, routes) in [
-        (Some("s1-t16"), &["chat", "compact", "chat"][..]),
-        (None, &["chat", "chat"][..]),
+    for (detach, tokens, routes) in [
+        (
+            Some("s1-t16"),
+            WINDOW.threshold_tokens,
+            &["chat", "chat"][..],
+        ),
+        (
+            Some("s1-t16"),
+            WINDOW.emergency_tokens() - 1,
+            &["chat", "chat"],
+        ),
+        (
+            Some("s1-t16"),
+            WINDOW.emergency_tokens(),
+            &["chat", "compact", "chat"],
+        ),
+        (None, WINDOW.emergency_tokens() - 1, &["chat", "chat"]),
+        (
+            None,
+            WINDOW.emergency_tokens(),
+            &["chat", "compact", "chat"],
+        ),
     ] {
         let dir = Scratch::new();
         let (mut journal, owner) = long_session(&dir.path("journal.sqlite3"), 14);
         append_usage_turn(&mut journal, owner, 100);
         let home = Home::new(journal.next_turn(owner).unwrap());
-        let mut script = vec![interim_step_at_threshold("Looking first.")];
-        if detach.is_some() {
+        let mut script = vec![interim_step_of("Looking first.", tokens)];
+        if routes.contains(&"compact") {
             script.push(text_step(MODEL_SUMMARY));
         }
         script.push(text_step("Done."));
@@ -1608,13 +1768,169 @@ fn only_a_rehomed_turn_compacts_between_its_steps_from_the_threshold() {
         );
 
         let sent: Vec<String> = turns(&fake).iter().map(|t| request(t).route).collect();
-        assert_eq!(sent, routes, "{detach:?}");
-        assert_eq!(out.compacted.is_some(), detach.is_some(), "{detach:?}");
+        assert_eq!(sent, routes, "{detach:?} at {tokens}");
+        assert_eq!(
+            out.compacted.is_some(),
+            routes.contains(&"compact"),
+            "{detach:?} at {tokens}"
+        );
         assert!(matches!(out.ended, Ended::Stopped(StopReason::End)));
     }
 }
 
-/// The background session `home` writes, after a re-home.
+/// Steps of the long turn and the characters each one's tool result adds.
+const LONG_STEPS: usize = 120;
+const LONG_RESULT_CHARS: usize = 12_000;
+
+/// Returns [`LONG_RESULT_CHARS`] characters, different for every `n`.
+struct Page;
+
+impl Tool for Page {
+    fn definition(&self) -> paseka_engine::wire::c4g::Tool {
+        serde_json::from_value(json!({
+            "name": "page", "description": "A page.", "input_schema": {"type": "object"}
+        }))
+        .unwrap()
+    }
+
+    fn run(&self, input: &serde_json::Map<String, serde_json::Value>, _: Context<'_>) -> Output {
+        let line = format!("page {} ", input["n"]);
+        Output {
+            content: line.repeat(LONG_RESULT_CHARS / line.len()),
+            is_error: false,
+        }
+    }
+}
+
+/// How the long turn went: the steps answered, the requests refused as too long and the
+/// summaries.
+#[derive(Debug, Default)]
+struct Counts {
+    steps: AtomicUsize,
+    refused: AtomicUsize,
+    summaries: AtomicUsize,
+}
+
+/// A gateway whose model reads [`LONG_STEPS`] pages without a word and then answers. It measures
+/// every request and refuses one over `window`, as a vendor does.
+fn long_reader(window: Window) -> (FakeGateway, Arc<Counts>) {
+    let fake = FakeGateway::start(Vec::new());
+    let counts = Arc::new(Counts::default());
+    let seen = Arc::clone(&counts);
+    let answer = move |r: &fake_gateway::Request| {
+        let tokens = r.body.len() as u64 / 4;
+        if request(&r.body).route == "compact" {
+            seen.summaries.fetch_add(1, Ordering::SeqCst);
+            return streamed(&[route(), text(MODEL_SUMMARY), stop(StopReason::End)]);
+        }
+        if tokens > window.context_length {
+            seen.refused.fetch_add(1, Ordering::SeqCst);
+            let error = error_event(gateway_error(ErrorClass::ContextTooLong));
+            return streamed(&[route(), error]);
+        }
+        let n = seen.steps.fetch_add(1, Ordering::SeqCst);
+        let usage = fake_gateway::usage_of(tokens, 5);
+        if n == LONG_STEPS {
+            return streamed(&[route(), text("Done."), usage, stop(StopReason::End)]);
+        }
+        let call = call(&format!("p{n}"), "page", json!({"n": n}));
+        streamed(&[route(), call, usage, stop(StopReason::ToolUse)])
+    };
+    fake.respond("POST /v1/model/turn", Box::new(answer));
+    (fake, counts)
+}
+
+#[test]
+fn a_long_background_turn_answers_without_a_request_over_the_window() {
+    let dir = Scratch::new();
+    let window = Window::new(100_000, 1024, 0.3, Some(300_000));
+    for earlier in [3, 12] {
+        let (journal, session) =
+            long_session(&dir.path(&format!("journal-{earlier}.sqlite3")), earlier);
+        let mut history = journal.messages(session).unwrap();
+        history.push(user("Read all the pages."));
+        let (fake, counts) = long_reader(window);
+        let mut compressor = compressor(&fake, SLOW);
+        compressor.bind(session);
+        let client = Client::new(fake.socket(), SLOW, SLOW);
+        let mut tools = Registry::new();
+        tools.register(Box::new(Page)).unwrap();
+        let template = Template {
+            route: "chat".into(),
+            system: None,
+            max_tokens: 1024,
+            effort: None,
+            session_key: None,
+            cache: None,
+        };
+        let clock = || NOW;
+        let out = Agent {
+            compaction: Some(Compaction {
+                compressor: &mut compressor,
+                window: Some(window),
+                clock: &clock,
+            }),
+            ..agent(&client, &tools, &mut Chain::default(), &dir.0, &template)
+        }
+        .run(
+            history,
+            &|n| format!("step-{n}"),
+            &Interrupt::new(),
+            LONG_STEPS + 10,
+            &mut Recorder::default(),
+        );
+        assert!(
+            matches!(out.ended, Ended::Stopped(StopReason::End)),
+            "{earlier} earlier turns, {counts:?}: {:?}",
+            out.ended
+        );
+        assert!(
+            counts.summaries.load(Ordering::SeqCst) >= 2,
+            "{earlier} earlier turns, {counts:?}"
+        );
+        assert_eq!(counts.refused.load(Ordering::SeqCst), 0, "{counts:?}");
+        assert_eq!(counts.steps.load(Ordering::SeqCst), LONG_STEPS + 1);
+        let last = request(turns(&fake).last().unwrap());
+        assert!(last.messages.contains(&user("Read all the pages.")));
+    }
+}
+
+/// The whole answer of a turn that streams `events`.
+fn streamed(events: &[StreamEvent]) -> Vec<u8> {
+    let mut out = STREAM_HEAD.to_vec();
+    for event in events {
+        out.extend(chunk(&line(event)));
+    }
+    out.extend_from_slice(b"0\r\n\r\n");
+    out
+}
+
+/// Asserts that the owner session `owner` holds `stored` and then the turn `start` as a detach
+/// journals it, the request `prompt` and [`HAND_OFF`], so that its next turn is the one after.
+fn assert_detached_from(
+    journal: &Journal,
+    owner: u64,
+    (stored, start): (&[c8::Message], Turn),
+    prompt: &str,
+) {
+    let records = journal.records(owner).unwrap();
+    let (before, detached) = records.split_at(stored.len());
+    assert_eq!(before, stored);
+    let said: Vec<(u64, Message)> = detached
+        .iter()
+        .map(|r| {
+            let message = serde_json::Value::Object(r.message.clone());
+            (r.turn, serde_json::from_value(message).unwrap())
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [(start.number, user(prompt)), (start.number, hand_off())]
+    );
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+}
+
+/// The background session `home` writes, after a detach.
 fn background(journal: &Journal, home: &Home) -> Session {
     journal.session_by_id(home.turn().session).unwrap()
 }
@@ -1651,8 +1967,7 @@ fn a_turn_rehomed_before_its_compaction_writes_it_only_to_its_background_session
         (child.parent, child.detached_turn.as_deref()),
         (Some(owner), Some("s1-t16"))
     );
-    assert_eq!(journal.records(owner).unwrap(), stored);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_detached_from(&journal, owner, (&stored, start), "What next?");
     assert_eq!(journal.session(KEY).unwrap().id, owner);
     let compacted = out.compacted.clone().unwrap();
     let mut live = compacted.live.clone();
@@ -1665,8 +1980,8 @@ fn a_turn_rehomed_before_its_compaction_writes_it_only_to_its_background_session
             .all(|r| r.3)
     );
 
-    append_turn(&mut journal, owner, 16);
-    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+    append_turn(&mut journal, owner, 17);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 2);
 }
 
 #[test]
@@ -1707,8 +2022,7 @@ fn a_rehomed_turn_appends_its_whole_conversation_to_its_background_session() {
         .map(|s| untagged(&s.request_id).to_owned())
         .collect();
     assert_eq!(ids, ["s1-t3-0", "s1-t3-1"]);
-    assert_eq!(journal.records(owner).unwrap(), stored);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_detached_from(&journal, owner, (&stored, start), "List the files.");
 
     let next = compacting_turn(
         &mut journal,
@@ -1720,10 +2034,10 @@ fn a_rehomed_turn_appends_its_whole_conversation_to_its_background_session() {
         &mut Recorder::default(),
     );
     let mut owner_live = history;
-    owner_live.push(user("And now?"));
+    owner_live.extend([user("List the files."), hand_off(), user("And now?")]);
     owner_live.extend(next.messages);
     assert_eq!(journal.messages(owner).unwrap(), owner_live);
-    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 1);
+    assert_eq!(journal.next_turn(owner).unwrap().number, start.number + 2);
 }
 
 #[test]
@@ -1756,8 +2070,7 @@ fn a_compaction_written_before_the_rehome_stays_in_the_owner_session() {
         &mut Recorder::default(),
     );
 
-    assert_eq!(journal.records(owner).unwrap(), stored);
-    assert_eq!(journal.next_turn(owner).unwrap(), start);
+    assert_detached_from(&journal, owner, (&stored, start), "What next?");
     let mut live = compacted;
     live.push(user("What next?"));
     live.extend(out.messages);

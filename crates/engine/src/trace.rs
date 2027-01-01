@@ -194,6 +194,40 @@ impl Trace {
         Some(hash)
     }
 
+    /// Writes the `compaction` line of a compaction begun at `started` on `trigger`, which left
+    /// `after` messages of `before`, with the fields `more`; one that is `ok` labels the next
+    /// break of the session's prefix.
+    pub fn compaction(
+        &self,
+        trigger: &str,
+        started: f64,
+        (before, after): (usize, usize),
+        ok: bool,
+        more: &[(&str, Value)],
+    ) {
+        if ok {
+            self.rewrote(if trigger == "proactive_prune" {
+                Break::Prune
+            } else {
+                Break::Compaction
+            });
+        }
+        let end = now();
+        let mut fields = json!({
+            "trigger": trigger,
+            "start": started,
+            "end": end,
+            "ms": millis(started, end),
+            "messages_before": before,
+            "messages_after": after,
+            "ok": ok,
+        });
+        for (key, value) in more {
+            fields[*key] = value.clone();
+        }
+        self.record("compaction", fields);
+    }
+
     /// Labels the next break of this session's prefix with `cause`, a compaction or a prune
     /// that replaced its history.
     pub(crate) fn rewrote(&self, cause: Break) {

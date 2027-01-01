@@ -115,7 +115,7 @@ Values go as `--flag=value` and positionals after `--`, so no value is read as a
 |---|---|---|
 | `hive_create` | `create --json --title=.. --goal=.. (--acceptance=.. \| --accept-review=..) --step=N --source=.. --created-by=<actor> --kind=.. [--body=..] [--review] [--hold] [--owner-visible \| --no-owner-visible] [--idem=..]` | `HiveCreateOutput` from the JSON line |
 | `hive_list` | `list --json [--state=S]` | `HiveListOutput`, the first `limit` (default 20, at most 200) rows |
-| `hive_show` | `show --json -- <id>` | `CardStatus`; exit 1 `no such card` is the tool error `no such card <id>` |
+| `hive_show` | `show --json --brief -- <id>` | `CardStatus`; exit 1 `no such card` is the tool error `no such card <id>` |
 | `hive_steer` | `steer --by=<actor> -- <id> <note>` | `Ack` with the CLI's line (whether and how it was delivered) |
 | `hive_cancel` | `cancel --reason=.. --by=<actor> -- <id>` | `Ack` with the CLI's line (`cancelled` or `already cancelled`) |
 | `hive_resolve` (ADR-0095) | `resolve --by=<actor> -- <id> <accept\|rework> <text>` | `Ack` with the CLI's line (`dispute resolved: <action>, now <state>`) |
@@ -125,19 +125,25 @@ Values go as `--flag=value` and positionals after `--`, so no value is read as a
 `--hold` is added to every create when `hive_mcp.hold` is true. The server mirrors the CLI's
 cheap checks before it runs anything, so the model gets a typed error rather than a traceback:
 blank title, goal, acceptance or criteria; an acceptance that is only a vague word (`done`, `ok`,
-`-`, ...); `test -s REPORT.md` without `review`; a NUL in any string. It also refuses a title,
-goal, details, acceptance or criteria that ends with `...[truncated]` or holds the engine's
+`-`, ...); `test -s REPORT.md` without `review`; a NUL in any string. It also refuses a text the
+model writes into the hive (so not those of `hive_register_turn`, the engine's own) that ends with `...[truncated]` or holds the engine's
 placeholder `[argument elided by context compression: N characters]` (ADR-0025 section 3), a
 text cut by history compression that the caller resends in full. Everything else the CLI
 decides (`bash -n` of the acceptance among it): its `hive: card rejected: <text>`, `hive: steer
 rejected: ...` or `hive: <text>` is the tool error `<text>` (`isError`). Any other failure is the
 tool error `the hive CLI failed (exit N): <its last stderr line, at most 300 characters>`; a kill
-at the timeout is `the hive CLI did not finish within N s`.
+at the timeout is `the hive CLI did not finish within N s and was stopped; whether the call took effect
+is unknown`. One CLI runs at a time. A call whose client closed its connection while it waited for the CLI
+is dropped before it starts, except `hive_turn_ended`, whose notice stays true. `show --json --brief` leaves out the card's history: its state, the counts of
+its runs, gates, events and instances, and its newest report, so a long series stays far below the 4 MiB
+read of stdout.
 
 Amendment (C2 0.8.0): `hive_cooldown_clear` (`HiveCooldownClearInput`: `name`, a vendor or executor name
 `^[a-z0-9][a-z0-9_-]*$` of at most 64 characters, so never an option, and `reason`, 1 to 1000 characters, not
 blank) runs the new hive flag `cooldown clear`, which lifts the provider and executor cooldowns of that name once
-their cause is fixed and journals `cooldown_cleared` with the server's actor.
+their cause is fixed and journals `cooldown_cleared` with the server's actor. Since 2026-12-30 it also takes a
+name whose login was refused (HTTP 401) and whose cooldown is over: a first failure pauses a vendor for one
+minute, so a login renewed later could not be told to the hive and its `vendor_auth` alert came back every hour.
 
 The calls work without a dispatcher: a card stays `created` or `queued`, `hive_steer` on it
 answers that the note is not delivered yet and the next head gets it, `hive_cancel` cancels it.

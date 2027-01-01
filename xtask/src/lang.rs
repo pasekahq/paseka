@@ -45,14 +45,9 @@ pub fn run(root: &Path, base: Option<&str>) -> Res {
             Vec::new()
         }
     };
-    let listing = util::output(
-        root,
-        "git",
-        &["ls-files", "--cached", "--others", "--exclude-standard"],
-    )
-    .map_err(|e| vec![e])?;
+    let listing = util::git_files(root, None).map_err(|e| vec![e])?;
     let mut debt_seen = vec![false; entries.len()];
-    for rel in listing.lines() {
+    for rel in listing.iter().map(String::as_str) {
         if has_cyrillic(rel) {
             errors.push(format!("{rel}: Cyrillic in the path; name it in English"));
         }
@@ -300,6 +295,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].starts_with("src/home.rs:2: Cyrillic outside the allowlist"));
+    }
+
+    #[test]
+    fn a_file_with_a_cyrillic_name_fails_by_its_path_and_its_contents() {
+        let name = "docs/\u{416}.md";
+        let root = tree("path", &[(ALLOWLIST, ""), (name, WAITING)]);
+        util::output(&root, "git", &["add", "."]).unwrap();
+        let errors = run(&root, None).unwrap_err();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].starts_with(&format!("{name}: Cyrillic in the path")));
+        assert!(errors[1].starts_with(&format!("{name}:1: Cyrillic outside the allowlist")));
     }
 
     #[test]

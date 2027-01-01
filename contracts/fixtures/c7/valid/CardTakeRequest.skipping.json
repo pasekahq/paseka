@@ -1,0 +1,7 @@
+{
+  "min_facts": 5,
+  "limit": 80,
+  "skip": [
+    "owner"
+  ]
+}

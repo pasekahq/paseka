@@ -31,11 +31,11 @@ def outcome(name: str, summary: str) -> dict:
             "summary": summary}
 
 
-def write_pass(root: Path, results: dict[str, str]) -> None:
+def write_pass(root: Path, results: dict[str, str], baseline: str = "Success") -> None:
     """A mutants.out of the second pass: outcomes.json (with the baseline) and missed.txt."""
     out = root / "again" / "mutants.out"
     out.mkdir(parents=True)
-    doc = {"outcomes": [{"scenario": "Baseline", "summary": "Success"}]
+    doc = {"outcomes": [{"scenario": "Baseline", "summary": baseline}]
            + [outcome(n, s) for n, s in results.items()]}
     (out / "outcomes.json").write_text(json.dumps(doc), encoding="utf-8")
     (out / "missed.txt").write_text("".join(f"{n}\n" for n, s in results.items() if s == "MissedMutant"),
@@ -81,6 +81,17 @@ class Survivors(unittest.TestCase):
         self.assertEqual(txt, f"{B}\n")
         self.assertIn("2 not re-tested (time limit)", md)
         self.assertIn(f"- `{E}`\n- `{F}`\n", md)
+
+    def test_a_second_pass_whose_unmutated_tree_failed_is_an_error_and_no_time_limit(self):
+        for baseline in ("Failure", "Timeout"):
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as printed:
+                root = Path(tmp)
+                (root / "missed.txt").write_text(f"{A}\n", encoding="utf-8")
+                write_pass(root, {}, baseline)
+                self.assertEqual(survivors(root / "missed.txt", root / "again", root / "out"), 1)
+                self.assertIn(f"::error title=mutant survivors::the strong tests fail without a mutant ({baseline})",
+                              printed.getvalue())
+                self.assertFalse((root / "out" / "survivors.md").exists())
 
 
 SOURCE = """\

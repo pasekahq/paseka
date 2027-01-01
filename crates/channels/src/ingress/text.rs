@@ -23,6 +23,25 @@ pub(crate) fn message_plain_text(message: &Message) -> String {
         .unwrap_or_default()
 }
 
+/// Whether the owner wrote or spoke the content of their message themselves: it is neither
+/// forwarded nor made by an inline bot.
+pub(crate) fn is_own(message: &Message) -> bool {
+    message.forward_origin.is_none()
+        && message.forward_date.is_none()
+        && !message.other.contains_key("via_bot")
+}
+
+/// The text or caption of a message as it was typed, without the markup and markers that
+/// [`message_plain_text`] adds; `None` when it has none.
+pub(crate) fn typed_text(message: &Message) -> Option<String> {
+    [&message.text, &message.caption]
+        .into_iter()
+        .flatten()
+        .find(|t| !t.is_empty())
+        .cloned()
+        .or_else(|| message.rich_message.as_ref().and_then(rich_reply_text))
+}
+
 /// Wraps each `custom_emoji` entity as `<tg-emoji emoji-id="ID">E</tg-emoji>` so the id
 /// survives into the agent text. Offsets are UTF-16 code units; broken spans are skipped.
 pub(crate) fn custom_emoji_text(text: &str, entities: &[MessageEntity]) -> String {

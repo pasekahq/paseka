@@ -67,6 +67,22 @@ send and typing code are async loops around HTTP calls.
      the owner, tapping it to copy a test command, sent only `run` (known failure of the
      reference, 2026-11-23, fixed here). Output differs from the reference only on replies
      with such a span that has a closing run.
+   - `\|` in a table row is a pipe of its cell, as in GFM. The reference splits the row there
+     too, so a shell command with a pipe shifted the labels of its table or lost its end
+     (#1218);
+   - a pair of `*`, `**`, `~~` or `||` is ordinary text when white space follows the opening one
+     (`5 * 3 * 2`, a `*` bullet), when white space precedes a closing one other than `**`
+     (`*.txt and *.md`; models write `**Note: **text`, whose space goes behind the bold), when
+     the opening one follows a word or a closing bracket and the closing one follows white space
+     or precedes a word (`5*3*2`, `2**10 and 2**20`), and for `||` whenever the opening one
+     follows a word (`a||b||c`). CJK letters count as no word, and beside `**` only ASCII ones
+     do, since bold marks the stress inside a Russian word. The conversion, the header rule and
+     `strip_markdown_v2` share the test. The reference takes every pair for markup, and the
+     owner read "532" (#1218). An emphasis inside one ASCII word (`a**b**c`) is therefore shown
+     with its asterisks;
+   - a split inside a code block drops only the line break at the cut. The reference drops all
+     white space there, and the next message's first line lost its indent (#1218). A line longer
+     than a message is not parted from its indent.
 
 ## Consequences
 

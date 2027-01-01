@@ -34,6 +34,9 @@ pub(crate) fn session_id(generation: usize) -> String {
     }
 }
 
+/// Makes the result of a `tools/call` from its `arguments`.
+pub(crate) type Answerer = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
+
 /// How the fake answers a `tools/call` of one tool.
 #[derive(Clone)]
 pub(crate) enum Reply {
@@ -44,6 +47,8 @@ pub(crate) enum Reply {
     Stream(Value),
     /// `200` `application/json` with this result under another request's id.
     Stray(Value),
+    /// `200` `application/json` with the result made for the call.
+    Made(Answerer),
     /// No answer until the fake drops.
     Hang,
 }
@@ -71,6 +76,13 @@ pub(crate) struct Spec {
     /// When set, `tools/list` serves this list as it is at each request instead of `tools`, as a
     /// server whose tools change between turns does.
     pub(crate) live: Option<Arc<Mutex<Vec<Value>>>>,
+    /// Refuses every request without this bearer token with `401`, repeating what it sent.
+    pub(crate) bearer: Option<String>,
+    /// Hands out no session id.
+    pub(crate) stateless: bool,
+    /// Answers `initialize` and the calls of [`Reply::Json`] and [`Reply::Made`] in the form of
+    /// [`Reply::Stream`], which carries no session id.
+    pub(crate) streams: bool,
 }
 
 impl Spec {
@@ -85,6 +97,9 @@ impl Spec {
             forget_after: None,
             deaf_from: None,
             live: None,
+            bearer: None,
+            stateless: false,
+            streams: false,
         }
     }
 
@@ -322,7 +337,7 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
         }
         return;
     }
-    if let Some(bytes) = answer(&seen, shared) {
+    if let Some(bytes) = refused(&seen, &shared.spec).or_else(|| answer(&seen, shared)) {
         let _ = stream.write_all(&bytes);
     } else {
         let stopping = shared.stopping.lock().expect("stopping");
@@ -330,10 +345,29 @@ fn serve(mut stream: TcpStream, shared: &Shared) {
     }
 }
 
+/// The `401` for a request `seen` without the bearer token of `spec`.
+fn refused(seen: &Seen, spec: &Spec) -> Option<Vec<u8>> {
+    let wanted = format!("Bearer {}", spec.bearer.as_ref()?);
+    let sent = seen.header("authorization").unwrap_or_default();
+    (sent != wanted).then(|| {
+        let description = format!("no client holds {sent}");
+        let body = json!({"error": "invalid_token", "error_description": description});
+        json_answer(401, "", &body)
+    })
+}
+
+/// The session id the fake hands out now, empty when it is stateless.
+fn current_session(shared: &Shared) -> String {
+    if shared.spec.stateless {
+        return String::new();
+    }
+    session_id(shared.generation.load(Ordering::SeqCst))
+}
+
 /// The answer to `seen`, `None` for a call that hangs.
 fn answer(seen: &Seen, shared: &Shared) -> Option<Vec<u8>> {
     let spec = &shared.spec;
-    let id = session_id(shared.generation.load(Ordering::SeqCst));
+    let id = current_session(shared);
     let json_answer = |status, body: &Value| json_answer(status, &id, body);
     let verb = seen.target.split(' ').next().unwrap_or_default();
     if verb != "HEAD"
@@ -349,16 +383,15 @@ fn answer(seen: &Seen, shared: &Shared) -> Option<Vec<u8>> {
         ("HEAD" | "POST", _) if spec.web_page => page(),
         ("POST", "initialize") => match &spec.reject_initialize {
             Some(message) => json_answer(500, &error(&seen.body, message)),
-            None => json_answer(
-                200,
-                &result(
-                    &seen.body,
-                    &json!({
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": spec.capabilities,
-                        "serverInfo": {"name": "fake", "version": "1"}
-                    }),
-                ),
+            None => success(
+                spec,
+                &id,
+                &seen.body,
+                &json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": spec.capabilities,
+                    "serverInfo": {"name": "fake", "version": "1"}
+                }),
             ),
         },
         ("POST", "notifications/initialized") => {
@@ -449,10 +482,14 @@ fn tools_call(seen: &Seen, shared: &Shared, id: &str) -> Option<Vec<u8>> {
             });
             json_answer(200, id, &result(&seen.body, &refused))
         }
-        Some((_, Reply::Json(value))) => json_answer(200, id, &result(&seen.body, value)),
+        Some((_, Reply::Json(value))) => success(spec, id, &seen.body, value),
         Some((_, Reply::Stream(value))) => event_stream(&seen.body, value),
         Some((_, Reply::Stray(value))) => {
             json_answer(200, id, &result(&json!({"id": 9999}), value))
+        }
+        Some((_, Reply::Made(make))) => {
+            let value = make(&seen.body["params"]["arguments"]);
+            success(spec, id, &seen.body, &value)
         }
         Some((_, Reply::Hang)) => return None,
         None => json_answer(
@@ -466,6 +503,15 @@ fn tools_call(seen: &Seen, shared: &Shared, id: &str) -> Option<Vec<u8>> {
         shared.generation.fetch_add(1, Ordering::SeqCst);
     }
     Some(answer)
+}
+
+/// The answer `value` to `request` in session `id`, in the form `spec` chooses.
+fn success(spec: &Spec, id: &str, request: &Value, value: &Value) -> Vec<u8> {
+    if spec.streams {
+        event_stream(request, value)
+    } else {
+        json_answer(200, id, &result(request, value))
+    }
 }
 
 fn parse(request: &Request) -> Seen {
@@ -495,12 +541,17 @@ fn error(request: &Value, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": message}})
 }
 
-/// A `Content-Length` JSON answer that carries the session id `id`.
+/// A `Content-Length` JSON answer that carries the session id `id` unless it is empty.
 fn json_answer(status: u16, id: &str, body: &Value) -> Vec<u8> {
     let body = body.to_string();
+    let session = if id.is_empty() {
+        String::new()
+    } else {
+        format!("Mcp-Session-Id: {id}\r\n")
+    };
     format!(
-        "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nMcp-Session-Id: \
-         {id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n{session}\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
     .into_bytes()

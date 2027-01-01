@@ -32,11 +32,13 @@ sends the vendor's hosts nowhere: no request reaches a paid API.
    and no answer, as the owner reruns the install command.
 4. One line per check after it: the token, the owner, the bot's name and the qb sign-in kept,
    every key of ``paseka.toml`` kept, each record of step 2 read through the new daemons, every
-   unit of the install active, ``paseka doctor`` and ``paseka status`` exit 0, doctor with no
+   unit of the install active, the installed ``paseka`` of the version of RELEASE_DIR's and every
+   enabled service started since the upgrade began, ``paseka doctor`` and ``paseka status`` exit 0, doctor with no
    ``ok rollout`` line (no hive service left on the release before), qb's config of
    ``TAG``, untouched but for the login's ``base_url``, replaced with this checkout's templates
    filled with the host's values and its sha256 recorded, the engine stopped before qb restarted
-   and started after it, and a new owner turn answered.
+   and started after it, and a new owner turn answered by a model call that carries the turn of
+   step 2.
 
 A check in ``EXPECTED_FAILURES`` fails as ``xfail`` with a warning naming its compatibility bug
 and does not fail the run; once it passes, its stale entry fails the run. Exit 0 when every other
@@ -109,6 +111,9 @@ FACT = "Orsolya Varga keeps the spare key of the bee shed in the blue jar on the
 FACT_QUERY = "spare key bee shed"
 NOTE = b"Synthetic note of the upgrade check: the bee shed key moved to the blue jar.\n"
 CARD = "Synthetic upgrade check: look after the bee shed"
+MEAL = {"words": "a synthetic soup", "items": [{"description": "soup", "values": {
+    "energy_kcal": 321, "protein_g": 12.5, "fat_g": 8, "carbs_g": 30, "sat_fat_g": 2,
+    "free_sugar_g": 4, "fibre_g": 5}}]}
 # What no output may hold, by kind; the qbd bearer joins once it is read.
 SECRETS = {"bot token": TOKEN.split(":")[1], "sign-in code": QB_CODE, "access token": QB_ACCESS,
            "refresh token": QB_REFRESH}
@@ -250,13 +255,16 @@ def streamed(model: str, text: str, number: int) -> bytes:
 
 class Vendor(http.server.BaseHTTPRequestHandler):
     """The model vendor on loopback port 443: the OAuth token endpoint answers the synthetic
-    tokens and records the grant; the Messages API answers each call with one synthetic text,
-    streamed when asked; anything else is 404 and recorded."""
+    tokens and records the grant; the Messages API records each call's model, messages and
+    authorization and answers it with one synthetic text, streamed when asked; anything else is 404
+    and recorded."""
 
     protocol_version = "HTTP/1.1"
     lock = threading.Lock()
     grants: list[tuple[str, str]] = []
     models: list[str] = []
+    asked: list[list[dict]] = []
+    authorized: list[str] = []
     other: list[str] = []
     numbers = itertools.count(1)
 
@@ -279,6 +287,8 @@ class Vendor(http.server.BaseHTTPRequestHandler):
             model = str(sent.get("model", "model"))
             with self.lock:
                 self.models.append(model)
+                self.asked.append(sent.get("messages") or [])
+                self.authorized.append(self.headers.get("Authorization", ""))
             text = f"Synthetic answer {number} {ANSWER}"
             if sent.get("stream"):
                 self.reply(200, "text/event-stream", streamed(model, text, number))
@@ -410,11 +420,17 @@ class BotHandler(http.server.BaseHTTPRequestHandler):
 
 class Checks:
     """One line per check: ``ok``, ``FAIL`` with an error annotation, ``xfail`` with a warning
-    for a check of EXPECTED_FAILURES, or ``XPASS``, which fails the run as a stale entry."""
+    for a check of EXPECTED_FAILURES, or ``XPASS``, which fails the run as a stale entry.
+    ``lines`` has them all in order."""
 
     def __init__(self) -> None:
         self.failed: list[str] = []
         self.passed: list[str] = []
+        self.lines: list[str] = []
+
+    def say(self, line: str) -> None:
+        self.lines.append(line)
+        print(line, flush=True)
 
     def run(self, title: str, probe: Callable[[], str]) -> bool:
         bug = EXPECTED_FAILURES.get(title)
@@ -424,20 +440,20 @@ class Checks:
                 TypeError) as e:
             why = str(e) if isinstance(e, Failure) else f"{type(e).__name__}: {e}"
             if bug:
-                print(f"xfail {title}: {why} (expected: {bug})", flush=True)
+                self.say(f"xfail {title}: {why} (expected: {bug})")
                 annotate("warning", f"expected failure: {title}", f"{bug}; now: {why}")
             else:
-                print(f"FAIL  {title}: {why}", flush=True)
+                self.say(f"FAIL  {title}: {why}")
                 annotate("error", title, why)
                 self.failed.append(title)
             return False
         if bug:
-            print(f"XPASS {title}: {detail}", flush=True)
+            self.say(f"XPASS {title}: {detail}")
             annotate("error", f"stale expected failure: {title}",
                      f"passes now ({detail}); remove its entry of EXPECTED_FAILURES: {bug}")
             self.failed.append(title)
             return True
-        print(f"ok    {title}: {detail}", flush=True)
+        self.say(f"ok    {title}: {detail}")
         self.passed.append(f"{title}: {detail}")
         return True
 
@@ -793,10 +809,10 @@ def doctor(timeout: float) -> str:
     return poll("paseka doctor exit 0", timeout, probe)
 
 
-def start_times() -> dict[str, int]:
-    """The monotonic start of the main process of qb's gateway and of the engine, by unit."""
+def start_times(units: list[str]) -> dict[str, int]:
+    """The monotonic start of the main process of qb's gateway and of each service of ``units``."""
     done = as_account("systemctl", "--user", "show", "--property=Id,ExecMainStartTimestampMonotonic",
-                      "qb-gateway.service", "paseka-engine.service")
+                      "qb-gateway.service", *(u for u in units if u.endswith(".service")))
     found: dict[str, int] = {}
     for block in done.stdout.strip().split("\n\n"):
         values = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
@@ -842,9 +858,10 @@ def snapshot() -> dict:
              "qb credential": where["cred"], "qbd bearer": where["bearer"],
              QBD_TOML: QBD_TOML, "hive.toml": where["hive"], "paseka.toml": where["toml"]}
     qb = {path: root_read(path) for path in (where["gateway"], QBD_TOML)}
+    units = enabled()
     return {"config": cfg, "leaves": leaves(cfg), "sha": {k: root_sha(v) for k, v in files.items()},
-            "gateway": tomllib.loads(qb[where["gateway"]]), "qb": qb, "enabled": enabled(),
-            "versions": schema_versions(cfg), "started": start_times(),
+            "gateway": tomllib.loads(qb[where["gateway"]]), "qb": qb, "enabled": units,
+            "versions": schema_versions(cfg), "started": start_times(units),
             "version": paseka("--version").stdout.strip(), "at": time.monotonic_ns() // 1000}
 
 
@@ -957,11 +974,9 @@ def write_data(api: BotApi, state: dict) -> list[tuple[str, Callable[[], str]]]:
         answer = owner_turn(api, FIRST_TURN)
         cfg = config()
         turn_id, messages = poll("the owner's turn in the journal", 30, lambda: journal_turn(cfg, FIRST_TURN))
-        status = c_http(cfg["engine"]["c6_socket"], "status",
-                        {"session": cfg["engine"]["owner_session"], "turn": turn_id})
         state["turn"], state["messages"] = turn_id, messages
         return (f"the bot answered {answer!r}; turn {turn_id} of {len(messages)} messages in the "
-                f"journal, C6 status {status.get('turn')}")
+                "journal")
 
     def fact() -> str:
         socket = config()["garden"]["socket"]
@@ -997,12 +1012,11 @@ def write_data(api: BotApi, state: dict) -> list[tuple[str, Callable[[], str]]]:
             socket, {"op": "call", "plugin": "nutrition", "tool": "nutrition_day", "args": {}})))
         day = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
         logged = plugin(socket, {"op": "call", "plugin": "nutrition", "tool": "nutrition_log", "args": {
-            "words": "a synthetic soup", "at": f"{day} 12:00", "force": True,
-            "items": [{"description": "soup", "values": {
-                "energy_kcal": 321, "protein_g": 12.5, "fat_g": 8, "carbs_g": 30, "sat_fat_g": 2,
-                "free_sugar_g": 4, "fibre_g": 5}}]}})
-        state["day"], state["meal"] = logged["meal"].get("day", day), logged["meal"]["meal_id"]
-        return f"nutrition on, meal {state['meal']} of {state['day']} logged; {day_meals(socket, state['day'])}"
+            **MEAL, "at": f"{day} 12:00", "force": True}})
+        day, number = logged["meal"].get("day", day), logged["meal"]["meal_id"]
+        read = day_meal(socket, day, number)
+        state["day"], state["meal"] = day, number
+        return f"nutrition on, meal {number} of {day} logged; {read}"
 
     def card() -> str:
         created = hive("create", "--title", CARD, "--goal", "Synthetic goal of the upgrade check.",
@@ -1032,12 +1046,29 @@ def read_entry(socket: str, entry: str) -> str:
     return f"read back, {read.get('len')} bytes"
 
 
-def day_meals(socket: str, day: str) -> str:
+def day_meal(socket: str, day: str, number: int) -> str:
+    """``MEAL`` read back as meal ``number`` of ``day``: its words, and each item's description and
+    values. A value the release names without knowing it (null) is none of the meal's."""
     shown = plugin(socket, {"op": "call", "plugin": "nutrition", "tool": "nutrition_day", "args": {"day": day}})
-    meals = shown.get("meals", [])
-    if not meals:
-        raise Failure(f"nutrition_day {day} answered no meal: {shown}")
-    return f"nutrition_day {day}: {len(meals)} meal(s)"
+    meals = {m.get("meal_id"): m for m in shown.get("meals", [])}
+    if number not in meals:
+        raise Failure(f"nutrition_day {day} answered the meals {list(meals)}, not {number}: {shown}")
+    meal = meals[number]
+    kept = {"words": meal.get("words"), "items": [
+        {"description": i.get("description"),
+         "values": {k: v for k, v in (i.get("values") or {}).items() if v is not None}}
+        for i in meal.get("items", [])]}
+    if kept != MEAL:
+        raise Failure(f"meal {number} of {day} is {kept}, not {MEAL}")
+    return f"nutrition_day {day}: meal {number} with its words and {len(MEAL['items'][0]['values'])} values"
+
+
+def carries(messages: list[dict], old: str, new: str) -> bool:
+    """Whether a model call's ``messages`` hold the owner's text ``old`` in a user message before
+    the one with ``new``."""
+    said = [json.dumps(m.get("content"), ensure_ascii=False) for m in messages if m.get("role") == "user"]
+    first = next((i for i, text in enumerate(said) if old in text), len(said))
+    return any(new in text for text in said[first + 1:])
 
 
 def hive(*args: str) -> dict:
@@ -1064,12 +1095,12 @@ def fill(template: str, keep: tuple[str, ...], **values: str) -> str:
     return "".join(lines)
 
 
-def qb_files(template: Callable[[str], str], login: dict, bearer: str) -> dict[str, str]:
-    """gateway.toml and qbd.toml as bootstrap.sh fills ``template(name)`` for this host: the
-    account's paths, the login, ``bearer``, the sha256 of the gateway's bearer, the token_url and
-    base_url (bootstrap.sh's ``with_base``) of ``login``, and the latest models, which a template
-    of a release that names its models has no place for."""
-    where = paths()
+def qb_files(template: Callable[[str], str], where: dict[str, str], login: dict,
+             bearer: str) -> dict[str, str]:
+    """gateway.toml and qbd.toml as bootstrap.sh fills ``template(name)``: the ``gateway``,
+    ``runtime``, ``creds`` and ``usage`` paths of ``where``, the login, ``bearer``, the sha256 of the
+    gateway's bearer, the token_url and base_url (bootstrap.sh's ``with_base``) of ``login``, and
+    the latest models, which a template of a release that names its models has no place for."""
     keep = ("token_url",) if login.get("token_url") else ()
     gateway = fill(template("gateway.toml.in"), keep, RUNTIME_DIR=where["runtime"], CREDENTIALS=where["creds"],
                    LOGIN=QB_LOGIN, TOKEN_URL=login.get("token_url", ""), USAGE=where["usage"])
@@ -1080,6 +1111,11 @@ def qb_files(template: Callable[[str], str], login: dict, bearer: str) -> dict[s
             QBD_TOML: fill(template("qbd.toml.in"), (), LOGIN=QB_LOGIN, BEARER_SHA256=bearer,
                            SMALL_MODEL='family = "sonnet", version = "latest"',
                            MAIN_MODEL='family = "opus", version = "latest"')}
+
+
+def qb_template(name: str) -> str:
+    """The template ``name`` of this checkout's ``deploy/qb``."""
+    return (ROOT / "deploy/qb" / name).read_text(encoding="utf-8")
 
 
 def gateway_client(qbd: str) -> list[str]:
@@ -1126,14 +1162,14 @@ def qb_upgrade_checks(before: dict, after: dict, run: subprocess.CompletedProces
         snap = now()
         login = login_of(before["gateway"])
         bearers = gateway_client(before["qb"][QBD_TOML])
-        was = qb_files(lambda name: git("show", f"{TAG}:deploy/qb/{name}").decode("utf-8"), login,
-                       bearers[0] if bearers else "")
+        was = qb_files(lambda name: git("show", f"{TAG}:deploy/qb/{name}").decode("utf-8"), paths(),
+                       login, bearers[0] if bearers else "")
         edited = [path for path, text in was.items() if before["qb"][path] != text]
         if edited:
             raise Failure(f"{edited} of the {TAG} install are not {TAG}'s templates filled for this host "
                           "with the login's base_url, so the upgrade rightly keeps them; this check needs them untouched")
         bearer = hashlib.sha256(root_read(paths()["bearer"]).encode()).hexdigest()
-        want = qb_files(lambda name: (ROOT / "deploy/qb" / name).read_text(encoding="utf-8"), login, bearer)
+        want = qb_files(qb_template, paths(), login, bearer)
         wrong = [path for path, text in want.items() if snap["qb"][path] != text]
         if wrong:
             raise Failure(f"{wrong} are not this checkout's templates filled with this host's values, "
@@ -1197,10 +1233,31 @@ def qb_upgrade_checks(before: dict, after: dict, run: subprocess.CompletedProces
             ("upgrade: the engine stopped while qb restarted", drained)]
 
 
-def upgrade_checks(before: dict, state: dict, api: BotApi,
-                   run: subprocess.CompletedProcess[str]) -> list[tuple[str, Callable[[], str]]]:
-    """The checks after the upgrade, against ``before``, the snapshot of TAG's install, and
-    ``state``, what was written while it ran."""
+def release_version(release: Path) -> str:
+    """What the ``paseka`` of the build in ``release`` answers to ``--version``."""
+    done = subprocess.run([str(release / "paseka"), "--version"], capture_output=True, text=True,
+                          check=False, timeout=30)
+    if done.returncode != 0 or not done.stdout.strip():
+        raise Failure(f"{release}/paseka --version: exit {done.returncode} {done.stderr.strip()[-300:]}")
+    return done.stdout.strip()
+
+
+def replaced(before: dict, after: dict, version: str) -> str:
+    """The upgrade changed the install: ``after`` holds the build of ``version``, and each of its
+    enabled services started after ``before``, the snapshot taken as the upgrade began."""
+    if after["version"] != version:
+        raise Failure(f"the install answers {after['version']!r}, not {version!r} of the new build")
+    services = [u for u in after["enabled"] if u.endswith(".service")]
+    old = [u for u in services if after["started"].get(u, 0) <= before["at"]]
+    if old or not services:
+        raise Failure(f"not started since the upgrade began: {old or 'the install enables no service'}")
+    return f"{before['version']} -> {version}; {len(services)} services started since the upgrade began"
+
+
+def upgrade_checks(before: dict, state: dict, api: BotApi, run: subprocess.CompletedProcess[str],
+                   release: Path) -> list[tuple[str, Callable[[], str]]]:
+    """The checks after the upgrade to the build in ``release``, against ``before``, the snapshot
+    of TAG's install, and ``state``, what was written while it ran."""
     after: dict = {}
 
     def ran() -> str:
@@ -1218,6 +1275,9 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
         after.update(snapshot())
         new = [u for u in now if u not in before["enabled"]]
         return f"{active}{'; newly enabled ' + ', '.join(new) if new else ''}"
+
+    def new_release() -> str:
+        return replaced(before, after or snapshot(), release_version(release))
 
     def doctor_after() -> str:
         return doctor(120)
@@ -1280,10 +1340,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
         turn_id, messages = journal_turn(cfg, FIRST_TURN)
         if (turn_id, messages) != (state["turn"], state["messages"]):
             raise Failure(f"the journal holds turn {turn_id} with other messages than turn {state['turn']}")
-        status = poll("C6 status of the turn", 60, lambda: str(c_http(
-            cfg["engine"]["c6_socket"], "status",
-            {"session": cfg["engine"]["owner_session"], "turn": state["turn"]})["turn"]))
-        return f"turn {turn_id} with its {len(messages)} messages; C6 status {status}"
+        return f"turn {turn_id} with its {len(messages)} messages"
 
     def fact() -> str:
         cfg = config()
@@ -1299,7 +1356,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
 
     def meal() -> str:
         socket = config()["plugins"]["socket"]
-        return poll("the meal read", 60, lambda: day_meals(socket, state["day"]))
+        return poll("the meal read", 60, lambda: day_meal(socket, state["day"], state["meal"]))
 
     def card() -> str:
         shown = hive("show", state["card"], "--json")
@@ -1308,13 +1365,20 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
         return f"card {state['card']} {shown.get('state')} with its title"
 
     def turn() -> str:
+        since = len(Vendor.asked)
         answer = owner_turn(api, SECOND_TURN)
         cfg = config()
         turn_id, _ = poll("the new turn in the journal", 30, lambda: journal_turn(cfg, SECOND_TURN))
-        return f"the bot answered {answer!r}; turn {turn_id} in the journal after {state['turn']}"
+        calls = Vendor.asked[since:]
+        if not any(carries(messages, FIRST_TURN, SECOND_TURN) for messages in calls):
+            raise Failure(f"none of the {len(calls)} model calls since turn {turn_id} began carries turn "
+                          f"{state['turn']}: the new engine does not read the session of {TAG}")
+        return (f"the bot answered {answer!r}; turn {turn_id} in the journal, the model asked with "
+                f"turn {state['turn']} before it")
 
     checks = [("upgrade: bootstrap.sh of this checkout", ran),
               ("upgrade: every unit of the install active", units),
+              ("upgrade: the new build installed and every service started on it", new_release),
               ("upgrade: paseka doctor", doctor_after),
               ("upgrade: hive services on the new release", hive_rollout),
               ("upgrade: paseka status", status),
@@ -1327,7 +1391,7 @@ def upgrade_checks(before: dict, state: dict, api: BotApi,
               ("upgrade: nutrition keeps the meal", meal),
               ("upgrade: hive keeps the card", card)]
     checks += qb_upgrade_checks(before, after, run)
-    checks.append(("upgrade: a new owner turn answered", turn))
+    checks.append(("upgrade: a new owner turn answered in the session of the old one", turn))
     return checks
 
 
@@ -1379,7 +1443,7 @@ def run(cache: Path, release: Path, work: Path) -> int:
     show("bootstrap.sh of this checkout as root", upgraded)
     timings.append(f"upgrade {time.monotonic() - mark:.0f} s")
     mark = time.monotonic()
-    for title, probe in upgrade_checks(before, state, api, upgraded):
+    for title, probe in upgrade_checks(before, state, api, upgraded, release):
         checks.run(title, probe)
     timings.append(f"checks {time.monotonic() - mark:.0f} s")
 

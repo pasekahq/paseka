@@ -636,6 +636,8 @@ pub struct Judged {
     pub goal: Goal,
     /// `met`, `under` or `over`.
     pub state: &'static str,
+    /// Whether an entry of the period stands behind `value`: without one its 0 says nothing.
+    pub logged: bool,
 }
 
 impl Judged {
@@ -691,6 +693,7 @@ pub fn judged_on(conn: &Connection, day: i64) -> Result<Vec<Judged>, Fail> {
                 value,
                 state: state_of(value, goal),
                 goal,
+                logged: of_period.iter().any(|e| e.kind_id == k.id),
             });
         }
     }

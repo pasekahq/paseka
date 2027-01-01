@@ -15,22 +15,25 @@
 //! `seedbed`, never deleted, whose only change is setting `processed_at` and `outcome` once. A
 //! non-secret record is the row `-seq` of `fact_fts`, so one lexical query ranks records among
 //! facts; a record never gets a vector. After its processing a record from a curated document
-//! stays in that query as a passage (`document_record`). A record is forgotten while one of its
-//! rows of `seed_marks` is not lifted, and the marks are never deleted; the facts a forgotten
-//! ref reaches wait in `forget_queue` until the night closes them with no new version and marks
+//! stays in that query as a passage (`document_record`) unless every fact it gave is refuted
+//! (`refutation::Refutation`). A record is forgotten while one of its rows of `seed_marks` is not
+//! lifted, and the marks are never deleted; the facts a forgotten ref reaches wait in
+//! `forget_queue` until the night closes them with no new version and marks
 //! the row taken (ADR-0051 section 5).
 //!
 //! Each entity merge is a row of `merge_journal` that [`Store::unmerge`] reverses, and every
 //! verdict on a pair of entities a row of `merge_verdicts`. Each split of an entity is a row of
-//! `split_journal` that [`Store::unsplit`] reverses. The owner's marks of important
-//! people are rows of `important_people` ([`crate::people`]), and the summaries of people the night
-//! wrote rows of `person_summaries`. Each decision of the owner is also a row of the append-only
+//! `split_journal` that [`Store::unsplit`] reverses. The owner's marks of important people are rows
+//! of `important_people` ([`crate::people`]), the Telegram ids, phones and emails of people rows of
+//! `person_identifiers`, and the summaries of people the night wrote rows of `person_summaries`. The owner's answers of who a
+//! person is are rows of `who_answers`. Each decision of the owner is also a row of the append-only
 //! `decision_journal` ([`crate::decisions`]).
 
 mod entities;
 mod facts;
 mod lexical;
 mod merges;
+mod refutation;
 mod rows;
 mod schema;
 mod seedbed;
@@ -51,9 +54,10 @@ use crate::model::{Attrs, Domain, Entity, EntityId, EntityKind, ModelError, TtlT
 
 pub use self::entities::parse_domains;
 pub(crate) use self::entities::{load_entity, norm};
+pub(crate) use self::facts::{both_births, is_birth_date, overlap};
 pub(crate) use self::merges::merge_keys;
 pub use self::merges::{MergeOrigin, MergeRecord, MergeVerdict, Merged, Sameness};
-pub(crate) use self::rows::{HOLDS, JUDGED};
+pub(crate) use self::rows::{COPIED_FROM, HOLDS, JUDGED, parse_source_kind, source_kind_str};
 pub use self::schema::{ALPHA9_VERSION, SCHEMA_VERSION};
 pub use self::seedbed::{
     Changed, Cleared, ForgetQueued, ForgetRef, HISTORY_REF_PREFIX, Indexed, SeedMark, SeedRecord,

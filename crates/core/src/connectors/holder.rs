@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use paseka_contracts::generated::c11::{BrokerCallError, BrokerCallReply};
-use paseka_https::{Client, Dial, Https, Reply, TIMEOUT, TOO_LARGE, Tls, TlsConfig};
+use paseka_https::{Client, Dial, Https, NO_ANSWER, Reply, TIMEOUT, TOO_LARGE, Tls, TlsConfig};
 use paseka_stash::connectors::{self, Check, Connector, OAuth, Service};
 use paseka_stash::oauth::{self, Grant, refresh_form};
 use serde::de::DeserializeOwned;
@@ -330,10 +330,12 @@ fn request(https: &mut dyn Https, held: &Held, credential: (&str, &str)) -> Resu
             if e.ends_with(TOO_LARGE) {
                 fail(BrokerCallError::TooLarge, format!("{call}: {TOO_LARGE}"))
             } else {
-                fail(
-                    BrokerCallError::SourceUnavailable,
-                    format!("{call} failed: {e}"),
-                )
+                let code = if e.ends_with(NO_ANSWER) {
+                    BrokerCallError::OutcomeUnknown
+                } else {
+                    BrokerCallError::SourceUnavailable
+                };
+                fail(code, format!("{call} failed: {e}"))
             }
         })
 }
@@ -371,9 +373,11 @@ fn refresh(https: &mut dyn Https, key: &Key) -> Result<Access, Failure> {
     let reply = https
         .request("POST", host, key.oauth.token_path, &headers, &body)
         .map_err(|e| {
+            // A refresh changes nothing of the owner's, so an unanswered one is only a failure.
+            let e = e.strip_suffix(NO_ANSWER).unwrap_or(&e);
             fail(
                 BrokerCallError::SourceUnavailable,
-                format!("{call} failed: {e}"),
+                format!("{call} failed: {}", e.trim_end_matches(": ")),
             )
         })?;
     let answer: Option<Value> = serde_json::from_slice(&reply.body).ok();

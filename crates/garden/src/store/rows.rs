@@ -15,16 +15,29 @@ pub(super) const FACT_COLS: &str = "f.id, f.entity, f.text, f.domain, f.attribut
     f.observed_at, f.expires_at, f.sensitivity, f.vault_ref, f.superseded_by, f.quote, \
     f.proof_count, f.confidence";
 
+/// SQL for the id of the version that the copy named by the column `id` was made of
+/// (`facts::copy_id`); an id without `~` names no copy.
+pub(crate) const COPIED_FROM: &str = "rtrim(rtrim(id, '0123456789.-'), '~')";
+
+/// The part of `stands!` without the start of the valid time: not over at `?1`, written by `?2` and
+/// not expired then.
+#[rustfmt::skip]
+macro_rules! lasts {
+    ($a:literal, $recorded:literal) => {
+        concat!(
+            "(", $a, ".valid_to IS NULL OR ?1 < ", $a, ".valid_to)",
+            " AND ", $a, ".", $recorded, " <= ?2",
+            " AND (", $a, ".expires_at IS NULL OR ?2 < ", $a, ".expires_at)"
+        )
+    };
+}
+
 /// The part of `holds!` without the end of the transaction axis: valid at `?1`, written by `?2`
 /// and not expired then.
 #[rustfmt::skip]
 macro_rules! stands {
     ($a:literal, $recorded:literal) => {
-        concat!(
-            $a, ".valid_from <= ?1 AND (", $a, ".valid_to IS NULL OR ?1 < ", $a, ".valid_to)",
-            " AND ", $a, ".", $recorded, " <= ?2",
-            " AND (", $a, ".expires_at IS NULL OR ?2 < ", $a, ".expires_at)"
-        )
+        concat!($a, ".valid_from <= ?1 AND ", lasts!($a, $recorded))
     };
 }
 
@@ -44,10 +57,11 @@ macro_rules! holds {
 /// duplicate, waits for the night's judge, itself or as the copy an entity merge or its undo
 /// moved (`moved` follows them back, as `edge::PROOFS` does). The edge names a fact `f<id>` after
 /// its proposal row, so the short queue leads to that row by its key and to the duplicates by
-/// their index; `edge_proposal` has none on `seed`. `CROSS JOIN` keeps that order.
+/// their index; `edge_proposal` has none on `seed`. `CROSS JOIN` keeps that order. The recursion is
+/// skipped on an empty queue, since each of its temporary tables brings a page cache of its own.
 macro_rules! seed_waits {
     () => {
-        "(s.processed_at IS NOT NULL AND s.seq IN (
+        "(s.processed_at IS NOT NULL AND EXISTS (SELECT 1 FROM reconcile_queue) AND s.seq IN (
             WITH RECURSIVE moved(id, entity) AS (
                 SELECT f.id, f.entity FROM reconcile_queue q
                 CROSS JOIN facts f ON f.id = q.fact
@@ -76,6 +90,12 @@ macro_rules! visible {
 
 /// [`Fact::holds`] over alias `f`.
 pub(crate) const HOLDS: &str = holds!("f", "recorded_at", "superseded_at");
+
+/// [`HOLDS`] without the start of the valid time: the facts that begin after `?1` too.
+pub(super) const HOLDS_OR_BEGINS: &str = concat!(
+    lasts!("f", "recorded_at"),
+    " AND (f.superseded_at IS NULL OR ?2 < f.superseded_at)"
+);
 
 /// A fact over alias `f` that does not wait for the night's judge (ADR-0096 section 1). Every
 /// reader of facts adds it to its query; the edge, the hints, the judge, `forget`, merges and
@@ -130,7 +150,8 @@ pub(super) fn decode_vector_into(b: &[u8], v: &mut Vec<f32>) -> bool {
     rest.is_empty()
 }
 
-pub(super) fn source_kind_str(k: SourceKind) -> &'static str {
+/// The stored name of `k`.
+pub(crate) fn source_kind_str(k: SourceKind) -> &'static str {
     match k {
         SourceKind::Owner => "owner",
         SourceKind::Raw => "raw",
@@ -139,7 +160,8 @@ pub(super) fn source_kind_str(k: SourceKind) -> &'static str {
     }
 }
 
-fn parse_source_kind(s: &str) -> Option<SourceKind> {
+/// The kind stored as `s` ([`source_kind_str`]).
+pub(crate) fn parse_source_kind(s: &str) -> Option<SourceKind> {
     [
         SourceKind::Owner,
         SourceKind::Raw,

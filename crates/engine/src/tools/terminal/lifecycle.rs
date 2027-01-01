@@ -26,6 +26,11 @@ use crate::tools::{file_name, is_py_space, py_splitlines, re, realpath, resolve,
 const EXECUTABLE: &str = "paseka-engine";
 
 const SHELL_EXECUTABLES: [&str; 5] = ["sh", "bash", "dash", "ksh", "zsh"];
+/// Interpreters of other languages, by name without a version: what a heredoc feeds them is not
+/// shell code.
+const OTHER_INTERPRETERS: [&str; 5] = ["python", "node", "perl", "ruby", "php"];
+/// Commands that run the command after them with their own stdin.
+const COMMAND_WRAPPERS: [&str; 6] = ["env", "nice", "nohup", "time", "timeout", "uv"];
 const SHELL_OPTIONS_WITH_VALUES: [&str; 4] = ["-O", "+O", "-o", "+o"];
 const MAX_REFERENCED_SCRIPT_BYTES: usize = 1024 * 1024;
 const MAX_REFERENCED_SCRIPT_DEPTH: usize = 8;
@@ -319,6 +324,7 @@ struct Scan<'a> {
 impl Scan<'_> {
     /// The command, a shell payload or a script it runs, to [`MAX_REFERENCED_SCRIPT_DEPTH`]
     /// levels, may end the unit; deeper nesting and an unreadable special file count as such.
+    #[cold]
     fn unsafe_action(
         &self,
         command: &str,
@@ -330,19 +336,34 @@ impl Scan<'_> {
         if self.scan_with_data_exemption(command) || self.widens(&lines) {
             return true;
         }
+        // The same command as the shell reads it, a `>&` ending none.
+        let bare = lines_without_redirects(command);
+        let bare_lines = bare
+            .as_ref()
+            .map(|bare| segments_of(bare.iter().map(String::as_str)));
+        if let (Some(bare), Some(lines)) = (&bare, &bare_lines)
+            && (self.scan_with_data_exemption(&bare.join("\n")) || self.widens(lines))
+        {
+            return true;
+        }
         if depth >= MAX_REFERENCED_SCRIPT_DEPTH {
             return true;
         }
-        let segments: Vec<&[String]> = lines
-            .iter()
-            .flat_map(|(_, segments)| segments.iter().map(Vec::as_slice))
-            .collect();
-        for payload in shell_payloads(&segments) {
+        let segments = all_segments(&lines);
+        let bare_segments = bare_lines.as_deref().map(all_segments).unwrap_or_default();
+        for payload in shell_payloads(&segments).chain(shell_payloads(&bare_segments)) {
             if self.unsafe_action(payload, cwd, depth + 1, visited) {
                 return true;
             }
         }
-        for script in referenced_scripts(&segments, cwd) {
+        let shell = without_other_code(command);
+        let source = shell.as_deref().unwrap_or(command);
+        let shell_lines = match lines_without_redirects(source) {
+            Some(lines) => Some(segments_of(lines.iter().map(String::as_str))),
+            None => shell.as_deref().map(line_segments),
+        };
+        let run = shell_lines.as_deref().map_or(segments, all_segments);
+        for script in referenced_scripts(&run, cwd) {
             let resolved = realpath(&script);
             if !visited.insert(resolved.clone()) {
                 continue;
@@ -460,6 +481,7 @@ impl Scan<'_> {
     /// `text` with every argument of a data-sink command replaced by `arg`; a line that pipes
     /// into an interpreter, does not tokenize, or whose sink takes an execution-capable argument
     /// stays as it is.
+    #[cold]
     fn mask_data_sink_arguments<'t>(&self, text: &'t str) -> Cow<'t, str> {
         let mut changed = false;
         let mut lines_out = Vec::new();
@@ -730,9 +752,12 @@ fn lines_or_whole(text: &str) -> Vec<&str> {
 
 /// Each tokenizable line of `command`, line continuations removed, with its command segments.
 fn line_segments(command: &str) -> Vec<(String, Vec<Vec<String>>)> {
-    let normalized = command.replace("\\\n", "");
-    lines_or_whole(&normalized)
-        .into_iter()
+    segments_of(lines_or_whole(&command.replace("\\\n", "")).into_iter())
+}
+
+/// Each tokenizable one of `lines` with its command segments.
+fn segments_of<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(String, Vec<Vec<String>>)> {
+    lines
         .filter_map(|line| {
             let tokens = shlex::split(line, CONTROL_CHARS, true)?;
             let mut segments = Vec::new();
@@ -752,6 +777,203 @@ fn line_segments(command: &str) -> Vec<(String, Vec<Vec<String>>)> {
             Some((line.to_owned(), segments))
         })
         .collect()
+}
+
+/// The lines of `command`, line continuations removed, without their `>&` redirects, whose `&` ends
+/// no command; `None` when it has none.
+fn lines_without_redirects(command: &str) -> Option<Vec<String>> {
+    if !command.contains(">&") {
+        return None;
+    }
+    let joined = command.replace("\\\n", "");
+    let lines = lines_or_whole(&joined).into_iter();
+    Some(lines.map(without_redirects).collect())
+}
+
+/// `line` without each `>&` outside quotes, the number of its descriptor and the word it redirects
+/// to. Quotes and escapes are those of [`shlex::split`].
+fn without_redirects(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    let mut quote = None;
+    // Inside the word a `>&` redirects to; its first character is still to come.
+    let (mut target, mut first) = (false, false);
+    while let Some(c) = chars.next() {
+        let blank = matches!(c, ' ' | '\t');
+        if target && quote.is_none() {
+            if blank && first {
+                continue;
+            }
+            if blank || matches!(c, '<' | '>') || CONTROL_CHARS.contains(c) {
+                target = false;
+            }
+            first = false;
+        }
+        let escaped = match (quote, c) {
+            (None | Some('"'), '\\') => chars.next(),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                None
+            }
+            (Some(open), _) if open == c => {
+                quote = None;
+                None
+            }
+            (None, '>') if chars.next_if_eq(&'&').is_some() => {
+                let word = out.trim_end_matches(|c: char| c.is_ascii_digit());
+                if word.is_empty() || word.ends_with([' ', '\t', ';', '&', '|', '(', ')']) {
+                    out.truncate(word.len());
+                }
+                out.push(' ');
+                (target, first) = (true, true);
+                continue;
+            }
+            _ => None,
+        };
+        if !target {
+            out.push(c);
+            out.extend(escaped);
+        }
+    }
+    out
+}
+
+/// The command segments of every line of `lines`.
+fn all_segments(lines: &[(String, Vec<Vec<String>>)]) -> Vec<&[String]> {
+    lines
+        .iter()
+        .flat_map(|(_, segments)| segments.iter().map(Vec::as_slice))
+        .collect()
+}
+
+/// `command` without the bodies of the heredocs that hold code of [`OTHER_INTERPRETERS`], whose
+/// words name no script the shell runs, or `None` when it has no heredoc. A body stays when its
+/// end is not found or the shell would run a substitution in it.
+fn without_other_code(command: &str) -> Option<String> {
+    if !command.contains("<<") {
+        return None;
+    }
+    let mut out = String::with_capacity(command.len());
+    let mut lines = command.split_inclusive('\n');
+    while let Some(line) = lines.next() {
+        let mut opening = line.to_owned();
+        while opening.ends_with("\\\n") {
+            opening.truncate(opening.len() - 2);
+            let Some(next) = lines.next() else { break };
+            opening.push_str(next);
+        }
+        out.push_str(&opening);
+        for heredoc in heredocs(&opening) {
+            let mut body = String::new();
+            let mut end = None;
+            for line in lines.by_ref() {
+                if heredoc.ends_at(line) {
+                    end = Some(line);
+                    break;
+                }
+                body.push_str(line);
+            }
+            let expands = !heredoc.quoted && (body.contains("$(") || body.contains('`'));
+            if !heredoc.other_code || end.is_none() || expands {
+                out.push_str(&body);
+            }
+            // The end stays, so a body whose last line ends in a backslash is joined to it and
+            // not to the command after it.
+            out.push_str(end.unwrap_or_default());
+        }
+    }
+    Some(out)
+}
+
+/// One heredoc a command line opens.
+struct Heredoc {
+    delimiter: String,
+    /// `<<-`: the delimiter may follow tabs.
+    tabs: bool,
+    /// The delimiter is quoted, so the shell expands nothing in the body.
+    quoted: bool,
+    /// Its reader is one of [`OTHER_INTERPRETERS`], on a line that starts no shell.
+    other_code: bool,
+}
+
+impl Heredoc {
+    fn ends_at(&self, line: &str) -> bool {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = if self.tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        };
+        line == self.delimiter
+    }
+}
+
+/// The heredocs `line` opens, in order.
+fn heredocs(line: &str) -> Vec<Heredoc> {
+    if !line.contains("<<") {
+        return Vec::new();
+    }
+    let Some(tokens) = shlex::split(line, CONTROL_CHARS, true) else {
+        return Vec::new();
+    };
+    let program = |token: &String| file_name(Path::new(before_redirect(token)));
+    let starts_shell = tokens
+        .iter()
+        .any(|token| SHELL_EXECUTABLES.contains(&program(token).as_str()));
+    let quoted = quotes_every_delimiter(line);
+    let mut found = Vec::new();
+    for segment in tokens.split(|token| is_control(token)) {
+        let interpreter = |token: &String| {
+            let name = program(token);
+            let name = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+            OTHER_INTERPRETERS.contains(&name)
+        };
+        let command = command_token_index(segment).map_or(&[][..], |at| &segment[at..]);
+        let other_code = !starts_shell
+            && command.split_first().is_some_and(|(first, arguments)| {
+                interpreter(first)
+                    || (COMMAND_WRAPPERS.contains(&program(first).as_str())
+                        && arguments.iter().any(interpreter))
+            });
+        for (at, token) in segment.iter().enumerate() {
+            let Some((_, word)) = token.split_once("<<") else {
+                continue;
+            };
+            if word.starts_with('<') {
+                continue;
+            }
+            let tabs = word.starts_with('-');
+            let word = before_redirect(word.strip_prefix('-').unwrap_or(word));
+            let delimiter = if word.is_empty() {
+                segment.get(at + 1).map_or("", |next| before_redirect(next))
+            } else {
+                word
+            };
+            found.push(Heredoc {
+                delimiter: delimiter.to_owned(),
+                tabs,
+                quoted,
+                other_code,
+            });
+        }
+    }
+    found
+}
+
+/// The word of `token` before a redirection written without a blank.
+fn before_redirect(token: &str) -> &str {
+    token.split(['<', '>']).next().unwrap_or_default()
+}
+
+/// Whether every heredoc `line` opens has a delimiter that starts with a quote or an escape, so
+/// that the shell expands nothing in the bodies.
+fn quotes_every_delimiter(line: &str) -> bool {
+    line.match_indices("<<").all(|(at, _)| {
+        line[at + 2..]
+            .trim_start_matches('-')
+            .trim_start_matches([' ', '\t'])
+            .starts_with(['\'', '"', '\\'])
+    })
 }
 
 fn is_control(token: &str) -> bool {

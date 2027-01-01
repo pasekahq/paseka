@@ -1,12 +1,13 @@
 """The dispatcher tick reads hive.db through indexes, not full table scans."""
 import re
 
+import pytest
 from test_hive import env, mk  # noqa: F401
-from hive import store
+from hive import liveness, store
 
 
 # Read once per started head to weigh the vendors, not in every tick; no index has their columns.
-HEAD_PICK = ('SELECT count(*) FROM runs WHERE vendor=', "SELECT vendor FROM runs WHERE role='worker' ORDER BY id DESC LIMIT")
+HEAD_PICK = ('SELECT count(*) FROM runs WHERE vendor=', "SELECT vendor FROM runs WHERE role='worker' AND vendor IN (")
 
 
 def plans(conn, work):
@@ -22,9 +23,14 @@ def plans(conn, work):
             if re.match(r'\s*(SELECT|UPDATE|DELETE|WITH)\b', sql) and 'journal_watch' not in sql}
 
 
-def test_every_statement_of_a_tick_uses_an_index(env, monkeypatch):  # noqa: F811
-    """Two ticks over a new card, a waiting one and a finished run: the statements the dispatcher really sends."""
+@pytest.mark.parametrize('units', [0, 2])
+def test_every_statement_of_a_tick_uses_an_index(env, tmp_path, monkeypatch, units):  # noqa: F811
+    """Two ticks over a new card, a waiting one and a finished run: the statements the dispatcher really sends, on a host
+    with and without live units of runs."""
     _, conn, d = env
+    d.cgroup_root = tmp_path / 'cgroup'
+    for n in range(units):
+        (liveness.manager_cgroup(d.cgroup_root) / 'app.slice' / f'hive-run-{n + 100}.service').mkdir(parents=True)
     monkeypatch.setattr(d, 'spawn', lambda *args: None)
     first = mk(conn, '[ok] first')
     d.tick()
@@ -38,6 +44,13 @@ def test_every_statement_of_a_tick_uses_an_index(env, monkeypatch):  # noqa: F81
     used = ' '.join(step for plan in seen.values() for step in plan)
     assert {name for name in ('cards_by_state', 'cards_recheck_due', 'runs_by_card', 'runs_by_status', 'runs_unhandled',
                               'outbox_unpublished', 'events_card') if name not in used} == set()
+
+
+def test_the_ended_runs_of_a_card_are_looked_up_by_the_card(env):  # noqa: F811
+    _, conn, d = env
+    units = {f'hive-run-{n}': None for n in range(8)}
+    [plan] = plans(conn, lambda: d.ended_with_unit('h_00000000', units)).values()
+    assert 'INDEX runs_by_card (card_id=?)' in ' '.join(plan)
 
 
 def test_the_instances_of_a_series_are_read_from_their_covering_index(tmp_path):

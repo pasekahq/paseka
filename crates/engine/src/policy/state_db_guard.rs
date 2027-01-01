@@ -15,7 +15,9 @@ use paseka_contracts::generated::c4g::ToolCall;
 use serde_json::Value;
 
 use super::{Policy, Verdict};
-use crate::tools::{PATCH, TERMINAL, WRITE_FILE, basename, normalize, resolve};
+use crate::tools::{
+    PATCH, TERMINAL, WRITE_FILE, basename, header_paths, link_end, normalize, resolve,
+};
 
 /// Commands that only copy or inspect a file.
 const READ_ONLY: [&str; 5] = ["cp", "ls", "stat", "du", "sha256sum"];
@@ -200,11 +202,12 @@ impl StateDbGuard {
         ))
     }
 
-    /// `target`, lexically, through symlinked directories or as an existing symlink of any
-    /// name, is the database or a sidecar.
+    /// `target`, lexically, through symlinked directories or as a symlink of any name, dangling
+    /// too, is the database or a sidecar.
     fn protects(&self, target: &Path) -> bool {
         let target = normalize(target);
         self.is_db_file(&target)
+            || self.is_db_file(&link_end(&target))
             || target
                 .canonicalize()
                 .is_ok_and(|real| self.is_db_file(&real))
@@ -237,32 +240,38 @@ impl Policy for StateDbGuard {
         let field = |name: &str| call.input.get(name).and_then(Value::as_str);
         match call.name.as_str() {
             TERMINAL => field("command").map_or(Verdict::Allow, |c| self.check_shell(c, cwd)),
-            WRITE_FILE | PATCH => match field("path") {
-                Some(path) if self.protects(&resolve(cwd, path)) => Verdict::Deny(format!(
-                    "{path} is the live session database or its sidecar and must not be written"
-                )),
-                _ => Verdict::Allow,
-            },
+            WRITE_FILE | PATCH => {
+                let headers = field("patch").map(header_paths).unwrap_or_default();
+                let mut paths =
+                    (field("path").into_iter()).chain(headers.into_iter().map(|(path, _)| path));
+                match paths.find(|path| self.protects(&resolve(cwd, path))) {
+                    Some(path) => Verdict::Deny(format!(
+                        "{path} is the live session database or its sidecar and must not be written"
+                    )),
+                    None => Verdict::Allow,
+                }
+            }
             _ => Verdict::Allow,
         }
     }
 }
 
-/// One shell word with the facts the guard needs about it.
+/// One shell word with the facts the guards need about it.
 #[derive(Debug, Default)]
-struct Word {
-    text: String,
+pub(super) struct Word {
+    pub(super) text: String,
     /// Holds a `$` or backtick outside single quotes.
-    expands: bool,
+    pub(super) expands: bool,
     /// Holds an unquoted `*`, `?`, `[` or `{` (bash expands braces even when run as sh).
     glob: bool,
     /// Target of a redirection.
-    redirect: bool,
+    pub(super) redirect: bool,
 }
 
 /// Simple commands of `command`, split at operators, newlines, subshells and command
 /// substitutions; `None` on an unterminated quote.
-fn lex(command: &str) -> Option<Vec<Vec<Word>>> {
+#[cold]
+pub(super) fn lex(command: &str) -> Option<Vec<Vec<Word>>> {
     let mut segments = Vec::new();
     let mut segment: Vec<Word> = Vec::new();
     let mut word: Option<Word> = None;

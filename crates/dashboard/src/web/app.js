@@ -39,6 +39,7 @@
     I.setLang(lang);
     document.documentElement.setAttribute('lang', I.lang());
     document.title = t('brand');
+    document.getElementById('skip').textContent = t('skip');
   }
 
   applyLang(store.get('lang') || document.documentElement.getAttribute('lang') || 'ru');
@@ -72,8 +73,8 @@
     return send(method, url, body);
   }
 
-  // Every deadline of the server is 30 s at most: an answer still missing after this is lost, and the page says so
-  // instead of staying on "Loading…".
+  // Every deadline of the server is 40 s at most, that of a batch of calls; only Home on a host out of threads may take
+  // longer. An answer still missing after this is lost, and the page says so instead of staying on "Loading…".
   const ANSWER_MS = 45000;
 
   function send(method, url, body) {
@@ -196,7 +197,13 @@
   }
 
   function refreshSettings() {
-    return api('GET', '/api/settings').then(function (settings) { state.settings = settings; }, function () {});
+    return api('GET', '/api/settings').then(takeSettings, function () {});
+  }
+
+  // A plugin's page on today goes on with the new day; another day stays, the owner picked it.
+  function takeSettings(settings) {
+    if (state.day && state.day === logicalToday()) state.day = settings.today || null;
+    state.settings = settings;
   }
 
   // Settings and plugins do not depend on each other: ask for both at once, so a tab change costs
@@ -413,6 +420,15 @@
   }
 
   // ---------- the agents' board ----------
+
+  // How long agents took to start in the last day, a line for each part the hive measured.
+  function startLatency(figures) {
+    const words = function (seconds) { return seconds < 59.5 ? t('dur_s', { n: Math.round(seconds) }) : duration(seconds + 0.5); };
+    const line = function (key, part) {
+      return part ? h('p.small.muted.board-starts', { text: t(key, { n: part.n, half: words(part.p50_s), most: words(part.p95_s) }) }) : null;
+    };
+    return [line('board_starts_wait', (figures || {}).slot_wait), line('board_starts_up', (figures || {}).bring_up)];
+  }
 
   function waitText(wait) {
     if (!wait) return '';
@@ -700,12 +716,17 @@
     const questions = h('span.due.due-today.board-questions', { hidden: true });
     V.append(head, [questions, status]);
     const grid = h('div.board', null, h('p.muted', { text: t('loading') }));
-    main.appendChild(grid);
+    const starts = h('div');
+    V.append(main, [grid, starts]);
     let board = null;
     let doneToday = [];
+    // Whether the owner has each column's long list open, by its key: the board is drawn again every 30 s.
+    const opened = {};
     const show = function () {
       if (!board) return;
       V.clear(grid);
+      V.clear(starts);
+      V.append(starts, startLatency(board.start_latency));
       const drawn = agentColumns(board, doneToday);
       // One count of the questions, whichever column their cards are in.
       const asked = drawn.reduce(function (n, col) { return n + col.cards.filter(function (x) { return asksOwner(x.card); }).length; }, 0);
@@ -716,7 +737,7 @@
         grid.appendChild(h('section.bcol.bcol-' + col.key, { 'aria-label': t('board_col_' + col.key) },
           h('h2.bcol-head', null, h('span', { text: t('board_col_' + col.key) }),
             h('span.bcol-count', { text: String(col.count) })),
-          cards.length ? V.fold(h('ul.bcol-list'), cards, col.key === 'done' ? 8 : 30) : h('p.empty.small', { text: t('board_empty') })));
+          cards.length ? V.fold(h('ul.bcol-list'), cards, col.key === 'done' ? 8 : 30, false, opened[col.key] || (opened[col.key] = { open: false })) : h('p.empty.small', { text: t('board_empty') })));
       });
     };
     let again = null;
@@ -734,6 +755,7 @@
         board = null;
         status.textContent = '';
         questions.hidden = true;
+        V.clear(starts);
         V.clear(grid);
         grid.appendChild(h('p.notice', { text: err.code === 'not_configured' ? t('board_not_configured') : t('board_unavailable') }));
       });
@@ -1725,7 +1747,7 @@
         api('POST', '/api/plugins/' + encodeURIComponent(p.name) + '/toggle', { enabled: true }).then(function (entry) {
           state.views = {};
           Object.assign(p, entry || { enabled: true });
-          render();
+          if (button.isConnected) render();
         }, function (err) { button.disabled = false; note.textContent = t('fn_failed', { m: err.message }); });
       },
     });
@@ -1763,19 +1785,20 @@
       if (!state.day) state.day = today;
       const draw = function () {
         const batched = callBatcher();
+        // The day of this drawing: a later save asks for its data, not for that of a day that began meanwhile.
+        const day = state.day;
         const ctx = {
           plugin: name,
-          day: state.day,
+          day: day,
           today: today,
           api: api,
           callTool: callTool,
           pluginTitle: pluginTitle,
-          substitute: function (args) { return substitute(args, state.day, today); },
+          substitute: function (args) { return substitute(args, day, today); },
           call: function (comp, extra) {
-            const args = Object.assign({}, substitute(comp.args || {}, state.day, today), extra || {});
+            const args = Object.assign({}, substitute(comp.args || {}, day, today), extra || {});
             return batched(comp.plugin || name, comp.tool, args);
           },
-          refresh: draw,
         };
         // A day picked in a table (a `matrix` row) becomes the day bar's day, as its arrows do.
         if (V.usesDay(spec)) {
@@ -1842,13 +1865,13 @@
     hostDown(main);
     // This browser's preferences: the language and the calendar's week.
     const browser = block(t('set_browser'), '.blk-browser');
-    const langSelect = h('select', { id: 'lang' }, I.LANGS.map(function (l) { return h('option', { value: l, text: l === 'ru' ? 'Русский' : 'English' }); }));
+    const langSelect = h('select', { id: 'lang' }, I.LANGS.map(function (l) { return h('option', { value: l, text: I.LANG_NAMES[l] }); }));
     langSelect.value = I.lang();
     langSelect.addEventListener('change', function () {
       store.set('lang', langSelect.value);
       applyLang(langSelect.value);
       renderChrome();
-      loadPlugins().then(render, render);
+      renderAfter(loadPlugins());
     });
     // The calendar's week (ADR-0187): the last 7 days by default, or from Monday or from Sunday; this browser's choice.
     const weekSelect = h('select', { id: 'week' }, C.WEEK_MODES.map(function (m) { return h('option', { value: m, text: t('set_week_' + m) }); }));
@@ -1866,6 +1889,7 @@
     const time = block(t('set_core'), '.blk-time');
     const quiet = h('dd.quiet-window', null, h('span.muted', { text: t('loading') }));
     const evening = h('dd.summary-time');
+    const style = h('dd.summary-style');
     const morning = h('dd.summary-time');
     const summary = h('div.core-settings');
     V.append(time, [
@@ -1874,6 +1898,7 @@
         h('dt', { text: t('set_day_start') }), h('dd', null, s.day_start || t('set_unset_day'), h('span.small.muted', { text: ' ' + t('set_day_start_note') })),
         h('dt', { text: t('set_quiet') }), quiet,
         h('dt', { text: t('set_summary_time') }), evening,
+        h('dt', { id: 'summary-style-l', text: t('set_summary_style') }), style,
         h('dt', { text: t('set_morning_time') }), morning),
       h('p.small.muted', { text: t('set_readonly') }),
       summary,
@@ -1888,6 +1913,7 @@
       V.clear(quiet);
       quietWindow(quiet, byKey);
       summaryTime(evening, byKey.summary_time, 'set_summary_time', 'set_summary_note');
+      summaryStyle(style, byKey.summary_style);
       summaryTime(morning, byKey.morning_summary_time, 'set_morning_time', 'set_morning_note');
       // A core setting no block draws yet still has its generic form.
       const rest = list.filter(function (e) { return OWN_KEYS.indexOf(e.key) < 0; });
@@ -1922,7 +1948,7 @@
     'goal_nudges_lone_message', 'goal_nudges_max_per_day', 'goal_nudges_min_gap_hours',
     'aim_reminders', 'aim_reminders_step_days', 'aim_reminders_step_every_days',
     'aim_reminders_due_days', 'aim_reminders_silence_days', 'aim_reminders_still_needed_days'];
-  const OWN_KEYS = ['summary_time', 'morning_summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
+  const OWN_KEYS = ['summary_time', 'summary_style', 'morning_summary_time', 'quiet_start', 'quiet_end'].concat(GOAL_KEYS);
 
   // One core setting saved by the host, which checks and refuses it; the note says how it went.
   function coreSave(key, value, note) {
@@ -1937,8 +1963,17 @@
     });
   }
 
+  // `HH:MM` as minutes after midnight, and minutes of any day as `HH:MM`.
+  function minutesOf(hhmm) { return Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5)); }
+  function clockOf(minutes) {
+    const m = (minutes + 1440) % 1440;
+    return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  }
+
   // The quiet window: from and until in one row. The host refuses an empty window, so the two
-  // values are sent in the order that never makes the window empty on the way.
+  // values are sent in the order that never makes the window empty on the way; when they swap
+  // places either order does, so the start first moves to the middle of the window, which leaves
+  // no window of nearly the whole day behind when a later save fails.
   function quietWindow(dd, byKey) {
     const from = byKey.quiet_start;
     const until = byKey.quiet_end;
@@ -1949,21 +1984,31 @@
     const now = { quiet_start: from.value, quiet_end: until.value };
     const save = function () {
       const want = { quiet_start: a.value, quiet_end: b.value };
-      const order = want.quiet_start === now.quiet_end ? ['quiet_end', 'quiet_start'] : ['quiet_start', 'quiet_end'];
+      const steps = [['quiet_start', want.quiet_start], ['quiet_end', want.quiet_end]];
+      if (want.quiet_start === now.quiet_end) steps.reverse();
+      if (want.quiet_start === now.quiet_end && want.quiet_end === now.quiet_start && now.quiet_start !== now.quiet_end) {
+        const start = minutesOf(now.quiet_start);
+        const half = Math.floor((minutesOf(now.quiet_end) - start + 1440) % 1440 / 2);
+        // A window of one minute has no middle: the minute before it is as good.
+        steps.unshift(['quiet_start', clockOf(start + (half || -1))]);
+      }
       const step = function (i) {
-        if (i === order.length) return Promise.resolve();
-        const key = order[i];
-        if (want[key] === now[key]) return step(i + 1);
-        return coreSave(key, want[key], note).then(function (saved) {
-          now[key] = saved && typeof saved.value === 'string' ? saved.value : want[key];
+        if (i === steps.length) return Promise.resolve();
+        const key = steps[i][0];
+        const value = steps[i][1];
+        if (value === now[key]) return step(i + 1);
+        return coreSave(key, value, note).then(function (saved) {
+          now[key] = saved && typeof saved.value === 'string' ? saved.value : value;
           return step(i + 1);
         });
       };
-      step(0).then(function () { note.textContent = t('settings_saved'); }, function () { /* the note says why */ });
+      button.disabled = true;
+      step(0).then(function () { note.textContent = t('settings_saved'); }, function () { /* the note says why */ })
+        .then(function () { button.disabled = false; });
     };
+    const button = h('button.btn.btn-small', { type: 'button', text: t('settings_save'), onclick: save });
     V.append(dd, [
-      h('span.setting-row', null, a, h('span.range-dash', { text: '–' }), b,
-        h('button.btn.btn-small', { type: 'button', text: t('settings_save'), onclick: save }), note),
+      h('span.setting-row', null, a, h('span.range-dash', { text: '–' }), b, button, note),
       h('span.small.muted.quiet-note', { text: t('set_quiet_note') }),
     ]);
   }
@@ -1981,20 +2026,53 @@
     ]);
   }
 
+  // Saves core settings under `note`: `save(entry, value, draw)` sends the saves of one setting one after another, so
+  // the last one is stored last, keeps the stored value in `entry` and calls `draw` once none is left, so the control
+  // shows what is stored after a failed save too.
+  function settingSaver(note) {
+    const last = {};
+    return function (entry, value, draw) {
+      const send = function () {
+        return coreSave(entry.key, value, note).then(function (saved) {
+          entry.value = saved && typeof saved.value === 'string' ? saved.value : value;
+        }, function () { /* the note says why */ });
+      };
+      const mine = (last[entry.key] ? last[entry.key].then(send) : send()).then(function () {
+        if (last[entry.key] !== mine) return;
+        delete last[entry.key];
+        draw();
+      });
+      last[entry.key] = mine;
+    };
+  }
+
+  // One radio per value of the setting `entry`, saved at once by `save`; `text(label)` draws the words of one.
+  function settingRadios(entry, save, text) {
+    const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
+    const inputs = (entry.options || []).map(function (o) {
+      const input = h('input', { type: 'radio', name: entry.key, id: entry.key + '-' + o, value: o, checked: entry.value === o });
+      input.addEventListener('change', function () { if (input.checked) save(entry, o, draw); });
+      return input;
+    });
+    const draw = function () { inputs.forEach(function (input) { input.checked = input.value === entry.value; }); };
+    return inputs.map(function (input, i) {
+      return h('label.choice-item', { for: input.id }, input, text(labels[i] || input.value));
+    });
+  }
+
+  // Who writes the evening summary (ADR-0203): one radio per value, saved at once.
+  function summaryStyle(dd, entry) {
+    if (!entry) { dd.appendChild(h('span.muted', { text: '—' })); return; }
+    const note = h('span.form-status', { role: 'status' });
+    const items = settingRadios(entry, settingSaver(note), function (label) { return h('span.choice-text', { text: label }); });
+    V.append(dd, [h('div', { role: 'group', 'aria-labelledby': 'summary-style-l' }, items),
+      h('span.small.muted', { text: t('set_summary_style_note') }), note]);
+  }
+
   // A labelled row of the block: the name on the left, the group of choices on the right.
   function goalRow(id, label, items) {
     return [h('span.gn-label', { id: id + '-l', text: label }),
       h('div.gn-group.' + id, { role: 'group', 'aria-labelledby': id + '-l' }, items)];
-  }
-
-  // One radio per value of an enum setting; a change is saved at once.
-  function goalRadios(entry, legend, save, cls) {
-    const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
-    return goalRow(cls, legend, (entry.options || []).map(function (o, i) {
-      const input = h('input', { type: 'radio', name: entry.key, id: entry.key + '-' + o, value: o, checked: entry.value === o });
-      input.addEventListener('change', function () { if (input.checked) save(entry.key, o); });
-      return h('label.choice-item', { for: input.id }, input, h('span.choice-text', null, h('b', { text: labels[i] || o })));
-    }));
   }
 
   // "Do not remind about": one checkbox per plugin that is on and has goals (the host lists those
@@ -2002,14 +2080,18 @@
   function goalExclude(entry, save) {
     const on = state.plugins ? state.plugins.filter(function (p) { return p.enabled; }).map(function (p) { return p.name; }) : null;
     const labels = Array.isArray(entry.option_labels) ? entry.option_labels : [];
-    const stored = String(entry.value || '').split(',').map(function (v) { return v.trim(); }).filter(Boolean);
+    const values = function () { return String(entry.value || '').split(',').map(function (v) { return v.trim(); }).filter(Boolean); };
+    const stored = values();
     const shown = (entry.options || []).filter(function (o) { return !on || on.indexOf(o) >= 0; });
     const hidden = stored.filter(function (v) { return shown.indexOf(v) < 0; });
     const boxes = shown.map(function (o) {
       const input = h('input', { type: 'checkbox', id: 'gn-ex-' + o, value: o, checked: stored.indexOf(o) >= 0 });
       input.addEventListener('change', function () {
         const picked = boxes.filter(function (b) { return b.checked; }).map(function (b) { return b.value; });
-        save(entry.key, hidden.concat(picked).join(','));
+        save(entry, hidden.concat(picked).join(','), function () {
+          const kept = values();
+          boxes.forEach(function (b) { b.checked = kept.indexOf(b.value) >= 0; });
+        });
       });
       return input;
     });
@@ -2025,34 +2107,38 @@
     box.appendChild(title);
     if (!byKey.goal_nudges) { box.appendChild(h('p.muted', { text: t('goals_unavailable') })); return; }
     const note = h('p.form-status.gn-note', { role: 'status' });
-    const save = function (key, value) {
-      return coreSave(key, value, note).then(function (saved) {
-        if (byKey[key]) byKey[key].value = saved && typeof saved.value === 'string' ? saved.value : value;
-      }, function () { /* the note says why */ });
+    const save = settingSaver(note);
+    // Saves the check box `input` of the setting `key`; `drawn` follows the box back to the stored value.
+    const saveChecked = function (input, key, drawn) {
+      save(byKey[key], input.checked ? 'true' : 'false', function () {
+        input.checked = byKey[key].value === 'true';
+        if (drawn) drawn();
+      });
     };
     const on = h('input.switch', { type: 'checkbox', id: 'goal_nudges', role: 'switch', checked: byKey.goal_nudges.value === 'true' });
     const body = h('div.gn-body');
     const dim = function () { box.classList.toggle('is-off', !on.checked); };
-    on.addEventListener('change', function () { dim(); save('goal_nudges', on.checked ? 'true' : 'false'); });
-    if (byKey.goal_nudges_intensity) V.append(body, goalRadios(byKey.goal_nudges_intensity, t('goals_often'), save, 'gn-often'));
+    on.addEventListener('change', function () { dim(); saveChecked(on, 'goal_nudges', dim); });
+    if (byKey.goal_nudges_intensity) V.append(body, goalRow('gn-often', t('goals_often'), settingRadios(byKey.goal_nudges_intensity, save, function (label) {
+      return h('span.choice-text', null, h('b', { text: label }));
+    })));
     if (byKey.goal_nudges_exclude) V.append(body, goalExclude(byKey.goal_nudges_exclude, save));
     if (byKey.goal_nudges_lone_message) {
       const lone = h('input', { type: 'checkbox', id: 'goal_nudges_lone_message', checked: byKey.goal_nudges_lone_message.value === 'true' });
-      lone.addEventListener('change', function () { save('goal_nudges_lone_message', lone.checked ? 'true' : 'false'); });
+      lone.addEventListener('change', function () { saveChecked(lone, 'goal_nudges_lone_message'); });
       body.appendChild(h('label.choice-item.gn-lone', { for: lone.id }, lone, h('span.choice-text', { text: t('goals_lone') })));
     }
     // The core goals' reminders share the channel and its limits; their cadence is under "More".
     if (byKey.aim_reminders) {
       const aims = h('input', { type: 'checkbox', id: 'aim_reminders', checked: byKey.aim_reminders.value === 'true' });
-      aims.addEventListener('change', function () { save('aim_reminders', aims.checked ? 'true' : 'false'); });
+      aims.addEventListener('change', function () { saveChecked(aims, 'aim_reminders'); });
       body.appendChild(h('label.choice-item.gn-lone', { for: aims.id }, aims, h('span.choice-text', { text: t('aims_on') })));
     }
     const number = function (key, pre, post) {
       const entry = byKey[key];
       if (!entry) return null;
       const input = h('input', { type: 'number', id: key, min: '1', step: '1', value: entry.value || '', title: t('goals_more_note') });
-      // A refused value leaves the field at the stored one (save resolves either way, with byKey current).
-      input.addEventListener('change', function () { save(key, input.value.trim()).then(function () { input.value = byKey[key].value; }); });
+      input.addEventListener('change', function () { save(entry, input.value.trim(), function () { input.value = entry.value; }); });
       return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
     };
     // A cadence value: a number of days, or days separated by commas; empty restores the default.
@@ -2062,7 +2148,7 @@
       const attrs = { type: type, id: key, value: entry.value || '', placeholder: entry.default || '', title: t('aims_more_note') };
       if (type === 'number') { attrs.min = '1'; attrs.step = '1'; }
       const input = h('input', attrs);
-      input.addEventListener('change', function () { save(key, input.value.trim()).then(function () { input.value = byKey[key].value; }); });
+      input.addEventListener('change', function () { save(entry, input.value.trim(), function () { input.value = entry.value; }); });
       return h('label.gn-num', { for: key }, t(pre) + ' ', input, ' ' + t(post));
     };
     body.appendChild(h('details.gn-more', null, h('summary', { text: t('goals_more') }),
@@ -2111,7 +2197,8 @@
 
   // ---------- Settings → search over every setting (ADR-0130 section 10) ----------
 
-  function norm(text) { return String(text || '').toLowerCase().replace(/ё/g, 'е'); }
+  // Lower case, with the Russian letter yo as ye, as most people type it.
+  function norm(text) { return String(text || '').toLowerCase().replace(/\u0451/g, '\u0435'); }
 
   // Every general setting by its words: its section, its name, the words of its values and where it lives.
   function generalSettings() {
@@ -2119,10 +2206,11 @@
     const browser = t('set_browser');
     const goals = t('set_goals');
     const list = [
-      { section: browser, title: t('set_language'), words: t('set_language_words') + ' Русский English ' + t('set_language_note', { l: '' }), href: '#/settings' },
+      { section: browser, title: t('set_language'), words: t('set_language_words') + ' ' + Object.values(I.LANG_NAMES).join(' ') + ' ' + t('set_language_note', { l: '' }), href: '#/settings' },
       { section: t('set_core'), title: t('set_timezone'), words: s.timezone || t('set_unset_tz'), href: '#/settings' },
       { section: t('set_core'), title: t('set_day_start'), words: (s.day_start || '') + ' ' + t('set_day_start_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_summary_time'), words: t('set_summary_words') + ' ' + t('set_summary_note'), href: '#/settings' },
+      { section: t('set_core'), title: t('set_summary_style'), words: t('set_summary_style_words') + ' ' + t('set_summary_style_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_morning_time'), words: t('set_morning_words') + ' ' + t('set_morning_note'), href: '#/settings' },
       { section: t('set_core'), title: t('set_quiet'), words: t('set_quiet_words') + ' ' + t('set_quiet_note'), href: '#/settings' },
       { section: goals, title: t('goals_on'), words: t('goals_words') + ' goal_nudges', href: '#/settings' },
@@ -2288,24 +2376,20 @@
     body.appendChild(box);
     api('GET', '/api/plugins/' + encodeURIComponent(p.name) + '/view/settings').then(function (spec) {
       const today = logicalToday();
-      const draw = function () {
-        V.renderView(box, spec, {
-          plugin: p.name,
-          day: today,
-          today: today,
-          api: api,
-          callTool: callTool,
-          pluginTitle: pluginTitle,
-          listOnOpen: true,
-          substitute: function (args) { return substitute(args, today, today); },
-          call: function (comp, extra) {
-            const args = Object.assign({}, substitute(comp.args || {}, today, today), extra || {});
-            return callTool(comp.plugin || p.name, comp.tool, args);
-          },
-          refresh: draw,
-        });
-      };
-      draw();
+      V.renderView(box, spec, {
+        plugin: p.name,
+        day: today,
+        today: today,
+        api: api,
+        callTool: callTool,
+        pluginTitle: pluginTitle,
+        listOnOpen: true,
+        substitute: function (args) { return substitute(args, today, today); },
+        call: function (comp, extra) {
+          const args = Object.assign({}, substitute(comp.args || {}, today, today), extra || {});
+          return callTool(comp.plugin || p.name, comp.tool, args);
+        },
+      });
     }, function (err) {
       if (err.status === 401) return;
       box.appendChild(h('p.comp-error', { text: t('error', { m: err.message }) }));
@@ -2966,14 +3050,39 @@
     renderTop();
     renderNav();
     renderFoot();
-    const skip = document.getElementById('skip');
-    if (skip) skip.textContent = t('skip');
+  }
+
+  // The pages drawn from the logical today that are drawn again when it has changed; a plugin's settings are not, they
+  // would drop what is being edited.
+  function showsToday(parts) {
+    return ['', 'functions', 'calendar', 'day', 'goals', 'tab'].indexOf(parts[0] || '') >= 0 || (parts[0] === 'people' && Boolean(parts[1]));
+  }
+
+  // The fields of the page the owner has typed in.
+  let typed = [];
+  function holdsText() {
+    typed = typed.filter(function (field) { return field.isConnected; });
+    return typed.some(function (field) { return Boolean(field.value); });
+  }
+
+  let drawnDay = '';
+  let askingDay = false;
+  // A page left open past the end of the logical day still shows the old one: when it comes back to the front, the
+  // settings say which day it is. A page with a text not sent yet stays, with its day, until it comes back without one.
+  function followDay() {
+    if (document.hidden || askingDay || !state.session || !showsToday(route())) return;
+    askingDay = true;
+    refreshSettings().then(function () {
+      askingDay = false;
+      if (logicalToday() !== drawnDay && showsToday(route()) && !holdsText()) render();
+    });
   }
 
   function render() {
     const parts = route();
     if (parts[0] === 'login' && parts[1]) { login(parts[1]); return; }
     if (!state.session) return;
+    drawnDay = logicalToday();
     renderChrome();
     switch (parts[0] || '') {
       case '': renderHome(); break;
@@ -3026,7 +3135,7 @@
     send('GET', chosen ? apiUrl('/api/bootstrap') : '/api/bootstrap').then(function (boot) {
       state.session = boot.session;
       if (!chosen) applyLang(boot.session.language);
-      state.settings = boot.settings;
+      takeSettings(boot.settings);
       if (Array.isArray(boot.plugins)) {
         state.plugins = boot.plugins;
         state.pluginsError = null;
@@ -3054,18 +3163,32 @@
     }
   });
 
+  // Draws the page after `reading`, unless another one was opened meanwhile.
+  let navigation = 0;
+  function renderAfter(reading) {
+    const n = navigation;
+    const draw = function () { if (n === navigation) render(); };
+    reading.then(draw, draw);
+  }
+
   window.addEventListener('hashchange', function () {
     const parts = route();
+    navigation += 1;
     if (parts[0] === 'login') { render(); return; }
     // A link that names its day wins over the day chosen before it; `renderTab` reads it once, so the day bar moves on from it.
     if (parts[0] !== 'tab' || routeQuery().day) state.day = null;
     prefetchPage(parts);
     // Today, the goals, a person's card, the calendar and a day page read the logical today, which the shell's settings give.
     if (!parts.length || parts[0] === 'functions' || parts[0] === 'tab' || parts[0] === '' || parts[0] === 'goals' || (parts[0] === 'people' && parts[1]) || parts[0] === 'calendar' || parts[0] === 'day' || (parts[0] === 'settings' && (parts[1] === 'plugins' || parts[1] === 'connectors'))) {
-      refreshShell().then(render, render);
+      renderAfter(refreshShell());
     } else {
       render();
     }
   });
+  document.getElementById('main').addEventListener('input', function (ev) {
+    if (typed.indexOf(ev.target) < 0) typed.push(ev.target);
+  });
+  document.addEventListener('visibilitychange', followDay);
+  window.addEventListener('focus', followDay);
   boot();
 })();

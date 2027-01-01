@@ -193,9 +193,9 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
 4. **The inbox**'s `uncertain` events are read through the core's CLI as JSON, the way `paseka
    status` reads it.
 5. `collect` and `approve`, `reject`, `forget` are the store's only writers, one at a time under a
-   lock file (ADR-0108). `collect` keeps a cursor per source (the journal file's inode and offset,
-   rotation included; the newest card time; the newest event id) and is idempotent: a rerun over
-   the same input changes nothing.
+   lock file (ADR-0108). `collect` keeps a cursor per source (the journal file's inode, the
+   hash of its first line and the offset, rotation included; the newest card time; the newest event
+   id) and is idempotent: a rerun over the same input changes nothing.
 
 ### 5. The local store and what the owner sees
 
@@ -340,7 +340,7 @@ reference's tool surface and is recorded as a deviation in the engine's ADR when
      the channel. Its answer must be the `story` object of the contract (item 9), forced by the
      request's structured output where the route supports it and validated after; anything else is
      a failed draft. A failed draft is retried once; then the owner gets the report with the
-     technical context and their own words only, marked "the model could not draft this".
+     technical context and their own words only, marked "without a description by the model".
    - The drafter is told to describe in general terms, not to quote, and to leave out names,
      numbers, addresses and anything secret. Item 5 enforces what of this can be checked.
 4. **Cost.** A draft is paid from the owner's qb, like a turn.
@@ -671,16 +671,21 @@ The whole record is in `archive/`; what holds of it:
   every command is one short process. The upload is a program of its own (ADR-0137).
 - Decision 2: the store is `<state>/paseka/feedback`: `feedback.sqlite`, mode 0600, under the lock
   file `feedback.lock`, which every writer holds; the spool of marks; `out/` with exported
-  documents. Turns are kept 90 days, the projected days and what left the host 400 days.
+  documents. Turns are kept 90 days, the projected days and what left the host 400 days. Since
+  2026-12-29 (#1164) a sent, rejected or expired report and a replaced document go 90 days after
+  that, such a batch after 400, and an approved document stays until it is sent; `forget` leaves
+  no deleted text in the store's files, and `forget --all` also empties the spool and `out/`.
 - Decision 3: `mark` writes one file and opens no database. `approve` and `reject` act only on a
-  `pending` document whose sha256 starts with the given prefix of at least 8 hex digits. `approve`
+  `pending` document whose sha256 starts with the given prefix of at least 8 hex digits; `reject`
+  also takes back an `approved` one that is not sent yet (2026-12-29, #1214). `approve`
   first parses the stored bytes into the closed C13 or C14 type and rebuilds them: other bytes are
   refused, as are an expired (7 days) or replaced document. What leaves is the approved bytes.
 - Decision 4: a mark names the C6 turn of its message. One without a turn attaches to the newest
   turn that started before it; one whose turn no journal line names waits 10 minutes for it first.
 - Decision 6: the days of the aggregates and a batch's period are UTC days, since the crate links
   no time zone database. A batch holds only finished days: the next one starts after its last day,
-  so a day answered before its end would lose the rest of it.
+  so a day answered before its end would lose the rest of it. A period whose day rows take over
+  32 KiB ends earlier, and the next batch goes on from there (2026-12-29, #1163).
 - Decision 7, a deviation from section 8.5: the normalisation is NFKC only for the characters that
   can hide a scrubbed shape (wide and halfwidth ASCII, wide spaces, Latin ligatures, superscript
   and subscript digits), because full NFKC needs the Unicode tables of a new dependency; the secret
@@ -709,13 +714,23 @@ The whole record is in `archive/`; what holds of it:
 - Decision 4: `/new` is journaled as a `reset` line with `gap_s`; `stopped` comes from a turn that
   ended `interrupted`, so there is no `interrupt` kind.
 - Decision 5: `paseka-tg` answers `/bug`, `/feedback` and `/insights` by running `paseka-feedback`
-  on a thread of its own, never as a turn. A `/bug` attaches to the newest turn before it.
+  on a thread of its own, never as a turn. A `/bug` attaches to the newest turn of an owner's
+  message before it (one with `queue_ms`), never to a background turn. As a reply to a message of
+  the bot it carries the time that message was sent, and attaches to the turn that ended nearest
+  to it, at most 5 s before or 3 s after, of any kind, since the bot answers events too; with none
+  to the turn of an owner's message that was running then (one handed to the background, a crash),
+  else to one that ended within the minute before, else to the newest of an owner's message. The
+  journal names no message, so another turn that ended closer is taken for the answer's. When the
+  owner went on in the session after the reported turn, or any turn there followed an event's, the
+  report has no story and the engine is not asked: it reads the session's last messages. The preview names the time the
+  reported turn began above the report, which does not hold it.
 - Decision 6: `paseka-feedback draft` asks the engine over C6 `draft_bug_report`. The engine sends
-  one request with no tools and at most 800 output tokens, the session's last messages wrapped as a
-  record of data (at most 2,000 characters each, 24,000 in all), retried once; the answer must hold
-  a JSON story, else the report is "not drafted". It journals nothing and sends nothing to the
-  channel.
+  one request with no tools and at most 800 output tokens, the session's last messages, background
+  events left out, wrapped as a record of data (at most 2,000 characters each, 24,000 in all),
+  retried once; the answer must hold a JSON story, else the report is "not drafted". It journals
+  nothing and sends nothing to the channel.
 - Decision 7: an owner's reaction on one of the bot's messages is also a mark. It attaches to the
-  newest turn before it, and still wakes the agent.
+  turn of that message as a reply with `/bug` does, and still wakes the agent. A reaction on a
+  message the channel no longer knows (it keeps the last 256 in memory) is no mark.
 - Decision 8: a new field or kind is named in both allowlists, `events::project` and the crate's
   `outward.rs`, numbers and booleans only.

@@ -16,3 +16,5 @@ bootstrap = "root"
 # The check after an update, by default ~/.local/bin/paseka doctor, and how long it may retry.
 # doctor = []
 # doctor_wait = 180
+# How many seconds a run waits for tonight's nightly; 0 takes the newest there is.
+# nightly_wait = 12600

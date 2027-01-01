@@ -38,6 +38,9 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   `UNGRANTED_EXIT` on a 400 or 401 `invalid_grant`; `paseka-tg connector-grant NAME` reads the
   redirect URI, a line feed and the code on stdin, exchanges the code by a form POST and stores
   the grant, with the same exits. The client secret, refresh token and code go only into a request body.
+  `paseka-tg connector-check` runs the header check that a plugin's package declares, a
+  `HeaderCall` of `paseka-stash` as JSON on stdin, with the exits of `connector`; its callers
+  decide whether the plugin may send that secret there.
   `paseka doctor` and the plugin host's `connectors` run the check for each connector, the
   plugin host's `connector_grant` the exchange. The feature `connector-loopback-http` is a test
   switch only: an `http://` loopback base URL from `PASEKA_CONNECTOR_TEST_URL`.
@@ -52,7 +55,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   Replies are plain text (`Outbox::plain`) with the reply keyboard of the form button or its
   removal. Saving `CLOUDFLARE_API_TOKEN` runs the R2 setup of `tg::r2` (ADR-0163) after the
   write and before the answer: Cloudflare's verify, account list and bucket calls with the agent
-  and test switch of `connector.rs`, the entry `CLOUDFLARE_R2_BACKUP`, one outcome line in the
+  and test switch of `connector.rs`, the entry `CLOUDFLARE_R2_BACKUP`, whose bucket a later save
+  keeps and a failure leaves as it is, one outcome line in the
   answer and the event from the locale files `tg/r2.en.txt` and `tg/r2.ru.txt`; deleting the token
   deletes the entry. Tests: `tests/stash.rs`, `tests/r2.rs`.
 - `/dashboard` (`tg::dashboard`, ADR-0130 section 12) is an owner-designed addition, not a port:

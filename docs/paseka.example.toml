@@ -57,7 +57,8 @@ concurrent_tool_timeout = 60
 # reaches the owner as an inbox event; any other call is stopped. 0 turns the budget off.
 owner_call_budget = 45
 # Seconds after its start at which an owner turn on the main channel that still runs goes on
-# in the background, not stopped, and the chat takes the next message (ADR-0140). 0 turns it off.
+# in the background, not stopped, and the chat takes the next message (ADR-0140). A turn started by
+# an internal event goes there when the owner writes, whatever the seconds. 0 turns both off.
 # detach_after = 90
 max_steps = 90
 # The qb prompt cache mode of every request: auto_1h (default), auto or off.
@@ -291,6 +292,8 @@ person_min_facts = 3
 # Facts about a person, neither the owner nor marked important, before stage g writes a summary of
 # them; 1 to 100.
 summary_min_facts = 5
+# The garden's entity, by id or name, that is this assistant: rules of its own work go there.
+assistant_entity = "Paseka assistant"
 
 # paseka-memory serve: the archive and, in the same file, the forest of session summaries the night
 # writes (ADR-0079); it also reads `engine.c6_socket` to pull the dialogue. paseka-engine reads
@@ -366,6 +369,14 @@ write_iops = 300
 dir = "/srv/example/state/paseka/telegram/stash"
 # The static form page the button of /secret opens; unset, the project's GitHub Pages copy.
 form_url = "https://pasekahq.github.io/paseka/stash/"
+
+# ummanu, whose product owner the assistant can be (ADR-0204). Without url the integration is off.
+# `paseka-ummanu check` tells whether the connection works. No key holds the token.
+[ummanu]
+# The MCP server for external product owners, on loopback only; an SSH tunnel reaches another host.
+url = "http://127.0.0.1:8078/mcp"
+# The stash entry with the token `ummanu po-client add` printed, sent to the bot with /secret.
+secret = "UMMANU_TOKEN"
 
 # paseka-feedback: signals of an unhappy owner, response time, local insights, the anonymous batch
 # and bug reports, which leave only after the owner's yes to their exact bytes (ADR-0127, ADR-0131).

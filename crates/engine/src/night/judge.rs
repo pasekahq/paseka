@@ -18,7 +18,7 @@ use crate::zone;
 pub const JUDGE_SYSTEM: &str = include_str!("judge.txt");
 
 /// The version of [`JUDGE_SYSTEM`], kept with every verdict the garden records.
-pub const PROMPT_VERSION: &str = "judge-v4";
+pub const PROMPT_VERSION: &str = "judge-v5";
 
 /// Characters of a verdict's note kept at most (C7 `ReconcileVerdict.note`).
 pub const MAX_NOTE_CHARS: usize = 500;
@@ -47,10 +47,11 @@ pub(crate) fn text(s: &str) -> String {
 pub const MAX_QUOTE_CHARS: usize = 300;
 
 /// The fields of a fact line, keys sorted, `hints` given for a new fact: its entity, so a hint
-/// from a namesake shows as one, and its source with the stored quote, cut to
-/// [`MAX_QUOTE_CHARS`].
-fn fact_line(fact: &Fact, hints: Option<&[&str]>) -> String {
-    let mut pairs = Vec::with_capacity(8);
+/// from a namesake shows as one, its source with the stored quote, cut to [`MAX_QUOTE_CHARS`],
+/// and `takes_back` when the fact takes something back.
+#[cold]
+fn fact_line(fact: &Fact, hints: Option<&[&str]>, takes_back: bool) -> String {
+    let mut pairs = Vec::with_capacity(9);
     pairs.push(("entity", text(&fact.entity)));
     if let Some(hints) = hints {
         pairs.push(("hints", Value::from(hints.to_vec()).to_string()));
@@ -63,6 +64,9 @@ fn fact_line(fact: &Fact, hints: Option<&[&str]>) -> String {
         pairs.push(("source", text(kind.as_str())));
     }
     pairs.push(("source_ref", text(&fact.source_ref)));
+    if takes_back {
+        pairs.push(("takes_back", Value::from(true).to_string()));
+    }
     pairs.push(("text", text(&fact.fact)));
     pairs.push(("valid_from", text(&date(fact.valid_from))));
     object_of(&pairs)
@@ -77,6 +81,7 @@ fn id(fact: &Fact) -> &str {
 /// line, its items' hints once each as `earlier` lines, then its items as `new` lines with the
 /// refs of their own hints.
 #[must_use]
+#[cold]
 pub fn render(batch: &[&ReconcileItem]) -> String {
     let mut entities: Vec<&str> = Vec::new();
     for item in batch {
@@ -99,12 +104,13 @@ pub fn render(batch: &[&ReconcileItem]) -> String {
         let mut shown: HashSet<&str> = HashSet::new();
         for hint in items.iter().flat_map(|i| &i.hints) {
             if shown.insert(id(hint)) {
-                push("earlier", fact_line(hint, None));
+                push("earlier", fact_line(hint, None, false));
             }
         }
         for item in items {
             let hints: Vec<&str> = item.hints.iter().map(id).collect();
-            push("new", fact_line(&item.fact, Some(&hints)));
+            let takes_back = item.takes_back == Some(true);
+            push("new", fact_line(&item.fact, Some(&hints), takes_back));
         }
     }
     out
@@ -113,9 +119,11 @@ pub fn render(batch: &[&ReconcileItem]) -> String {
 /// The vector screen of one page of items (ADR-0186 section 8): an item with dense hints the
 /// garden scored keeps only those at `min_cosine` or closer, and an item none of whose hints is
 /// that close is compatible with all of them, judged without a call. Items with lexical hints,
-/// or hints the garden did not score (all 0), keep every hint; a `min_cosine` of 0 or less
+/// or hints the garden did not score (all 0), keep every hint, and so does a fact that takes
+/// something back, whose words need not be close to those it refutes; a `min_cosine` of 0 or less
 /// keeps every item whole. The items to ask the model about, and the verdicts of the others.
 #[must_use]
+#[cold]
 pub fn screen(
     items: &[ReconcileItem],
     min_cosine: f64,
@@ -124,7 +132,7 @@ pub fn screen(
     let mut compatible = Vec::new();
     for item in items {
         let scored = item.basis == HintBasis::Dense && item.hints.iter().any(|h| h.score != 0.0);
-        if min_cosine <= 0.0 || !scored {
+        if min_cosine <= 0.0 || !scored || item.takes_back == Some(true) {
             asked.push(item.clone());
             continue;
         }
@@ -146,6 +154,7 @@ pub fn screen(
 /// estimated prompt tokens per call; an entity with more new facts than `per_call` is cut into
 /// parts of `per_call`. An item alone over the budget still gets its own call.
 #[must_use]
+#[cold]
 pub fn batches(items: &[ReconcileItem], per_call: usize, budget: u64) -> Vec<Vec<&ReconcileItem>> {
     let per_call = per_call.max(1);
     let mut groups: Vec<Vec<&ReconcileItem>> = Vec::new();
@@ -250,6 +259,7 @@ fn verdicts_of(item: &Map<String, Value>, fact: &ReconcileItem) -> Option<Vec<Re
 /// # Errors
 ///
 /// [`Malformed`] when the answer holds no such object, or decides no new fact of the batch.
+#[cold]
 pub fn parse(text: &str, batch: &[&ReconcileItem]) -> Result<Answer, Malformed> {
     let root = answer_object(text)?;
     only(&root, &["items"], "answer has keys other than items")?;
@@ -325,6 +335,7 @@ mod tests {
             expires_at: None,
             pinned: None,
             proof_count: Some(1),
+            statements: None,
             recheck_before_acting: None,
             unprocessed: None,
             passage: None,
@@ -346,6 +357,7 @@ mod tests {
                 .collect(),
             basis: HintBasis::Dense,
             embedder: Some("e5".into()),
+            takes_back: None,
         }
     }
 

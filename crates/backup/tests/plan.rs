@@ -225,6 +225,88 @@ fn follow_resolves_a_symbolic_link_at_the_root_of_a_dir_state() {
     );
 }
 
+#[test]
+fn a_linked_core_directory_is_planned_at_its_target_and_an_absent_one_is_skipped() {
+    let root = Root::new();
+    let link = root.dirs.state.join("paseka");
+    let target = root.srv.join("disk/paseka");
+    let inbox = target.join("inbox.sqlite3");
+    fake_db(&inbox);
+    symlink(&target, &link).expect("symlink");
+    let out = root.run(&["plan"]);
+    assert_eq!((out.status.code(), stderr(&out)), (Some(0), String::new()));
+    let lines = stdout(&out);
+    for line in [
+        format!("dir paseka {} -> {}", s(&link), s(&target)),
+        format!(
+            "  sqlite found {} -> {} (check auto)",
+            s(&inbox),
+            s(&found_copy(&root, "paseka", &inbox))
+        ),
+        format!(
+            "skipped dir qb {}: it does not exist",
+            s(&root.dirs.home.join(".config/qb"))
+        ),
+    ] {
+        assert!(lines.contains(&line), "{line} not in {lines:?}");
+    }
+}
+
+#[test]
+fn a_core_directory_that_is_there_and_cannot_be_used_is_a_failure() {
+    let root = Root::new();
+    let state = root.dirs.state.join("paseka");
+    let failure = |reason: &str| {
+        format!(
+            "paseka-backup: plan: missing dir paseka {}: {reason}\n",
+            s(&state)
+        )
+    };
+    symlink(root.srv.join("gone"), &state).expect("symlink");
+    let out = root.run(&["plan"]);
+    let reason = "the target of its link cannot be read: No such file or directory (os error 2)";
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (Some(1), failure(reason))
+    );
+
+    fs::remove_file(&state).expect("unlink");
+    fs::create_dir(&state).expect("mkdir");
+    fs::set_permissions(&root.dirs.state, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let out = root.run(&["plan"]);
+    fs::set_permissions(&root.dirs.state, fs::Permissions::from_mode(0o700)).expect("chmod");
+    assert_eq!(out.status.code(), Some(1));
+    // The stash under the same parent cannot be read either, which is a line of its own.
+    let failure = failure("it cannot be read: Permission denied (os error 13)");
+    assert!(stderr(&out).starts_with(&failure), "{}", stderr(&out));
+}
+
+#[test]
+fn an_optional_state_of_another_file_type_is_a_failure() {
+    let root = Root::new();
+    root.backup_toml("[backup]\ncore = false\n");
+    let path = root.srv.join("plain");
+    write(&path, "not a directory");
+    root.manifest(
+        "m.toml",
+        &format!(
+            "[[state]]\nmodule = \"example\"\npath = \"{}\"\nkind = \"dir\"\noptional = true\n",
+            s(&path)
+        ),
+    );
+    let out = root.run(&["plan"]);
+    assert_eq!(
+        (out.status.code(), stderr(&out)),
+        (
+            Some(1),
+            format!(
+                "paseka-backup: plan: missing dir example {}: not a directory\n",
+                s(&path)
+            )
+        )
+    );
+}
+
 /// Every file and directory under `dir` with its size, modification time and mode.
 fn tree(dir: &Path, into: &mut BTreeMap<PathBuf, (u64, i64, i64, u32)>) {
     for entry in fs::read_dir(dir).expect("read_dir") {

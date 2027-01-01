@@ -1,13 +1,13 @@
 //! `paseka-inbox`: everything that opens `events.sqlite3` (ADR-0007): the `serve` daemon and
-//! the `shadow` pass; `status`, `reconcile` and `unit-failed`, which open no database and talk C1
-//! to the daemon (ADR-0040 section 5, ADR-0099, ADR-0097 section 6); and `doctor`, the
-//! post-install checks.
+//! the `shadow` pass; `status`, `reconcile`, `unit-failed` and `sprint-event`, which open no
+//! database and talk C1 to the daemon (ADR-0040 section 5, ADR-0099, ADR-0097 section 6, ADR-0204
+//! section 6); and `doctor`, the post-install checks.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), warn(clippy::disallowed_methods))]
 
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,6 +26,7 @@ use paseka_core::inbox::shadow::{self, Failure};
 use paseka_core::inbox::{Inbox, own_uid};
 use paseka_core::reconcile;
 use paseka_core::serve::{READ_TIMEOUT, Server, bind};
+use paseka_core::sprint_event::SprintEvent;
 use paseka_core::status;
 use paseka_core::unit_failed::{Failed, Manager};
 
@@ -37,6 +38,7 @@ const USAGE: &str = "usage: paseka-inbox --version
        paseka-inbox doctor [--config PATH]
        paseka-inbox reconcile ID --outcome reconciled-delivered --note TEXT [--config PATH]
        paseka-inbox unit-failed NAME.service [--system] [--config PATH]
+       paseka-inbox sprint-event [--config PATH] < EVENT.json
 ";
 /// Exit status of a usage error or of a config `status` cannot use.
 const USAGE_ERROR: u8 = 2;
@@ -45,7 +47,10 @@ const RETRY_LATER: u8 = 75;
 /// The delivery tick `--deliver-tick-ms` accepts, in milliseconds.
 const TICK_MS: RangeInclusive<u64> = 10..=2000;
 /// The lease `--lease-ttl-ms` accepts, in milliseconds: at least two of the longest ticks, so a
-/// lease renewed every tick never runs out between renews.
+/// lease renewed every tick never runs out between renews while the engine answers. Under
+/// one that hangs, each call up to [`CALL_TIMEOUT`], so short a lease of an event in the background
+/// can run out within a tick. Only the kill test sets it, whose engine is killed and never hangs
+/// (ADR-0037 section 5).
 const LEASE_TTL_MS: RangeInclusive<u64> = 4000..=120_000;
 /// The retry delay `--retry-delay-ms` accepts, in milliseconds.
 const RETRY_DELAY_MS: RangeInclusive<u64> = 100..=15_000;
@@ -108,6 +113,10 @@ fn main() -> ExitCode {
                 _ => usage(),
             }
         }
+        Some("sprint-event") => match flags(args, ["--config"]) {
+            Some([config]) => run_sprint_event(config.as_deref()),
+            None => usage(),
+        },
         Some("shadow") => match flags(args, ["--live-root", "--state", "--out"]) {
             Some([Some(live_root), Some(state), Some(out)]) => run_shadow(&live_root, &state, &out),
             _ => usage(),
@@ -281,27 +290,53 @@ fn run_unit_failed(unit: &OsStr, manager: Manager, flag: Option<&Path>) -> ExitC
         Ok(failed) => failed,
         Err(reason) => return refuse(&reason),
     };
-    let paths = Config::read(flag)
-        .map_err(|e| e.to_string())
-        .and_then(|config| {
-            Ok((
-                PathBuf::from(string(&config, "inbox.root")?),
-                PathBuf::from(string(&config, "inbox.socket")?),
-            ))
-        });
-    let (root, socket) = match paths {
+    let (root, socket) = match inbox_paths(flag) {
         Ok(paths) => paths,
         Err(e) => return refuse(&e),
     };
     match failed.publish(&root, &socket) {
-        Ok(id) => {
-            let mut out = std::io::stdout().lock();
-            match writeln!(out, "{id}").and_then(|()| out.flush()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => fail(&format!("stdout: {e}")),
-            }
-        }
+        Ok(id) => print_id(&id),
         Err(reason) => fail(&format!("unit-failed: {unit}: {reason}")),
+    }
+}
+
+/// Publishes the C1 event of a sprint on stdin through the daemon of the config `flag` names:
+/// exit 0 and the event id; 2 with one stderr line and nothing sent when the input or the config
+/// is unusable; 1 with one stderr line when the inbox cannot be reached or refuses.
+fn run_sprint_event(flag: Option<&Path>) -> ExitCode {
+    let mut input = Vec::new();
+    let event = std::io::stdin()
+        .lock()
+        .read_to_end(&mut input)
+        .map_err(|e| format!("stdin: {e}"))
+        .and_then(|_| SprintEvent::read(&input));
+    let (event, (root, socket)) = match event.and_then(|event| Ok((event, inbox_paths(flag)?))) {
+        Ok(ready) => ready,
+        Err(reason) => {
+            let _ = writeln!(std::io::stderr(), "paseka-inbox sprint-event: {reason}");
+            return ExitCode::from(USAGE_ERROR);
+        }
+    };
+    match event.publish(&root, &socket) {
+        Ok(()) => print_id(event.id()),
+        Err(reason) => fail(&format!("sprint-event: {}: {reason}", event.id())),
+    }
+}
+
+/// `inbox.root` and `inbox.socket` of the file `flag` names, else of the one [`Config::read`]
+/// finds; an error is one line naming the file or the key.
+fn inbox_paths(flag: Option<&Path>) -> Result<(PathBuf, PathBuf), String> {
+    let config = Config::read(flag).map_err(|e| e.to_string())?;
+    let path = |key: &str| string(&config, key).map(PathBuf::from);
+    Ok((path("inbox.root")?, path("inbox.socket")?))
+}
+
+/// Prints the id of a published event: exit 0, or 1 when stdout fails.
+fn print_id(id: &str) -> ExitCode {
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{id}").and_then(|()| out.flush()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&format!("stdout: {e}")),
     }
 }
 

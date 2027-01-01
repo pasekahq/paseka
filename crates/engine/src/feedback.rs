@@ -19,6 +19,7 @@ use paseka_contracts::routes;
 use crate::agent::{side_turn, text, text_message};
 use crate::gateway::Client;
 use crate::journal::Journal;
+use crate::journal::search::EVENT_PREFIX;
 use crate::tools::{Interrupt, random_hex};
 
 /// Most trigrams kept per session (about 4 KiB).
@@ -140,8 +141,9 @@ pub fn story_of(answer: &str) -> Option<BugStory> {
 
 /// Drafts the story of a bug report of journal session `request.session` (C6
 /// `draft_bug_report`, ADR-0127 section 8.3): its last messages from the journal at `journal`,
-/// then one request through the gateway at `socket` with no tools, retried once. Not a turn:
-/// nothing is journaled, remembered or sent to the channel.
+/// background events left out, then one request through the gateway at `socket` with no tools,
+/// retried once. Not a turn: nothing is journaled, remembered or sent to the channel.
+#[cold]
 pub fn draft_bug_report(
     journal: &Path,
     socket: &Path,
@@ -165,15 +167,15 @@ pub fn draft_bug_report(
     let keep = usize::try_from(request.window.unwrap_or(6).min(20)).unwrap_or(6) + 1;
     let mut window: Vec<WindowMessage> = messages
         .iter()
-        .filter(|m| matches!(m.role, Role::User | Role::Assistant))
         .filter_map(|m| {
             let text = text(m);
+            let from = match m.role {
+                Role::User if !text.starts_with(EVENT_PREFIX) => WindowMessageFrom::Owner,
+                Role::Assistant => WindowMessageFrom::Bot,
+                Role::User | Role::System => return None,
+            };
             (!text.trim().is_empty()).then(|| WindowMessage {
-                from: if m.role == Role::User {
-                    WindowMessageFrom::Owner
-                } else {
-                    WindowMessageFrom::Bot
-                },
+                from,
                 text: cut(&text, WINDOW_CHARS),
             })
         })

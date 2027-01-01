@@ -1,6 +1,7 @@
 //! Which attributes of a person last and which change, by the words of the attribute's name, the
-//! age at which a statement of a changing one is stale, and which attributes are rules of the
-//! assistant's work and say nothing of the person (ADR-0199).
+//! age at which a statement of a changing one is stale, which attributes are rules of the
+//! assistant's work and say nothing of the person (ADR-0199), and which tell where a person lives
+//! (ADR-0202).
 
 #![forbid(unsafe_code)]
 
@@ -152,6 +153,38 @@ pub fn working_rule(attribute: &str) -> bool {
         })
     };
     has(&RULES) && has(&WORKINGS) || setting()
+}
+
+/// Words that name a place where one lives.
+const PLACES: [&str; 8] = [
+    "city",
+    "town",
+    "country",
+    "address",
+    "residence",
+    "location",
+    "district",
+    "region",
+];
+
+/// Words that keep an attribute a place where one lives: any other word, as in `birth_city`,
+/// `legal_address` or `residence_permit`, makes it something else.
+const DWELLING: [&str; 5] = ["home", "current", "living", "place", "of"];
+
+/// Whether `attribute` tells where a person lives, as a city, a country or an address, by its whole
+/// words as in [`nature`]. All of them tell of the one place a person lives at.
+pub fn residence(attribute: &str) -> bool {
+    let mut words = attribute
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    let has = |list: &[&str], word: &str| list.iter().any(|known| word.eq_ignore_ascii_case(known));
+    let mut place = false;
+    let dwelling = words.all(|word| {
+        let named = has(&PLACES, word);
+        place |= named;
+        named || has(&DWELLING, word)
+    });
+    dwelling && place
 }
 
 /// What the name of an attribute says of its values.

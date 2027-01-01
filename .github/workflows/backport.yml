@@ -10,8 +10,7 @@ name: Backport
 # on the original pull request. A backport whose branch exists already is a line, not a failure.
 # The branch is pushed and its pull request opened with a token of the org's GitHub App paseka-bot
 # (variable PASEKA_BOT_CLIENT_ID, secret PASEKA_BOT_PRIVATE_KEY, scoped to this repository), so
-# the pull request starts its workflows, ci.yml among them, as any other does; this run starts
-# assurance.yml, which has no pull_request trigger, at the backport branch by workflow_dispatch.
+# the pull request starts its workflows, ci.yml and assurance.yml among them, as any other does.
 # A pull request from a fork gets no secrets here: a maintainer runs this workflow by hand with
 # its number. Nothing is fixed only on the branch.
 on:
@@ -43,7 +42,6 @@ jobs:
       contents: read # check out main; the push uses the App's token
       pull-requests: write # comment on the original pull request
       issues: write # open an issue on a conflict
-      actions: write # start assurance.yml at the backport branch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +50,7 @@ jobs:
           fetch-depth: 0
       - id: app
         name: Token of the paseka-bot App
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.PASEKA_BOT_CLIENT_ID }}
           private-key: ${{ secrets.PASEKA_BOT_PRIVATE_KEY }}
@@ -130,9 +128,8 @@ jobs:
           body=$(printf '%s\n' \
             "Backport of $url into \`$branch\`: \`git cherry-pick -x ${picks[*]}\`." \
             "" \
-            "CI runs on this pull request; the heavy checks (assurance.yml) were started at \`$target\` by the backport run, their checks are on this head. After the merge, release-gate.yml tags the next candidate.")
+            "CI and the heavy checks (assurance.yml) run on this pull request. After the merge, release-gate.yml tags the next candidate.")
           new=$(GH_TOKEN=$APP_TOKEN gh pr create --repo "$REPO" --base "$branch" --head "$target" \
             --title "backport: $title (#$PR)" --body "$body")
-          gh workflow run assurance.yml --repo "$REPO" --ref "$target"
           gh pr comment "$PR" --repo "$REPO" --body "Backport into \`$branch\`: $new"
           say "opened $new"

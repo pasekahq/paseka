@@ -277,6 +277,7 @@ fn truncate(text: String) -> String {
 
 /// The result of a `tools/call` answer: its error text as a tool error, else its content as
 /// `{"result": text}` with any structured content and metadata.
+#[cold]
 fn call_result(result: &Value, server: &str) -> Output {
     let blocks = result.get("content").and_then(Value::as_array);
     let blocks = blocks.map_or(&[][..], Vec::as_slice);
@@ -395,6 +396,7 @@ fn render_block(block: &Value, server: &str) -> Option<String> {
 /// A resource link as a pointer at the server's `read_resource` tool, an embedded text
 /// resource as its text, an embedded blob as the note the reference gives without a document
 /// cache; empty for other blocks.
+#[cold]
 fn render_resource(block: &Value, server: &str) -> String {
     let kind = block
         .get("type")

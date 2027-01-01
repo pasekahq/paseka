@@ -24,11 +24,11 @@ concurrency:
 
 jobs:
   # A release of a release branch, the weekly v0.M.P and its candidates v0.M.P-rc.N, is published
-  # only once Assurance passed in full on its code: a run of assurance.yml concluded success whose
+  # only once CI passed on its tree (ci/release_ci.py) and Assurance passed in full on its code: a run of assurance.yml concluded success whose
   # commit has the tag's tree (the cut's merge commit has the tree of the cut commit Assurance ran
   # on in the cut's pull request), with every job of it a success, none skipped but bge and none
   # cancelled (a scheduled run or a run by hand without mutants, fuzz, sanitizers or e2e does not
-  # count). A refused tag is published by re-running this run once such an Assurance passed. The
+  # count). A refused tag is published by re-running this run once both passed. The
   # pre-releases of main (nightly, alpha) pass through.
   assurance:
     runs-on: ubuntu-24.04
@@ -37,6 +37,15 @@ jobs:
       actions: read
       contents: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: CI passed on the tag's tree
+        if: ${{ !contains(github.ref_name, '-') || contains(github.ref_name, '-rc.') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I ci/release_ci.py HEAD
       - name: Assurance passed in full on the tag's tree
         env:
           GH_TOKEN: ${{ github.token }}

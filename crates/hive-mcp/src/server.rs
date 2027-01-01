@@ -98,15 +98,18 @@ impl Server {
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let mut input = http::Deadline::new(&stream, Instant::now() + IO_TIMEOUT);
         let (response, head_only) = match http::read_request(&mut input) {
-            Ok(request) => (self.handle(&request), request.method == "HEAD"),
+            Ok(request) => (
+                self.handle(&request, &|| http::closed(&stream)),
+                request.method == "HEAD",
+            ),
             Err(Some(status)) => (Response::empty(status), false),
             Err(None) => return,
         };
         let _ = response.write(&mut stream, head_only);
     }
 
-    /// The answer to one request.
-    pub fn handle(&self, request: &Request) -> Response {
+    /// The answer to one request, whose client gave up once `gone` says so.
+    pub fn handle(&self, request: &Request, gone: &dyn Fn() -> bool) -> Response {
         if !request.header("host").is_some_and(loopback_host) {
             return Response::empty(403);
         }
@@ -122,7 +125,7 @@ impl Server {
             return Response::empty(404);
         }
         match request.method.as_str() {
-            "POST" => self.post(request),
+            "POST" => self.post(request, gone),
             "DELETE" => self.delete(request),
             _ => Response::empty(405).with("Allow", "POST, DELETE"),
         }
@@ -167,7 +170,7 @@ impl Server {
         }
     }
 
-    fn post(&self, request: &Request) -> Response {
+    fn post(&self, request: &Request, gone: &dyn Fn() -> bool) -> Response {
         let media = request
             .header("content-type")
             .unwrap_or_default()
@@ -223,7 +226,7 @@ impl Server {
         let answer = match method {
             "ping" => rpc_result(&id, json!({})),
             "tools/list" => rpc_result(&id, tools::list_tools()),
-            "tools/call" => self.call(&id, &params),
+            "tools/call" => self.call(&id, &params, gone),
             _ => rpc_error(&id, METHOD_NOT_FOUND, "Method not found"),
         };
         Response::json(200, answer)
@@ -255,7 +258,7 @@ impl Server {
         Response::json(200, rpc_result(id, result)).with("Mcp-Session-Id", session)
     }
 
-    fn call(&self, id: &Value, params: &Value) -> Value {
+    fn call(&self, id: &Value, params: &Value, gone: &dyn Fn() -> bool) -> Value {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return rpc_error(id, INVALID_PARAMS, "tools/call needs a tool name");
         };
@@ -272,7 +275,7 @@ impl Server {
             Err(refusal) => (Err(refusal), None),
             Ok(call) => {
                 let card = call.card().map(str::to_owned);
-                (self.run(&call), card)
+                (self.run(&call, gone), card)
             }
         };
         let elapsed = started.elapsed().as_millis();
@@ -301,11 +304,20 @@ impl Server {
         rpc_result(id, result)
     }
 
-    fn run(&self, call: &Call) -> Result<Value, tools::Refusal> {
+    /// Runs `call` once the CLI is free. A client that closed its connection while the call waited
+    /// was told that it failed and may send it again, so the call is dropped before it starts; the
+    /// notice that a turn ended is true at any time and still goes.
+    fn run(&self, call: &Call, gone: &dyn Fn() -> bool) -> Result<Value, tools::Refusal> {
         tools::admit(call, &self.settings)?;
         let args = tools::argv(call, &self.settings);
         let exit = {
             let _one = self.cli.lock().unwrap_or_else(PoisonError::into_inner);
+            if gone() && !matches!(call, Call::TurnEnded(_)) {
+                return Err(tools::Refusal(
+                    "the caller left before the call started: nothing was done".into(),
+                ));
+            }
+            // Always the whole timeout: a reminder's send must fit in it (ADR-0101).
             (self.runner)(&args)
         };
         match exit {

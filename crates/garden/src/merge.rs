@@ -11,6 +11,7 @@ use crate::edge::{
     Edge, EdgeConfig, EdgeError, MIN_FUZZY_CHARS, entity_kind, one_edit_alike, wire_kind,
 };
 use crate::embed::{dot, l2_normalize};
+use crate::identifiers::Ties;
 use crate::judge::{self, Refused};
 use crate::model::{Entity, EntityId, EntityKind, Fact, FactId, Sensitivity, UnixTime};
 use crate::morph;
@@ -67,13 +68,15 @@ pub struct Candidate {
     pub b: EntityId,
     /// Their kind.
     pub kind: EntityKind,
-    /// Why they are a pair, name signals first.
+    /// Why they are a pair: a shared identifier first, then the name signals.
     pub signals: Vec<Signal>,
 }
 
 /// Why two entities are a candidate pair.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Signal {
+    /// Two people have a phone or an email in common.
+    SharedIdentifier,
     /// A name token of one equals one of the other.
     SameName,
     /// Name tokens are spelt alike after transliteration.
@@ -94,27 +97,29 @@ pub enum Signal {
 impl Signal {
     fn rank(self) -> u8 {
         match self {
-            Self::SameName => 0,
-            Self::Translit => 1,
-            Self::Inflection => 2,
-            Self::Diminutive => 3,
-            Self::NearName => 4,
-            Self::Dense { .. } => 5,
+            Self::SharedIdentifier => 0,
+            Self::SameName => 1,
+            Self::Translit => 2,
+            Self::Inflection => 3,
+            Self::Diminutive => 4,
+            Self::NearName => 5,
+            Self::Dense { .. } => 6,
         }
     }
 
     fn is_name(self) -> bool {
-        !matches!(self, Self::Dense { .. })
+        !matches!(self, Self::SharedIdentifier | Self::Dense { .. })
     }
 }
 
 /// Pairs of entities not merged away, both of one kind of `opts.kinds`, that may be one entity,
-/// at most `opts.limit`: kinds in their order; within a kind, pairs with a name signal first,
-/// then by the current facts of both, more first, then by ids.
+/// at most `opts.limit`: kinds in their order; within a kind, pairs with a shared identifier first,
+/// then those with a name signal, then by the current facts of both, more first, then by ids.
 ///
 /// Every token of the shorter of two of their names or aliases matches a distinct token of the
 /// other by one [`Signal`] rule, or one is among the `opts.dense_k` nearest of the other by
-/// the dense signal.
+/// the dense signal, or two people have a phone or an email in common. Without one in common, two
+/// people who each have a Telegram id are no pair.
 ///
 /// # Errors
 ///
@@ -169,12 +174,24 @@ fn of_kind(
                 .push(Signal::Dense { cosine });
         }
     }
+    let ties = if kind == EntityKind::Person {
+        Ties::read(store, opts.now)?
+    } else {
+        Ties::default()
+    };
+    for (one, other) in &ties.sharing {
+        if let (Ok(i), Ok(j)) = (ids.binary_search(&one), ids.binary_search(&other)) {
+            let signals = pairs.entry((i, j)).or_default();
+            signals.insert(0, Signal::SharedIdentifier);
+        }
+    }
     let mut facts: HashMap<usize, usize> = HashMap::new();
     let mut ranked: Vec<Ranked> = Vec::new();
     for ((i, j), signals) in pairs {
         let (first, second) = (ids[i].clone(), ids[j].clone());
         if opts.exclude.contains(&(first.clone(), second.clone()))
             || opts.exclude.contains(&(second.clone(), first.clone()))
+            || ties.apart(&first, &second)
         {
             continue;
         }
@@ -189,6 +206,7 @@ fn of_kind(
             };
         }
         ranked.push(Ranked {
+            shared: signals.contains(&Signal::SharedIdentifier),
             named: signals.iter().any(|s| s.is_name()),
             facts: both,
             candidate: Candidate {
@@ -201,8 +219,9 @@ fn of_kind(
     }
     crate::sort::sort_by(&mut ranked, |left, right| {
         right
-            .named
-            .cmp(&left.named)
+            .shared
+            .cmp(&left.shared)
+            .then(right.named.cmp(&left.named))
             .then(right.facts.cmp(&left.facts))
             .then_with(|| left.candidate.a.cmp(&right.candidate.a))
             .then_with(|| left.candidate.b.cmp(&right.candidate.b))
@@ -213,6 +232,7 @@ fn of_kind(
 
 /// A candidate with its sort keys.
 struct Ranked {
+    shared: bool,
     named: bool,
     facts: usize,
     candidate: Candidate,
@@ -415,6 +435,12 @@ fn given_keys(word: &str) -> Vec<String> {
     keys
 }
 
+/// Whether the lowercase `word` is a form of a given name of [`GIVEN_NAMES`].
+pub(crate) fn is_given_name(word: &str) -> bool {
+    let names = given_names();
+    given_keys(word).iter().any(|key| names.contains_key(key))
+}
+
 /// Each key of [`given_keys`] of a form in [`GIVEN_NAMES`] with the lines that hold it.
 fn given_names() -> &'static HashMap<String, Vec<usize>> {
     static NAMES: OnceLock<HashMap<String, Vec<usize>>> = OnceLock::new();
@@ -449,7 +475,7 @@ fn dense(
     let mut means: Vec<(usize, Vec<f32>)> = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         let mut sum: Vec<f32> = Vec::new();
-        store.each_vector_of(id, model, (opts.now, opts.now), &mut |fact, v| {
+        store.each_vector_of(id, model, (opts.now, opts.now), false, &mut |fact, v| {
             if sum.is_empty() {
                 sum.resize(v.len(), 0.0);
             }
@@ -586,14 +612,14 @@ pub fn check(store: &Store, items: &[c7::MergeJudged]) -> Result<(), Refused> {
 }
 
 /// Applies the judge `judge`'s verdict on one pair at `now` in one unit of work, after
-/// [`check`] (ADR-0178 section 3). A pair with an entity merged away is `stale` and records
-/// nothing; every other verdict is a row of `merge_verdicts`. `same` merges a pair of two kinds
-/// into the entity of `into_kind`; one of one kind into the owner's entity when one side is it,
+/// [`check`] (ADR-0178 section 3). A pair with an entity merged away, or that an answer of the owner
+/// keeps apart, is `stale` and records nothing; every other verdict is a row of `merge_verdicts`.
+/// `same` merges a pair of two kinds into the entity of `into_kind`; one of one kind into the owner's entity when one side is it,
 /// else into the entity with more current facts, on a tie the smaller id. The merge settles
 /// clashes ([`Store::merge_clashes`]) by the supersede rule of stage d, the survivor's fact
-/// winning a full tie; one the store refuses even so is `refused` with the retractions kept.
-/// Nothing is settled for a pair whose kinds keep it apart. A clashing pair of different
-/// visibility is no clash: both facts stay, linked by the merge.
+/// winning a full tie, until none is left; one the store refuses for another reason is `refused`
+/// with the retractions kept. Nothing is settled for a pair whose kinds keep it apart. A clashing
+/// pair of different visibility is no clash: both facts stay, linked by the merge.
 ///
 /// # Errors
 ///
@@ -621,6 +647,9 @@ pub fn apply(
         else {
             return Ok(done);
         };
+        if store.kept_apart(&first, &second)? {
+            return Ok(done);
+        }
         let verdict = |answer: Sameness, merge: Option<i64>| MergeVerdict {
             a: first.clone(),
             b: second.clone(),
@@ -681,9 +710,12 @@ pub fn apply(
 }
 
 /// Merges `from` into `into` at `now` ([`Store::merge_across_kinds`]). For an `origin` with a
-/// judge a refused merge is tried once more after [`settle`], unless the kinds of the two keep
-/// them apart. Returns the store's last answer and the ids of the facts retracted, which stay
-/// retracted when that answer is a refusal.
+/// judge a refused merge is tried again after each [`settle`] until it goes through or a round
+/// retracts nothing, unless the kinds of the two keep them apart. Returns the store's last answer
+/// and the ids of the facts retracted, which stay retracted when that answer is a refusal.
+///
+/// The rounds end: a retraction takes the loser out of the winner's valid interval and adds
+/// nothing elsewhere, so the overlaps only shrink.
 ///
 /// # Errors
 ///
@@ -696,7 +728,7 @@ pub(crate) fn merge_settled(
     origin: &MergeOrigin,
     now: UnixTime,
 ) -> Result<(Result<Merged, StoreError>, Vec<String>), EdgeError> {
-    let merged = store.merge_across_kinds(from, into, origin, now);
+    let mut merged = store.merge_across_kinds(from, into, origin, now);
     if !matches!(merged, Err(StoreError::Invalid(_))) {
         return Ok((merged, Vec::new()));
     }
@@ -706,11 +738,16 @@ pub(crate) fn merge_settled(
     if let Err(refused) = store.check_kinds(from, into) {
         return Ok((Err(refused), Vec::new()));
     }
-    let superseded = settle(store, config, from, into, judge, now)?;
-    Ok((
-        store.merge_across_kinds(from, into, origin, now),
-        superseded,
-    ))
+    let mut superseded = Vec::new();
+    while matches!(merged, Err(StoreError::Invalid(_))) {
+        let retracted = settle(store, config, from, into, judge, now)?;
+        if retracted.is_empty() {
+            break;
+        }
+        superseded.extend(retracted);
+        merged = store.merge_across_kinds(from, into, origin, now);
+    }
+    Ok((merged, superseded))
 }
 
 /// Default merges of one `merge_review` page.
@@ -809,7 +846,7 @@ fn live_kind(store: &Store, id: &EntityId) -> Result<Option<EntityKind>, StoreEr
 
 /// The pair of one kind as `(from, into)`: `into` is the owner's entity ([`store::OWNER`]) when
 /// either is, else the one with more current facts at `now`, on a tie the smaller id.
-fn survivor_last(
+pub(crate) fn survivor_last(
     store: &Store,
     a: EntityId,
     b: EntityId,
@@ -831,9 +868,9 @@ fn survivor_last(
 }
 
 /// Settles every clash of current facts of `from` and `into` ([`Store::merge_clashes`]) at
-/// `now`: the loser by [`judge::outranks`], the fact of `into` winning a full tie, is
-/// retracted as a supersede of `judge` ([`judge::supersede_for_merge`]); a pair with a fact an
-/// earlier one retracted is skipped. Returns the retracted ids.
+/// `now`: the loser by [`judge::outranks`] of the statements the two carry on, the fact of `into`
+/// winning a full tie, is retracted as a supersede of `judge` ([`judge::supersede_for_merge`]); a
+/// pair with a fact an earlier one retracted is skipped. Returns the retracted ids.
 fn settle(
     store: &mut Store,
     config: EdgeConfig,
@@ -847,7 +884,11 @@ fn settle(
     let mut edge = Edge::new(store, config);
     let mut retracted = Vec::new();
     for (moving, staying) in clashes {
-        let (winner, loser) = if judge::outranks(&staying, &moving) {
+        let stays = judge::outranks(
+            &statement(edge.store(), &staying.id)?,
+            &statement(edge.store(), &moving.id)?,
+        );
+        let (winner, loser) = if stays {
             (staying, moving)
         } else {
             (moving, staying)
@@ -859,6 +900,15 @@ fn settle(
         retracted.push(loser.id.0);
     }
     Ok(retracted)
+}
+
+/// The statement the version `id` carries on ([`Store::lineage`]). A copy's own dates are those of
+/// the cut or the move, which would make an old statement the latest.
+fn statement(store: &Store, id: &FactId) -> Result<Fact, StoreError> {
+    store
+        .lineage(id)?
+        .pop()
+        .ok_or_else(|| StoreError::NotFound(format!("fact {}", id.0)))
 }
 
 /// Whether the fact version `id` is current.

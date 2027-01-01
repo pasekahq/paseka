@@ -873,6 +873,10 @@
         "summary_min_facts": {
           "type": "integer",
           "description": "Facts a summary may rest on that a person who is neither the owner nor marked important needs before stage g writes a summary of them, 1 to 100; default 5 (ADR-0078 section 2)."
+        },
+        "assistant_entity": {
+          "type": "string",
+          "description": "The id, or the name, of the garden's entity that is the assistant of this install: rules of the assistant's own work go there, never to another assistant the garden knows; default `Paseka assistant` (ADR-0078 section 2)."
         }
       }
     },
@@ -914,6 +918,21 @@
         "form_url": {
           "type": "string",
           "description": "The `https://` URL of the static form page the button of `/secret` opens; unset, `https://pasekahq.github.io/paseka/stash/`."
+        }
+      }
+    },
+    "ummanu": {
+      "type": "object",
+      "description": "The connection to ummanu's MCP server for external product owners (ADR-0204), which `paseka-ummanu` checks. The integration is on exactly when `url` is set. No key holds the token.",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The `http://` URL of the server on a loopback host, under the rule of `engine.mcp.<server>.url`, such as `http://127.0.0.1:8078/mcp`; another host is reached through an SSH tunnel. Unset, the integration is off."
+        },
+        "secret": {
+          "type": "string",
+          "description": "The name of the stash entry (`stash.dir`) that holds the bearer token `ummanu po-client add` printed; default `UMMANU_TOKEN`."
         }
       }
     },

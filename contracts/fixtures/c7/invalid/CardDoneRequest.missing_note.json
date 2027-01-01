@@ -1,0 +1,11 @@
+{
+  "entity": "bob-sample",
+  "judge": "m",
+  "checked": [],
+  "findings": [
+    {
+      "fact": "f7",
+      "relation": "other_person"
+    }
+  ]
+}

@@ -12,9 +12,10 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - It is a library crate (class `"lib"`, ADR-0072): no workspace dependency, no binary; it reads no
   environment or `paseka.toml`, spawns nothing and opens no socket. It reads and writes files only
   under the directory its caller hands `Store::new`; `default_dir` takes the variables as
-  arguments. Its users are `paseka-channels` (the one writer), `paseka-engine` and `paseka-core` (readers;
+  arguments. Its users are `paseka-channels` (the writer), `paseka-engine` and `paseka-core` (readers;
   `paseka-plugins` passes a plugin the secrets its `rights.secrets` names, ADR-0151) and
-  `paseka-backup` (reads `CLOUDFLARE_R2_BACKUP`, ADR-0163) and `paseka-connector-google` (the
+  `paseka-backup` (reads `CLOUDFLARE_R2_BACKUP`, and its `r2-bucket` writes the bucket in it,
+  ADR-0163) and `paseka-connector-google` (the
   form encoding of its queries, ADR-0191); a new user
   needs an ADR. `cargo xtask arch` enforces this.
 - Crypto is `ring` 0.17 only (ECDH P-256, HKDF-SHA256, AES-256-GCM, SHA-256 of the R2 keys, the
@@ -30,7 +31,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   secret names only.
 - `connectors` is data only: one constant entry per connector (name, titles, capabilities,
   secret names, hosts, check: a header call or an OAuth refresh with its services, optional
-  guide) and the exit statuses of `paseka-tg connector NAME`. It runs no check; that subcommand
+  guide), the exit statuses of `paseka-tg connector NAME` and `HeaderCall`, the check of a
+  package's own connector as `paseka-tg connector-check` reads it. It runs no check; that subcommand
   does. A guide's steps are `src/guides/<name>.en.txt` and the locale file
   `src/guides/<name>.ru.txt`, one step per line, with the links of each step in the entry; an
   OAuth entry's Russian service titles are the locale file `src/guides/<name>-services.ru.txt`,

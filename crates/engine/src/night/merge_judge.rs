@@ -130,7 +130,7 @@ pub struct Verdict {
 
 /// What [`parse`] reads from an answer: the decided pairs and how many of the batch it left
 /// undecided.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MergeAnswer {
     /// The decided pairs, in the batch's order.
     pub verdicts: Vec<Verdict>,
@@ -164,6 +164,7 @@ fn decision_of(item: &serde_json::Map<String, Value>) -> Option<(Decision, Strin
 /// # Errors
 ///
 /// [`Malformed`] when the answer holds no such object, or decides no pair of the batch.
+#[cold]
 pub fn parse(text: &str, batch: &[&Pair]) -> Result<MergeAnswer, Malformed> {
     let root = answer_object(text)?;
     only(&root, &["items"], "answer has keys other than items")?;

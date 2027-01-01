@@ -3,6 +3,7 @@
 //! exactly one sha256, `export` writes the approved bytes, `sent` lists what left and `forget`
 //! deletes. The same answers serve bug reports, which are documents of kind `report`.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -21,6 +22,9 @@ use crate::time::{self, DAY_MS};
 pub const C13_VERSION: &str = "0.1.0";
 /// Most bytes of a batch or a report.
 pub const MAX_BYTES: usize = 64 * 1024;
+/// Most bytes of a batch's day rows, one day's rows aside: a period with more ends earlier, so that
+/// its cases keep room below [`MAX_BYTES`].
+pub const DAYS_BYTES: usize = MAX_BYTES / 2;
 /// Most cases of one day in a batch; the rest are only counted.
 pub const CASES_PER_DAY: usize = 50;
 /// A pending document expires after this long.
@@ -72,6 +76,30 @@ pub fn pending_batch(conn: &Connection) -> Result<Option<Doc>, String> {
     )
     .optional()
     .map_err(sql)
+}
+
+/// Why `preview` without a hash has no batch to show: the pending reports with the command that
+/// shows each, newest first, or that nothing is pending.
+pub fn no_pending_batch(conn: &Connection) -> Result<String, String> {
+    let reports = conn
+        .prepare(
+            "SELECT sha256 FROM doc WHERE kind = 'report' AND state = 'pending' ORDER BY id DESC",
+        )
+        .map_err(sql)?
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(sql)?
+        .map(|sha| sha.map(|sha| format!("`paseka feedback preview {}`", &sha[..MIN_PREFIX])))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(match reports.as_slice() {
+        [] => "nothing to preview: no batch and no report is pending".to_owned(),
+        [one] => format!("no batch is pending, but a report is: {one} shows it"),
+        many => format!(
+            "no batch is pending, but {} reports are: {}",
+            many.len(),
+            many.join(", ")
+        ),
+    })
 }
 
 /// The document whose sha256 starts with `prefix`, newest first.
@@ -134,9 +162,42 @@ pub struct Built {
     pub sha256: String,
 }
 
+/// The stored day rows from UTC day `from` to `last` and the day they end with: `last`, or an
+/// earlier one when they take over [`DAYS_BYTES`], but always all rows of at least one day.
+fn days_of(conn: &Connection, from: i64, last: i64) -> Result<(Vec<c13::Day>, i64), String> {
+    let mut stmt = conn
+        .prepare("SELECT date, data FROM day WHERE date >= ?1 AND date <= ?2 ORDER BY date, route")
+        .map_err(sql)?;
+    let rows = stmt
+        .query_map(
+            params![time::date_of_day(from), time::date_of_day(last)],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map_err(sql)?;
+    let mut days: Vec<c13::Day> = Vec::new();
+    // The first row of the newest date, and the bytes of all rows with their commas.
+    let (mut newest, mut newest_at, mut bytes) = (None, 0, 0);
+    for row in rows {
+        let (date, data) = row.map_err(sql)?;
+        if newest.as_ref() != Some(&date) {
+            newest_at = days.len();
+        }
+        bytes += data.len() + 1;
+        if bytes > DAYS_BYTES && newest_at > 0 {
+            days.truncate(newest_at);
+            let next = time::day_of_date(&date).ok_or_else(|| format!("day: date {date}"))?;
+            return Ok((days, next - 1));
+        }
+        days.push(serde_json::from_str(&data).map_err(|e| format!("day: {e}"))?);
+        newest = Some(date);
+    }
+    Ok((days, last))
+}
+
 /// Builds the pending batch of the finished UTC days since the last decided one, replacing an
 /// older pending one; none when the period holds no turn and no case. Today is left to a later
-/// batch: once decided, a batch ends its last day for good. Runs `collect` first.
+/// batch: once decided, a batch ends its last day for good. A period too long for one batch ends
+/// earlier and the next batch starts after it. Runs `collect` first.
 pub fn digest(
     store: &mut Store,
     settings: &Settings,
@@ -144,77 +205,14 @@ pub fn digest(
 ) -> Result<Option<Built>, String> {
     collect::collect(store, settings, now_ms)?;
     let yesterday = time::day_of(now_ms) - 1;
-    let last_to: Option<String> = store
-        .conn
-        .query_row(
-            "SELECT max(period_to) FROM doc WHERE kind = 'batch' AND state != 'pending'
-             AND state != 'replaced'",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(sql)?;
-    let first_day: Option<String> = store
-        .conn
-        .query_row("SELECT min(date) FROM day", [], |r| r.get(0))
-        .map_err(sql)?;
-    let from = match last_to.as_deref().and_then(time::day_of_date) {
-        Some(day) => day + 1,
-        None => first_day
-            .as_deref()
-            .and_then(time::day_of_date)
-            .unwrap_or(yesterday),
-    };
+    let from = first_day(&store.conn, yesterday)?;
     if from > yesterday {
         return Ok(None);
     }
-    let (from_date, to_date) = (time::date_of_day(from), time::date_of_day(yesterday));
-    let mut days: Vec<c13::Day> = Vec::new();
-    {
-        let mut stmt = store
-            .conn
-            .prepare("SELECT data FROM day WHERE date >= ?1 AND date <= ?2 ORDER BY date, route")
-            .map_err(sql)?;
-        let rows = stmt
-            .query_map(params![from_date, to_date], |r| r.get::<_, String>(0))
-            .map_err(sql)?;
-        for row in rows {
-            let data = row.map_err(sql)?;
-            days.push(serde_json::from_str(&data).map_err(|e| format!("day: {e}"))?);
-        }
-    }
-    let candidates: Vec<i64> = {
-        let mut stmt = store
-            .conn
-            .prepare(
-                "SELECT c.turn FROM \"case\" c JOIN turn t ON t.id = c.turn
-                 WHERE c.offered IS NULL AND t.date >= ?1 AND t.date <= ?2 ORDER BY t.at_ms, t.id",
-            )
-            .map_err(sql)?;
-        stmt.query_map(params![from_date, to_date], |r| r.get(0))
-            .map_err(sql)?
-            .collect::<Result<_, _>>()
-            .map_err(sql)?
-    };
-    let mut cases = Vec::new();
-    let mut turns = Vec::new();
-    let mut dropped = 0u64;
-    let mut per_day: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-    for id in candidates {
-        let turn = collect::load_turn(&store.conn, id)?;
-        let signals = outward::effective(&collect::signals_of(&store.conn, id)?, turn.positive);
-        if signals.is_empty() {
-            continue;
-        }
-        let count = per_day.entry(time::date_of(turn.at_ms)).or_default();
-        if *count >= CASES_PER_DAY {
-            dropped += 1;
-            continue;
-        }
-        *count += 1;
-        cases.push(outward::case(cases.len() as u64 + 1, &turn, &signals));
-        turns.push(id);
-    }
-    if days.iter().all(|d| d.turns == 0) && cases.is_empty() {
+    let (days, to) = days_of(&store.conn, from, yesterday)?;
+    let (from_date, to_date) = (time::date_of_day(from), time::date_of_day(to));
+    let chosen = cases_of(&store.conn, &from_date, &to_date)?;
+    if days.iter().all(|d| d.turns == 0) && chosen.cases.is_empty() {
         return Ok(None);
     }
     let batch = c13::Batch {
@@ -233,14 +231,88 @@ pub fn digest(
             optional_signals: Vec::new(),
         },
         days,
-        cases,
-        cases_dropped: dropped,
+        cases: chosen.cases,
+        cases_dropped: chosen.dropped,
     };
-    let mut batch = outward::sanitize_batch(batch);
+    let (batch, bytes) = fit(outward::sanitize_batch(batch))?;
+    // The cases that did not fit were dropped from the end.
+    let turns = &chosen.turns[..batch.cases.len()];
+    let sha256 = store_pending(store, &batch, &bytes, turns, now_ms)?;
+    Ok(Some(Built {
+        batch,
+        bytes,
+        sha256,
+    }))
+}
+
+/// The first UTC day of the next batch: the one after the last decided batch, else the first day
+/// with a turn, else `yesterday`.
+fn first_day(conn: &Connection, yesterday: i64) -> Result<i64, String> {
+    let day = |query: &str| {
+        conn.query_row(query, [], |r| r.get::<_, Option<String>>(0))
+            .map(|date| date.as_deref().and_then(time::day_of_date))
+            .map_err(sql)
+    };
+    let decided = day(
+        "SELECT max(period_to) FROM doc WHERE kind = 'batch' AND state != 'pending'
+         AND state != 'replaced'",
+    )?;
+    if let Some(decided) = decided {
+        return Ok(decided + 1);
+    }
+    Ok(day("SELECT min(date) FROM day")?.unwrap_or(yesterday))
+}
+
+/// The cases of a batch, oldest first.
+#[derive(Default)]
+struct Chosen {
+    cases: Vec<c13::Case>,
+    /// The turn of each case.
+    turns: Vec<i64>,
+    /// How many were left out as over [`CASES_PER_DAY`].
+    dropped: u64,
+}
+
+/// The cases of the days `from` to `to` that no batch offered yet and that still have a signal, at
+/// most [`CASES_PER_DAY`] of one day.
+fn cases_of(conn: &Connection, from: &str, to: &str) -> Result<Chosen, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.turn FROM \"case\" c JOIN turn t ON t.id = c.turn
+             WHERE c.offered IS NULL AND t.date >= ?1 AND t.date <= ?2 ORDER BY t.at_ms, t.id",
+        )
+        .map_err(sql)?;
+    let candidates: Vec<i64> = stmt
+        .query_map(params![from, to], |r| r.get(0))
+        .map_err(sql)?
+        .collect::<Result<_, _>>()
+        .map_err(sql)?;
+    let mut chosen = Chosen::default();
+    let mut per_day: BTreeMap<String, usize> = BTreeMap::new();
+    for id in candidates {
+        let turn = collect::load_turn(conn, id)?;
+        let signals = outward::effective(&collect::signals_of(conn, id)?, turn.positive);
+        if signals.is_empty() {
+            continue;
+        }
+        let count = per_day.entry(time::date_of(turn.at_ms)).or_default();
+        if *count >= CASES_PER_DAY {
+            chosen.dropped += 1;
+            continue;
+        }
+        *count += 1;
+        let number = chosen.cases.len() as u64 + 1;
+        chosen.cases.push(outward::case(number, &turn, &signals));
+        chosen.turns.push(id);
+    }
+    Ok(chosen)
+}
+
+/// `batch` without the last cases that would take its bytes over [`MAX_BYTES`], and those bytes.
+fn fit(mut batch: c13::Batch) -> Result<(c13::Batch, Vec<u8>), String> {
     let mut bytes = batch_bytes(&batch)?;
     while bytes.len() > MAX_BYTES && !batch.cases.is_empty() {
         batch.cases.pop();
-        turns.pop();
         batch.cases_dropped += 1;
         bytes = batch_bytes(&batch)?;
     }
@@ -250,7 +322,19 @@ pub fn digest(
             bytes.len()
         ));
     }
-    let sha256 = crate::sha256_hex(&bytes);
+    Ok((batch, bytes))
+}
+
+/// Stores the `bytes` of `batch` with the `turns` of its cases as the pending batch, in place of
+/// the older one; their sha256.
+fn store_pending(
+    store: &mut Store,
+    batch: &c13::Batch,
+    bytes: &[u8],
+    turns: &[i64],
+    now_ms: i64,
+) -> Result<String, String> {
+    let sha256 = crate::sha256_hex(bytes);
     let tx = store.conn.transaction().map_err(sql)?;
     tx.execute(
         "UPDATE doc SET state = 'replaced', decided_ms = ?1 WHERE kind = 'batch' AND state = 'pending'",
@@ -266,16 +350,12 @@ pub fn digest(
             batch.header.period_to,
             bytes,
             sha256,
-            serde_json::to_string(&turns).map_err(|e| e.to_string())?,
+            serde_json::to_string(turns).map_err(|e| e.to_string())?,
         ],
     )
     .map_err(sql)?;
     tx.commit().map_err(sql)?;
-    Ok(Some(Built {
-        batch,
-        bytes,
-        sha256,
-    }))
+    Ok(sha256)
 }
 
 /// The stored bytes of `doc` parsed into their closed type and rebuilt through the projection;
@@ -349,9 +429,11 @@ fn settle(
             )
             .map_err(sql)?;
         } else {
+            // The case shows its newest report; the answer may be about an older one.
             tx.execute(
-                "UPDATE \"case\" SET report = ?2 WHERE turn = ?1",
-                params![turn, state],
+                "UPDATE \"case\" SET report = ?2 WHERE turn = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM doc WHERE kind = 'report' AND turns = ?3 AND id > ?4)",
+                params![turn, state, format!("[{turn}]"), id],
             )
             .map_err(sql)?;
         }
@@ -368,7 +450,8 @@ pub enum Answer {
     Reject,
 }
 
-/// The owner's answer for the pending document whose sha256 starts with `prefix`; returns it.
+/// The owner's answer for the pending document whose sha256 starts with `prefix`; returns it. A no
+/// also takes back the yes of a document that is not sent yet.
 pub fn answer(store: &mut Store, prefix: &str, answer: Answer, now_ms: i64) -> Result<Doc, String> {
     {
         let tx = store.conn.transaction().map_err(sql)?;
@@ -387,6 +470,7 @@ pub fn answer(store: &mut Store, prefix: &str, answer: Answer, now_ms: i64) -> R
     }
     match doc.state.as_str() {
         "pending" => {}
+        "approved" if answer == Answer::Reject => {}
         "replaced" => {
             return Err(
                 "that version was replaced by a newer one; nothing was approved: look at the new one first"
@@ -602,10 +686,11 @@ pub fn sent(conn: &Connection) -> Result<Vec<String>, String> {
     .map_err(sql)
 }
 
-/// Deletes the cases and the pending documents; with `all` also the turns, the aggregates, the
-/// sent log, the marks, the offered unit failures and the install id. The cursors of the journal
-/// and the inbox stay, so nothing is read again.
-pub fn forget(store: &mut Store, all: bool) -> Result<(), String> {
+/// Deletes the cases, the marks and the pending documents; with `all` also the turns, the
+/// aggregates, every other document, the sent log, the offered unit failures, the install id, the
+/// marks not collected yet and the files in `out/`. The cursors of the journal and the inbox stay,
+/// so nothing is read again. What is deleted is gone from the store's files too.
+pub fn forget(store: &mut Store, settings: &Settings, all: bool) -> Result<(), String> {
     let tx = store.conn.transaction().map_err(sql)?;
     tx.execute_batch(
         "DELETE FROM \"case\"; DELETE FROM signal; DELETE FROM mark;
@@ -620,5 +705,36 @@ pub fn forget(store: &mut Store, all: bool) -> Result<(), String> {
         )
         .map_err(sql)?;
     }
-    tx.commit().map_err(sql)
+    tx.commit().map_err(sql)?;
+    // Each is tried, so a full disk or a reader of the database does not keep the files.
+    let mut left: Vec<String> = Vec::new();
+    if all {
+        left.extend(remove_files(&settings.spool()).err());
+        left.extend(remove_files(&settings.out()).err());
+    }
+    left.extend(store.scrub().err());
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(left.join("; "))
+    }
+}
+
+/// Removes every file in `dir`, also a temporary one an interrupted write left; a missing `dir`
+/// has none.
+fn remove_files(dir: &Path) -> Result<(), String> {
+    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(failed(dir, e)),
+    };
+    for entry in entries {
+        let path = entry.map_err(|e| failed(dir, e))?.path();
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&path, e)),
+            _ => {}
+        }
+    }
+    Ok(())
 }

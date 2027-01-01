@@ -31,7 +31,10 @@ Relates to: ADR-0085 (the owner's images reach the model as image blocks)
    `[Image imgN: sent by the owner earlier; not shown here, view_image("imgN") shows it; saved at <path>]`.
    The label keeps the path, so tools that take a path still reach the file (ADR-0085 decision 2).
    The journal keeps the pointers: labels exist only in the requests, and a compaction summarises the
-   stored text, after which the ids are counted again over the compacted history.
+   stored text, after which the ids are counted again over the compacted history. The structured
+   summary (ADR-0179) therefore keeps each pointer of an owner message on a line of its own, past
+   the message's length limit too, and its pointers are labelled also when the summary stands in an
+   assistant message.
 2. A new tool `view_image(id)` for the owner's turns (registered with the built-in tools of
    `owner_turn::tools`), its description as in the eval. A C4G `tool_result` carries text only, so
    the tool answers `Image imgN is attached below.` and the agent puts the image block right after the
@@ -70,7 +73,9 @@ The sections named below are those of the retired record, so an old reference st
   `image` block after the turn's input in the copy each request of the turn sends. The journal
   keeps the prompt without the blocks: history does not grow by image bytes, and later turns are
   not billed for them again. An image it cannot attach becomes a text line in that copy that says
-  so.
+  so. So does an image past 6 MiB of base64 for all images of one request
+  (`images::MAX_REQUEST_IMAGES`), those `view_image` shows included: qb refuses a body over its
+  `max_request_bytes`, 8 MiB by default, and the refusal ends the turn.
 - Decision 4: a token estimate takes an image block at a flat 1500 tokens, not by the length of its
   base64.
 - A model without vision gets the block too: the routes of the owner's assistant have vision. A

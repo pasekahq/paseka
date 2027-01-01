@@ -135,18 +135,24 @@ window.PasekaViews = (function () {
   const LIST_KEYS = ['items', 'entries', 'records', 'products', 'list', 'results', 'candidates'];
 
   // `ul` with `items`; `keep` of them shown and the rest behind a "show more" button: the
-  // last `keep` when `latest`, else the first. A page fits one screen; long lists fold.
-  function fold(ul, items, keep, latest) {
+  // last `keep` when `latest`, else the first. A page fits one screen; long lists fold. A list that is drawn again
+  // passes the same `kept` object each time, which holds whether the owner has it open.
+  function fold(ul, items, keep, latest, kept) {
     const hidden = function (k) { return latest ? k < items.length - keep : k >= keep; };
-    items.forEach(function (li, k) { if (hidden(k)) li.hidden = true; ul.appendChild(li); });
+    items.forEach(function (li) { ul.appendChild(li); });
     if (items.length <= keep) return ul;
     const more = t('view_more', { n: items.length - keep });
-    const button = h('button.linkish.fold', { type: 'button', text: more, 'aria-expanded': 'false' });
-    button.addEventListener('click', function () {
-      const open = button.getAttribute('aria-expanded') !== 'true';
+    const button = h('button.linkish.fold', { type: 'button' });
+    const show = function (open) {
       items.forEach(function (li, k) { if (hidden(k)) li.hidden = !open; });
       button.setAttribute('aria-expanded', open ? 'true' : 'false');
       button.textContent = open ? t('view_less') : more;
+    };
+    show(Boolean(kept && kept.open));
+    button.addEventListener('click', function () {
+      const open = button.getAttribute('aria-expanded') !== 'true';
+      if (kept) kept.open = open;
+      show(open);
     });
     return latest ? h('div.fold-box', null, button, ul) : h('div.fold-box', null, ul, button);
   }
@@ -778,9 +784,11 @@ window.PasekaViews = (function () {
     const fields = Array.isArray(comp.fields) ? comp.fields : null;
     const inputs = [];
     const form = h('form.form', { novalidate: true });
+    const fresh = function (f) { return fieldInput(f, f.default !== undefined && ctx.substitute ? ctx.substitute(f.default) : f.default); };
+    const raw = function (input) { return input.type === 'checkbox' ? input.checked : input.value; };
     if (fields) {
       fields.forEach(function (f) {
-        const input = fieldInput(f, f.default !== undefined && ctx.substitute ? ctx.substitute(f.default) : f.default);
+        const input = fresh(f);
         inputs.push([f, input]);
         form.appendChild(h('div.field', null, h('label.field-label', { for: input.id, text: I.text(f.label) || f.key }), input));
       });
@@ -790,9 +798,11 @@ window.PasekaViews = (function () {
       inputs.push([null, area]);
       form.appendChild(h('div.field', null, h('label.field-label', { for: area.id, text: t('form_args') }), area));
     }
-    form.appendChild(h('div.form-actions', null, h('button.btn.btn-primary', { type: 'submit', text: t('form_save') }), status));
+    const save = h('button.btn.btn-primary', { type: 'submit', text: t('form_save') });
+    form.appendChild(h('div.form-actions', null, save, status));
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
+      if (save.disabled) return;
       let args = {};
       if (fields) {
         // The view's `args` with each field's value over them; an empty field is left out (C12 `Component.fields`).
@@ -806,10 +816,28 @@ window.PasekaViews = (function () {
         if (!args || typeof args !== 'object' || Array.isArray(args)) { status.textContent = t('form_bad_json'); return; }
       }
       status.textContent = t('loading');
+      save.disabled = true;
+      const sent = inputs.map(function (pair) { return raw(pair[1]); });
       ctx.callTool(comp.plugin || ctx.plugin, tool, ctx.substitute(args)).then(function () {
+        save.disabled = false;
         status.textContent = t('form_saved');
+        // A saved field starts again from its default; what was typed during the save stays.
+        if (fields) {
+          inputs.forEach(function (pair, i) {
+            const old = pair[1];
+            if (raw(old) !== sent[i]) return;
+            pair[1] = fresh(pair[0]);
+            pair[1].id = old.id;
+            const focused = document.activeElement === old;
+            old.parentNode.replaceChild(pair[1], old);
+            if (focused) pair[1].focus();
+          });
+        }
         ctx.refresh();
-      }, function (err) { status.textContent = t('component_failed', { m: err.message }); });
+      }, function (err) {
+        save.disabled = false;
+        status.textContent = t('component_failed', { m: err.message });
+      });
     });
     box.appendChild(form);
   };
@@ -1031,18 +1059,21 @@ window.PasekaViews = (function () {
         results.appendChild(li);
       });
     }
+    // Only the answer to the latest question is shown.
+    let asked = 0;
+    const ask = function (words) {
+      const n = ++asked;
+      ctx.call(comp, { query: words }).then(function (result) { if (n === asked) show(rows(result, LIST_KEYS), result); },
+        function (err) { if (n === asked) status.textContent = t('component_failed', { m: err.message }); });
+    };
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       status.textContent = t('loading');
-      ctx.call(comp, { query: query.value }).then(function (result) { show(rows(result, LIST_KEYS), result); },
-        function (err) { status.textContent = t('component_failed', { m: err.message }); });
+      ask(query.value);
     });
     append(box, [form, status, results]);
     // On a plugin's settings page the catalogue lists everything at once (ADR-0147 section 9).
-    if (ctx.listOnOpen) {
-      ctx.call(comp, { query: '' }).then(function (result) { show(rows(result, LIST_KEYS), result); },
-        function (err) { status.textContent = t('component_failed', { m: err.message }); });
-    }
+    if (ctx.listOnOpen) ask('');
     return null;
   };
 
@@ -1061,8 +1092,13 @@ window.PasekaViews = (function () {
       if (entry.type === 'enum' && Array.isArray(entry.options) && entry.options.length < 2) return;
       let input;
       let input2 = null;
+      let single = '';
       if (entry.type === 'range') {
-        const parts = String(entry.value || '').split('-');
+        // One number, stored before the setting became a range, is not known here to be the least or the most:
+        // the boxes stay empty and the number is named beside them.
+        const stored = String(entry.value || '');
+        const parts = stored.indexOf('-') < 0 ? [] : stored.split('-');
+        if (stored && !parts.length) single = stored;
         input = fieldInput({ type: 'decimal' }, parts[0] || '');
         input2 = fieldInput({ type: 'decimal' }, parts[1] || '');
         input.setAttribute('aria-label', I.text(entry.label) + ' min');
@@ -1079,7 +1115,12 @@ window.PasekaViews = (function () {
         text: t('settings_save'),
         onclick: function () {
           let value;
-          if (entry.type === 'range') value = input.value + '-' + input2.value;
+          // Text that is no number reads as empty: it is sent as no range, which the host refuses, and never clears
+          // the goal; nor do empty boxes beside a number stored earlier.
+          if (entry.type === 'range') {
+            const bad = [input, input2].some(function (box) { return box.validity && box.validity.badInput; });
+            value = bad ? '-' : input.value || input2.value ? input.value + '-' + input2.value : single;
+          }
           else if (entry.type === 'bool') value = input.checked ? 'true' : 'false';
           else value = String(input.value);
           const body = { key: entry.key, value: value };
@@ -1087,12 +1128,16 @@ window.PasekaViews = (function () {
           note.textContent = t('loading');
           ctx.api('POST', path, body).then(function () {
             note.textContent = t('settings_saved');
+            single = '';
+            if (hint) hint.hidden = true;
           }, function (err) { note.textContent = t('component_failed', { m: err.message }); });
         },
       });
+      const hint = single ? h('p.small.muted', { text: t('settings_one_number', { v: single }) }) : null;
       list.appendChild(h('div.field.setting', null,
         h('label.field-label', { for: input.id }, I.text(entry.label) || entry.key, entry.unit && I.text(entry.label).indexOf(unitText(entry.unit)) < 0 ? h('span.unit', { text: ', ' + unitText(entry.unit) }) : null),
         h('div.setting-row', null, input, input2 ? h('span.range-dash', { text: '–' }) : null, input2, save, note),
+        hint,
         entry.dated && entry.valid_from ? h('p.small.muted', { text: t('settings_from', { d: dayLabel(entry.valid_from) }) }) : null));
     });
     return list;
@@ -1180,6 +1225,7 @@ window.PasekaViews = (function () {
     comps.forEach(function (comp) {
       if (comp.type === 'settings' && (comp.plugin || ctx.plugin) === ctx.plugin) return;
       const node = renderComponent(comp, ctx);
+      ctx.drawn.push({ comp: comp, node: node });
       if (comp.type === 'stat') stats.appendChild(node);
       else if (comp.type === 'cards') wide.appendChild(node);
       else (folded(comp) && !ctx.listOnOpen ? second : first).appendChild(node);
@@ -1197,10 +1243,36 @@ window.PasekaViews = (function () {
   const openTabs = {};
   function tabKey(ctx) { return 'paseka.subtab.' + ctx.plugin; }
 
-  // Draws `spec` into `root`. A view with `tabs` (C12 1.1.0, ADR-0130 section 13) shows its components without a
+  // Whether drawing `comp` again would lose what the owner has typed or found in it: a form, and a catalogue but for
+  // the full list of a settings page with nothing searched and no entry being edited.
+  function holdsWork(comp, node, ctx) {
+    if (comp.type === 'form') return true;
+    if (comp.type !== 'catalogue') return false;
+    return !ctx.listOnOpen || Boolean(node.querySelector('input').value) || Boolean(node.querySelector('form.cat-edit'));
+  }
+
+  // The last drawing of a view in each root.
+  const drawings = new WeakMap();
+
+  // Asks again for the data of the view now in `root`, each part in its place; a part that holds the owner's work stays.
+  function refreshView(root) {
+    const ctx = drawings.get(root);
+    if (!ctx || !root.isConnected) return;
+    ctx.drawn.forEach(function (part) {
+      if (holdsWork(part.comp, part.node, ctx)) return;
+      const node = renderComponent(part.comp, ctx);
+      part.node.parentNode.replaceChild(node, part.node);
+      part.node = node;
+    });
+  }
+
+  // Draws `spec` into `root`; `ctx.refresh` then draws its data again after a change. A view with `tabs` (C12 1.1.0, ADR-0130 section 13) shows its components without a
   // `tab` first, then the sub-tabs' bar and the open sub-tab's components; a sub-tab is drawn when first opened.
   function renderView(root, spec, ctx) {
     clear(root);
+    ctx.drawn = [];
+    ctx.refresh = function () { refreshView(root); };
+    drawings.set(root, ctx);
     const comps = spec.components || [];
     const tabs = Array.isArray(spec.tabs) ? spec.tabs.filter(function (tab) { return tab && tab.id; }) : [];
     const ids = tabs.map(function (tab) { return tab.id; });

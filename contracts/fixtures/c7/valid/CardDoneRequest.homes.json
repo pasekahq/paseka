@@ -1,0 +1,17 @@
+{
+  "entity": "bob-sample",
+  "judge": "sample-model card-v2",
+  "checked": [],
+  "findings": [
+    {
+      "fact": "f7",
+      "other": "f9",
+      "relation": "supersedes",
+      "note": "moved to Porto"
+    }
+  ],
+  "homes": [
+    "f7",
+    "f9"
+  ]
+}

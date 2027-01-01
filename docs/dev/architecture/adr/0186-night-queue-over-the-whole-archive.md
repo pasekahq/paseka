@@ -61,6 +61,10 @@ bounds what a night reads and changes nothing else. The template of a new instal
    files, binary media types, texts without characters and mail of notification addresses are
    screened, each counted by its reason. An entry without `who` is a service record only when it
    is a chat message; a document, a mail and a calendar event without one are kept.
+   An entry's author is told by its `who` and its text: a background event of the owner's session,
+   stored as `event` or, by an earlier release, as `user` with the event header (ADR-0051 section
+   4), is `event`. It is read as part of its conversation under that name, counts nothing to the
+   owner's share and cannot ask to remember.
 3. **Labels.** The model sees each group with kept text once, as a card of its key, size, the
    owner's share, its span and three short samples, forty groups a call, the likeliest first,
    within 12% of the extraction budget: what the group is, its kind, and four marks from 0 to
@@ -77,23 +81,40 @@ bounds what a night reads and changes nothing else. The template of a new instal
    of their times, so that any first share of them spreads over the group's whole span.
 5. **Units and extraction.** A unit is a run of a session's messages (a chat session's, a mail
    thread's, a calendar day's) of at most 10,000 estimated tokens, a whole document (a chat export read as one line per message), a 40,000-byte part of
-   a longer text document read by range, or a run of a file's slices. The night
+   a longer text document read by range, or a run of a file's slices. The number of parts comes from
+   the length of the original, which the stock asks the archive for on every night, and a line
+   belongs whole to the part it starts in, unless it goes on more than 32,768 bytes past its end
+   (amended 2026-12-29: until then the indexed text and its first 400 characters gave the number, so
+   the end of some documents was never read, and a border cut its line in two; the line at the
+   border after a part done before that date is not read whole). The night
    dates each fact by its message. A line of a chat export, JSON or `YYYY-MM-DD HH:MM who: text`, has its own time (without an offset it is
    read as UTC); a line without one takes the start of the month or day its file is named for
    (`2023-02.jsonl`), unless a dated line of the file lies outside that period; else it has no
-   date. The time of the file, the day it was saved or unpacked, is never the time of a line, and
-   the entry of a chat export counts in its group's span by its first message. A fact whose message
-   has no date is observed when it starts; without a start of its own it is dropped and counted in
+   date. Any other document is read in blocks of one date the document gives
+   (`night/document.rs`): that of the dated list item, table row or paragraph a line belongs to, else
+   of its heading, else of the JSON object it stands in, else of the front matter or the day or month
+   the file is named for; a date later than the file is a plan and dates nothing. The prompt shows a
+   block without one as undated, so the model cannot start a fact on the day the file was saved, and
+   its fact counts as observed by that day, the latest the block can have been written (amended
+   2026-12-26: until then every block had the time of its file).
+   The time of the file, the day it was saved or unpacked, is never the time of a line, and
+   the entry of a chat export counts in its group's span by its first message. A fact of a chat line
+   without a date is observed when it starts; without a start of its own it is dropped and counted in
    `screened_undated`, since the garden would date it by its clock (amended 2026-12-25: until then
    every line had the time of its file). A candidate marked `ended`, a state the line tells as over
    ("lived there"), ends at the latest at the time of its line, so it is history and never the
    present; the report counts those in `ended`.
-   The prompt `QUEUE_SYSTEM` adds two marks to ADR-0078's candidates: `about: moment`, a passing state, screened before the
+   The prompt `QUEUE_SYSTEM` shares the mark `takes_back` with stage a (ADR-0078 section 3) and adds
+   two marks to ADR-0078's candidates: `about: moment`, a passing state, screened before the
    garden like `assistant`, and `retold`, a fact from a retelling, proposed with `source_kind`
-   `agent`; so is every fact of a group the label calls a retelling.
+   `agent`; so is every fact of a group the label calls a retelling. A fact of a line whose author
+   (`who`, or the one a line of a chat export names, its role `assistant` before its name) is
+   `assistant` or `event` is proposed as `agent` too,
+   without counting as retold or meeting the stricter `matters` of section 8; for what the owner
+   confirmed the prompt asks for the owner's confirming line, whose fact stays `raw`.
 6. **The rest is a queue.** The run writes `queue.json` (every group by rank with its counts,
    label, score, quota and spend), `queue-units.tsv` (every unit left, in the order a later night
-   takes it), `entries.tsv` (what became of every entry: sent, partial, pending, failed or its
+   takes it), `entries.tsv` (what became of every entry: sent, partial, pending, failed, refused or its
    screen) and appends each unit done to `queue-done.txt` as `source<TAB>unit<TAB>seq`, the
    highest entry `seq` the unit covered, which the next night reads. A group is found again by its
    key and its units are cut again in the same order, so the entries a done unit covered stay
@@ -106,7 +127,25 @@ bounds what a night reads and changes nothing else. The template of a new instal
    `source<TAB>unit<TAB>@<time>`, that time in seconds since the epoch, and covers the same entries
    until a night takes stock of the source and gives it a `seq`. A night over `"*"` gives 0 to a
    line of a source the archive no longer names. The lines of the sources a list leaves out stay in
-   `queue-done.txt`; the other three files hold the sources of the run alone.
+   `queue-done.txt` and in `queue-refused.tsv` (below); the other three files hold the sources of
+   the run alone.
+
+   A unit the model refuses (`stop_reason` `refusal`) is not asked again: the same prompt gets the
+   same answer, and until 2026-12-30 it was sent twice on every night (issue #1509). A refused pack
+   does not tell which of its units was refused, so it is split like one that hits `max_tokens` and
+   its units go back in the queue, one call each, in the same run. A unit refused alone gets a line
+   `source<TAB>unit<TAB>seq<TAB>nights<TAB>route` in `queue-refused.tsv`: the highest entry `seq` it
+   covered, the nights it was refused on and the route of the last one. A later night on the same
+   route leaves it out, whole, the messages a cut call had not reached among them; what its session gains
+   opens a new part, as after a done unit. A night on another route sends it again, with the entries
+   it held then, and so does a night that finds another word, say `-`, for the route in its line, the
+   way to queue it again after the model behind the route changed. Without the line the unit has no
+   end of its own and takes the later messages of its session too. The line goes when the unit is
+   done. A refused unit is not
+   waiting: a night that leaves nothing else ends `done`. Each refused call counts in
+   `model_refused` of the `total` line, whatever its stage, apart from `malformed` and from
+   `refused`, the garden's word. There is no second route for refused calls: the night's
+   budget and prices are those of one route.
 
    What the walk sent, the session-by-session pass over a list that a release before this section
    ran, is a floor under the queue. Where the state directory holds the walk's `cursor.json`, the
@@ -125,7 +164,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
    never writes `cursor.json`, and one that is not the walk's format fails the stage.
 
    Each source's counts name as `taken` the entries this run sent and as `earlier` those an
-   earlier night or the walk covered; an entry with a unit still left is `not_reached`. A listed
+   earlier night or the walk covered; an entry with a unit still left is `not_reached`, one with a
+   unit the model refused and none left or sent in this run `model_refused`. A listed
    name the archive does not hold reads `empty`.
 
    `--dry-run` takes the same stock without the archive's pull and prints the pending units
@@ -152,7 +192,12 @@ bounds what a night reads and changes nothing else. The template of a new instal
    group of the same source, up to 8,000 estimated tokens and 16 units a call, each opened by
    an unnumbered line `Unit: ...`, so the system prompt is paid once per pack rather than per
    unit; every unit of a pack the transcript holds whole is done, a later one the transcript cut
-   stays in the queue. A pack also holds no more units than `night.max_tokens` over 3,500
+   stays in the queue. A unit that alone passes `night.max_prompt_tokens`, or the 1,000 entries
+   a forest record links, goes on in further calls of the same run from the first message not sent,
+   each with a forest record of the messages it held, and is done after the last; a run that stops
+   between them leaves the whole unit in the queue (issue #1239). Such a call ends where an entry
+   ends unless one entry alone is too long, and has room for 1,000 estimated tokens of messages
+   however small the setting. A pack also holds no more units than `night.max_tokens` over 3,500
    (`PACK_ANSWER_TOKENS`), two at the default 8,192, and a pack whose answer hits `max_tokens`
    is not asked again as it was: its units go back in the queue and are sent one call each in
    the same run (hotfix of 2026-12-24, issue #1097). Measured on paseka-evals `gardener-schema`
@@ -181,14 +226,17 @@ bounds what a night reads and changes nothing else. The template of a new instal
      judge only about the hints at 0.90 or closer (`judge_min_cosine`, measured on the e5
      encoder: the near-duplicates of the v1.1 gardens were 0.92 and over, different facts of one
      entity from 0.84 up) and hands a fact with no such hint to `reconcile_done` as compatible,
-     with no call, under the label `cosine<0.90 <encoder>`. Once its budget is spent the walk
+     with no call, under the label `cosine<0.90 <encoder>`. A fact that takes something back is asked
+     about with all its hints, however far: its words need not be close to those it refutes. Once
+     its budget is spent the walk
      goes on screening without calls. What it leaves stays in the garden's queue, out of every
      reader's sight.
-   - *The backlog first.* A night judges the facts earlier nights left before any label or
-     extraction call (`judge_backlog_first`): on the judge's budget, then on the extraction's,
+   - *The backlog first.* After stage b, which calls no model, a night judges the facts earlier
+     nights left before any label or extraction call (`judge_backlog_first`): on the judge's budget, then on the extraction's,
      from which each call moves only what it cost over the judge's own. When neither has the
      money for the next call, the run sends no label or extraction call and stops as
-     `spend_limit`; stages b, d and e still run. A call malformed twice and a fact an answer
+     `spend_limit`; stages d and e still run. So they do when a call of the backlog fails (a
+     gateway out of quota, a timeout), and the run then ends as failed. A call malformed twice and a fact an answer
      leaves undecided wait without holding the extraction back. Money only moves between the
      two budgets, so stages a, c and d together have the budget of stages a and c plus
      `judge_max_usd`; `judge_reserved` in the `total` counts all that moved, for the backlog and
@@ -203,7 +251,8 @@ bounds what a night reads and changes nothing else. The template of a new instal
      `mine` (it concerns the owner or a close person) and `matters` (0 to 3, how much it will
      still matter a year after its line; a month before 2026-12-25), and a new `about: code` for what code, a script or a config does.
      A candidate with `mine` false, `matters` under 1 (under 2 for a retold one, proposed as
-     `agent`) or `about` code never reaches the garden. A first variant with 2 and 3 cut 562 of
+     `agent`) or `about` code never reaches the garden; `matters` drops no candidate that takes a
+     statement back. A first variant with 2 and 3 cut 562 of
      1,300 candidates of one archive and its gold score with them (the card's report). The prompt names what not to write
      (announcements, lectures, other people's biographies from channels, one-off logistics) and
      asks first for the owner's preferences, decisions and relations to people.
@@ -222,12 +271,17 @@ bounds what a night reads and changes nothing else. The template of a new instal
      owner. A person's preference or state older than the two years of ADR-0199 with no end given ends two years
      after it was stated (the garden keeps it as history), and its confidence halves every three
      years of age, not below the edge's 0.6. A person gets a card (an entity in the garden) at
-     once when a first-hand fact of `matters` 3 marks them `close` (the model marked 97 of 98
-     people close on any fact), else when `night.person_min_facts` facts about them gathered (C9 0.35.0,
-     default 3); until then their facts wait in `people.json` of the state directory, a repeat
-     in nearly the same words once (60% of the word stems and at least four in common), and every run counts them again at its end. The ledger keeps each
-     person's proposed facts by type: the dossier's split. Duplicates and changes within a
-     dossier then go to the judge like any other entity's.
+     once when a first-hand fact of `matters` 3, one not proposed as `agent`, marks them `close`
+     (the model marked 97 of 98 people close on any fact), else when `night.person_min_facts` facts
+     about them gathered (C9 0.35.0, default 3); until then their facts wait in `people.json` of the
+     state directory, a repeat in nearly the same words with the same identifiers once (the
+     same words of one message, or 60% of the word stems and at least four in common), kept from the source that ranks highest in the
+     garden's order, the first of equal ones, and every run counts them again at its end. A held
+     fact leaves the ledger, and the person has the card, only when the garden took the proposal;
+     one left behind by a failure goes with the next run. The ledger is written before the units of
+     an answer count as done, so a stopped run still holds them. The ledger
+     keeps each person's proposed facts by type: the dossier's split. Duplicates and changes within
+     a dossier then go to the judge like any other entity's.
    - *The owner's changing state.* A fact about the owner is lasting or a changing state by the
      words of its `attribute` (ADR-0199 section 4); where they do not tell, the type `preference`
      or `state` makes it a changing state. Any other fact is proposed as it is. A changing state is dated by its statement, not by
@@ -267,6 +321,50 @@ bounds what a night reads and changes nothing else. The template of a new instal
    are sent once more, and those that failed in a closed one are sent from that window. The C9 keys
    `night.separator` and `night.roles` have no effect: the key of an entry (section 1) and the
    screen (section 2) decide what is a session and who is kept.
+
+10. **Whom a private chat is with** (`night/stages/counterpart.rs`). The night sends the Telegram
+    user id of the person a private chat is with as an identifier (ADR-0178 section 11) of the facts
+    about that person, so the garden finds them under any name.
+    - A chat kept as monthly files, `<root>/telegram/chats/<chat id>/YYYY-MM.jsonl`, is told by the
+      index of the same source, `<root>/telegram/chats.jsonl`, in its newest version: that of the
+      latest `<at>` among `chats.jsonl#<at>`, else the bare file. A line of `type` `personal_chat`
+      names the person, and its `id` is their user id. Any other type gives nobody.
+    - A chat kept as messages, `<chat id>/<n>`, is private when a message in it has the `from_id`
+      `user<chat id>`: no group's id is a user's. The night reads one item per author name of the chat
+      once a run. The owner's saved messages have that form too: they give nobody when their
+      author has the owner's role, or is the only one there and writes in another person's private
+      chat.
+    - The line `Unit: ...` of such a unit names the person, and the prompt asks for `counterpart`,
+      true when the fact is about them. The id goes with a candidate `about` a person, of `kind`
+      `person`, marked so, whose message is in the unit of that chat. The garden takes no identifier
+      for a name of the owner; a proposal it refuses with one is sent again without it.
+    - A fact held in `people.json` keeps its identifiers. Stage a gives the identifiers of a seedbed
+      record to its candidates about the person the record names.
+    - People the garden knew before get their id too (`night/stages/accounts.rs`). Once a night,
+      after the stock and before stage c calls the model, the night takes every private chat of the
+      stock whose person has a name, chats of finished units included. It asks C7 `people_named` for
+      the name of the chat in its index, or for every name that writes in a chat kept as messages,
+      and goes on only with a person who is `known`, is not the owner and has `has_account` false.
+      Before the names are asked only the indexes are read, since they hold the names. The writers
+      of a chat kept as messages are read after that, only where such a person is named.
+    - Such an id goes with a proof: among the 50 newest current facts of the person, the newest whose
+      own `source_ref` is an item of a chat with that id that bears a name of theirs. C7
+      `person_identifier` gets the id with that `source_ref`. An id that leads to two people of the
+      garden, and a person two ids lead to, in one source or several, get nothing. No model is
+      called, nothing of the budget is spent, and a dry run leaves the step out. Nothing is
+      sent again for a person who holds an id; one without a proof is looked at again the next night.
+    - The report counts the proposals sent with an identifier in `identified`, the ids written on
+      people known before in `accounts_written`, and writes `<id>` for the id in the `session` and
+      `group` of a unit. The files of the queue and of the ledger hold it.
+    - Limits: no index, or no line in it, no identifier. A group identifies nobody, whatever its
+      size: senders are never counted, and the sign or length of an id says nothing. An item the
+      archive cannot read tells nothing. The `from_id` of a bot is that of a person, so a chat with a
+      bot kept as messages is taken for a private one, and so are saved messages under the
+      owner's own name in a source without another private chat of theirs.
+    - Limits for people known before: a person the garden knows under another name than the chat's
+      gets no id, and neither do two accounts under one name, even when both are one person's. When
+      the garden knows only a namesake who is spoken of in the chat with the bearer of the name, the
+      id lands on that namesake, because the fact comes from that chat.
 
 ## Consequences
 

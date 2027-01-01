@@ -80,6 +80,7 @@ pub(super) struct Splice {
 /// the answer of `check_splices` for the normalised command and the splices that deobfuscate
 /// one command word each, which answers as `check` does for each spliced text in turn.
 /// `normalize` is the detection normalisation.
+#[cold]
 pub(super) fn first_match(
     command: &str,
     normalize: &dyn Fn(&str) -> String,
@@ -501,6 +502,7 @@ struct Frame {
 /// The offsets where `command` starts a command, whitespace skipped, each once, in scan order:
 /// the start, after `;`, `&`, `&&`, `|`, `||`, a newline, `(` or `{` outside quotes, and inside
 /// every `$(...)` and backtick substitution outside single quotes.
+#[cold]
 fn command_starts(ends: &mut ParenEnds<'_>) -> Result<Vec<usize>, TooDeep> {
     let command = ends.text;
     let b = command.as_bytes();

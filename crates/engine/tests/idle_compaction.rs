@@ -7,6 +7,7 @@
 mod c6_wire;
 mod fake_gateway;
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
@@ -15,14 +16,14 @@ use c6_wire::{
     read_inbox, start,
 };
 use fake_gateway::{
-    Answer, FakeGateway, Scratch, call, cancels, request, route, text_step, text_step_of,
-    tool_step, turns, untagged, usage_of,
+    Answer, FakeGateway, Scratch, call, cancels, error_event, gateway_error, request, route,
+    text_step, text_step_of, tool_step, turns, untagged, usage_of,
 };
-use paseka_contracts::generated::c4g::{Message, TurnRequest};
+use paseka_contracts::generated::c4g::{ErrorClass, Message, TurnRequest};
 use paseka_contracts::generated::c6::{TurnEventType, TurnOutcome};
 use paseka_engine::compress::text::SUMMARY_PREFIX;
 use paseka_engine::journal::Journal;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const SUMMARY: &str = "## Goal\nKeep the star count.\n\n## Completed Actions\n1. Counted sectors.";
 /// Prompt tokens over the threshold of route `main`, 100,000, and under its emergency limit,
@@ -31,7 +32,8 @@ const FULL: u64 = 120_000;
 const STDERR: &str = "paseka-engine: idle compaction of session owner";
 
 /// An engine on a gateway with `script` whose owner session holds 14 earlier turns, its route
-/// `main` with a window, and no prompt cache, so an idle session compacts at once.
+/// `main` with a window, and no prompt cache, so an idle session compacts after
+/// `compress::IDLE_COMPACTION_FLOOR` and not only near the end of a cache's lifetime.
 fn engine(script: Vec<Answer>) -> (FakeGateway, Scratch, Engine) {
     let fake = FakeGateway::start(script);
     let dir = Scratch::new();
@@ -54,11 +56,15 @@ fn engine(script: Vec<Answer>) -> (FakeGateway, Scratch, Engine) {
     );
     let path = config(&dir.0, fake.socket(), &dir.path("c6.sock"));
     let mut text = fs::read_to_string(&path).unwrap();
-    text.push_str(
-        "prompt_cache = \"off\"\n\
+    let trace = dir.path("trace.jsonl");
+    writeln!(
+        text,
+        "trace_file = \"{}\"\nprompt_cache = \"off\"\n\
          [engine.compression]\nthreshold_tokens = 100000\n\
-         [engine.routes.main]\ncontext_length = 200000\n",
-    );
+         [engine.routes.main]\ncontext_length = 200000",
+        trace.display()
+    )
+    .unwrap();
     fs::write(&path, text).unwrap();
     let engine = start(&dir.0, &path);
     (fake, dir, engine)
@@ -157,6 +163,74 @@ fn a_turn_over_the_threshold_answers_without_compacting_and_its_idle_session_com
     assert_eq!(requests[3].route, "main");
     assert_eq!(untagged(&requests[3].request_id), "s1-t16-0");
     assert_eq!(requests[3].messages[..live.len()], live[..]);
+}
+
+/// The `compaction` lines of the trace in `dir`, as `[trigger, ok, summary, reason]`.
+fn compaction_lines(dir: &Scratch) -> Vec<Value> {
+    fs::read_to_string(dir.path("trace.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|line| line["kind"] == "compaction")
+        .map(|line| {
+            assert_eq!((&line["session"], &line["turn"]), (&json!(1), &json!(15)));
+            json!([line["trigger"], line["ok"], line["summary"], line["reason"]])
+        })
+        .collect()
+}
+
+/// Runs an owner turn at [`FULL`] whose idle compaction's summary turn gets `summary`: the
+/// stderr line of the compaction less its prefix, its only trace line, and whether the
+/// session is as it was.
+fn idle_outcome(summary: Answer) -> (String, Value, bool) {
+    let (_fake, dir, mut engine) = engine(vec![text_step_of("All sectors summed.", FULL), summary]);
+    let full = prompt(&engine.socket, OWNER, "Sum every sector.");
+    ended(&engine.socket, OWNER, &full);
+    let notice = engine.stderr_starting(STDERR);
+    let mut lines = compaction_lines(&dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    (
+        notice[STDERR.len()..].to_owned(),
+        lines.remove(0),
+        uncompacted(&dir),
+    )
+}
+
+fn refused(class: ErrorClass) -> Answer {
+    Answer::Events(vec![error_event(gateway_error(class))])
+}
+
+#[test]
+fn an_idle_compaction_by_the_model_is_traced() {
+    let (notice, line, uncompacted) = idle_outcome(text_step(SUMMARY));
+    assert!(notice.starts_with(" stored: "), "{notice}");
+    assert_eq!(line, json!(["idle", true, null, null]));
+    assert!(!uncompacted);
+}
+
+#[test]
+fn an_idle_compaction_with_a_fallback_summary_says_so_and_why() {
+    let (notice, mut line, uncompacted) = idle_outcome(refused(ErrorClass::NoRoute));
+    assert!(
+        notice.starts_with(" stored without a model's summary: "),
+        "{notice}"
+    );
+    let reason = line[3].take();
+    let reason = reason.as_str().unwrap();
+    assert!(!reason.is_empty() && notice.contains(reason), "{notice}");
+    assert_eq!(line, json!(["idle", true, "fallback", null]));
+    assert!(!uncompacted);
+}
+
+#[test]
+fn an_idle_compaction_whose_summary_failed_is_traced_as_not_done() {
+    let (notice, line, uncompacted) = idle_outcome(refused(ErrorClass::QuotaExhausted));
+    assert!(
+        notice.starts_with(" failed: the summary turn failed: "),
+        "{notice}"
+    );
+    assert_eq!(line, json!(["idle", false, null, null]));
+    assert!(uncompacted);
 }
 
 #[test]

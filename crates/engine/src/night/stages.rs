@@ -8,11 +8,16 @@
 //! or, with `--dry-run`, the same stages read only with estimates. A merge pass runs stage e alone
 //! with a report of its own.
 
+mod accounts;
+mod card;
+mod counterpart;
 mod merge;
 mod queue;
 mod summary;
 mod tally;
+mod unanswered;
 
+pub use card::Cards;
 pub use merge::{Pass, PassTotals, merge_pass};
 pub use summary::Summaries;
 pub use tally::{Reach, Skip, SourceCounts};
@@ -32,23 +37,27 @@ use crate::night::client::{self, Archive, Garden};
 use crate::night::extract::{
     self, About, CallError, Candidate, Dropped, MAX_FACT_CHARS, Model, Reply, SEED_SYSTEM, Seed,
 };
+use crate::night::inventory;
 use crate::night::judge::{self, JUDGE_SYSTEM, PROMPT_VERSION};
 use crate::night::people;
+use crate::night::render::Message;
 use crate::night::spend::{Budget, estimate_output, estimate_tokens};
 use crate::night::state::{self, Report};
 use crate::night::{
-    MAX_JUDGE_BATCH, MAX_SEED_BATCH, PACK_ANSWER_TOKENS, STATE, SUMMARY_SHARE, Settings,
+    CARD_SHARE, MAX_JUDGE_BATCH, MAX_SEED_BATCH, PACK_ANSWER_TOKENS, STATE, SUMMARY_SHARE, Settings,
 };
 use crate::wire::c4g::StopReason;
 use crate::wire::c7::{
     DenseState, EntityKind, ForgetDoneRequest, ForgetTakeRequest, Health, JudgeStats,
     ProposalStatus, ProposeRequest, ProposeResponse, ReconcileApplied, ReconcileDoneRequest,
-    ReconcileItem, ReconcileJudged, ReconcileStats, ReconcileTakeRequest, SeedRecord,
-    SeedbedDoneItem, SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
+    ReconcileItem, ReconcileJudged, ReconcileRelation, ReconcileStats, ReconcileTakeRequest,
+    SeedRecord, SeedbedDoneItem, SeedbedDoneRequest, SeedbedTakeRequest, SourceKind,
 };
 
 /// The `why` of an answer that hit `max_tokens`.
 const MAX_TOKENS: &str = "the answer hit max_tokens";
+/// The `why` of an answer the model refused to give.
+const REFUSED: &str = "the model refused";
 /// Rows per forget page.
 const FORGET_PAGE: u64 = 100;
 /// Most tries of one call to the garden, the archive or the gateway: the waits between them
@@ -75,6 +84,8 @@ pub enum Stage {
     DaySummary,
     /// `g`: the summaries of people (ADR-0078 section 2).
     PersonSummaries,
+    /// `h`: the check of whole cards of people (ADR-0202).
+    Cards,
 }
 
 impl Stage {
@@ -89,6 +100,7 @@ impl Stage {
             "e" => Some(Self::Merge),
             "f" => Some(Self::DaySummary),
             "g" => Some(Self::PersonSummaries),
+            "h" => Some(Self::Cards),
             _ => None,
         }
     }
@@ -104,6 +116,7 @@ impl Stage {
             Self::Merge => "e",
             Self::DaySummary => "f",
             Self::PersonSummaries => "g",
+            Self::Cards => "h",
         }
     }
 }
@@ -113,7 +126,7 @@ impl Stage {
 pub struct Options {
     /// Call no model and write nothing; print the estimates.
     pub dry_run: bool,
-    /// The stages to run; they run in the order f, b, a, c, d, e, g whatever the order given.
+    /// The stages to run; they run in the order f, b, a, c, d, e, h, g whatever the order given.
     pub stages: Vec<Stage>,
     /// Most calls stage c makes for its units.
     pub limit_sessions: Option<u64>,
@@ -167,6 +180,8 @@ pub struct Totals {
     pub duplicate: u64,
     /// Calls whose answer was malformed twice, or did not fit the model.
     pub malformed: u64,
+    /// Calls the model refused to answer, of every stage.
+    pub model_refused: u64,
     /// Candidates dropped from an answer for breaking their schema.
     pub dropped: u64,
     /// Candidates about the assistant's own operation, dropped before the garden.
@@ -187,6 +202,10 @@ pub struct Totals {
     pub screened_undated: u64,
     /// Candidates of stage c their message told as over, ended at its time.
     pub ended: u64,
+    /// Proposals sent with an identifier of their person.
+    pub identified: u64,
+    /// Telegram user ids the garden wrote on people it knew already.
+    pub accounts_written: u64,
     /// Proposals marked as retold, with the agent as their source kind.
     pub retold: u64,
     /// Facts about a person without a card yet, held in the night's ledger of people instead of
@@ -201,6 +220,15 @@ pub struct Totals {
     pub people_aged: u64,
     /// Facts about the owner whose old changing state the night dated into the past.
     pub owner_aged: u64,
+    /// Candidates the model marked as taking something back.
+    pub takes_back: u64,
+    /// The owner's seedbed records asked about again, alone: the first answer gave neither a
+    /// candidate nor a reason.
+    pub asked_again: u64,
+    /// Of them, records whose own words went to the edge for the owner's digest.
+    pub own_words: u64,
+    /// `duplicate` verdicts on facts that take something back, which the garden did not apply.
+    pub takes_back_duplicate: u64,
     /// Groups labelled from a short card of one sample.
     pub labelled_short: u64,
     /// Groups that took the label of the nearest labelled group by key.
@@ -221,7 +249,7 @@ pub struct Totals {
     /// Seedbed records left unprocessed for the next night.
     pub left: u64,
     /// Seedbed batches split in two, and stage c packs split into their units, after their
-    /// answer hit `max_tokens`.
+    /// answer hit `max_tokens` or, for a pack, was refused.
     pub split: u64,
     /// Forget queue rows taken.
     pub forget_rows: u64,
@@ -278,6 +306,8 @@ pub struct Totals {
     pub merge_timeouts: u64,
     /// Stage g's counts; `None` when it did not run for real.
     pub summaries: Option<Summaries>,
+    /// Stage h's counts; `None` when it did not run for real.
+    pub cards: Option<Cards>,
     /// Calls to the garden, the archive or the gateway sent again after a `busy` answer or a
     /// lost connection.
     pub repeated: u64,
@@ -315,6 +345,7 @@ impl Totals {
     }
 
     /// The request of `proposal`, or `None` with the reason counted when the screen dropped it.
+    #[cold]
     fn screen(&mut self, proposal: Result<ProposeRequest, Screened>) -> Option<ProposeRequest> {
         match proposal {
             Ok(request) => Some(request),
@@ -351,7 +382,8 @@ impl Totals {
 
     /// Ends `request`, the proposal of `candidate` stated at `stated`, when it is told as over
     /// ([`people::end_past`]) and ages it when it is a changing state of the owner
-    /// ([`people::age_owner`]); counts one given an end by each.
+    /// ([`people::age_owner`]); counts one given an end by each. One that takes something back is no
+    /// state: an end would let what it refutes hold again after it.
     fn age_owner(
         &mut self,
         candidate: &Candidate,
@@ -359,6 +391,9 @@ impl Totals {
         stated: Option<f64>,
         now: f64,
     ) {
+        if candidate.takes_back {
+            return;
+        }
         self.ended += u64::from(candidate.ended && people::end_past(request, stated));
         self.owner_aged += u64::from(people::age_owner(candidate, request, stated, now));
     }
@@ -369,9 +404,11 @@ impl Totals {
         &mut self,
         record: &SeedRecord,
         candidate: &Candidate,
+        assistant: &str,
         now: f64,
     ) -> Option<ProposeRequest> {
-        let mut request = self.screen(seed_proposal(record, candidate))?;
+        self.takes_back += u64::from(candidate.takes_back);
+        let mut request = self.screen(seed_proposal(record, candidate, assistant))?;
         let stated = request.observed_at.or(Some(record.written_at));
         self.age_owner(candidate, &mut request, stated, now);
         Some(request)
@@ -379,6 +416,7 @@ impl Totals {
 
     /// The one-line summary on stderr.
     #[must_use]
+    #[cold]
     pub fn line(&self, stop: &Stop, seconds: f64) -> String {
         let repeated = if self.repeated > 0 {
             format!(" repeated {}", self.repeated)
@@ -422,6 +460,19 @@ impl Totals {
                 "; the count of deferred facts could not be read: {why}"
             );
         }
+        if self.model_refused > 0 {
+            let _ = write!(line, "; the model refused {} calls", self.model_refused);
+        }
+        if self.merge_refused > 0 {
+            let _ = write!(
+                line,
+                "; {} pairs judged same not merged",
+                self.merge_refused
+            );
+        }
+        if let Some(cards) = &self.cards {
+            line.push_str(&cards.segment());
+        }
         if let Some(summaries) = &self.summaries {
             line.push_str(&summaries.segment());
         }
@@ -445,6 +496,7 @@ impl Totals {
         line
     }
 
+    #[cold]
     fn json(&self, stop: &Stop, seconds: f64) -> Value {
         let mut total = json!({
             "type": "total",
@@ -490,8 +542,10 @@ impl Totals {
         });
         // One more key in the macro passes its default recursion limit.
         total["dropped"] = self.dropped.into();
+        total["model_refused"] = self.model_refused.into();
         total["repeated"] = self.repeated.into();
         total["budget"] = self.budget.as_ref().map(RunBudget::json).into();
+        total["cards"] = self.cards.as_ref().map(Cards::json).into();
         total["summaries"] = self.summaries.as_ref().map(Summaries::json).into();
         total["pulled"] = self.pulled.into();
         total["pull_error"] = self.pull_error.clone().into();
@@ -500,6 +554,8 @@ impl Totals {
         total["hint_wait_timed_out"] = self.hint_timeout.is_some().into();
         total["hint_waiting"] = self.hint_timeout.unwrap_or(0).into();
         total["screened_moment"] = self.screened_moment.into();
+        total["identified"] = self.identified.into();
+        total["accounts_written"] = self.accounts_written.into();
         total["retold"] = self.retold.into();
         total["stock_entries"] = self.stock_entries.into();
         total["stock_groups"] = self.stock_groups.into();
@@ -516,6 +572,10 @@ impl Totals {
         total["people_released"] = self.people_released.into();
         total["people_aged"] = self.people_aged.into();
         total["owner_aged"] = self.owner_aged.into();
+        total["takes_back"] = self.takes_back.into();
+        total["asked_again"] = self.asked_again.into();
+        total["own_words"] = self.own_words.into();
+        total["takes_back_duplicate"] = self.takes_back_duplicate.into();
         total["judge_screened"] = self.judge_screened.into();
         total["judge_backlog"] = self.judge_backlog.into();
         total["judge_reserved"] = self.judge_reserved.into();
@@ -628,6 +688,8 @@ enum Spender {
     Merge,
     /// Stage g: `summary_budget`.
     Summary,
+    /// Stage h: `card_budget`.
+    Card,
 }
 
 impl Spender {
@@ -651,6 +713,8 @@ struct Night<'a> {
     merge_budget: Budget,
     /// Stage g's part of the run's budget, 0 until the start decides it.
     summary_budget: Budget,
+    /// Stage h's part of the run's budget, 0 until the start decides it.
+    card_budget: Budget,
     /// The budget the running stage's calls spend from.
     spender: Spender,
     /// The judge's counts not yet handed to the garden.
@@ -688,7 +752,8 @@ fn need(path: Option<&PathBuf>, setting: Setting) -> Result<PathBuf, Fail> {
 }
 
 /// Runs the night under `settings`: `model` answers the extraction calls (unused and may be
-/// `None` in a dry run); a dry run prints its estimates to `out`. Returns why it stopped, the
+/// `None` in a dry run); a dry run prints its estimates to `out`. Another run holds the state
+/// directory until it ends, and this one then fails before any call. Returns why it stopped, the
 /// counts and the report's file.
 pub fn run<'a>(
     settings: &'a Settings,
@@ -697,6 +762,13 @@ pub fn run<'a>(
     out: &'a mut dyn Write,
 ) -> (Stop, Totals, Option<PathBuf>) {
     let clock = Instant::now();
+    let _held = match settings.state.as_deref().filter(|_| !options.dry_run) {
+        Some(dir) => match state::hold(dir) {
+            Ok(held) => Some(held),
+            Err(e) => return (Stop::Failed(e), Totals::default(), None),
+        },
+        None => None,
+    };
     let mut night = Night::new(settings, options, model, out);
     let stop = night.stages();
     night.count_deferred();
@@ -723,6 +795,7 @@ impl<'a> Night<'a> {
             judge_budget: Budget::new(settings.judge_max_usd),
             merge_budget: Budget::new(settings.judge_max_usd),
             summary_budget: Budget::new(0.0),
+            card_budget: Budget::new(0.0),
             spender: Spender::Extraction,
             judge_stats: JudgeCounts::default(),
             judge_model: None,
@@ -756,51 +829,54 @@ impl<'a> Night<'a> {
 }
 
 impl Night<'_> {
+    #[cold]
     fn stages(&mut self) -> Stop {
         if !self.options.dry_run {
             let dir = match need(self.state.as_ref(), STATE) {
                 Ok(dir) => dir,
                 Err(e) => return Stop::Failed(e),
             };
-            let report = state::prepare(&dir)
-                .and_then(|()| Report::create(&dir, self.started, std::process::id()));
-            match report {
+            match Report::create(&dir, self.started, std::process::id()) {
                 Ok(report) => self.report = Some(report),
                 Err(e) => return Stop::Failed(format!("{}: {e}", dir.display())),
             }
             self.decide_budget();
         }
-        if self.proposes_before_judge()
-            && let Err(e) = self.read_hint_baseline()
-        {
-            return Stop::Failed(e);
-        }
         let mut failures = false;
-        // A limit of the backlog, stage a or stage c ends the extraction, not the judges and stage
-        // g, which spend from money of their own: a history import cannot starve them (ADR-0096
-        // section 3). So does a failure of stage a or c (a gateway out of quota, say): the facts
-        // it proposed before still get judged, and the run then reports the failure.
+        // A limit of the backlog, stage a or stage c ends the extraction, not the judges and stages
+        // h and g, which spend from money of their own: a history import cannot starve them (ADR-0096
+        // section 3). So does a failure of the backlog, stage a or stage c (a gateway out of quota,
+        // say): the facts proposed before still get judged, and the run then reports the failure.
         let mut limited = None;
         let mut failed = None;
-        if self.settings.judge_backlog_first && self.proposes_before_judge() {
-            let backlog = self.judge_backlog();
-            match self.over_limit_ends(Stage::Judge, backlog) {
-                Ok(Stop::Done) => {}
-                Ok(Stop::DoneWithFailures) => failures = true,
-                Ok(stop) => limited = Some(stop),
-                Err(e) => return Stop::Failed(e),
-            }
-        }
         for stage in [
             Stage::Forget,
             Stage::Seedbed,
             Stage::History,
             Stage::Judge,
             Stage::Merge,
+            Stage::Cards,
             Stage::PersonSummaries,
         ] {
-            let last = matches!(stage, Stage::Judge | Stage::Merge | Stage::PersonSummaries);
+            let last = matches!(
+                stage,
+                Stage::Judge | Stage::Merge | Stage::Cards | Stage::PersonSummaries
+            );
             let extracts = matches!(stage, Stage::Seedbed | Stage::History);
+            if stage == Stage::Seedbed {
+                // After the forget queue, which costs nothing and waits for no model.
+                match self.before_extraction() {
+                    Ok(Stop::Done) => {}
+                    Ok(Stop::DoneWithFailures) => failures = true,
+                    Ok(stop) => {
+                        limited.get_or_insert(stop);
+                    }
+                    Err(e) => {
+                        limited.get_or_insert(Stop::Failed(e.clone()));
+                        failed.get_or_insert(e);
+                    }
+                }
+            }
             if !self.options.stages.contains(&stage) || (limited.is_some() && extracts) {
                 continue;
             }
@@ -815,6 +891,8 @@ impl Night<'_> {
                 (Stage::Judge, true) => self.dry_judge(),
                 (Stage::Merge, false) => self.merge(),
                 (Stage::Merge, true) => self.dry_merge(),
+                (Stage::Cards, false) => self.cards(),
+                (Stage::Cards, true) => self.dry_cards(),
                 (Stage::PersonSummaries, false) => self.summaries(),
                 (Stage::PersonSummaries, true) => self.dry_summaries(),
                 (Stage::DaySummary, _) => continue,
@@ -843,6 +921,21 @@ impl Night<'_> {
         } else {
             Stop::Done
         }
+    }
+
+    /// What a run that proposes facts and judges them does before any label or extraction call:
+    /// it reads the garden's count of facts waiting for hints and, with `judge_backlog_first`,
+    /// judges the facts an earlier run left.
+    fn before_extraction(&mut self) -> Result<Stop, Fail> {
+        if !self.proposes_before_judge() {
+            return Ok(Stop::Done);
+        }
+        self.read_hint_baseline()?;
+        if !self.settings.judge_backlog_first {
+            return Ok(Stop::Done);
+        }
+        let backlog = self.judge_backlog();
+        self.over_limit_ends(Stage::Judge, backlog)
     }
 
     fn line(&mut self, value: &Value) -> Result<(), Fail> {
@@ -885,20 +978,30 @@ impl Night<'_> {
         self.options.stages.contains(&Stage::PersonSummaries)
     }
 
-    /// Decides the run's budget when stage a, c or g is selected and splits it: beside stage a or c,
-    /// stage g gets [`SUMMARY_SHARE`] of it and they the rest; without them stage g gets it whole.
+    /// Whether stage h is selected.
+    fn checks_cards(&self) -> bool {
+        self.options.stages.contains(&Stage::Cards)
+    }
+
+    /// Decides the run's budget when stage a, c, g or h is selected and splits it: beside stage a or
+    /// c, stage g gets [`SUMMARY_SHARE`] and stage h [`CARD_SHARE`] of it and they the rest; without
+    /// them stages g and h halve it, or the one selected gets it whole.
     fn decide_budget(&mut self) {
-        if !self.summarizes() && !self.extracts() {
+        if !self.summarizes() && !self.extracts() && !self.checks_cards() {
             return;
         }
         let budget = RunBudget::decide(self.settings, self.started.cast_unsigned());
-        let share = match (self.summarizes(), self.extracts()) {
+        let part = |selected: bool, beside: bool, share: f64| match (selected, self.extracts()) {
             (false, _) => 0.0,
+            (true, true) => budget.usd * share,
+            (true, false) if beside => budget.usd / 2.0,
             (true, false) => budget.usd,
-            (true, true) => budget.usd * SUMMARY_SHARE,
         };
-        self.budget = Budget::new(budget.usd - share);
-        self.summary_budget = Budget::new(share);
+        let summaries = part(self.summarizes(), self.checks_cards(), SUMMARY_SHARE);
+        let cards = part(self.checks_cards(), self.summarizes(), CARD_SHARE);
+        self.budget = Budget::new(budget.usd - summaries - cards);
+        self.summary_budget = Budget::new(summaries);
+        self.card_budget = Budget::new(cards);
         self.totals.budget = Some(budget);
     }
 
@@ -1002,6 +1105,7 @@ impl Night<'_> {
 
     // Stage b.
 
+    #[cold]
     fn forget(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let mut after = None;
@@ -1054,6 +1158,7 @@ impl Night<'_> {
 
     /// The batches of the records of `page` that go to the model, by `seed_batch` and the prompt
     /// budget, and the records that go to the edge as they are: a secret pointer or a pin.
+    #[cold]
     fn batches(&self, page: Vec<SeedRecord>) -> (Vec<Vec<SeedRecord>>, Vec<SeedRecord>) {
         let budget = self
             .settings
@@ -1081,6 +1186,7 @@ impl Night<'_> {
         (batches, straight)
     }
 
+    #[cold]
     fn take(&mut self, garden: &Garden, after: Option<&str>) -> Result<Vec<SeedRecord>, Fail> {
         #[allow(clippy::cast_precision_loss)]
         let until = Some(self.started as f64);
@@ -1094,6 +1200,7 @@ impl Night<'_> {
         .map(|r| r.records)
     }
 
+    #[cold]
     fn seedbed(&mut self) -> Result<Stop, Fail> {
         let garden = self.garden()?;
         let mut after = None;
@@ -1129,7 +1236,9 @@ impl Night<'_> {
     }
 
     /// Sends one batch; `Some` stops the run. An answer that hits `max_tokens` is not asked
-    /// again: the batch is split in two halves sent in turn, down to one record, which is left.
+    /// again: the batch is split in two halves sent in turn, down to one record, which is left. The
+    /// owner's records it leaves unanswered are asked about alone once the others are done.
+    #[cold]
     fn seed_batch(&mut self, garden: &Garden, batch: &[SeedRecord]) -> Result<Option<Stop>, Fail> {
         let prompt: String = batch.iter().map(extract::seed_line).collect();
         let refs: Vec<String> = batch.iter().map(|r| r.r#ref.clone()).collect();
@@ -1156,7 +1265,7 @@ impl Night<'_> {
             }
             Extracted::OverBudget => return Ok(Some(Stop::SpendLimit)),
             Extracted::Failed(why) => {
-                self.totals.malformed += 1;
+                self.totals.malformed += u64::from(why != REFUSED);
                 self.totals.left += batch.len() as u64;
                 self.line(
                     &json!({"type": "seedbed", "records": batch.len(), "first": first,
@@ -1167,37 +1276,53 @@ impl Night<'_> {
             }
             Extracted::Answer(seed) => seed,
         };
-        self.totals.taken += batch.len() as u64;
-        #[allow(clippy::cast_precision_loss)]
-        let now = self.started as f64;
-        let items: Vec<SeedbedDoneItem> = batch
+        let (silent, answered): (Vec<_>, Vec<_>) = batch
             .iter()
-            .zip(records)
-            .map(|(record, candidates)| SeedbedDoneItem {
-                r#ref: record.r#ref.clone(),
-                candidates: Some(
-                    candidates
-                        .iter()
-                        .filter_map(|c| self.totals.seeded(record, c, now))
-                        .collect(),
-                ),
-            })
+            .zip(&records)
+            .partition(|(record, answer)| unanswered::unanswered(record, answer));
+        self.totals.taken += answered.len() as u64;
+        let items: Vec<SeedbedDoneItem> = answered
+            .iter()
+            .map(|(record, answer)| self.seed_item(record, &answer.candidates))
             .collect();
         let count: usize = items
             .iter()
             .map(|i| i.candidates.as_ref().map_or(0, Vec::len))
             .sum();
         let stats = self.done(garden, &items)?;
-        let mut line = json!({"type": "seedbed", "records": batch.len(), "first": first,
+        let mut line = json!({"type": "seedbed", "records": answered.len(), "first": first,
             "last": last, "outcome": "done", "candidates": count, "outcomes": stats,
+            "none": unanswered::reasons(answered), "unanswered": silent.len(),
             "attempts": attempts, "tokens_in": usage.0, "tokens_out": usage.1,
             "usd": usage.2});
         self.drops(&mut line, &dropped);
         self.line(&line)?;
+        for (record, _) in silent {
+            if let Some(stop) = self.ask_alone(garden, record)? {
+                return Ok(Some(stop));
+            }
+        }
         Ok(None)
     }
 
+    /// The `seedbed_done` item of `record` with the proposals of `candidates` past the screen.
+    fn seed_item(&mut self, record: &SeedRecord, candidates: &[Candidate]) -> SeedbedDoneItem {
+        #[allow(clippy::cast_precision_loss)]
+        let now = self.started as f64;
+        let assistant = &self.settings.assistant_entity;
+        SeedbedDoneItem {
+            r#ref: record.r#ref.clone(),
+            candidates: Some(
+                candidates
+                    .iter()
+                    .filter_map(|c| self.totals.seeded(record, c, assistant, now))
+                    .collect(),
+            ),
+        }
+    }
+
     /// `seedbed_done` of `items`, counted; the counts of their outcomes.
+    #[cold]
     fn done(&mut self, garden: &Garden, items: &[SeedbedDoneItem]) -> Result<Value, Fail> {
         let mut stats = Totals::default();
         for chunk in items.chunks(MAX_SEED_BATCH) {
@@ -1206,6 +1331,11 @@ impl Night<'_> {
                     items: chunk.to_vec(),
                 })
             })?;
+            self.totals.identified += chunk
+                .iter()
+                .flat_map(|item| item.candidates.iter().flatten())
+                .filter(|request| request.identifiers.is_some())
+                .count() as u64;
             for outcome in answer.items.iter().flat_map(|i| &i.outcomes) {
                 stats.proposed += 1;
                 stats.count(outcome);
@@ -1252,9 +1382,11 @@ impl Night<'_> {
 
     /// One extraction of `prompt` under `system`, asked at most [`Spender::attempts`] times while
     /// the answer is malformed; with the attempts and the tokens in, out and USD of all of them.
-    /// With `split`, an answer that hits `max_tokens` fails at once instead of being asked again.
+    /// With `split`, an answer that hits `max_tokens` fails at once instead of being asked again; one
+    /// the model refuses always does.
     /// In stages a and c, an answer that breaks the schema is asked again with a line naming the
     /// parse error.
+    #[cold]
     fn extract<T>(
         &mut self,
         system: &str,
@@ -1282,7 +1414,7 @@ impl Night<'_> {
                 }
                 Err(CallError::Timeout(e)) => {
                     match self.spender {
-                        Spender::Extraction | Spender::Summary => {}
+                        Spender::Extraction | Spender::Summary | Spender::Card => {}
                         Spender::Backlog | Spender::Judge => {
                             self.totals.judge_timeouts += 1;
                             self.judge_stats.timeouts += 1;
@@ -1307,8 +1439,8 @@ impl Night<'_> {
                 continue;
             }
             if reply.stop == StopReason::Refusal {
-                why = "the model refused";
-                continue;
+                self.totals.model_refused += 1;
+                return Ok((Extracted::Failed(REFUSED), attempt, usage));
             }
             match parse(&reply.text) {
                 Ok(answer) => return Ok((Extracted::Answer(answer), attempt, usage)),
@@ -1344,12 +1476,12 @@ impl Night<'_> {
     }
 
     /// USD a call of the running stage has to be covered for before it starts: its `input`
-    /// estimated tokens and, in stage g and beside it in stages a and c, `answers` answers of
+    /// estimated tokens and, in stages g and h and beside them in stages a and c, `answers` answers of
     /// [`PACK_ANSWER_TOKENS`], at most `max_tokens` together.
     fn call_cost(&self, input: u64, answers: usize) -> f64 {
         let answered = match self.spender {
-            Spender::Summary => true,
-            Spender::Extraction => self.summarizes(),
+            Spender::Summary | Spender::Card => true,
+            Spender::Extraction => self.summarizes() || self.checks_cards(),
             Spender::Backlog | Spender::Judge | Spender::Merge => false,
         };
         let output = if answered {
@@ -1376,14 +1508,15 @@ impl Night<'_> {
             Spender::Judge => self.judge_budget.allows(usd),
             Spender::Merge => self.merge_budget.allows(usd),
             Spender::Summary => self.summary_budget.allows(usd),
+            Spender::Card => self.card_budget.allows(usd),
         }
     }
 
     /// Moves `usd` from the extraction's budget to the judge's, as far as the extraction has any
-    /// left: the two limits always add up to the same sum. Beside stage g what the calls in flight
-    /// reserved stays, since they would take it out of stage g's share.
+    /// left: the two limits always add up to the same sum. Beside stage g or h what the calls in
+    /// flight reserved stays, since they would take it out of their share.
     fn lend_judge(&mut self, usd: f64) {
-        let kept = if self.summarizes() {
+        let kept = if self.summarizes() || self.checks_cards() {
             self.budget.reserved
         } else {
             0.0
@@ -1440,6 +1573,12 @@ impl Night<'_> {
             Spender::Merge => {
                 self.merge_budget.charge(usd);
                 self.totals.merge_usd += usd;
+            }
+            Spender::Card => {
+                self.card_budget.charge(usd);
+                let counts = self.totals.cards.get_or_insert_default();
+                counts.calls += 1;
+                counts.usd += usd;
             }
             Spender::Summary => {
                 self.summary_budget.charge(usd);
@@ -1549,6 +1688,7 @@ impl Night<'_> {
     /// [`Settings::judge_min_cosine`] is compatible with them without a call, the rest go to the
     /// model in calls of whole entities with their close hints only. Once the budget is spent
     /// the walk goes on screening, without calls.
+    #[cold]
     fn judge_walk(&mut self, garden: &Garden) -> Result<Stop, Fail> {
         let mut after = None;
         let mut spent = false;
@@ -1603,6 +1743,7 @@ impl Night<'_> {
 
     /// Sends one judge call; `Some` stops the stage. An answer that hits `max_tokens` is split
     /// in halves down to one fact, as in stage a.
+    #[cold]
     fn judge_batch(
         &mut self,
         garden: &Garden,
@@ -1654,6 +1795,18 @@ impl Night<'_> {
             count(ReconcileApplied::Contradiction),
             count(ReconcileApplied::Stale),
         );
+        let refuted = |fact: &str| {
+            batch
+                .iter()
+                .any(|i| i.takes_back == Some(true) && i.fact.fact_id.as_deref() == Some(fact))
+        };
+        let unproved = done
+            .iter()
+            .filter(|i| refuted(&i.fact_id))
+            .flat_map(|i| &i.outcomes)
+            .filter(|o| o.relation == ReconcileRelation::Duplicate)
+            .count() as u64;
+        self.totals.takes_back_duplicate += unproved;
         self.totals.judged += done.len() as u64;
         self.totals.merged += merged;
         self.totals.superseded += superseded;
@@ -1664,6 +1817,7 @@ impl Night<'_> {
         line["superseded"] = superseded.into();
         line["contradictions"] = contradictions.into();
         line["stale"] = stale.into();
+        line["takes_back_duplicate"] = unproved.into();
         self.line(&line)?;
         Ok(None)
     }
@@ -1680,6 +1834,7 @@ impl Night<'_> {
     }
 
     /// [`Night::judge_done`] under the judge's label `label`.
+    #[cold]
     fn judge_done_as(
         &mut self,
         garden: &Garden,
@@ -1821,15 +1976,25 @@ pub enum Screened {
 /// The C7 id of the owner's entity.
 const OWNER_ENTITY: &str = "owner";
 
-/// The name of the entity that takes a rule of the assistant's work the model put on the owner.
-const ASSISTANT_ENTITY: &str = "Assistant";
+/// The entity the prompts name for a rule of the assistant's own work. The garden may hold another
+/// assistant under any plain name, so this one never reaches it: [`proposal`] writes the entity of
+/// `night.assistant_entity` instead.
+const THIS_ASSISTANT: &str = "this assistant";
 
 /// The proposal of `candidate` with `source_ref` as its evidence and the model's typing; the
 /// screen of both stages: a fact about the assistant or an outsider never reaches the garden.
 /// A fact about the owner names the entity [`OWNER_ENTITY`] as a person, whatever name and kind
 /// the model gave it, but a rule of the assistant's work ([`working_rule`]) is no fact of the owner:
-/// it goes without its attribute to [`ASSISTANT_ENTITY`], where `search` finds it.
-fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest, Screened> {
+/// it goes without its attribute to the entity `assistant`, where `search` finds it, and so does
+/// what the model put on [`THIS_ASSISTANT`]. A fact that takes something back goes without an
+/// attribute, which would keep it from the judge, and without times of its own, since it refutes
+/// what it is about for good.
+#[cold]
+fn proposal(
+    candidate: &Candidate,
+    source_ref: String,
+    assistant: &str,
+) -> Result<ProposeRequest, Screened> {
     let rule =
         candidate.about == About::Owner && candidate.attribute.as_deref().is_some_and(working_rule);
     let (entity, kind) = match candidate.about {
@@ -1837,70 +2002,99 @@ fn proposal(candidate: &Candidate, source_ref: String) -> Result<ProposeRequest,
         About::Outsider => return Err(Screened::Outsider),
         About::Moment => return Err(Screened::Moment),
         About::Code => return Err(Screened::Code),
-        About::Owner if rule => (ASSISTANT_ENTITY.to_owned(), EntityKind::Item),
+        About::Owner if rule => (assistant.to_owned(), EntityKind::Item),
         About::Owner => (OWNER_ENTITY.to_owned(), EntityKind::Person),
+        About::World if candidate.entity.trim().eq_ignore_ascii_case(THIS_ASSISTANT) => {
+            (assistant.to_owned(), EntityKind::Item)
+        }
         About::Person | About::World => (candidate.entity.clone(), candidate.kind),
     };
+    let claims = !candidate.takes_back;
     Ok(ProposeRequest {
         fact: fact_text(&candidate.fact),
         entity: Some(entity),
         source_ref,
-        valid_from: candidate.valid_from,
+        valid_from: candidate.valid_from.filter(|_| claims),
         kind: Some(kind),
         domain: None,
-        attribute: candidate.attribute.clone().filter(|_| !rule),
-        valid_to: candidate.valid_to,
+        attribute: candidate.attribute.clone().filter(|_| claims && !rule),
+        valid_to: candidate.valid_to.filter(|_| claims),
         source_kind: None,
         observed_at: None,
         confidence: candidate.confidence,
-        ttl_kind: candidate.ttl_kind,
+        ttl_kind: candidate.ttl_kind.filter(|_| claims),
         secret_ref: None,
         private: None,
         pin: None,
+        identifiers: None,
+        takes_back: candidate.takes_back.then_some(true),
     })
 }
 
 /// The proposal of `candidate` from seedbed record `record`: the record's evidence, source kind,
 /// observation time and privacy, the model's typing. A record from a dated section
 /// ([`extract::section_date`]) was observed on that date at the latest, and a fact the model
-/// gave no start starts on it, not on the date the file was saved.
+/// gave no start starts on it, not on the date the file was saved. The record's identifiers go with a
+/// candidate about the person the record names, not with one about anybody else its text mentions.
+/// A candidate that takes something back keeps the record's own words, so no wording of the model can
+/// turn it into the opposite claim.
+/// `assistant` is the entity of [`Settings::assistant_entity`].
 ///
 /// # Errors
 /// [`Screened`] when the screen drops the candidate.
 pub fn seed_proposal(
     record: &SeedRecord,
     candidate: &Candidate,
+    assistant: &str,
 ) -> Result<ProposeRequest, Screened> {
     let own = &record.candidate;
     let section = extract::section_date(&own.source_ref);
-    let mut request = proposal(candidate, own.source_ref.clone())?;
-    request.valid_from = candidate.valid_from.or(section);
+    let mut request = proposal(candidate, own.source_ref.clone(), assistant)?;
+    if candidate.takes_back {
+        request.fact = fact_text(&own.fact);
+    }
+    request.valid_from = request.valid_from.or(section);
     request.source_kind = own.source_kind;
     request.observed_at = match (own.observed_at, section) {
         (Some(at), Some(section)) => Some(at.min(section)),
         (at, section) => at.or(section),
     };
     request.private = own.private;
+    let named = |entity: Option<&str>| entity.map(people::key);
+    if candidate.about == About::Person
+        && request.kind == Some(EntityKind::Person)
+        && named(own.entity.as_deref()) == named(request.entity.as_deref())
+    {
+        request.identifiers.clone_from(&own.identifiers);
+    }
     Ok(request)
 }
 
-/// The proposal of `candidate` from the archive item `id`, whose message was written at `at`: raw
-/// material with the item as its evidence (ADR-0055 section 6). The garden dates a proposal without
-/// times by its clock, so a fact of a message without a time counts as observed when it starts, and
-/// one without a start of its own is dropped rather than given a date no source names.
+/// The proposal of `candidate` from the archive line `message`, with its item as the evidence
+/// (ADR-0055 section 6): the agent's when the fact is `retold` or the line is the assistant's or an
+/// event's, else raw material. The garden dates a proposal without times by its clock, so a fact of
+/// a message without a time counts as observed when it starts, and one without a start of its own
+/// is dropped rather than given a date no source names. `assistant` is the entity of
+/// [`Settings::assistant_entity`].
 ///
 /// # Errors
 /// [`Screened`] when the screen drops the candidate.
 #[allow(clippy::cast_precision_loss, reason = "the clock's seconds")]
 pub fn history_proposal(
     candidate: &Candidate,
-    id: &str,
-    at: Option<f64>,
+    message: &Message,
+    retold: bool,
+    assistant: &str,
 ) -> Result<ProposeRequest, Screened> {
-    let mut request = proposal(candidate, format!("archive:{id}"))?;
-    request.source_kind = Some(SourceKind::Raw);
+    let mut request = proposal(candidate, format!("archive:{}", message.id), assistant)?;
+    let agent = retold || inventory::agent_role(&message.who);
+    request.source_kind = Some(if agent {
+        SourceKind::Agent
+    } else {
+        SourceKind::Raw
+    });
     let now = crate::journal::unix_now() as f64;
-    let starts = request.valid_from.map(|from| from.min(now));
-    request.observed_at = Some(at.or(starts).ok_or(Screened::Undated)?);
+    let starts = candidate.valid_from.map(|from| from.min(now));
+    request.observed_at = Some(message.observed().or(starts).ok_or(Screened::Undated)?);
     Ok(request)
 }

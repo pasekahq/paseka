@@ -45,6 +45,7 @@ locale crates/engine/src/night/remember.ru.txt
 locale crates/engine/src/prompt/background_work.ru.md
 locale crates/engine/src/prompt/memory_guidance.ru.md
 locale crates/engine/src/prompt/owner_channel.ru.md
+locale crates/engine/src/prompt/sending_files.ru.md
 locale crates/feedback/src/report.ru.txt
 locale crates/feedback/src/text.ru.txt
 locale crates/feedback/src/unit_report.ru.txt
@@ -90,6 +91,7 @@ input  crates/channels/tests/inbox.rs
 input  crates/channels/tests/ingress.rs
 input  crates/channels/tests/media.rs
 input  crates/channels/tests/render_media.rs
+input  crates/channels/tests/render_plain_text.rs
 input  crates/channels/tests/render_send.rs
 input  crates/channels/tests/stash.rs
 input  crates/channels/tests/tg.rs
@@ -112,6 +114,7 @@ input  crates/garden/src/given_names.txt
 input  crates/garden/src/morph.rs
 input  crates/garden/src/search.rs
 input  crates/garden/src/store/lexical.rs
+input  crates/garden/src/telling_words.txt
 input  crates/garden/src/translit.rs
 input  crates/garden/tests/api.rs
 input  crates/garden/tests/edge.rs
@@ -145,6 +148,7 @@ input  fuzz/src/lib.rs
 input  hive-py/config.example.toml
 input  hive-py/hive/api.py
 input  hive-py/hive/dispatcher.py
+input  hive-py/hive/steward.py
 input  hive-py/tests/hive/golden_c1_packets.json
 input  hive-py/tests/hive/test_audit345.py
 input  hive-py/tests/hive/test_cancel.py
@@ -164,11 +168,6 @@ input  plugins/nutrition/skills/nutrition-logging/references/examples.md
 # Debt: Russian comments, docs, hard-coded UI text and model prompts still to be translated or moved
 # into a locale file (issues of the clean-up, ADR-0155 section 4).
 debt   contracts/c12-plugin.schema.json 2
-debt   crates/dashboard/src/web/app.js 3
-debt   crates/dashboard/src/web/index.html 2
 debt   crates/contracts/src/generated/c12.rs 2
 debt   crates/garden/tests/store.rs 14
-debt   deploy/bootstrap.sh 6
 debt   docs/dev/architecture/adr/0047-garden-daemon-and-garden-v1-cards.md 1
-debt   hive-py/hive/steward.py 1
-debt   hive-py/texts/steward-prompt.txt.sample 2

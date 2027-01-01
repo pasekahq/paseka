@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from fake_gateway import answer, rejected
-from test_hive import env, events_of, record_spawns  # noqa: F401
+from test_hive import env, events_of, mk, record_spawns  # noqa: F401
 from test_judge import in_check, settle, waiting
 from hive import api, judge
 
@@ -143,6 +143,39 @@ def test_a_rework_leaves_nothing_of_the_disputed_round_but_the_instructions(env,
     assert [card[f] for f in fields] == ['queued', None, None, None, None, None]
     assert card['feedback'] == ("The card's author decided the dispute of round 1: rework. Follow these instructions:\n"
                                 'Reproduce it on the page.')
+
+
+def test_a_released_card_runs_on_after_the_recheck_of_its_blocker_failed(env, gateway):
+    _, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\nartifact not needed')]
+    cid = in_check(conn)
+    blocker = mk(conn, '[ok] first', recheck_every=60, recheck_max=3)
+    conn.execute("UPDATE cards SET state='done', recheck_due=1 WHERE id=?", (blocker,))
+    conn.execute("INSERT INTO links(card_id,kind,target_id,created_at) VALUES(?,'blocked_by',?,1)", (cid, blocker))
+    settle(d)  # the due recheck runs too and fails: nothing made out.txt
+    failed = api.card_row(conn, blocker)
+    assert (failed['state'], failed['recheck_attempts']) == ('blocked', 1)
+    assert d.resolve(cid, 'rework', 'Reproduce it on the page.') == 'queued'
+    assert d.hold_dependents() == 0
+    assert api.card_row(conn, cid)['state'] == 'queued'
+
+
+def test_a_rework_waits_for_a_blocker_added_during_the_dispute(env, gateway):
+    _, conn, d = env
+    gateway.script = [answer('VERDICT: disputed\nartifact not needed')]
+    cid = in_check(conn)
+    settle(d)
+    blocker = mk(conn, '[ok] first', not_before=time.time() + 3600)
+    assert api.add_blocker(conn, cid, blocker)
+    assert d.resolve(cid, 'rework', 'Reproduce it on the page.') == 'queued'
+    d.tick()
+    card = api.get(conn, cid)
+    assert (card['state'], card['wait_reason'], card['round']) == ('blocked', 'dependency', 1)
+    conn.execute("UPDATE cards SET state='done' WHERE id=?", (blocker,))
+    d.advance()
+    card = api.card_row(conn, cid)
+    assert (card['state'], card['wait_reason']) == ('queued', None)
+    assert card['feedback'].endswith('Reproduce it on the page.')
 
 
 @pytest.mark.parametrize('decision,why', [

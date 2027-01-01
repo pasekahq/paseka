@@ -12,7 +12,9 @@ use crate::days::days;
 use crate::dish::dish;
 use crate::meal::{correct, log};
 use crate::replay::replay;
-use crate::report::{DayArgs, day_view, evening_line, goals_view, notify, period};
+use crate::report::{
+    DayArgs, day_view, evening_line, evening_no_records, goals_view, notify, period,
+};
 use crate::waiting::waiting;
 use crate::{time, weight};
 
@@ -164,9 +166,13 @@ pub fn call(
                 return Err(invalid("day must be YYYY-MM-DD"));
             }
             let view = day_view(conn, ctx, &day)?;
+            let mut line = notify(&evening_line(&view, ctx));
+            let unlogged = evening_no_records(&view, ctx);
+            line.payload
+                .insert("no_records".to_owned(), json!(unlogged));
             Ok(Done {
                 result: json!({}),
-                events: vec![notify(&evening_line(&view, ctx))],
+                events: vec![line],
             })
         }
         "nutrition_period" => period(conn, ctx, &parse(args)?).map(Done::only),

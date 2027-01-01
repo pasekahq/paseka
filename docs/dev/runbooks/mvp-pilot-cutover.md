@@ -183,7 +183,7 @@ with its present bytes, one line `removed <path>` each; an edited one stays, nam
 
 Expected: `git describe` prints `<TAG>-0-g<sha>`. The archive's check prints
 `paseka-x86_64-unknown-linux-musl.tar.gz: OK`. `sha256sum -c SHA256SUMS` prints `OK` for every
-file `SHA256SUMS` lists: the 23 binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-aims`,
+file `SHA256SUMS` lists: the 24 binaries `paseka`, `paseka-inbox`, `paseka-engine`, `paseka-aims`, `paseka-ummanu`,
 `paseka-web`, `paseka-tg`, `paseka-connectors`, `paseka-connectors-https`, `paseka-connector-custom`,
 `paseka-memory`, `paseka-hive-mcp`, `paseka-priv`, `paseka-backup`,
 `paseka-feedback`, `paseka-feedback-upload`, `paseka-garden`, `paseka-garden-embed`, `paseka-plugins`,
@@ -192,16 +192,16 @@ and `paseka-api` (the list `BINS` of `ci/release.sh`), the two files of each con
 (`test`, `gmail` and `calendar`), every file of the first-party plugins under `plugins/` and the
 hive's files under `hive-py/`; that `SHA256SUMS`
 equals the one in the notes of the release `<TAG>`. `--verify` prints `verified <RELEASE_DIR>: ...`
-naming the 22 binaries the script installs (all but `paseka-priv`, which is 5.2's) and the hive's
+naming the 23 binaries the script installs (all but `paseka-priv`, which is 5.2's) and the hive's
 identity, and one of the three record lines. The install prints `installed` or `unchanged` for each
-of the 22 binaries in `$HOME/.local/bin`, each plugin file, each file of the connectors but `test`,
+of the 23 binaries in `$HOME/.local/bin`, each plugin file, each file of the connectors but `test`,
 each unit and each slice in `<CONFIG_HOME>/systemd/user`
 (the lists `units` and `slices` of `deploy/install.sh`), the line
 `write <CONFIG_HOME>/paseka/paseka.toml before the first start` and the `systemctl --user` commands;
 it starts nothing. `paseka --version` prints `paseka <TAG>-0-g<sha>`, the
 output of `git describe` above (ADR-0109).
 
-Pass: exit 0 and the 22 binaries in place. Fail: a `FAILED` line of `sha256sum -c`,
+Pass: exit 0 and the 23 binaries in place. Fail: a `FAILED` line of `sha256sum -c`,
 `install.sh: verify: ...` (nothing was copied) or another `install.sh: <step>: <reason>` line.
 
 Roll back: remove what the install printed as `installed`; on a host without an earlier release
@@ -211,7 +211,7 @@ printed as `replaced` or `unchanged` was there before this step
 (an earlier release, or a slice of the host's hive) and stays.
 
 ```sh
-cd ~/.local/bin && rm paseka-install.record paseka paseka-inbox paseka-engine paseka-aims paseka-web \
+cd ~/.local/bin && rm paseka-install.record paseka paseka-inbox paseka-engine paseka-aims paseka-ummanu paseka-web \
   paseka-tg paseka-connectors paseka-connectors-https paseka-connector-custom paseka-memory \
   paseka-hive-mcp paseka-backup paseka-feedback paseka-feedback-upload \
   paseka-garden paseka-garden-embed paseka-plugins paseka-plugin-nutrition paseka-plugin-finances \
@@ -1123,17 +1123,31 @@ sed -e 's/<PASEKA_USER>/<the account>/g; s/<PASEKA_UID>/<its uid>/g' deploy/priv
 chown root:root /etc/paseka/priv.toml && chmod 0644 /etc/paseka/priv.toml
 grep -n '<[A-Z_]*>' /etc/paseka/priv.toml   # prints nothing: no placeholder left
 install -o root -g root -m 0644 deploy/systemd/system/paseka-priv.service /etc/systemd/system/
+alert=/etc/systemd/system/paseka-system-alert@.service
+sed -e 's/<PASEKA_USER>/<the account>/g; s/<PASEKA_UID>/<its uid>/g; s|<PASEKA_HOME>|<its home>|g' \
+  deploy/systemd/system/paseka-system-alert@.service > "$alert"
+chown root:root "$alert" && chmod 0644 "$alert"
+grep -n '<[A-Z_]*>' "$alert"   # prints nothing
 systemctl daemon-reload && systemctl enable --now paseka-priv.service
 systemctl is-active paseka-priv.service && journalctl -u paseka-priv.service -n 3 --no-pager
 ```
 
 Expected: `active`, and the journal line `paseka-priv: ready: /run/paseka-priv/priv.sock with 11
 commands`. A refused policy exits 2 with one line naming the file and the
-line (not root's, writable by group or others, a relative `argv[0]`, a placeholder left) and the
-unit does not restart. The binary stays root's in `/usr/local/lib/paseka`: never point the unit or
+line (not root's, writable by group or others, a relative `argv[0]`, a placeholder left) or the
+command whose program another account could replace, with the directory, link or file at fault, and
+the unit does not restart. The helper checks only the program: in a `[[command]]` of your own no
+argument may name a path `<PASEKA_USER>` can write or swap, and a script needs an interpreter and
+files that are root's too. The binary stays root's in `/usr/local/lib/paseka`: never point the unit or
 the engine at a copy in `<PASEKA_USER>`'s home, which that account could swap. `deploy/install.sh`
-does not install or upgrade it; after a release with a new `paseka-priv`, repeat the second line and
-`systemctl restart paseka-priv.service`.
+does not install or upgrade it; after a new release repeat the second line, the lines from the
+install of `paseka-priv.service` to the `grep` of `$alert`, `systemctl daemon-reload` and
+`systemctl restart paseka-priv.service`, then look for `ready` in its journal: a newer helper may
+refuse a policy the older one took, and then runs none of its commands.
+
+`paseka-system-alert@.service` puts a failure of the helper into the owner inbox (ADR-0097
+section 6). It is the file `deploy/install.sh --system` of the same release installs with the
+engine's system unit (6.3), with the same bytes.
 
 Then as `<PASEKA_USER>`:
 
@@ -1142,7 +1156,9 @@ Then as `<PASEKA_USER>`:
 ```
 
 Expected: one line `paseka-priv run <id> [<arg>]` per call the policy allows, 17 with the example.
-As another account it prints `paseka-priv: refused: uid_not_allowed` and exits 77.
+As another account it prints `paseka-priv: refused: uid_not_allowed` and exits 77. Ten such refusals
+of an account within a minute get an audit line each; the others are one line with their number
+under `repeated` (ADR-0073 section 5), so a loop of connects adds about 3 kB a minute to the file.
 
 ### 5.3 Root commands inside the engine
 
@@ -1188,9 +1204,11 @@ record it and file it into U5 before the cutover (the units' hardening changes o
 ADR).
 
 Roll back: as root `systemctl disable --now paseka-priv.service`, then `rm
-/etc/systemd/system/paseka-priv.service /etc/paseka/priv.toml /usr/local/lib/paseka/paseka-priv` and
-`systemctl daemon-reload`; keep `/var/log/paseka-priv/audit.jsonl` as the record. The skills then
-have no root command again, as before 5.2.
+/etc/systemd/system/paseka-priv.service /etc/paseka/priv.toml /usr/local/lib/paseka/paseka-priv`.
+If the engine's system unit of 6.3 is not installed, also
+`rm /etc/systemd/system/paseka-system-alert@.service`. Then `systemctl daemon-reload`; keep
+`/var/log/paseka-priv/audit.jsonl` as the record. The skills then have no root command again, as
+before 5.2.
 
 ## Part 6. User namespaces and the engine's secret paths
 
@@ -1287,7 +1305,7 @@ adds to the earlier ones; an empty assignment resets the list it names, and only
 |---|---|---|---|
 | `05-sandbox.conf` | none | with `--sandbox` | the sandbox: `NoNewPrivileges=yes` (no `sudo`, part 5), the file system read-only but the engine's state directory, the home's secret paths denied, the runtime directory's tmpfs with the paseka sockets and the proxy's directory bound, the system call filter, address families, an empty capability set, `UMask=0077`. |
 | `10-host.conf` | `PASEKA_HOST_DENY` | with `--sandbox`, when given | `InaccessiblePaths=` of the account's keyring and of the host's paths beside the unit's list. |
-| `20-home-allowlist.conf` | the account's home | with `--sandbox` | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary, its web helper `paseka-web` (if present) and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written) and the channel's attachments and the stash (read, if present). |
+| `20-home-allowlist.conf` | the account's home | with `--sandbox` | `TemporaryFileSystem=<PASEKA_HOME>:ro` hides the home; binds back the engine binary, its web helper `paseka-web` (if present) and `paseka.toml` (read), `<PASEKA_HOME>/.local/state/paseka/engine` (written), and the channel's attachments, the stash and the bearer files `plugins/mcp.env` and `secrets/hive-mcp.env` of the engine's MCP servers (read, if present when the engine starts). A file that is replaced later, for example with a new token, stays the old one inside the sandbox until `systemctl restart paseka-engine.service`. |
 | `30-secretary-health.conf` | `PASEKA_SECRETARY_CHECKOUT`, `PASEKA_SECRETARY_BRAIN`, `PASEKA_HEALTH_LOG`, `PASEKA_HEALTH_DATA` | with `--sandbox`, when all four are given | binds the secretary's checkout (read) with its `secrets/` hidden and its `brain/` written, the brain repository and the health log (written) and the health data (read, if present). |
 | `40-owner-full-access.conf` | none | with `--sandbox`, only with `--owner-full-access` | resets `TemporaryFileSystem=` and `InaccessiblePaths=` of 05 to 30, then sets again the runtime directory's tmpfs and the Docker socket's denial: the engine's tools read the whole home, its keys and tokens included. The binds stay, so what 20 and 30 write stays writable. |
 

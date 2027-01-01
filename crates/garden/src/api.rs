@@ -5,13 +5,15 @@
 //! and `garden_merge_done` with the owner's `garden_merge_review` and `garden_merge_undo`, the
 //! split of an entity `garden_split` and its `garden_split_undo`, the owner's `garden_forget`,
 //! `garden_dated`, `garden_people`, `garden_people_named`, `garden_people_now`, `garden_person`,
-//! `garden_person_facts` and `garden_person_important`, the summaries of people
-//! `garden_summary_take` and `garden_summary_done`, the places bed's search `garden_places_search` and its writes
-//! `garden_places_write`, `garden_places_verdict` and `garden_places_profile`.
+//! `garden_person_facts`, `garden_person_important` and `garden_person_identifier`, the summaries
+//! of people `garden_summary_take` and `garden_summary_done`, the check of whole cards `garden_card_take`,
+//! `garden_card_done`, `garden_card_question` and `garden_card_answer`, the questions of who a person
+//! is `garden_who_question`, `garden_who_answer` and `garden_who_undo`, the places bed's search
+//! `garden_places_search` and its writes `garden_places_write`, `garden_places_verdict` and `garden_places_profile`.
 //! Search and pointers answer with facts and with the seedbed records not yet processed and not
 //! forgotten, marked `unprocessed`; search also with the processed records of curated documents
-//! not forgotten, marked `passage`. Made for a person's `view`, they answer only the facts that
-//! person sees and no record; every other method is the owner's. A search miss is queued in the
+//! neither forgotten nor refuted, marked `passage`. Made for a person's `view`, they answer only the
+//! facts that person sees and no record; every other method is the owner's. A search miss is queued in the
 //! miss outbox ([`crate::miss`]); a pointers miss is not. The pinned core profile (tier a) is
 //! a file, rendered by [`crate::profile`].
 
@@ -21,12 +23,14 @@ use std::fmt;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, MutexGuard};
 
+use crate::card;
 use crate::dated;
 use crate::decisions::OWNER;
 use crate::edge::{Edge, EdgeConfig, EdgeError, proof_count, seed_ref, wire_kind};
 use crate::embed::Embedder;
 use crate::embed::supervisor::Supervisor;
-use crate::judge::{self, Refused};
+use crate::identifiers;
+use crate::judge::{self, OpenConflicts, Refused};
 use crate::merge::{self, CandidateOptions, Signal};
 use crate::miss::{self, ProducerKey, Queued};
 use crate::model::{EntityId, Fact, FactId, Sensitivity, SourceKind, UnixTime, Viewer};
@@ -34,15 +38,17 @@ use crate::people;
 use crate::person;
 use crate::places::{
     Bed, BedError, Observation, Observed, PlaceRef, PlaceWrite, Placed, Profiled, Refusal, Said,
-    Status, VerdictWrite,
+    Status, VerdictWrite, known_key,
 };
 use crate::places_search::{self, FindError};
 use crate::rerank::Reranker;
 use crate::search::{self, PointerGate, SearchError, SearchParams, Searcher, is_trivial_prompt};
+use crate::statements;
 use crate::store::{
     ForgetRef, Indexed, SeedRecord, SplitInto, SplitOrder, Store, StoreError, Writer,
 };
 use crate::summary;
+use crate::who;
 use crate::wire::c7;
 
 /// What a retriever found, and whether it comes from the lexical side alone because the dense
@@ -341,8 +347,8 @@ pub enum ApiError {
     /// The places bed refused the write, which wrote nothing.
     Refused(Refusal),
     /// A `reconcile_done`, `reconcile_undo`, `merge_done`, `merge_undo`, `split`,
-    /// `split_undo`, `person`, `person_facts` or `person_important` names a fact, a change, an
-    /// entity, a merge or a split the garden does not hold for it.
+    /// `split_undo`, `person`, `person_facts`, `person_important` or `person_identifier` names a
+    /// fact, a change, an entity, a merge or a split the garden does not hold for it.
     Unknown(String),
 }
 
@@ -626,7 +632,7 @@ impl<R: Retriever> Garden<R> {
     /// a fact `seed:<seq>` marked `unprocessed`, and `disputed` with `conflicts_with` when it
     /// disputes a current fact, until it is processed and, unless its evidence is a history item,
     /// the judge has settled the facts it became; from then on a record of a curated document is
-    /// one marked `passage`.
+    /// one marked `passage`, unless every fact it gave is refuted.
     /// Secret-pointer and private facts only with `private`. A non-trivial query that finds
     /// neither facts nor records is queued as a miss ([`miss::queue`]) unless `no_miss` is set;
     /// a trivial prompt (a greeting, an acknowledgement, a slash command) gets nothing and no
@@ -656,7 +662,7 @@ impl<R: Retriever> Garden<R> {
         let found = self.hits(&req.q, &p)?;
         let mut facts = Vec::with_capacity(found.hits.len());
         let store = self.conn.read();
-        let conflicts = judge::any_open_conflict(store)?;
+        let conflicts = OpenConflicts::read(store)?;
         for (hit, score) in found.hits {
             let fact = match hit {
                 Hit::Fact(fact) => fact,
@@ -666,7 +672,7 @@ impl<R: Retriever> Garden<R> {
                     continue;
                 }
             };
-            facts.push(wire_fact(store, fact, score, conflicts)?);
+            facts.push(wire_fact(store, fact, score, &conflicts)?);
         }
         let miss = if facts.is_empty() && req.no_miss != Some(true) && !is_trivial_prompt(&req.q) {
             Some(miss::queue(
@@ -762,13 +768,15 @@ impl<R: Retriever> Garden<R> {
     ///
     /// # Errors
     ///
-    /// Failures of the store or the edge tables; refusals are answers.
+    /// [`ApiError::Invalid`] for `identifiers` that break their rule; failures of the store or the
+    /// edge tables. Other refusals are answers.
     pub fn garden_propose(
         &mut self,
         req: &c7::ProposeRequest,
         now: UnixTime,
     ) -> Result<c7::ProposeResponse, ApiError> {
         let mut store = self.conn.write();
+        identifiers::check(&store, req)?;
         let mut edge = Edge::new(&mut store, self.config.edge);
         Ok(edge.seed(req, now)?.to_wire())
     }
@@ -796,14 +804,17 @@ impl<R: Retriever> Garden<R> {
     ///
     /// # Errors
     ///
-    /// An unknown or closed item, `replace` without a replacement, a missing or wrong
-    /// `entity`, store failures.
+    /// An unknown or closed item, `replace` without a replacement or with `identifiers` that break
+    /// their rule, a missing or wrong `entity`, store failures.
     pub fn garden_resolve(
         &mut self,
         req: &c7::ResolveRequest,
         now: UnixTime,
     ) -> Result<c7::ProposeResponse, ApiError> {
         let mut store = self.conn.write();
+        if let Some(replacement) = &req.replacement {
+            identifiers::check(&store, replacement)?;
+        }
         let mut edge = Edge::new(&mut store, self.config.edge);
         Ok(edge
             .resolve(
@@ -861,9 +872,10 @@ impl<R: Retriever> Garden<R> {
     ///
     /// # Errors
     ///
-    /// [`ApiError::Invalid`] for no items, more than 100 or a malformed ref, and
-    /// [`ApiError::UnknownSeed`] for a ref the garden does not hold or a forgotten record, both
-    /// before any item is processed; failures of the store while checking the refs.
+    /// [`ApiError::Invalid`] for no items, more than 100, a malformed ref or a candidate whose
+    /// `identifiers` break their rule, and [`ApiError::UnknownSeed`] for a ref the garden does not
+    /// hold or a forgotten record, both before any item is processed; failures of the store while
+    /// checking them.
     pub fn garden_seedbed_done(
         &mut self,
         req: &c7::SeedbedDoneRequest,
@@ -881,6 +893,9 @@ impl<R: Retriever> Garden<R> {
                 .ok_or_else(|| ApiError::Invalid(format!("{:?} is no seedbed ref", item.r#ref)))?;
             if store.seed(seq)?.is_none() || store.seed_forgotten(seq)? {
                 return Err(ApiError::UnknownSeed(item.r#ref.clone()));
+            }
+            for candidate in item.candidates.iter().flatten() {
+                identifiers::check(&store, candidate)?;
             }
             seqs.push(seq);
         }
@@ -1080,7 +1095,7 @@ impl<R: Retriever> Garden<R> {
             .after
             .map_or(0, |a| i64::try_from(a).unwrap_or(i64::MAX));
         let mut items = Vec::new();
-        let conflicts = judge::any_open_conflict(&store)?;
+        let conflicts = OpenConflicts::read(&store)?;
         for w in judge::waiting(&store, after, limit)? {
             // A dense hint carries its cosine to the new fact, so the night may ask its judge
             // about the close ones only (ADR-0186 section 8); a lexical one stays 0.
@@ -1098,20 +1113,21 @@ impl<R: Retriever> Garden<R> {
                             .map_or(0.0, |v| crate::embed::dot(own, &v)),
                         _ => 0.0,
                     };
-                    wire_fact(&store, h, cosine, conflicts)
+                    wire_fact(&store, h, cosine, &conflicts)
                 })
                 .collect::<Result<Vec<_>, ApiError>>()?;
             items.push(c7::ReconcileItem {
                 seq: w.seq.unsigned_abs(),
                 entity: w.entity.id.0,
                 entity_name: w.entity.name,
-                fact: wire_fact(&store, w.fact, 0.0, conflicts)?,
+                fact: wire_fact(&store, w.fact, 0.0, &conflicts)?,
                 hints,
                 basis: match w.basis {
                     search::Basis::Dense => c7::HintBasis::Dense,
                     search::Basis::Lexical => c7::HintBasis::Lexical,
                 },
                 embedder: w.model,
+                takes_back: w.takes_back.then_some(true),
             });
         }
         Ok(c7::ReconcileTakeResponse { items })
@@ -1193,9 +1209,10 @@ impl<R: Retriever> Garden<R> {
     }
 
     /// Night stage: the first `limit` (default 20, at most 100) pairs of entities that may be
-    /// one at `now` and have no verdict ([`merge::candidates`] outside
-    /// [`Store::judged_pairs`]), with the dense signal of the model of the ready helper, each
-    /// side with its [`merge::side_facts`]. A pair over [`MAX_MERGE_ITEM_BYTES`] of JSON loses
+    /// one at `now`: those with no verdict ([`merge::candidates`] outside
+    /// [`Store::judged_pairs`]), with the dense signal of the model of the ready helper, then
+    /// [`Store::refused_pairs`] with the signal `judged_same`; each side with its
+    /// [`merge::side_facts`]. A pair over [`MAX_MERGE_ITEM_BYTES`] of JSON loses
     /// the oldest facts of its larger side until it fits, and is left out when it does not fit
     /// without facts; the page ends before the pair that would take it over
     /// [`MAX_MERGE_TAKE_BYTES`]. Reads only.
@@ -1218,20 +1235,31 @@ impl<R: Retriever> Garden<R> {
         opts.model = self.retriever.hint_basis().1;
         let store = self.conn.read();
         opts.exclude = store.judged_pairs()?;
-        let conflicts = judge::any_open_conflict(store)?;
+        let conflicts = OpenConflicts::read(store)?;
         let mut entities = HashMap::new();
         let mut page = c7::MergeTakeResponse { items: Vec::new() };
         let mut bytes = json_len(serde_json::to_vec(&page))?;
-        for c in merge::candidates(store, &opts)? {
+        let new = merge::candidates(store, &opts)?.into_iter().map(|c| {
             let cosine = c.signals.iter().find_map(|s| match s {
                 Signal::Dense { cosine } => Some(f64::from(*cosine)),
                 _ => None,
             });
+            let signals: Vec<_> = c.signals.iter().map(|s| wire_signal(*s)).collect();
+            ((c.a, c.b, c.kind), signals, cosine)
+        });
+        let refused = store
+            .refused_pairs(now)?
+            .into_iter()
+            .map(|pair| (pair, vec![c7::MergeSignal::JudgedSame], None));
+        for ((first, second, kind), signals, cosine) in new.chain(refused) {
+            if page.items.len() == limit {
+                break;
+            }
             let mut item = c7::MergeItem {
-                a: self.cached_side(&mut entities, &c.a, now, conflicts)?,
-                b: self.cached_side(&mut entities, &c.b, now, conflicts)?,
-                kind: wire_kind(c.kind),
-                signals: c.signals.iter().map(|s| wire_signal(*s)).collect(),
+                a: self.cached_side(&mut entities, &first, now, &conflicts)?,
+                b: self.cached_side(&mut entities, &second, now, &conflicts)?,
+                kind: wire_kind(kind),
+                signals,
                 cosine,
             };
             let Some(fitted) = fit(&mut item, MAX_MERGE_ITEM_BYTES)? else {
@@ -1439,6 +1467,23 @@ impl<R: Retriever> Garden<R> {
         })
     }
 
+    /// Writes the Telegram id of a person the garden knows at `now`, or tells what kept it from
+    /// writing (ADR-0178 section 11).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown id, [`ApiError::Invalid`] for the owner, an entity that
+    /// is not a person or an identifier that is no Telegram id; failures of the store. Nothing
+    /// changes then.
+    pub fn garden_person_identifier(
+        &mut self,
+        req: &c7::PersonIdentifierRequest,
+        now: UnixTime,
+    ) -> Result<c7::PersonIdentifierResponse, ApiError> {
+        let status = identifiers::tell(&mut self.conn.write(), req, now).map_err(store_refusal)?;
+        Ok(c7::PersonIdentifierResponse { status })
+    }
+
     /// Night stage: the people whose summary is due at `now` with the facts it may rest on
     /// (ADR-0199 section 7). Reads only.
     ///
@@ -1491,6 +1536,101 @@ impl<R: Retriever> Garden<R> {
         Ok(c7::SummaryDoneResponse { items })
     }
 
+    /// Night stage: the next card of a person to check at `now` (ADR-0202 section 1). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_card_take(
+        &self,
+        req: &c7::CardTakeRequest,
+        now: UnixTime,
+    ) -> Result<c7::CardTakeResponse, ApiError> {
+        card::take(self.conn.read(), req, now)
+    }
+
+    /// Night stage: applies what the check of one card found at `now`, in one unit of work
+    /// (ADR-0202 section 3).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown person, [`ApiError::Invalid`] for a request that breaks
+    /// a rule of its schema; failures of the store. Nothing changes then.
+    pub fn garden_card_done(
+        &mut self,
+        req: &c7::CardDoneRequest,
+        now: UnixTime,
+    ) -> Result<c7::CardDoneResponse, ApiError> {
+        card::done(&mut self.conn.write(), self.config.edge, req, now)
+    }
+
+    /// The question about a card to ask the owner next (ADR-0202 section 4). Reads only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_card_question(&self) -> Result<c7::CardQuestionResponse, ApiError> {
+        card::question(self.conn.read())
+    }
+
+    /// Closes a question by the owner's answer at `now` (ADR-0202 section 4).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for a question that is not open, [`ApiError::Invalid`] for an answer it
+    /// does not take; failures of the store. Nothing changes then.
+    pub fn garden_card_answer(
+        &mut self,
+        req: &c7::CardAnswerRequest,
+        now: UnixTime,
+    ) -> Result<c7::CardAnswerResponse, ApiError> {
+        let into = req.into.as_ref().map(split_into).transpose()?;
+        card::answer(&mut self.conn.write(), self.config.edge, req, into, now)
+    }
+
+    /// The question of who a person is to ask the owner next at `now` (ADR-0202 section 4). Reads
+    /// only.
+    ///
+    /// # Errors
+    ///
+    /// Failures of the store.
+    pub fn garden_who_question(&self, now: UnixTime) -> Result<c7::WhoQuestionResponse, ApiError> {
+        who::question(self.conn.read(), now)
+    }
+
+    /// Applies the owner's answer of who a person is at `now` (ADR-0202 section 4).
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for a question that is not open or an unknown person,
+    /// [`ApiError::Invalid`] for an answer the question does not take or a name of another live
+    /// person; failures of the store. Nothing changes then.
+    pub fn garden_who_answer(
+        &mut self,
+        req: &c7::WhoAnswerRequest,
+        now: UnixTime,
+    ) -> Result<c7::WhoAnswerResponse, ApiError> {
+        who::answer(&mut self.conn.write(), self.config.edge, req, now)
+    }
+
+    /// Reverses one answer of who a person is at `now` for the owner.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unknown`] for an unknown answer, [`ApiError::Invalid`] for one already undone or
+    /// whose change cannot be reversed any more; failures of the store. Nothing changes then.
+    pub fn garden_who_undo(
+        &mut self,
+        req: &c7::WhoUndoRequest,
+        now: UnixTime,
+    ) -> Result<c7::WhoUndoResponse, ApiError> {
+        let id = i64::try_from(req.answer_id).unwrap_or(i64::MAX);
+        Ok(c7::WhoUndoResponse {
+            answer_id: req.answer_id,
+            people: who::take_back(&mut self.conn.write(), id, now)?,
+        })
+    }
+
     /// Reverses one entity merge at `now` for the owner ([`merge::undo`]).
     ///
     /// # Errors
@@ -1529,18 +1669,7 @@ impl<R: Retriever> Garden<R> {
         if req.asked_by.trim().is_empty() {
             return Err(ApiError::Invalid("`asked_by` is empty".into()));
         }
-        let into = match (&req.into.entity, &req.into.name, &req.into.aliases) {
-            (Some(id), None, None) => SplitInto::Existing(EntityId(id.clone())),
-            (None, Some(name), aliases) => SplitInto::New {
-                name: name.clone(),
-                aliases: aliases.clone().unwrap_or_default(),
-            },
-            _ => {
-                return Err(ApiError::Invalid(
-                    "`into` has either `entity` alone or `name` with its `aliases`".into(),
-                ));
-            }
-        };
+        let into = split_into(&req.into)?;
         let order = SplitOrder {
             entity: EntityId(req.entity.clone()),
             facts: req.facts.iter().cloned().map(FactId).collect(),
@@ -1672,12 +1801,14 @@ impl<R: Retriever> Garden<R> {
                 };
                 let mut written = Vec::with_capacity(attrs.len());
                 for a in *attrs {
-                    written.push(observe(s, placed.id(), a, now)?);
+                    written.push(observe(s, placed.entry(), a, now)?);
                 }
                 let (outcome, id) = match placed {
                     Placed::Created(id) => (c7::PlaceOutcome::Created, id),
                     Placed::Adopted(id) => (c7::PlaceOutcome::Adopted, id),
-                    Placed::Found(id) => (c7::PlaceOutcome::Found, id),
+                    Placed::Found(id) | Placed::Merged { place: id, .. } => {
+                        (c7::PlaceOutcome::Found, id)
+                    }
                 };
                 out.push(c7::PlaceWritten {
                     outcome,
@@ -1690,6 +1821,15 @@ impl<R: Retriever> Garden<R> {
             Ok(out)
         })?;
         Ok(c7::PlacesWriteResponse { places })
+    }
+
+    /// Checks that the places bed has the key `key` of a place, its `verdict` among them.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Refused`] with [`Refusal::UnknownKey`]; failures of the store.
+    pub(crate) fn place_key(&self, key: &str) -> Result<(), ApiError> {
+        Ok(known_key(self.conn.read(), key)?)
     }
 
     /// Appends the owner's verdict of `req` about its place at `now` in one unit of work; a
@@ -1765,7 +1905,7 @@ impl<R: Retriever> Garden<R> {
         sides: &mut HashMap<EntityId, c7::MergeSide>,
         id: &EntityId,
         now: UnixTime,
-        conflicts: bool,
+        conflicts: &OpenConflicts,
     ) -> Result<c7::MergeSide, ApiError> {
         Ok(match sides.entry(id.clone()) {
             Entry::Occupied(found) => found.get().clone(),
@@ -1778,7 +1918,7 @@ impl<R: Retriever> Garden<R> {
         &self,
         id: &EntityId,
         now: UnixTime,
-        conflicts: bool,
+        conflicts: &OpenConflicts,
     ) -> Result<c7::MergeSide, ApiError> {
         let store = self.conn.read();
         let entity = store
@@ -1845,7 +1985,21 @@ impl<R: Retriever> Garden<R> {
 
 /// The refusal of a request that names what the store does not hold or breaks one of its rules,
 /// else the store's failure.
-fn store_refusal(e: StoreError) -> ApiError {
+/// Where a split moves its facts, named by exactly one of `entity` and `name`.
+fn split_into(into: &c7::SplitInto) -> Result<SplitInto, ApiError> {
+    match (&into.entity, &into.name, &into.aliases) {
+        (Some(id), None, None) => Ok(SplitInto::Existing(EntityId(id.clone()))),
+        (None, Some(name), aliases) => Ok(SplitInto::New {
+            name: name.clone(),
+            aliases: aliases.clone().unwrap_or_default(),
+        }),
+        _ => Err(ApiError::Invalid(
+            "`into` has either `entity` alone or `name` with its `aliases`".into(),
+        )),
+    }
+}
+
+pub(crate) fn store_refusal(e: StoreError) -> ApiError {
     match e {
         StoreError::NotFound(m) => ApiError::Unknown(m),
         StoreError::Invalid(m) => ApiError::Invalid(m),
@@ -1886,10 +2040,10 @@ fn fit(item: &mut c7::MergeItem, max: usize) -> Result<Option<usize>, ApiError> 
     Ok(Some(total))
 }
 
-/// A garden fact as C7 answers it with the score `relevance`: its stored quote, proof count, pin,
-/// `recheck_before_acting`, and `disputed` with `conflicts_with` and `conflict_note` while it is
-/// in an open contradiction the night's judge recorded (ADR-0096 section 4), looked up only when
-/// `conflicts` says the garden holds any ([`judge::any_open_conflict`]).
+/// A garden fact as C7 answers it with the score `relevance`: its stored quote, proof count,
+/// statements by kind of source, pin, `recheck_before_acting`, and `disputed` with
+/// `conflicts_with` and `conflict_note` while it is in an open contradiction the night's judge
+/// recorded (ADR-0096 section 4), which `conflicts` holds, read once per request.
 ///
 /// # Errors
 ///
@@ -1898,16 +2052,13 @@ pub(crate) fn wire_fact(
     store: &Store,
     fact: Fact,
     relevance: f32,
-    conflicts: bool,
+    conflicts: &OpenConflicts,
 ) -> Result<c7::Fact, ApiError> {
     let entity = store.entity(&fact.entity)?;
     let proofs = proof_count(store, &fact.id)?;
+    let statements = statements::counted(store, &fact)?;
     let pinned = store.pinned_at(&fact.id)?.map(|_| true);
-    let conflict = if conflicts {
-        judge::open_conflict(store, &fact.id)?
-    } else {
-        None
-    };
+    let conflict = conflicts.of(&fact.id);
     let ttl = store.ttl_table();
     Ok(c7::Fact {
         recheck_before_acting: ttl.rule(fact.ttl).recheck_before_acting.then_some(true),
@@ -1925,11 +2076,12 @@ pub(crate) fn wire_fact(
         expires_at: fact.expires_at.map(as_f64),
         pinned,
         proof_count: Some(proofs),
+        statements: Some(statements),
         unprocessed: None,
         passage: None,
-        disputed: conflict.as_ref().map(|_| true),
-        conflicts_with: conflict.as_ref().map(|c| c.other.0.clone()),
-        conflict_note: conflict.and_then(|c| c.note),
+        disputed: conflict.map(|_| true),
+        conflicts_with: conflict.map(|c| c.other.0.clone()),
+        conflict_note: conflict.and_then(|c| c.note.clone()),
     })
 }
 
@@ -1960,6 +2112,7 @@ fn record_fact(
         expires_at: r.expires_at.map(as_f64),
         pinned: None,
         proof_count: None,
+        statements: None,
         recheck_before_acting: None,
         unprocessed: (!passage).then_some(true),
         passage: passage.then_some(true),
@@ -2102,6 +2255,7 @@ fn at(as_of: Option<f64>, now: UnixTime) -> UnixTime {
 
 fn wire_signal(s: Signal) -> c7::MergeSignal {
     match s {
+        Signal::SharedIdentifier => c7::MergeSignal::SharedIdentifier,
         Signal::SameName => c7::MergeSignal::SameName,
         Signal::Translit => c7::MergeSignal::Translit,
         Signal::Inflection => c7::MergeSignal::Inflection,
@@ -2111,7 +2265,7 @@ fn wire_signal(s: Signal) -> c7::MergeSignal {
     }
 }
 
-fn wire_source(k: SourceKind) -> c7::SourceKind {
+pub(crate) fn wire_source(k: SourceKind) -> c7::SourceKind {
     match k {
         SourceKind::Owner => c7::SourceKind::Owner,
         SourceKind::Raw => c7::SourceKind::Raw,

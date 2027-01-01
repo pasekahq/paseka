@@ -18,7 +18,7 @@ use aim_sources_setup::{
     Archive, NOTES, OWNER, chat, collect, connector, cursor, item, log, message_id, run_record,
     runner_state, sources, status, unreachable_chat, write_log, write_runner,
 };
-use fake_archive::stored;
+use fake_archive::{event_text, stored};
 use fake_gateway::Scratch;
 use journal_turns::append_turn;
 use paseka_engine::aim_sources::{Cursor, FIRST_WINDOW, Item, Ledger, Source, State, Status};
@@ -383,6 +383,30 @@ fn the_users_and_the_assistants_messages_map_to_chat_sources() {
     let assistant = item("chat:assistant:7/2", 101.0, "assistant", false, "booked", 3);
     assert_eq!(items, [user, assistant]);
     assert_eq!(cursor(&ledger, "dialogue").seq, 5);
+}
+
+#[test]
+fn an_event_stored_under_either_name_is_no_item() {
+    let scratch = Scratch::new();
+    let archive = Archive::start();
+    let event = event_text("The hall is booked.");
+    for (seq, who, text) in [
+        (1, "user", event.as_str()),
+        (2, "event", event.as_str()),
+        (3, "user", "book the hall"),
+    ] {
+        archive.put(
+            "dialogue",
+            stored(seq, &message_id(OWNER, 7, seq), who, 100.0, text),
+        );
+    }
+    let mut ledger = Ledger::load(&scratch.0).unwrap();
+
+    let items = collect(&mut ledger, &chat(&archive, &scratch), 200.0).unwrap();
+
+    let said = item("chat:owner:7/3", 99.0, "user", true, "book the hall", 3);
+    assert_eq!(items, [said]);
+    assert_eq!(cursor(&ledger, "dialogue").seq, 3);
 }
 
 #[test]

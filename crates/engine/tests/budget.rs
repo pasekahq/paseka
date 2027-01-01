@@ -8,6 +8,7 @@
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod c6_wire;
+mod fake_assistant;
 mod fake_exa;
 mod fake_gateway;
 mod fake_mcp;
@@ -22,6 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use c6_wire::{Engine, config, ended, ok, post, start, submit};
+use fake_assistant::{FakeAssistant, TOKEN};
 use fake_exa::FakeExa;
 use fake_gateway::{
     Answer, FakeGateway, Scratch, call, read_request, request, text_step, tool_step, turns,
@@ -341,6 +343,38 @@ fn a_call_that_cannot_be_offloaded_is_stopped_at_the_budget_with_a_timeout_resul
     assert_eq!(stopped["budget_s"], 0.5);
     thread::sleep(Duration::from_millis(200));
     assert_eq!(inbox.events(), Vec::<Value>::new());
+}
+
+#[test]
+fn a_letter_stopped_at_the_budget_has_an_unknown_outcome() {
+    let run_dir = Scratch::new();
+    let runner = FakeAssistant::start(&run_dir.0);
+    let _held = runner.hold();
+    let extra = format!(
+        "[connectors]\nrun_dir = \"{}\"\nenabled = \"gmail\"",
+        run_dir.0.display()
+    );
+    let letter = json!({"to": ["ann@example.invalid"], "subject": "Hi", "text": "Hello.",
+                        "confirm": TOKEN});
+    let (fake, _dir, _inbox, engine) = setup(
+        vec![
+            tool_step(vec![call("m1", "mail_send", letter)]),
+            text_step("It may have been sent."),
+        ],
+        &extra,
+    );
+    let begun = Instant::now();
+    let id = turn(&engine.socket, "yes, send it", true);
+    ended(&engine.socket, SESSION, &id);
+    within_budget(begun.elapsed());
+    assert_eq!(runner.calls().len(), 1);
+    let (stopped, is_error) = result(&fake, 1, "m1");
+    assert!(is_error);
+    assert_eq!(stopped["status"], "timeout");
+    let error = stopped["error"].as_str().unwrap();
+    assert!(error.contains("The outcome is unknown"), "{error}");
+    assert!(error.contains("`in:sent`"), "{error}");
+    assert!(!error.contains("did not finish"), "{error}");
 }
 
 #[test]

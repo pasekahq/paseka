@@ -1,13 +1,16 @@
 //! C6 `raw_sessions` of `paseka-engine serve` on synthetic journals: the turn messages in `n`
 //! order with their stored bytes and index text, compaction rows left out, forgotten and
-//! untimed rows served, the cursor, the page bounds and a message over them skipped by reference.
+//! untimed rows served, an event told from the owner's message, the cursor, the page bounds and a
+//! message over them skipped by reference.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
 mod c6_wire;
+mod fake_archive;
 mod fake_gateway;
 
 use c6_wire::{Engine, config, ok, post, start};
+use fake_archive::event_text;
 use fake_gateway::{FakeGateway, Scratch, text_block};
 use paseka_engine::agent::{Compacted, Ended, Outcome, Step};
 use paseka_engine::journal::marks::Target;
@@ -164,7 +167,7 @@ fn the_turn_messages_come_in_n_order_with_their_stored_bytes_and_index_text_and_
     let stored = rusqlite::Connection::open(d.dir.path("journal.sqlite3")).unwrap();
     let history: Vec<_> = [owner, side]
         .iter()
-        .flat_map(|&s| d.journal.history(s).unwrap())
+        .flat_map(|&s| d.journal.ends(s, usize::MAX, 0).unwrap().1)
         .collect();
     for message in &all.messages {
         let (bytes, n): (String, i64) = stored
@@ -324,4 +327,32 @@ fn a_query_outside_the_contract_is_a_bad_request() {
         let answer = post(&engine.socket, "raw_sessions", &query);
         assert_eq!(answer.status, 400, "{query}");
     }
+}
+
+/// The journal keeps the role an engine that does not know events can read.
+#[test]
+fn an_event_is_served_with_a_role_of_its_own_and_stored_as_a_user_message() {
+    let mut d = Dialogue::new();
+    let owner = d.journal.session("owner").unwrap().id;
+    let event = event_text("The boiler check is done.");
+    d.turn(owner, &event, "Noted.", AT);
+    d.turn(owner, "Is it done?", "Yes.", AT + 1);
+    let engine = d.serve();
+
+    assert_eq!(
+        rows(&page(&engine, &json!({}))),
+        [
+            row("owner", 0, "event", &event, AT),
+            row("owner", 1, "assistant", "Noted.", AT),
+            row("owner", 2, "user", "Is it done?", AT + 1),
+            row("owner", 3, "assistant", "Yes.", AT + 1),
+        ]
+    );
+    let stored: String = rusqlite::Connection::open(d.dir.path("journal.sqlite3"))
+        .unwrap()
+        .query_row("SELECT role FROM messages_fts WHERE rowid = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(stored, "user");
 }

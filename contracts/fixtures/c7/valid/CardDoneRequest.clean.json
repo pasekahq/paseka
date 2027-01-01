@@ -1,0 +1,8 @@
+{
+  "entity": "bob-sample",
+  "judge": "sample-model card-v1",
+  "checked": [
+    "f7"
+  ],
+  "findings": []
+}

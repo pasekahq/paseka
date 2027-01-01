@@ -358,6 +358,98 @@ pub fn call_tool(server: &Server, tool: &str, arguments: &Value) -> Result<Value
         .ok_or_else(|| format!("{tool} answered without structuredContent"))
 }
 
+/// Why a [`Connection`] gave no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// Nothing listens at the address, or what listens closed the connection without an answer.
+    Unreachable,
+    /// The deadline passed.
+    TimedOut,
+    /// The caller's interrupt fired.
+    Interrupted,
+    /// The bearer token holds a line break or NUL, which no header can carry; nothing was sent.
+    Token,
+    /// The server refused the bearer token with HTTP status 401.
+    Unauthorized,
+    /// The answer is not one of an MCP server that has the tool.
+    Protocol,
+    /// The tool answered an error, with this `structuredContent`, `Null` without one.
+    Tool(Value),
+}
+
+/// One session with an MCP server for calls outside any turn, authorized by a bearer token its
+/// caller holds. No [`Refusal`] but [`Refusal::Tool`] carries text of the server.
+pub struct Connection {
+    session: client::Session,
+    deadline: Instant,
+    interrupt: Interrupt,
+}
+
+impl Connection {
+    /// Opens a session with `server` at `endpoint`; it, all its calls and its closing end `within`
+    /// from now, and at once when `interrupt` fires.
+    ///
+    /// # Errors
+    /// Any [`Refusal`] but [`Refusal::Tool`].
+    pub fn open(
+        server: &str,
+        endpoint: &Endpoint,
+        token: &str,
+        within: Duration,
+        interrupt: &Interrupt,
+    ) -> Result<Self, Refusal> {
+        let headers = client::check_headers(vec![(
+            "Authorization".to_owned(),
+            format!("Bearer {token}"),
+        )])
+        .map_err(|_| Refusal::Token)?;
+        let deadline = Instant::now() + within;
+        let session = client::Session::new(server, endpoint.clone(), headers, Some(within))
+            .open(Some(deadline), interrupt)
+            .map_err(|failure| refusal(&failure, interrupt))?;
+        Ok(Self {
+            session,
+            deadline,
+            interrupt: interrupt.clone(),
+        })
+    }
+
+    /// The `structuredContent` of one call of `tool` with `arguments`.
+    ///
+    /// # Errors
+    /// Any [`Refusal`] but [`Refusal::Token`].
+    pub fn call(&self, tool: &str, arguments: &Value) -> Result<Value, Refusal> {
+        let params = serde_json::json!({"name": tool, "arguments": arguments});
+        let deadline = Some(self.deadline);
+        let result = self
+            .session
+            .request("tools/call", Some(params), deadline, Some(&self.interrupt))
+            .map_err(|failure| refusal(&failure, &self.interrupt))?;
+        let structured = result.get("structuredContent").cloned();
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(Refusal::Tool(structured.unwrap_or_default()));
+        }
+        structured.ok_or(Refusal::Protocol)
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.session
+            .close(Some(self.deadline), Some(&self.interrupt));
+    }
+}
+
+/// What `failure` of a request under `interrupt` tells its caller: a fired interrupt cuts the
+/// socket, which can read as any failure of the transport.
+fn refusal(failure: &client::Failure, interrupt: &Interrupt) -> Refusal {
+    if interrupt.is_interrupted() {
+        Refusal::Interrupted
+    } else {
+        failure.refusal()
+    }
+}
+
 /// Where a registration candidate comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Origin {

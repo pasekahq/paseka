@@ -584,6 +584,7 @@ fn a_name_or_an_alias_names_its_person_and_a_likeness_or_an_id_names_nobody() {
             entity: entity.into(),
             name: name.into(),
             owner,
+            has_account: Some(false),
         }),
     };
     let nobody = c7::NamedPerson {

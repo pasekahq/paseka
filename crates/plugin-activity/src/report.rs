@@ -183,15 +183,19 @@ pub fn day(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Value, Fail> 
 
 /// `activity_evening`: the evening summary's line of the day `activity_day` reads, one `notify`
 /// event: each goal in force with the period's value against its bounds; with no goal the day's
-/// steps when a steps kind is live, else what the day says without goals. It writes nothing.
+/// steps when a steps kind is live, else what the day says without goals. Its `no_records` names the
+/// goals, or the steps, that no entry stands behind. It writes nothing.
 ///
 /// # Errors
 /// A day that is not `YYYY-MM-DD`, a store error.
 pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fail> {
     let d = ctx.day_or_today(args.day.as_deref())?;
-    let mut parts: Vec<String> = judged_on(conn, d)?
+    let judged = judged_on(conn, d)?;
+    let mut parts: Vec<String> = judged.iter().map(|j| goal_line(j, ctx)).collect();
+    let mut unlogged: Vec<String> = judged
         .iter()
-        .map(|j| goal_line(j, ctx))
+        .filter(|j| !j.logged)
+        .map(|j| title(j, ctx))
         .collect();
     if parts.is_empty() {
         let steps = all_kinds(conn)?
@@ -199,7 +203,11 @@ pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fai
             .find(|k| !k.archived && k.builtin.as_deref() == Some(STEPS));
         if let Some(k) = steps {
             let day = time::date(d);
-            let value = value_of(&k, &entries_between(conn, &day, &day)?);
+            let entries = entries_between(conn, &day, &day)?;
+            let value = value_of(&k, &entries);
+            if !entries.iter().any(|e| e.kind_id == k.id) {
+                unlogged.push(capital(&k.name));
+            }
             parts.push(format!(
                 "{}: {} {}",
                 capital(&k.name),
@@ -210,9 +218,17 @@ pub fn evening(conn: &Connection, ctx: &Ctx, args: &DayArgs) -> Result<Done, Fai
             parts.push(no_goals(ctx).to_owned());
         }
     }
+    let mut event = notify(&parts.join("; "));
+    // The bounds of C12 `NotifyPayload.no_records`.
+    let names: Vec<String> = unlogged
+        .iter()
+        .take(16)
+        .map(|name| name.chars().take(64).collect())
+        .collect();
+    event.payload.insert("no_records".to_owned(), json!(names));
     Ok(Done {
         result: json!({}),
-        events: vec![notify(&parts.join("; "))],
+        events: vec![event],
     })
 }
 

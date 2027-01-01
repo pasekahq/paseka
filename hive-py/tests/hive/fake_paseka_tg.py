@@ -1,8 +1,9 @@
 """`paseka-tg notify` for the hive tests: `fake_paseka_tg.py DIR notify --config PATH`, text on stdin.
 
 Every call is appended to DIR/calls.jsonl as {"argv", "stdin"}. DIR/exits.json, when present, is a list of answers
-used one per call, then 0: an exit code, or "no-receipt" for exit 0 with a receipt of no chats. Exit 0 prints the receipt
-line of one chat with message id 100 + the call's number; any other exit prints one stderr line."""
+used one per call, then 0: an exit code, "no-receipt" for exit 0 with a receipt of no chats, or any other text for exit 1
+with that text as its stderr line. Exit 0 prints the receipt line of one chat with message id 100 + the call's number;
+any other exit code prints one stderr line."""
 import json
 import sys
 from pathlib import Path
@@ -23,6 +24,9 @@ def main(argv):
     if code == 'no-receipt':
         print(json.dumps({'chats': []}))
         return 0
+    if isinstance(code, str):
+        print(f'paseka-tg notify: {code}', file=sys.stderr)
+        return 1
     if code != 0:
         print(f'paseka-tg notify: sent 0 of 1 messages, then telegram network: synthetic failure {number}', file=sys.stderr)
         return code

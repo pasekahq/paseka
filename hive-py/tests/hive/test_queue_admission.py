@@ -432,6 +432,73 @@ def test_overload_stops_the_newest_urgent_run_and_restarts_it_first_with_its_con
     assert len(active(conn)) == cfg['concurrency'] + api.URGENT_HEADROOM
 
 
+def reviewed(conn, cfg, tmp_path, live, title):
+    """A running urgent-lane reviewer that took its slot outside the dispatcher's admission."""
+    cid, worker = register(conn, cfg, tmp_path, live, title)
+    live.discard(worker)
+    conn.execute("UPDATE runs SET status='exited', exit_code=0, handled=1 WHERE id=?", (worker,))
+    conn.execute("UPDATE cards SET state='review', review=1, version=version+1 WHERE id=?", (cid,))
+    rid = conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at,run_dir)
+                          SELECT card_id,round,'reviewer','codex',model,effort,step,prompt,'running',?,run_dir FROM runs
+                          WHERE id=?""", (time.time(), worker)).lastrowid
+    store.event(conn, cid, 'claimed', {'run': rid, 'role': 'reviewer', 'round': 1, 'admission_class': 'urgent'})
+    live.add(rid)
+    return cid, rid
+
+
+def reviewers(conn, cid):
+    return [tuple(r) for r in conn.execute(
+        "SELECT id, round, status FROM runs WHERE card_id=? AND role='reviewer' ORDER BY id", (cid,))]
+
+
+def test_a_cancelled_run_that_is_still_exiting_counts_as_gone_for_the_overload(env, tmp_path, monkeypatch):
+    """Three urgent runs fill the lane, one is cancelled and takes its time, a registered turn is the fourth: no other
+    run is stopped for it."""
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['max_local_runs'] = cfg['concurrency'] = 1
+    live, killed = live_runs(d, monkeypatch)
+    d.kill = lambda run: killed.append(run['id'])
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {n}', URGENT_OWNER) for n in range(3)]
+    d.tick()
+    runs = launched(conn)
+    live.update(runs.values())
+    conn.execute("UPDATE runs SET status='running'")
+    conn.execute("UPDATE cards SET state='cancelled' WHERE id=?", (urgent[0],))
+    register(conn, cfg, tmp_path, live, 'registered')
+    d.tick()
+    assert set(killed) == {runs[urgent[0]]}
+    assert conn.execute("SELECT count(*) FROM events WHERE kind='overload_stop'").fetchone()[0] == 0
+
+
+def test_a_reviewer_stopped_for_overload_is_replaced_in_its_round_every_time(env, tmp_path, monkeypatch):
+    cfg, conn, d = shared_pool(env, monkeypatch)
+    cfg['resources']['max_local_runs'] = cfg['concurrency'] = 1
+    live, killed = live_runs(d, monkeypatch)
+    urgent = [make_pool_card('head', cfg, conn, tmp_path, f'owner urgent {i}', URGENT_OWNER) for i in range(3)]
+    d.tick()
+    card, first = reviewed(conn, cfg, tmp_path, live, 'reviewed')
+    d.tick()
+    d.tick()
+    assert killed == [first] and reviewers(conn, card) == [(first, 1, 'interrupted')]
+    assert [q['id'] for q in inspect.queue_order(conn, cfg, d.clock())] == [card]
+    end_run(conn, urgent[0])
+    d.tick()
+    [_, (second, round_no, status)] = reviewers(conn, card)
+    assert (round_no, status) == (1, 'starting')
+    # One reviewer holds the round: later ticks start no other.
+    d.tick()
+    assert len(reviewers(conn, card)) == 2
+    # The replacement is stopped in its turn and replaced too.
+    register(conn, cfg, tmp_path, live, 'registered')
+    conn.execute('UPDATE runs SET started_at=? WHERE id=?', (time.time() + 60, second))
+    d.tick()
+    end_run(conn, urgent[1])
+    d.tick()
+    assert [r[1:] for r in reviewers(conn, card)] == [(1, 'interrupted'), (1, 'interrupted'), (1, 'starting')]
+    assert api.card_row(conn, card)['state'] == 'review'
+    assert not conn.execute("SELECT 1 FROM events WHERE kind='claim_conflict'").fetchone()
+
+
 def test_a_config_without_concurrency_runs_two_heads(env, monkeypatch):
     cfg, conn, d = no_spawn(env, monkeypatch)
     del cfg['concurrency']

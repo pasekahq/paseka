@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
 
-use super::{Args, CORE_PROMPT_PROPOSE, Context, Output, json_object, json_str, object_schema};
+use super::{
+    Args, CORE_PROMPT_PROPOSE, Context, Output, choice_arg, json_object, json_str, object_schema,
+    text_arg,
+};
 use crate::journal::unix_now;
 use crate::prompt::store::{Seed, Store};
 
@@ -60,19 +63,9 @@ impl super::Tool for CorePromptPropose {
             description: DESCRIPTION.into(),
             input_schema: object_schema(
                 json!({
-                    "id": {
-                        "type": "string",
-                        "enum": ids,
-                        "description": "The id of the prompt."
-                    },
-                    "text": {
-                        "type": "string",
-                        "description": "The whole new text of the prompt."
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "Why, in one or two sentences, for the owner."
-                    }
+                    "id": choice_arg(&ids, "The id of the prompt."),
+                    "text": text_arg("The whole new text of the prompt."),
+                    "reason": text_arg("Why, in one or two sentences, for the owner.")
                 }),
                 &["id", "text", "reason"],
             ),

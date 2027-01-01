@@ -48,18 +48,23 @@ function called on the last line, so a truncated download runs nothing.
   through `/dev/tty`; the token is read without echo and never printed. The language is asked first,
   its default `engine.language` of the current `paseka.toml`, else `ru` for a `LANG` starting `ru`
   and `en` otherwise; it picks the default name (a Russian diminutive of "bot" for `ru`, `Buzz` for `en`) and the text of
-  a SOUL.md the script writes only when none exists. A rerun keeps the current language, token, id
+  a SOUL.md the script writes only when none exists. The questions and the default name of `ru` are
+  lines of `deploy/bootstrap.ru.txt`. A rerun keeps the current language, token, id
   and name by default, also without a terminal.
 - Files: `paseka.toml` from the one template `deploy/paseka.toml.in`, with the paths of
   `$XDG_STATE_HOME/paseka` and `$XDG_RUNTIME_DIR/paseka` of ADR-0042 section 3 and runbook part
   1.4's key set, and `telegram.token` beside it, both mode 0600. A rerun starts from the current
   `paseka.toml`: it keeps every line, so every section, key, value and comment the owner wrote,
   replaces only the lines of the keys of the answers (`engine.bot_name`, `engine.language`,
-  `engine.owner_session`, `telegram.owner_ids`, `telegram.token_file`) and adds the template's keys the file lacks to
+  `engine.owner_session`, `telegram.owner_ids`, `telegram.token_file`) whose value changes (2026-12-30:
+  another line keeps its comment) and adds the template's keys the file lacks to
   their tables. A table of the template written as a dotted key, an inline table or an array of
   tables, which an added key would duplicate, is refused before any write with one line naming
   them. A `paseka.toml` of other bytes is kept as `paseka.toml.bak.<UTC time>` before it is
-  replaced.
+  replaced. Since 2026-12-30 a rerun replaces it, and the token file, only once `install.sh` has put the
+  release in place: before that the old release still runs and may refuse a new release's key at its next
+  start. A list of ids in `telegram.owner_ids` stays without `--owner-id`, and `engine.owner_session`
+  names the id of the list it named, else the first.
 - Profiles: `minimal` (`paseka-engine`, `paseka-inbox`, `paseka-tg`; the default, or the profile of
   the previous run) and `full` (every user unit `install.sh` installs, the timer-run services
   through their timers; the template's `#full` lines add `[memory]` and `[garden]`). The script
@@ -160,7 +165,9 @@ nothing installs into root's home.
     `qbd.service` runs with `PrivateUsers=yes`. A rerun keeps that file unless it does not admit
     the gateway's bearer (amended 2026-12-07: a rerun replaces it with the release's while it is
     as the script wrote it, see the amendment below). Then `systemctl enable --now qbd.socket`, or
-    `try-restart qbd.service` on a change. Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
+    `try-restart qbd.service` on a change; an enabled `qbd.socket` or `qb-gateway.service` that is
+    stopped or failed is started, after `reset-failed`, and the summary line names the start.
+    Amended 2026-12-06: the role's ladder has two steps, `claude-sonnet-5-5` at
     difficulty 0 and `claude-opus-5-5` at difficulty 1, and no route runs below Sonnet (owner
     decision 2026-12-06); a step whose model is unavailable on the login falls to the other.
     Amended 2026-12-24: the two steps run the latest Sonnet and Opus (the amendment of that date
@@ -587,3 +594,42 @@ steps of a ChatGPT install and the ladder of `hive.toml`.
 
 Tests: `ci/bootstrap_run.py` moves a ladder of 5.5 and 5.6 once with a backup and keeps other and later
 ids; its mode root checks the ChatGPT templates, the move of an edited file and a pin in it.
+
+## Amendment 2026-12-30: a run finishes the restarts that the run before it left
+
+A run replaced the files first and restarted the services last, and only what it had changed itself.
+When the ssh connection dropped in between, which the wait for the owner's turn makes likely, or a
+`systemctl` call failed, the rerun found every file as it should be, restarted nothing and said that
+nothing changed, while the old code ran on.
+
+- **The marker.** From before its first change until its last restart is done, a run keeps an empty
+  file: `bootstrap.pending` beside `bootstrap.record`, and `/var/lib/paseka/bootstrap.NAME.pending` in
+  root mode. A run that finds it says so and does what a run that changed everything does: it reloads the
+  managers and restarts the enabled services, in root mode qbd, the gateway and the system engine too.
+- **Root has its own.** Its restarts come after those of the account install, whose marker is gone by
+  then. A line `regroup` in it says that the account's manager has to restart to be in the group
+  `qb-clients`; the account's groups do not show that. The line goes as soon as the manager has
+  restarted, so when that run fails later, the next one does not restart it again.
+- A run that ends before it changed anything leaves the marker too, and costs one restart that was not
+  needed. `--uninstall` removes both.
+
+Tests: `ci/bootstrap_run.py` cuts a run in the wait for the owner's turn and lets `enable --now` fail; its
+mode root lets qbd's restart fail, and then the engine's after the restart of the account's manager.
+
+## Amendment 2026-12-30 (second): messages of a refused install and of the uninstall
+
+Issue #1251.
+
+- **A `noexec` temporary directory.** Profile full runs the release's `paseka-garden-embed` from the
+  temporary directory. With `/tmp` mounted `noexec` a root install stopped there, in the account's part,
+  after root had written its files. The script now runs a small program from the directory before it
+  downloads the release or installs anything, and when that fails stops with a line that names `TMPDIR`.
+  Profiles minimal and system run nothing from there and are not refused.
+- **GitHub's API limit.** The message for a 403 or 429 of the API names `--tag`, which needs no API request.
+- **What the uninstall leaves.** It also names the Claude Code and the Ubuntu packages the install added.
+  The records keep the lines of v0.1.0-alpha.9, so each has a file of its own: `bootstrap.claude` beside
+  `bootstrap.record`, and `/var/lib/paseka/bootstrap.NAME.packages`, one package per line, written as soon as
+  `apt-get` ends, also in a run that fails. Both go with the records. An install of an earlier release has neither file, so its uninstall names neither.
+
+Tests: `ci/bootstrap_run.py` in both modes, with a temporary directory on a `noexec` mount, a fake GitHub
+that answers 403, and an uninstall with and without a `claude` of the owner's.

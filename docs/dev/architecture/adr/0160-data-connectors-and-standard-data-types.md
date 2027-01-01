@@ -99,7 +99,8 @@ the contract and out of activity's mapper.
   reserves: it drops (with an audit line) a `data.<type>` event from a package that does not provide
   `<type>`, and drops a record that does not validate against the type's schema, keeping the rest.
 - **Who gets it.** The host delivers `data.<type>` to every enabled package that consumes `<type>`,
-  whatever the emitter, through the existing outbox (at least once, in order per emitter, retried
+  whatever the emitter, through the existing outbox (at least once, in order per emitter and type,
+  retried
   with the existing backoff). No `[[uses]]` names the connector. `Event.emitter` carries the
   connector's name; a consumer uses it only to label an entry ("Garmin") and to choose the primary
   source (section 5), never to branch its logic.

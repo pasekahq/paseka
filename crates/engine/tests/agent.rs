@@ -22,6 +22,7 @@ use fake_gateway::{
     request, route, route_info, search_step, stop, text, text_block, text_step, thinking,
     tool_step, turns, usage,
 };
+use paseka_engine::agent::steer::{self, Steers};
 use paseka_engine::agent::{
     Agent, DEFAULT_CONCURRENT_TOOL_TIMEOUT, Ended, MAX_STEP_RETRIES, Outcome, Sleeper, Template,
     text_message,
@@ -116,6 +117,8 @@ struct Run {
     view_image: bool,
     /// The debug trace of the turn.
     trace: Option<Trace>,
+    /// A steer that arrives while the step of that number runs.
+    steer: Option<(usize, &'static str)>,
 }
 
 impl Run {
@@ -135,6 +138,7 @@ impl Run {
             images: Vec::new(),
             view_image: false,
             trace: None,
+            steer: None,
         }
     }
 
@@ -163,7 +167,17 @@ impl Run {
             tools.register(Box::new(view_image)).unwrap();
         }
         let template = template();
-        let mut agent = Agent {
+        let steers = Steers::default();
+        let step_id = |step: usize| {
+            if let Some((at, text)) = self.steer
+                && at == step
+            {
+                steers.push(text);
+            }
+            request_id(step)
+        };
+        let agent = Agent {
+            steers: Some(&steers),
             batch_timeout: self.batch_timeout,
             empty_guard: self.empty_guard,
             origin: self.origin,
@@ -173,7 +187,7 @@ impl Run {
         };
         agent.run(
             self.history.clone(),
-            &request_id,
+            &step_id,
             &self.interrupt,
             self.max_steps,
             sleeper,
@@ -1600,10 +1614,13 @@ fn the_images_follow_the_input_of_every_request_and_never_the_outcome() {
         text_step("Seen."),
     ]);
     let mut run = Run::new(&dir.0);
-    run.images = paseka_engine::images::blocks(&[
-        png.display().to_string(),
-        dir.0.join("missing.jpg").display().to_string(),
-    ]);
+    run.images = paseka_engine::images::blocks(
+        &[
+            png.display().to_string(),
+            dir.0.join("missing.jpg").display().to_string(),
+        ],
+        0,
+    );
     let out = run.go(&fake);
 
     assert!(
@@ -1683,7 +1700,7 @@ fn earlier_images_are_labels_and_view_image_shows_one_for_that_turn_only() {
             &format!("And this one?\n\n[Image attached at: {new}]\n\n[message_id: 7]"),
         ),
     ];
-    run.images = paseka_engine::images::blocks(std::slice::from_ref(&new));
+    run.images = paseka_engine::images::blocks(std::slice::from_ref(&new), 0);
     let out = run.go(&fake);
 
     assert!(
@@ -1747,6 +1764,85 @@ fn earlier_images_are_labels_and_view_image_shows_one_for_that_turn_only() {
     );
     assert!(!kept.contains("\"type\":\"image\""), "{kept}");
     assert_eq!(results(&out.messages[1]).len(), 2);
+}
+
+/// Two images of 3.5 MB each, both in the owner's message or the second one opened by
+/// `view_image`: the second is named as not attached and no request passes qb's 8 MiB.
+#[test]
+fn images_past_the_budget_of_a_request_are_named_and_the_turn_answers() {
+    let dir = Scratch::new();
+    let paths = ["a.png", "b.png"].map(|name| {
+        let path = dir.0.join(name);
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.resize(3_500_000, 7);
+        fs::write(&path, bytes).unwrap();
+        path.display().to_string()
+    });
+    let refused = format!(
+        "[The user sent an image saved at {}, but it could not be attached (with the images \
+         before it, it is over the 6291456 bytes",
+        paths[1]
+    );
+    let count = |request: &Value| {
+        let content = |m: &Value| m["content"].as_array().cloned().unwrap_or_default();
+        let blocks = request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(content);
+        blocks.fold((0, 0), |(images, notes), block| {
+            let note = block["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with(&refused));
+            (
+                images + usize::from(block["type"] == "image"),
+                notes + usize::from(note),
+            )
+        })
+    };
+    let requests = |fake: &FakeGateway| -> Vec<Value> {
+        let sent = turns(fake);
+        assert!(sent.iter().all(|body| body.len() < 8 * 1024 * 1024));
+        let parsed = sent
+            .iter()
+            .map(|body| serde_json::from_slice(body).unwrap());
+        parsed.collect()
+    };
+
+    let fake = FakeGateway::start(vec![text_step("Seen.")]);
+    let mut run = Run::new(&dir.0);
+    run.images = paseka_engine::images::blocks(&paths, 0);
+    let out = run.go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{:?}",
+        out.ended
+    );
+    assert_eq!(
+        requests(&fake).iter().map(count).collect::<Vec<_>>(),
+        [(1, 1)]
+    );
+
+    let fake = FakeGateway::start(vec![
+        tool_step(vec![call("v1", "view_image", json!({"id": "img1"}))]),
+        text_step("Seen."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    run.view_image = true;
+    run.history = vec![
+        text_message(Role::User, &format!("[Image attached at: {}]", paths[1])),
+        text_message(Role::Assistant, "Noted."),
+        text_message(Role::User, &format!("[Image attached at: {}]", paths[0])),
+    ];
+    run.images = paseka_engine::images::blocks(&paths[..1], 0);
+    let out = run.go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{:?}",
+        out.ended
+    );
+    let seen: Vec<_> = requests(&fake).iter().map(count).collect();
+    assert_eq!(seen, [(1, 0), (1, 1)]);
 }
 
 #[test]
@@ -2364,6 +2460,361 @@ fn a_tool_call_after_a_dropped_one_keeps_the_nudge_out_of_the_history_and_resets
     after_tools.extend_from_slice(&out.messages[..2]);
     assert_eq!(sent_messages(&fake, 2), after_tools);
     assert_eq!(turns(&fake).len(), 6);
+}
+
+const CONTINUE_NUDGE: &str = "[System: Your previous response was truncated by the output length limit. Continue exactly where you left off. Do not restart or repeat prior text. Finish the answer directly.]";
+const REPETITION: &str = "⚠️ **Response Stopped — Repetition Detected**\n\nThe model fell into a repetition loop while writing this response, so continuing would only produce more repeated text. The partial response was discarded.\n\n→ Switch to a different model with `/model`\n→ Or resend your message (your conversation history is preserved)";
+
+/// A step whose reply the output limit cut.
+fn cut_step(reply: &str) -> Answer {
+    Answer::Events(vec![route(), text(reply), stop(StopReason::MaxTokens)])
+}
+
+/// `parts` as the turn sends them, each before the request to continue.
+fn continued(parts: &[&str]) -> Vec<Message> {
+    parts
+        .iter()
+        .flat_map(|part| {
+            [
+                text_message(Role::Assistant, part),
+                text_message(Role::User, CONTINUE_NUDGE),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn a_reply_cut_by_the_output_limit_is_continued_and_joined_into_one_message() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        cut_step("One, two,"),
+        cut_step(" three, "),
+        Answer::Events(vec![
+            route(),
+            thinking("sig-1"),
+            text("four."),
+            stop(StopReason::End),
+        ]),
+        text_step("Done."),
+    ]);
+    let mut run = Run::new(&dir.0);
+    // The stop policies see the whole reply, once.
+    run.chain = Chain::new(vec![Box::new(Nudge { left: 1 })]);
+    let out = run.go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(
+        out.messages,
+        [
+            message(
+                Role::Assistant,
+                vec![
+                    thinking_block("sig-1"),
+                    text_block("One, two, three, four.")
+                ]
+            ),
+            text_message(Role::User, "keep going"),
+            text_message(Role::Assistant, "Done."),
+        ]
+    );
+    assert_eq!(
+        turns(&fake),
+        [
+            expected_body(0, &[]),
+            expected_body(1, &continued(&["One, two,"])),
+            expected_body(2, &continued(&["One, two,", " three, "])),
+            expected_body(3, &out.messages[..2]),
+        ]
+    );
+}
+
+#[test]
+fn a_reply_cut_a_fourth_time_ends_the_turn_with_its_parts() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        cut_step("a"),
+        cut_step("b"),
+        cut_step("c"),
+        cut_step("d"),
+        text_step("unreachable"),
+    ]);
+    let out = Run::new(&dir.0).go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)),
+        "{out:?}"
+    );
+    // A newline goes between two parts that would glue together.
+    assert_eq!(out.messages, [text_message(Role::Assistant, "a\nb\nc\nd")]);
+    assert_eq!(turns(&fake).len(), 4);
+}
+
+#[test]
+fn a_cut_reply_in_a_repetition_loop_ends_the_turn_with_the_reference_text() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        cut_step("The answer is "),
+        cut_step(&"the same sentence again and again, ".repeat(30)),
+        text_step("unreachable"),
+    ]);
+    let out = Run::new(&dir.0).go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)),
+        "{out:?}"
+    );
+    assert_eq!(out.messages, [text_message(Role::Assistant, REPETITION)]);
+    assert_eq!(turns(&fake).len(), 2);
+}
+
+#[test]
+fn a_cut_reply_without_visible_text_is_not_continued() {
+    let dir = Scratch::new();
+    let thought = || {
+        Answer::Events(vec![
+            route(),
+            thinking("sig-1"),
+            stop(StopReason::MaxTokens),
+        ])
+    };
+    let fake = FakeGateway::start(vec![thought()]);
+    let out = Run::new(&dir.0).go(&fake);
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)));
+    assert_eq!(
+        out.messages,
+        [message(Role::Assistant, vec![thinking_block("sig-1")])]
+    );
+
+    // After a part, that part is the answer.
+    let fake = FakeGateway::start(vec![cut_step("Half."), thought()]);
+    let out = Run::new(&dir.0).go(&fake);
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)));
+    assert_eq!(
+        out.messages,
+        [message(
+            Role::Assistant,
+            vec![thinking_block("sig-1"), text_block("Half.")]
+        )]
+    );
+}
+
+#[test]
+fn a_cut_reply_that_goes_on_to_a_tool_call_puts_its_parts_before_that_call() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        cut_step("Let me "),
+        said_and_called("look.", &["search_files"]),
+        text_step("Done."),
+    ]);
+    let out = Run::new(&dir.0).go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(out.messages.len(), 3);
+    assert_eq!(out.messages[0].content[0], text_block("Let me look."));
+    assert_eq!(out.messages[0].content[1].r#type, BlockType::ToolUse);
+    assert_eq!(out.messages[2], text_message(Role::Assistant, "Done."));
+    assert_eq!(sent_messages(&fake, 2), out.messages[..2]);
+}
+
+#[test]
+fn a_cut_reply_whose_rest_does_not_come_answers_with_the_parts() {
+    let dir = Scratch::new();
+    let part = [text_message(Role::Assistant, "Half.")];
+    // The continuation fails.
+    let fake = FakeGateway::start(vec![
+        cut_step("Half."),
+        Answer::Reject(400, gateway_error(ErrorClass::BadRequest)),
+    ]);
+    let out = Run::new(&dir.0).go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)),
+        "{out:?}"
+    );
+    assert_eq!(out.messages, part);
+    assert_eq!(out.answer().as_deref(), Some("Half."));
+
+    // The step limit leaves no step for it.
+    let fake = FakeGateway::start(vec![cut_step("Half."), text_step("unreachable")]);
+    let mut run = Run::new(&dir.0);
+    run.max_steps = 1;
+    let out = run.go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)),
+        "{out:?}"
+    );
+    assert_eq!(out.messages, part);
+    assert_eq!(turns(&fake).len(), 1);
+
+    // An interrupted turn stays interrupted and keeps the part in the conversation.
+    let fake = FakeGateway::start(vec![
+        cut_step("Half."),
+        Answer::Reject(429, {
+            let mut busy = gateway_error(ErrorClass::Overloaded);
+            busy.retryable = true;
+            busy.retry_after = Some(30);
+            busy
+        }),
+    ]);
+    let mut run = Run::new(&dir.0);
+    let interrupt = run.interrupt.clone();
+    let out = run.go_waiting(&fake, &mut InterruptNow(interrupt));
+    assert!(matches!(out.ended, Ended::Interrupted), "{out:?}");
+    assert_eq!(out.messages, part);
+    assert_eq!(out.answer(), None);
+}
+
+fn steered(text: &str) -> Message {
+    message(Role::User, vec![steer::block(text)])
+}
+
+#[test]
+fn a_steer_after_a_cut_reply_is_answered_or_the_turn_fails() {
+    let dir = Scratch::new();
+    let half = text_message(Role::Assistant, "Half.");
+    let mut run = Run::new(&dir.0);
+    run.steer = Some((0, "Look at the date."));
+
+    // It waits at the step limit: the summary answers it.
+    let fake = FakeGateway::start(vec![cut_step("Half."), text_step("Summary.")]);
+    run.max_steps = 1;
+    let out = run.go(&fake);
+    assert!(matches!(out.ended, Ended::MaxSteps), "{out:?}");
+    assert_eq!(out.messages[0], half);
+    assert_eq!(out.messages[1], steered("Look at the date."));
+    assert_eq!(
+        out.messages[2..],
+        [
+            text_message(Role::User, SUMMARY_REQUEST),
+            text_message(Role::Assistant, "Summary."),
+        ]
+    );
+    run.max_steps = 16;
+
+    // The rest that would answer it fails: the part stays before it, and the turn fails.
+    let fake = FakeGateway::start(vec![
+        cut_step("Half."),
+        Answer::Reject(400, gateway_error(ErrorClass::BadRequest)),
+    ]);
+    let out = run.go(&fake);
+    assert!(matches!(out.ended, Ended::Gateway(_)), "{out:?}");
+    let kept = [half, steered("Look at the date.")];
+    assert_eq!(out.messages, kept);
+
+    // A nudge after the steer does not move the part behind it.
+    let fake = FakeGateway::start(vec![
+        cut_step("Half."),
+        Answer::Events(vec![route(), stop(StopReason::ToolUse)]),
+        Answer::Reject(400, gateway_error(ErrorClass::BadRequest)),
+    ]);
+    let out = run.go(&fake);
+    assert!(matches!(out.ended, Ended::Gateway(_)), "{out:?}");
+    assert_eq!(out.messages, kept);
+
+    // The turn fails as well when the steer comes while the rest is asked for, and no request carries it.
+    run.steer = Some((1, "Look at the date."));
+    let fake = FakeGateway::start(vec![
+        cut_step("Half."),
+        Answer::Reject(400, gateway_error(ErrorClass::BadRequest)),
+    ]);
+    let out = run.go(&fake);
+    assert!(matches!(out.ended, Ended::Gateway(_)), "{out:?}");
+    assert_eq!(out.messages, [text_message(Role::Assistant, "Half.")]);
+    run.steer = Some((0, "Look at the date."));
+
+    // The rest comes.
+    let fake = FakeGateway::start(vec![cut_step("Half, "), text_step("and the rest.")]);
+    let out = run.go(&fake);
+    assert!(matches!(out.ended, Ended::Stopped(StopReason::End)));
+    assert_eq!(
+        out.messages,
+        [
+            steered("Look at the date."),
+            text_message(Role::Assistant, "Half, and the rest."),
+        ]
+    );
+    let mut sent = continued(&["Half, "]);
+    sent.push(steered("Look at the date."));
+    assert_eq!(sent_messages(&fake, 1), sent);
+}
+
+#[test]
+fn a_cut_reply_whose_rest_announces_a_call_it_does_not_make_loses_no_text() {
+    let dir = Scratch::new();
+    let fake = FakeGateway::start(vec![
+        cut_step("One, "),
+        dropped_call_step("two, "),
+        text_step("three."),
+    ]);
+    let out = Run::new(&dir.0).go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::End)),
+        "{out:?}"
+    );
+    assert_eq!(
+        out.messages,
+        [text_message(Role::Assistant, "One, two, three.")]
+    );
+    let mut sent = continued(&["One, "]);
+    sent.push(text_message(Role::Assistant, "two, "));
+    sent.push(text_message(Role::User, DROPPED_NUDGE));
+    assert_eq!(sent_messages(&fake, 2), sent);
+
+    // Without a text it is nudged all the same.
+    let fake = FakeGateway::start(vec![
+        cut_step("One, "),
+        Answer::Events(vec![route(), thinking("sig-1"), stop(StopReason::ToolUse)]),
+        text_step("two."),
+    ]);
+    let out = Run::new(&dir.0).go(&fake);
+    assert_eq!(out.messages, [text_message(Role::Assistant, "One, two.")]);
+    let mut sent = continued(&["One, "]);
+    sent.push(text_message(Role::User, DROPPED_NUDGE));
+    assert_eq!(sent_messages(&fake, 2), sent);
+
+    // Every request to continue is used up: the parts are the answer.
+    let mut script = vec![cut_step("a ")];
+    script.extend(["b ", "c ", "d"].map(dropped_call_step));
+    script.push(text_step("unreachable"));
+    let fake = FakeGateway::start(script);
+    let out = Run::new(&dir.0).go(&fake);
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)),
+        "{out:?}"
+    );
+    assert_eq!(out.messages, [text_message(Role::Assistant, "a b c d")]);
+    assert_eq!(turns(&fake).len(), 4);
+}
+
+/// Fires the interrupt instead of waiting.
+struct InterruptNow(Interrupt);
+
+impl Sleeper for InterruptNow {
+    fn sleep(&mut self, _duration: Duration, _interrupt: &Interrupt) {
+        self.0.interrupt();
+    }
+}
+
+#[test]
+fn a_cut_reply_of_128_kib_is_not_continued() {
+    let dir = Scratch::new();
+    let words: Vec<String> = (0..20_000).map(|n| format!("{n:06}")).collect();
+    let long = words.join(" ");
+    assert!(long.len() >= 128 * 1024);
+    let fake = FakeGateway::start(vec![cut_step(&long), text_step("unreachable")]);
+    let out = Run::new(&dir.0).go(&fake);
+
+    assert!(
+        matches!(out.ended, Ended::Stopped(StopReason::MaxTokens)),
+        "{out:?}"
+    );
+    assert_eq!(out.messages, [text_message(Role::Assistant, &long)]);
+    assert_eq!(turns(&fake).len(), 1);
 }
 
 const JUDGE: &str = "judge";

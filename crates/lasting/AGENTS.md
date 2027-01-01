@@ -2,7 +2,8 @@
 
 Whether an attribute of a person is lasting or changing by the words of its name (`nature`), and
 the age past which a statement of a changing one is stale (`STALE_SECONDS`), and whether an attribute
-is a rule of the assistant's work, which the owner's page leaves out (`working_rule`), ADR-0199.
+is a rule of the assistant's work, which the owner's page leaves out (`working_rule`), ADR-0199, and
+whether it tells where a person lives (`residence`), ADR-0202 section 5.
 
 Read the root `AGENTS.md` first. Rules specific to this crate:
 

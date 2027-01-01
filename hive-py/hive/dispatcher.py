@@ -10,6 +10,7 @@ state is written in the same transaction as the state change.
 
 Lanes are pluggable (LANES): the MVP has one, 'task', limited by `concurrency`.
 """
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -25,7 +26,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, store, heads, reminder, resources, wait_nudge
+from . import api, c4g, delivery, head_liveness, inspect, judge, liveness, pipes, redaction, store, heads, reminder, resources, start_latency, wait_nudge
 
 REPO = Path(__file__).resolve().parents[1]
 EXCERPT = 2500
@@ -57,9 +58,16 @@ UNSTARTED_EXIT = 126  # the shell's code for a command it cannot run: the accept
 STUCK_ROUNDS = 2
 BREAK_LINES = 20
 BREAK_CHARS = 2000
+VENDOR_ERROR_CHARS = 200
 SHOWN_PROCESSES = 3
 SHOWN_CMDLINE = 100
 STOP_UNIT_TIMEOUT_S = 30
+# How long a stopped run's unit may take to end before systemd kills what is left: more than the 20 s a runner gives a
+# live head's CLI, less than the 60 s a cancel waits (await_exit).
+UNIT_STOP_S = 30
+STALE_UNITS_CHECK_S = 60  # how often stop_stale_units looks
+STALE_UNIT_GRACE_S = 120  # how long a unit outlives its ended run before stop_stale_units stops it, and between its tries
+CARD_ERROR_RETRY_S = 60  # how long a card in queued or review waits after its own part of a tick raised (Dispatcher.card_guard)
 # The slices of the head classes, shipped in deploy/systemd (ADR-0103).
 HEADS_SLICE = 'hive-heads.slice'
 URGENT_SLICE = 'hive-urgent.slice'
@@ -118,10 +126,14 @@ class Dispatcher:
         self._urgent_host_limit = None
         self._floors_ok = False
         self._nudged_at = None
+        self._stale_looked_at = None
+        self._run_units = None  # liveness.run_units of the current launch
         # A candidate of the current launch found no room (launch_room).
         self._launch_exhausted = False
         # Runs whose unit stop failed in this tick: wake_after_processes tries each once per tick (advance runs twice).
         self._stop_failed = set()
+        # What card_guard caught in this tick: the card, the part and the error of each.
+        self._card_errors = []
 
     def urgent_room(self):
         """Host room for an urgent-lane run: with [resources] enabled this tick's RAM and disk floors (urgent_floor_mb,
@@ -210,37 +222,84 @@ class Dispatcher:
             except BlockingIOError:
                 return {'skipped': 'another dispatcher holds the lock'}
             self._stop_failed = set()
-            reaped = self.reap() + self.stop_quiet_heads()
-            self.resource_room()  # sample every tick, including quiet queues: iowait stays recent
-            # Owner-visible checks first: slow series/epic bookkeeping must not delay the owner's answer.
-            early = self.schedule_checks(owner_only=True)
-            summary = {'reaped': reaped, 'advanced': early + self.advance(), 'launched': self.launch()}
-            summary['advanced'] += self.advance()   # a just-finished fast fake/gate may complete in the same tick
-            summary['nudged'] = self.nudge_waits()
+            self._card_errors = []
+            try:
+                reaped = self.reap() + self.stop_quiet_heads()
+                self.resource_room()  # sample every tick, including quiet queues: iowait stays recent
+                # Owner-visible checks first: slow series/epic bookkeeping must not delay the owner's answer.
+                early = self.schedule_checks(owner_only=True)
+                summary = {'reaped': reaped, 'advanced': early + self.advance(), 'launched': self.launch()}
+                summary['advanced'] += self.advance()   # a just-finished fast fake/gate may complete in the same tick
+                summary['nudged'] = self.nudge_waits()
+                if stopped := self.stop_stale_units():
+                    summary['stale_units'] = stopped
+            except Exception:
+                # Finished results still leave. No `dispatcher_tick` mark: the watchdog reports a dispatcher that
+                # fails every tick.
+                self.publish()
+                raise
             summary['published'] = self.publish()
             # Last, once a tick: a hanging Telegram holds up only what the next tick would do.
             if sent := reminder.fallback(self):
                 summary['advanced'] += sent
                 summary['published'] += self.publish()
+            if self._card_errors:
+                summary['errors'] = self._card_errors
             with store.tx(self.conn):
                 store.meta_set(self.conn, 'dispatcher_tick', summary)
             return summary
 
+    @contextlib.contextmanager
+    def card_guard(self, card_id, part):
+        """Keep an error in one card's `part` of the tick on that card (card_error), so that every other card still gets
+        its turn. An error of the store itself is no card's and ends the tick."""
+        try:
+            yield
+        except sqlite3.OperationalError:
+            raise
+        except Exception as e:
+            self.card_error(card_id, part, f'{type(e).__name__}: {e}'[:1000])
+
+    def card_error(self, card_id, part, error):
+        """Journal `card_error` on the card, each error once since its last claimed run, and hold a queued card or one in
+        review for CARD_ERROR_RETRY_S; in any other state the next tick tries again. `observe` lists the card meanwhile."""
+        error = re.sub('[0-9a-f]{32}', '*', error)  # a run directory of its own in the path is no new error
+        data = {'part': part, 'error': error}
+        self._card_errors.append({'card': card_id, **data})
+        with store.tx(self.conn):
+            c = self.conn.execute('SELECT * FROM cards WHERE id=?', (card_id,)).fetchone()
+            known = self.conn.execute("""SELECT data FROM events WHERE card_id=? AND kind='card_error' AND id>(
+                                          SELECT coalesce(max(id), 0) FROM events WHERE card_id=? AND kind='claimed')""",
+                                      (card_id, card_id)).fetchall()
+            if data not in [json.loads(e['data']) for e in known]:
+                store.event(self.conn, card_id, 'card_error', data)
+            if c['state'] in ('queued', 'review'):
+                store.cas_card(self.conn, c, c['state'], retry_at=self.clock() + CARD_ERROR_RETRY_S)
+
     # ── reaping: runs whose process is gone, scripts past their timeout, quiet heads ─────────────
     def reap(self):
         """End every active local run that recorded no result while its process is gone (a 'starting' run after
-        spawn_grace_s), and kill and end as a timeout every script run that ran heartbeat_stale_s (at least 120 s) past
-        its script_timeout, even when its runner records an exit while being stopped. A head run has no timeout."""
+        spawn_grace_s), and stop every script run that ran heartbeat_stale_s (at least 120 s) past its script_timeout.
+        Such a run ends as a timeout, even when its runner records an exit while being stopped (end_timed_out); one with
+        a unit is recorded here only once its processes are gone. A head run has no timeout. The runs of a cancelled card are
+        stop_cancelled_runs' to end."""
         now, n = self.clock(), 0
         grace = self.cfg.get('spawn_grace_s', 90)
         margin = max(120, self.cfg.get('heartbeat_stale_s', 120))
         for r in self.conn.execute("""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
-                                      WHERE r.status IN ('starting','running') AND r.vendor IS NOT c.executor""").fetchall():
+                                      WHERE r.status IN ('starting','running') AND r.vendor IS NOT c.executor
+                                      AND c.state<>'cancelled'""").fetchall():
             card = self.conn.execute('SELECT script, script_timeout FROM cards WHERE id=?', (r['card_id'],)).fetchone()
             reason = None
             if card['script'] and r['status'] == 'running' and now - r['started_at'] > card['script_timeout'] + margin:
+                stopped = self.timeout_stop(r)
+                reason = stopped or f'timeout: running {int(now - r["started_at"])}s > {card["script_timeout"]}s'
                 self.kill(r)
-                reason = f'timeout: running {int(now - r["started_at"])}s > {card["script_timeout"]}s'
+                if r['unit'] and self.alive(r):
+                    if not stopped:
+                        with store.tx(self.conn):
+                            store.event(self.conn, r['card_id'], 'timeout_stop', {'run': r['id'], 'reason': reason})
+                    continue
             elif r['status'] == 'running' and not self.alive(r):
                 reason = 'crashed: process gone without a result'
             elif r['status'] == 'starting' and now - r['started_at'] > grace and not self.alive(r):
@@ -263,6 +322,25 @@ class Dispatcher:
                         store.event(self.conn, r['card_id'], 'run_reaped', {'run': r['id'], 'role': r['role'], 'reason': reason})
                         n += 1
         return n
+
+    def timeout_stop(self, r):
+        """The reason of the stop `reap` asked for when the script run was past its timeout, None without one."""
+        stop = self.conn.execute("""SELECT data FROM events WHERE card_id=? AND kind='timeout_stop'
+                                    AND json_extract(data, '$.run')=?""", (r['card_id'], r['id'])).fetchone()
+        return stop and json.loads(stop['data'])['reason']
+
+    def end_timed_out(self, r):
+        """The ended run `r` as its card is to see it: a run stopped for its timeout ends as that timeout, whatever its
+        runner recorded while being stopped."""
+        reason = self.timeout_stop(r)
+        if reason is None or r['status'] == 'timeout':
+            return r
+        with store.tx(self.conn):
+            cur = self.conn.execute("UPDATE runs SET status='timeout', outcome='timeout', error=? WHERE id=? AND handled=0",
+                                    (reason, r['id']))
+            if cur.rowcount:
+                store.event(self.conn, r['card_id'], 'run_reaped', {'run': r['id'], 'role': r['role'], 'reason': reason})
+        return self.conn.execute('SELECT * FROM runs WHERE id=?', (r['id'],)).fetchone()
 
     def stop_quiet_heads(self):
         """Sample every running head run with a unit at most once per head_liveness.CHECK_S; journal one `head_quiet`
@@ -306,8 +384,10 @@ class Dispatcher:
         return liveness.alive(r, self.cgroup_root)
 
     def kill(self, r):
-        if r['unit']:
-            subprocess.run(['systemctl', '--user', 'stop', r['unit']], capture_output=True)
+        """Ask the run's processes to end, without waiting for it: `alive` says when they are gone. A run with a unit gets
+        its stop queued, and its runner a signal only when that failed; one without a unit gets the signal."""
+        if r['unit'] and (self.stop_unit(r) is None or not self.alive(r)):
+            return
         if r['pid']:
             try:
                 os.killpg(r['pid'], signal.SIGTERM)
@@ -326,25 +406,30 @@ class Dispatcher:
         for c in self.conn.execute("SELECT * FROM cards WHERE state='created'").fetchall():
             if c['not_before'] and c['not_before'] > now:
                 continue
-            if c['reminder'] is not None:
-                n += reminder.make_due(self, c)
-                continue
-            with store.tx(self.conn):
-                if store.cas_card(self.conn, c, 'queued'):
-                    store.event(self.conn, c['id'], 'queued')
-                    n += 1
+            with self.card_guard(c['id'], 'queue'):
+                if c['reminder'] is not None:
+                    n += reminder.make_due(self, c)
+                    continue
+                with store.tx(self.conn):
+                    if store.cas_card(self.conn, c, 'queued'):
+                        store.event(self.conn, c['id'], 'queued')
+                        n += 1
         n += self.stop_for_steers()
         n += self.poll_external(now)
         n += self.wake_after_processes()
         for r in self.conn.execute(f"SELECT * FROM runs WHERE handled=0 AND status IN ({','.join('?' * len(store.FINISHED_RUN))}) ORDER BY id",
                                    store.FINISHED_RUN).fetchall():
-            n += self.handle_run(r)
-            self.stop_passed_over_leftovers(r)
+            with self.card_guard(r['card_id'], 'run'):
+                r = self.end_timed_out(r)
+                n += self.handle_run(r)
+                self.stop_passed_over_leftovers(r)
         n += self.schedule_checks()
         for c in self.conn.execute("""SELECT * FROM cards WHERE state='done' AND recheck_due IS NOT NULL
                                     AND recheck_due<=? AND (recheck_until IS NULL OR ?<recheck_until)
                                     AND (recheck_max IS NULL OR recheck_attempts<recheck_max)""", (now, now)).fetchall():
-            n += self.schedule_gate(c, 'recheck')
+            with self.card_guard(c['id'], 'recheck'):
+                n += self.schedule_gate(c, 'recheck')
+        n += self.hold_dependents()
         return n
 
     def schedule_checks(self, owner_only=False):
@@ -353,11 +438,12 @@ class Dispatcher:
         for c in self.conn.execute("SELECT * FROM cards WHERE state='check'").fetchall():
             if owner_only and not self.fast_gate(c):
                 continue
-            if not self.judge_due(c):
-                if c['retry_at'] is None or c['retry_at'] <= self.clock():  # an unknown gate asks again at retry_at
-                    n += self.schedule_gate(c, 'gate')
-            elif c['retry_at'] is None or c['retry_at'] <= self.clock():
-                n += self.schedule_gate(c, 'judge')
+            with self.card_guard(c['id'], 'check'):
+                if not self.judge_due(c):
+                    if c['retry_at'] is None or c['retry_at'] <= self.clock():  # an unknown gate asks again at retry_at
+                        n += self.schedule_gate(c, 'gate')
+                elif c['retry_at'] is None or c['retry_at'] <= self.clock():
+                    n += self.schedule_gate(c, 'judge')
         return n
 
     @staticmethod
@@ -380,7 +466,7 @@ class Dispatcher:
         n = 0
         for row in self.conn.execute("SELECT id FROM cards WHERE kind='recurring' AND state='blocked' AND wait_reason=?",
                                      (api.WAIT_SCHEDULE,)).fetchall():
-            with store.tx(self.conn):
+            with self.card_guard(row['id'], 'series'), store.tx(self.conn):
                 s = self.conn.execute('SELECT * FROM cards WHERE id=?', (row['id'],)).fetchone()
                 if s['state'] != 'blocked' or s['wait_reason'] != api.WAIT_SCHEDULE:
                     continue
@@ -538,6 +624,18 @@ class Dispatcher:
                     n += 1
         return n
 
+    def hold_dependents(self):
+        """Park every queued card with an open blocker: one added while the card waited blocked, which then went back
+        to the queue by whatever way. A blocker whose recheck failed was done once and holds no card it let go."""
+        n = 0
+        for c in self.conn.execute("""SELECT * FROM cards c WHERE state='queued' AND EXISTS (
+                                        SELECT 1 FROM links l JOIN cards b ON b.id=l.target_id
+                                        WHERE l.card_id=c.id AND l.kind='blocked_by' AND b.state NOT IN ('done','cancelled')
+                                        AND NOT (b.state='blocked' AND b.recheck_attempts>0))""").fetchall():
+            with store.tx(self.conn):
+                n += api.wait_for_blockers(self.conn, api.card_row(self.conn, c['id']), 'dispatcher')
+        return n
+
     def check_epics(self):
         """Send to the acceptance gate every epic waiting on children whose required children are all done."""
         n = 0
@@ -554,9 +652,9 @@ class Dispatcher:
         return n
 
     def handle_run(self, r):
-        # A poisoned session is retried without a vendor choice, so it reads no limits.
+        # A poisoned session is retried without a vendor choice and a refusal not at all, so they read no limits.
         limits = (heads.weekly_left(self.conn, self.cfg, self.limits_fetcher, self.clock())
-                  if r['provider_failure'] and r['provider_failure'] != heads.SESSION_POISONED else None)
+                  if r['provider_failure'] and r['provider_failure'] not in heads.NOT_THE_VENDOR else None)
         with store.tx(self.conn):
             c = self.conn.execute('SELECT * FROM cards WHERE id=?', (r['card_id'],)).fetchone()
             cur = self.conn.execute('UPDATE runs SET handled=1 WHERE id=? AND handled=0', (r['id'],))
@@ -604,6 +702,10 @@ class Dispatcher:
                         'run': r['id'], 'steers': unseen, 'reason': live_error})
                     if self.reopen_for_steer(c, stopped=r):
                         return 1
+                if r['provider_failure'] == heads.REFUSAL:
+                    if not self.reopen_for_steer(c, stopped=r):  # a clarification that arrived meanwhile changes the task
+                        self.refuse(c, r)
+                    return 1
                 if r['provider_failure'] == heads.SESSION_POISONED:
                     self.fail(c, f"worker provider {r['provider_failure']}", feedback=self.break_context(r),
                               backoff=self.poisoned_before(r))
@@ -640,7 +742,8 @@ class Dispatcher:
                 if r['status'] == 'exited' and r['exit_code'] == 0:
                     if self.repeated_report(c, r):
                         return 1
-                    question = self.owner_question(r['report'])
+                    # The engine's session has told the result of an event's turn, a question in it too.
+                    question = None if api.event_turn(c) else self.owner_question(r['report'])
                     if question is not None:
                         if not self.reopen_for_steer(c):  # a clarification that arrived meanwhile may answer it
                             self.ask_owner(c, question, 'worker', r['id'])
@@ -651,9 +754,14 @@ class Dispatcher:
                 if self.no_result(c, r):
                     self.fail_broken(c, r)
                 elif self.ended_on_error(r):
-                    self.fail(c, f"worker {r['status']}: {r['error'] or r['outcome']}", feedback=self.break_context(r))
+                    self.fail(c, f"worker {r['status']}: {r['error'] or r['outcome']}{self.vendor_error(r)}",
+                              feedback=self.break_context(r))
                 else:
                     self.fail(c, f"worker {r['status']}: {r['error'] or r['outcome']}")
+                return 1
+            if r['provider_failure'] == heads.REFUSAL and r['verdict'] is None:
+                if not self.reopen_for_steer(c):
+                    self.refuse(c, r)
                 return 1
             if r['status'] == 'exited' and r['verdict'] is not None and self.head_round(c):
                 if not (r['verdict'] == 'PASS' and self.reopen_for_steer(c)):
@@ -679,6 +787,9 @@ class Dispatcher:
 
     def handle_panel_run(self, c, r):
         """Inside a tx. Keep member reports; only a complete synthesis reaches the gate."""
+        if r['provider_failure'] == heads.REFUSAL:
+            self.refuse(c, r)
+            return 1
         if r['provider_failure']:
             self.record_provider_failure(r, c['via'])
         report = api.fresh_report(self.conn, r['id'])
@@ -725,9 +836,9 @@ class Dispatcher:
 
     def record_provider_failure(self, r, via=None):
         """Persist the vendor's next eligible time after a handled worker failure; a via card's failure cools down
-        only that vendor's via path (heads.cooldown_key), never the vendor's own heads. A poisoned session cools
-        down nothing: its transcript failed, not the vendor."""
-        if r['provider_failure'] == heads.SESSION_POISONED:
+        only that vendor's via path (heads.cooldown_key), never the vendor's own heads. A poisoned session and
+        a refusal cool down nothing: the transcript or the task failed, not the vendor."""
+        if r['provider_failure'] in heads.NOT_THE_VENDOR:
             return
         key = heads.cooldown_key(r['vendor'], via)
         prior, _ = store.meta_get(self.conn, key)
@@ -858,13 +969,14 @@ class Dispatcher:
         return m.group(0) if m else None
 
     def placeholder_gate(self, c):
-        """Why a passed acceptance must still be refused: the first line of the worker's report or of a result
+        """Why a passed acceptance must still be refused: the first line of a head's report or of a result
         file the acceptance reads (`head -1 FILE`, FILE under config `results_dir`) says the work is unfinished.
-        None if clean."""
+        None if clean. A script's report is its output, which may count what waits or runs: its exit code is its
+        result, so only its result files are read."""
         last = self.conn.execute("SELECT report FROM runs WHERE card_id=? AND role='worker' ORDER BY id DESC LIMIT 1",
                                  (c['id'],)).fetchone()
         first = ((last['report'] or '').strip().splitlines() or [''])[0] if last else ''
-        found = [('RESULT line of the report', first)]
+        found = [('RESULT line of the report', first)] if c['script'] is None else []
         workdir = Path(c['workdir']) if c['workdir'] else None
         out_file = re.escape(self.cfg['results_dir'].rstrip('/')) + r'''/[^\s'"|;&<>]+'''
         paths = _HEAD_FIRST.findall(c['acceptance']) + re.findall(out_file, c['acceptance'])
@@ -1268,6 +1380,13 @@ class Dispatcher:
         else:
             self.finish(c, 'blocked', reason)
 
+    def refuse(self, c, r):
+        """Inside a tx. The vendor's policy refused the head's answer: the same task would be refused again and a refusal
+        is not worked around with another vendor, so the card blocks at once and its author decides."""
+        head = f"panel {r['member']}" if r['member'] else r['role']
+        said = self.shown_error(heads.refusal(r['vendor'], self.head_log(r)) or '')
+        self.finish(c, 'blocked', f"{head}: the vendor {r['vendor']} refused to answer{said}")
+
     @staticmethod
     def no_result(c, r):
         """The local run ended without a result: the reaper ended it (its process gone, a quiet head stopped, a script
@@ -1324,6 +1443,17 @@ class Dispatcher:
             return False
         terminal = heads.terminal_event(r['vendor'], self.head_log(r))
         return terminal is not None and terminal[0]
+
+    def vendor_error(self, r):
+        """The error text of the head run's terminal event as shown_error gives it."""
+        _, text = heads.terminal_event(r['vendor'], self.head_log(r)) or (False, '')
+        return self.shown_error(text)
+
+    @staticmethod
+    def shown_error(text):
+        """`: ` and the vendor's `text` on one line, redacted and cut, for the reason a card shows; empty without one."""
+        text = redaction.redact(' '.join(text.split()))[:VENDOR_ERROR_CHARS]
+        return f': {text}' if text else ''
 
     @staticmethod
     def tail_section(name, body):
@@ -1424,12 +1554,13 @@ class Dispatcher:
         """Inside a tx. A worker head that exited and left processes in its unit: one that handed its work to them
         (handed_off) and exited non-zero waits on them (wait_for_processes, True); one that exited 0 goes on to its
         gate, which decides; one that wrote its result or ended on a vendor error (ended_on_error), whatever its
-        report says, gets its unit stopped, which ends them (a browser, MCP servers, tool daemons), and goes on.
+        report says, or was stopped for a steer, gets its unit stopped, which ends them (a browser, MCP servers, tool
+        daemons), and goes on.
         False when the card goes on."""
         found = liveness.leftovers(r, self.cgroup_root, self.proc_root)
         if not found:
             return False
-        if self.handed_off(r) and not self.ended_on_error(r):
+        if self.handed_off(r) and not self.ended_on_error(r) and not self.stopped_for_steer(r):
             return r['exit_code'] != 0 and self.wait_for_processes(c, r)
         self.record_stop(c, r, found, self.stop_unit(r))
         return False
@@ -1692,26 +1823,32 @@ class Dispatcher:
 
     def clear_cooldown(self, name, reason, actor='secretary'):
         """Under the dispatch lock: lift the active provider and executor cooldowns of `name` (a vendor or an external
-        executor) and journal one `cooldown_cleared` event, card-less like the meta rows it changes. Returns the
-        event's data; CardError for a blank reason or no active cooldown, writing nothing."""
+        executor) and journal one `cooldown_cleared` event, card-less like the meta rows it changes. A refused login of
+        `name` (heads.refused_logins) is cleared too when its cooldown is over or there is none, `until` None then: a
+        first failure pauses a vendor for one minute only, and the clear is what ends the watchdog's vendor_auth alert.
+        Returns the event's data; CardError for a blank reason or nothing to clear, writing nothing."""
         if not isinstance(reason, str) or not reason.strip():
             raise api.CardError('a reason is required to clear a cooldown')
         with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with store.tx(self.conn):
-                found = [c for c in cooldowns(self.conn, self.clock()) if c['name'] == name]
-                if not found:
+                now, refused = self.clock(), name in heads.refused_logins(self.conn)
+                found = [c for c in cooldowns(self.conn) if c['name'] == name
+                         and (c['until'] > now or refused and c['kind'] == 'provider')]
+                if not found and not refused:
                     raise api.CardError(f'no active cooldown of {name}')
                 for c in found:
                     store.meta_delete(self.conn, c['key'])
                 failures = [c['failures'] for c in found if c['failures'] is not None]
-                data = {'name': name, 'keys': [c['key'] for c in found], 'until': max(c['until'] for c in found),
+                data = {'name': name, 'keys': [c['key'] for c in found],
+                        'until': max((c['until'] for c in found), default=None),
                         'failures': failures[0] if failures else None, 'reason': reason}
                 store.event(self.conn, None, 'cooldown_cleared', data, actor=actor)
         return data
 
     def cancel(self, card_id, reason='', actor='secretary', expected_version=None, steward_check=False, keep_card=None, keep_version=None):
-        """Cancel under the dispatch lock, then stop and wait for every head.
+        """Cancel and ask every head to stop under the dispatch lock, then wait for them outside it, so that the other
+        cards go on.
 
         Persist first so a crash cannot reopen the card. A retry or next tick
         completes any interrupted stop. Existing instances of a series run on.
@@ -1720,7 +1857,8 @@ class Dispatcher:
         owner = self.cfg['owner_actor']
         if actor not in (owner, 'secretary', 'steward'):
             raise api.CardError(f'cancel actor must be {owner}, secretary or steward')
-        with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
+        lock_path = Path(self.cfg['db']).with_name('dispatcher.lock')
+        with lock_path.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with store.tx(self.conn):
                 c = api.card_row(self.conn, card_id)
@@ -1752,15 +1890,24 @@ class Dispatcher:
                         fields['series_stopped'] = c['series_stopped'] or self.clock()
                     changed = self.finish(c, 'cancelled', reason, actor=actor, **fields)
             self.stop_cancelled_runs(card_id, wait=True)
-            self.stop_waited_processes(card_id)
+            stopping = self.conn.execute("SELECT * FROM runs WHERE card_id=? AND status='running' AND vendor<>?",
+                                         (card_id, store.ENGINE)).fetchall()
+            stopping += self.stop_ended_units(card_id)
+        for r in stopping:
+            self.await_exit(r)
+        with lock_path.open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for r in stopping:
+                self.end_cancelled(r)
             self.publish(event_id=f'hive:{card_id}:cancelled')
-            return changed
+        return changed
 
     def stop_cancelled_runs(self, card_id=None, wait=False):
         """The same process-group/unit stop as steer, including reviewers.
 
         Invalidate unclaimed runners under the writer lock before signalling.
-        A running process keeps its slot until it has actually exited.
+        A running process keeps its slot until it has actually exited; nothing here waits for that. `wait` says that
+        the caller will, so an engine turn that was not stopped is its error.
         """
         rows = self.conn.execute("""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
                                     WHERE c.state='cancelled' AND r.status IN ('starting','running')
@@ -1780,14 +1927,16 @@ class Dispatcher:
                     raise api.CardError(f"cancelled {r['card_id']}; the engine did not stop turn {r['job']}; retry cancel")
                 continue
             self.kill(r)
-            if wait:
-                self.await_exit(r)
-            if not self.alive(r):
-                with store.tx(self.conn):
-                    self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
-                                         error='stopped for cancellation' WHERE id=? AND status='running'""",
-                                      (self.clock(), r['id']))
+            self.end_cancelled(r)
         return len(rows)
+
+    def end_cancelled(self, r):
+        """Record the end of a stopped run of a cancelled card once its process is gone."""
+        if not self.alive(r):
+            with store.tx(self.conn):
+                self.conn.execute("""UPDATE runs SET status='interrupted', ended_at=?, outcome='interrupted',
+                                     error='stopped for cancellation' WHERE id=? AND status='running'""",
+                                  (self.clock(), r['id']))
 
     def await_exit(self, r):
         """Wait up to 60 s for the process of a stopped run of a cancelled card to be gone."""
@@ -1797,15 +1946,92 @@ class Dispatcher:
                 raise api.CardError(f"cancelled {r['card_id']}; run {r['id']} has not exited; retry cancel")
             time.sleep(0.1)
 
-    def stop_waited_processes(self, card_id):
-        """Stop the unit, and with it the processes, that the latest worker run of the cancelled card left behind."""
-        r = self.conn.execute("""SELECT * FROM runs WHERE card_id=? AND role='worker' AND member IS NULL
-                                 ORDER BY id DESC LIMIT 1""", (card_id,)).fetchone()
-        if r is None or r['status'] != 'exited' or not r['unit']:
-            return
-        if self.alive(r):  # the unit lives only while its runner does, so its pid is still the runner's
-            self.kill(r)
-            self.await_exit(r)
+    def stop_ended_units(self, card_id):
+        """Ask every unit that an ended run of the cancelled card left behind to stop: the processes a head left, or what
+        ignores the stop its runner has already recorded. Returns those runs."""
+        left = [r for r in self.ended_with_unit(card_id, liveness.run_units(self.cgroup_root)) if self.alive(r)]
+        for r in left:
+            self.kill(r)  # the unit lives only while its runner does, so its pid is still the runner's
+        return left
+
+    def ended_with_unit(self, card_id, units):
+        """The ended runs of the card, oldest first, whose unit is one of `units` (liveness.run_units) and not another
+        hive's, whose run of the same number it then is."""
+        own = os.path.realpath(self.cfg['db'])
+        if not units:  # SQLite walks the whole table for an empty IN ()
+            return []
+        # Sorted here: an ORDER BY id makes SQLite walk the whole table instead of the card's index.
+        ended = self.conn.execute(f"""SELECT * FROM runs WHERE card_id=? AND unit IN ({','.join('?' * len(units))})
+                                      AND status NOT IN ('starting','running')""", (card_id, *units)).fetchall()
+        return [r for r in sorted(ended, key=lambda r: r['id'])
+                if liveness.runner_db(units[r['unit']], self.proc_root) in (None, own)]
+
+    def predecessor_lives(self, c, member=None):
+        """Whether an ended run of the card still has processes in its unit besides its runner. A stop is only queued, so
+        the next run waits for the tick that finds none and never works beside them; a unit whose stop is not journaled
+        yet gets one here (record_stop). The members of one panel round run side by side, so a member waits for earlier
+        rounds and for its own earlier attempts only."""
+        if self._run_units is None:
+            self._run_units = liveness.run_units(self.cgroup_root)
+        round_no = c['round'] + 1 if c['state'] == 'queued' else c['round']
+        lives = False
+        for r in self.ended_with_unit(c['id'], self._run_units):
+            if member is not None and r['round'] == round_no and r['member'] != member['label']:
+                continue
+            found = liveness.leftovers(r, self.cgroup_root, self.proc_root)
+            if not found:
+                continue
+            lives = True
+            if not self.stop_queued(r):
+                error = self.stop_unit(r)
+                with store.tx(self.conn):
+                    self.record_stop(c, r, found, error)
+        return lives
+
+    def stop_stale_units(self):
+        """Stop the units of this hive that outlived their run: the run has ended and been handled, or the database has no
+        such run, and no card waits on what the unit holds (unit_awaited). A unit is stopped once it was seen so for
+        STALE_UNIT_GRACE_S, journaled on its card as `stale_unit_stopped`, or as `stale_unit_stop_failed` with the
+        error, each once per run, and tried again after another STALE_UNIT_GRACE_S while it lives. The times stand in
+        `meta` (`stale_units`). Looks at most once per STALE_UNITS_CHECK_S. Returns the units whose stop was queued."""
+        now, stale, stopped = self.clock(), {}, []
+        if self._stale_looked_at is not None and now - self._stale_looked_at < STALE_UNITS_CHECK_S:
+            return stopped
+        self._stale_looked_at = now
+        seen = store.meta_get(self.conn, 'stale_units')[0] or {}
+        for unit, cgroup in sorted(liveness.run_units(self.cgroup_root).items()):
+            if liveness.runner_db(cgroup, self.proc_root) != os.path.realpath(self.cfg['db']):
+                continue
+            run_id = int(unit.rpartition('-')[2])
+            r = self.conn.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+            if r is not None and (not r['handled'] or r['status'] in store.ACTIVE_RUN or self.unit_awaited(r)):
+                continue
+            stale[unit] = seen.get(unit, now)
+            if now - stale[unit] < STALE_UNIT_GRACE_S:
+                continue
+            stale[unit] = now
+            error = self.stop_unit({'unit': unit})
+            if error is None:
+                stopped.append(unit)
+            if r is not None:
+                kind, data = (('stale_unit_stopped', {}) if error is None else
+                              ('stale_unit_stop_failed', {'error': error}))
+                with store.tx(self.conn):
+                    if not self.conn.execute("""SELECT 1 FROM events WHERE card_id=? AND kind=?
+                                                AND json_extract(data, '$.run')=?""", (r['card_id'], kind, r['id'])).fetchone():
+                        store.event(self.conn, r['card_id'], kind, {'run': r['id'], 'unit': unit, **data})
+        if stale != seen:
+            with store.tx(self.conn):
+                store.meta_set(self.conn, 'stale_units', stale)
+        return stopped
+
+    def unit_awaited(self, r):
+        """Whether the card of the ended run `r` still decides on, or waits for, the processes in the run's unit."""
+        c = self.conn.execute('SELECT * FROM cards WHERE id=?', (r['card_id'],)).fetchone()
+        if c['state'] == 'check':
+            return c['round'] == r['round']
+        return (c['state'] == 'blocked' and c['wait_reason'] == api.WAIT_PROCESS
+                and self.process_wait(c['id'])[0]['id'] == r['id'])
 
     def finish(self, c, state, reason, actor='dispatcher', event_id=None, **fields):
         now = self.clock()
@@ -1908,17 +2134,20 @@ class Dispatcher:
 
     def shed_overload(self, lane):
         """Stop the newest urgent-lane head runs while the lane is overloaded (head_room of an urgent start below
-        zero), counting runs already stopping as gone; handle_run requeues each card when its run ends. A turn card's
+        zero), counting runs already stopping, a cancelled card's among them, as gone; handle_run requeues each card when its run ends. A turn card's
         run is stopped by its engine client's `cancel`, asked again each tick until it answers. An ordinary run or a
         panel member is never stopped."""
         rows = self.conn.execute(f"""SELECT r.* FROM runs r JOIN cards c ON c.id=r.card_id
             WHERE r.status IN ('starting','running') AND c.lane=? AND {api.HEAD_SLOT}
-            AND r.member IS NULL AND {api.URGENT_RUN} ORDER BY r.started_at DESC, r.id DESC""", (lane.name,)).fetchall()
+            AND r.member IS NULL AND c.state<>'cancelled' AND {api.URGENT_RUN} ORDER BY r.started_at DESC, r.id DESC""", (lane.name,)).fetchall()
         stopping = [r for r in rows if self.stopped_for_overload(r)]
         for r in stopping:
             if r['vendor'] == store.ENGINE:
                 self.stop_turn(r, 'stopped for overload')
-        over = -self.head_room(lane, urgent=True) - len(stopping)
+        cancelled = self.conn.execute(f"""SELECT count(*) FROM runs r JOIN cards c ON c.id=r.card_id
+            WHERE r.status IN ('starting','running') AND c.lane=? AND {api.HEAD_SLOT} AND c.state='cancelled'""",
+                                      (lane.name,)).fetchone()[0]
+        over = -self.head_room(lane, urgent=True) - len(stopping) - cancelled
         for r in [r for r in rows if not self.stopped_for_overload(r)][:max(0, over)]:
             with store.tx(self.conn):
                 cur = self.conn.execute('SELECT * FROM runs WHERE id=?', (r['id'],)).fetchone()
@@ -1975,6 +2204,7 @@ class Dispatcher:
             return self.launch_ordered()
         finally:
             self._launch_exhausted = False
+            self._run_units = None
 
     def launch_ordered(self):
         launched = []
@@ -1996,15 +2226,16 @@ class Dispatcher:
                                       ORDER BY priority DESC, created_at""", (now,)).fetchall():
             if api.admission_class(c, self.cfg) != cls or c['card_class'] == api.TURN:
                 continue
-            reason = self.head_round_reason(c) or self.admit_external(c['executor'])
-            if reason is None:
-                rid = self.send_external(c)
-                if rid:
-                    launched.append(rid)
-            elif c['on_unavailable'] == 'fallback':
-                fallback[c['id']] = reason
-            else:
-                self.wait_for_executor(c, c['executor'], reason)
+            with self.card_guard(c['id'], 'launch'):
+                reason = self.head_round_reason(c) or self.admit_external(c['executor'])
+                if reason is None:
+                    rid = self.send_external(c)
+                    if rid:
+                        launched.append(rid)
+                elif c['on_unavailable'] == 'fallback':
+                    fallback[c['id']] = reason
+                else:
+                    self.wait_for_executor(c, c['executor'], reason)
         for lane in lanes(self.cfg):
             self.shed_overload(lane)
             free = self.head_room(lane, urgent)
@@ -2022,10 +2253,11 @@ class Dispatcher:
                 if free <= 0:
                     break
                 if c['card_class'] == api.TURN:
-                    rid = self.rerun_turn(c)
-                    if rid:
-                        launched.append(rid)
-                        free -= 1
+                    with self.card_guard(c['id'], 'launch'):
+                        rid = self.rerun_turn(c)
+                        if rid:
+                            launched.append(rid)
+                            free -= 1
                     continue
                 if c['state'] == 'queued' and c['executor'] is not None and c['id'] not in fallback:
                     continue
@@ -2039,17 +2271,19 @@ class Dispatcher:
                            if member is not None else c)
                     if cur['state'] not in ('queued', 'running', 'review'):
                         break
-                    rid = self.start_run(cur, limits, member, executor_reason=fallback.get(c['id']))
-                    if rid:
-                        launched.append(rid)
-                        free -= 1
-                if c['panel'] and free > 0:
-                    cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
-                    if cur['state'] == 'running' and self.panel_ready(cur):
-                        rid = self.start_run(cur, limits, synthesis=True)
+                    with self.card_guard(c['id'], 'launch'):
+                        rid = self.start_run(cur, limits, member, executor_reason=fallback.get(c['id']))
                         if rid:
                             launched.append(rid)
                             free -= 1
+                if c['panel'] and free > 0:
+                    cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
+                    if cur['state'] == 'running' and self.panel_ready(cur):
+                        with self.card_guard(c['id'], 'launch'):
+                            rid = self.start_run(cur, limits, synthesis=True)
+                            if rid:
+                                launched.append(rid)
+                                free -= 1
         # Scripts have their own bounded pool and never query model quotas or occupy a head slot.
         active = self.active_scripts()
         for c in self.conn.execute("""SELECT * FROM cards WHERE state='queued' AND script IS NOT NULL
@@ -2059,10 +2293,11 @@ class Dispatcher:
                 continue
             if not urgent and active >= self.cfg.get('script_concurrency', 4):
                 break
-            rid = self.start_script(c)
-            if rid:
-                launched.append(rid)
-                active += 1
+            with self.card_guard(c['id'], 'launch'):
+                rid = self.start_script(c)
+                if rid:
+                    launched.append(rid)
+                    active += 1
         return launched
 
     def expire_script_window(self, c, now):
@@ -2090,13 +2325,20 @@ class Dispatcher:
         return n
 
     def start_script(self, c):
-        if not self.launch_room(c):
+        if not self.launch_room(c) or self.predecessor_lives(c):
             return None
+        if c['eligible_from'] is not None and self.clock() < c['eligible_from']:
+            return None  # tried again on every tick: no run directory before the window
         from .script import command
+        try:
+            argv = command(c['script'])
+        except ValueError as e:
+            with store.tx(self.conn):
+                self.finish(c, 'blocked', f"script {c['script']} cannot start: {e}")
+            return None
         workdir = heads.prepare_workspace(self.cfg, c)
         run_dir = workdir / '.hive' / f'script-{uuid.uuid4().hex}'
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        argv = command(c['script'])
         job = {'script': True, 'argv': argv, 'cwd': str(workdir), 'prompt': '',
                'timeout': c['script_timeout'], 'vendor': 'script', 'role': 'worker', 'report_file': 'REPORT.md'}
         job_file = run_dir / 'job.json'
@@ -2137,7 +2379,7 @@ class Dispatcher:
         return rid
 
     def start_run(self, c, limits, member=None, synthesis=False, executor_reason=None):
-        if not self.launch_room(c):
+        if not self.launch_room(c) or self.predecessor_lives(c, member):
             return None
         role = 'reviewer' if c['state'] == 'review' else 'worker'
         if c['tag'] is not None:
@@ -2149,14 +2391,16 @@ class Dispatcher:
                 return None
         fallback_reason = None
         allowed, why = heads.allowed_vendors(self.conn, self.cfg, c['step'], limits, self.clock(), tag=c['tag'], via=c['via'])
+        if member is None:
+            # A model pin brings its own head; every other head of the card comes from the ladder.
+            pinned = c['assignee'] if c['model'] is not None and role == 'worker' and not synthesis else None
+            for v in [v for v in allowed if v != pinned and v not in self.cfg['ladder'].get(c['step'], {})]:
+                allowed.remove(v)
+                why[v] = 'no ladder head at this step'
         if synthesis:
             prior = self.panel_runs(c, c['round']).get(store.SYNTHESIS)
             if prior is not None and not prior['handled']:
                 return None
-            allowed = [v for v in allowed if v in self.cfg['ladder'][c['step']]]
-            for v in heads.VENDORS:
-                if v not in self.cfg['ladder'][c['step']]:
-                    why[v] = 'no ladder head at this step'
             vendor = heads.pick_vendor(allowed, heads.recent_vendors(self.conn, self.cfg.get('pick_window', 12)),
                                        {v: vc.get('weight', 1.0) for v, vc in self.cfg['vendors'].items()})
         elif member is not None:
@@ -2174,8 +2418,9 @@ class Dispatcher:
             if worker is not None and worker['vendor'] in heads.OTHER:
                 other = heads.OTHER[worker['vendor']]
                 vendor = other if other in allowed else None
-                # Explicit opt-in for periods when only one head vendor is available.
-                if vendor is None and self.cfg.get('review_same_vendor_fallback') and worker['vendor'] in allowed:
+                # Explicit opt-in for periods when only one head vendor is available; a via card has no other vendor.
+                same = self.cfg.get('review_same_vendor_fallback') or c['via'] is not None
+                if vendor is None and same and worker['vendor'] in allowed:
                     vendor = worker['vendor']
             else:
                 vendor = heads.pick_vendor(allowed, heads.recent_vendors(self.conn, self.cfg.get('pick_window', 12)),
@@ -2235,7 +2480,6 @@ class Dispatcher:
         workdir = heads.prepare_workspace(self.cfg, c, member, round_no) if member is not None else root
         report_file = f"REPORT-{member['label']}.md" if member is not None else 'REPORT.md' if role == 'worker' else 'REVIEW.md'
         run_dir = workdir / '.hive' / f'r{round_no}-{role}-{vendor}-{uuid.uuid4().hex}'
-        run_dir.mkdir(parents=True, exist_ok=True)
         live_input = (role == 'worker' and c['panel'] is None
                       and self.cfg['vendors'][vendor].get('live_input', True))
         try:
@@ -2245,9 +2489,9 @@ class Dispatcher:
             if member is not None:
                 self.wait_for_panel_member(c, member, str(e))
                 return None
-            with store.tx(self.conn):
-                store.event(self.conn, c['id'], 'launch_error', {'vendor': vendor, 'error': str(e)})
+            self.record_launch_error(c, {'vendor': vendor, 'error': str(e)})
             return None
+        run_dir.mkdir(parents=True, exist_ok=True)
         now = self.clock()
         with store.tx(self.conn):
             cur = self.conn.execute('SELECT * FROM cards WHERE id=?', (c['id'],)).fetchone()
@@ -2303,6 +2547,9 @@ class Dispatcher:
                 prompt += f'\n\n{heads.NO_ROOT_NOTE}'
             bypass = self.urgent_bypass(self.active_runs(cur['lane']), lane.slots) if urgent else None
             try:
+                if role == 'reviewer':  # those the overload stop ended leave the round's one place to this one
+                    self.conn.execute(f"""UPDATE runs AS r SET replaced=1 WHERE card_id=? AND round=? AND role='reviewer'
+                                          AND replaced IS NULL AND {api.OVERLOAD_REQUEUED}""", (c['id'], round_no))
                 rcur = self.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,task_type,prompt,status,started_at,run_dir,member,report_file)
                                             VALUES(?,?,?,?,?,?,?,?,?,'starting',?,?,?,?)""",
                                          (c['id'], round_no, role, vendor, head['model'], head['effort'], c['step'],
@@ -2316,6 +2563,7 @@ class Dispatcher:
                 store.event(self.conn, c['id'], 'claim_failed', {'error': f'{type(e).__name__}: {e}'})
                 return None
             rid = rcur.lastrowid
+            start_latency.claimed(self.conn, rid, api.startable_since(self.conn, cur, now, round_no, claim.get('member')), now)
             if role == 'worker':
                 if not store.cas_card(self.conn, cur, 'running', round=round_no, workdir=str(root), executor_wait=None,
                                       retry_at=None):
@@ -2370,6 +2618,8 @@ class Dispatcher:
         """The vendors the pick of this head may choose once no budget, cooldown or limit stands in the way."""
         if member is not None:
             return [member['vendor']]
+        if c['via'] in self.cfg.get('via', {}):
+            return [self.cfg['via'][c['via']]['vendor']]
         if role == 'reviewer':
             worker = self.conn.execute("SELECT vendor FROM runs WHERE card_id=? AND round=? AND role='worker' ORDER BY id DESC",
                                        (c['id'], c['round'])).fetchone()
@@ -2383,7 +2633,9 @@ class Dispatcher:
     # ── external executors ─────────────────────────────────────────────────
     def admit_external(self, name):
         """The only gate before an external `send`: None when the executor may take a card now, else the reason."""
-        ec, now = self.cfg['executors'][name], self.clock()
+        ec, now = self.cfg.get('executors', {}).get(name), self.clock()
+        if ec is None:
+            return f'{name} is not configured'
         cooldown, _ = store.meta_get(self.conn, f'executor_cooldown:{name}')
         if cooldown and cooldown['until'] > now:
             return f"{name} cooldown until {cooldown['until']:.0f} ({cooldown['reason']})"
@@ -2487,15 +2739,16 @@ class Dispatcher:
             store.event(self.conn, c['id'], 'external_unsent', {'run': rid, 'executor': r['vendor'], 'error': error})
             self.start_cooldown(r['vendor'], c['id'], rid)
 
-    # ── turn cards: a detached owner turn the engine runs ────────────────────
-    def register_turn(self, turn, title, goal, description, details, created_by):
-        """Register the detached owner turn `turn`, already running in the engine, as a `turn` card created `running`
-        with one worker run of the `engine` executor whose job is `turn`. Its slot is taken through the urgent lane
-        and never refused; shed_overload of the next tick may stop it. Registering `turn` again changes only the
-        title and the description. Under the dispatch lock. Returns (card_id, created)."""
+    # ── turn cards: a detached turn the engine runs ──────────────────────────
+    def register_turn(self, turn, title, goal, description, details, created_by, event=None):
+        """Register the detached turn `turn`, already running in the engine, as a `turn` card created `running`
+        with one worker run of the `engine` executor whose job is `turn`. An owner turn's slot is taken through the
+        urgent lane and never refused; shed_overload of the next tick may stop it. The turn of inbox event `event`
+        takes none (api.event_turn). Registering `turn` again changes only the title and the description. Under the
+        dispatch lock. Returns (card_id, created)."""
         if store.ENGINE not in self.cfg.get('executors', {}):
             raise api.CardError('no [executors.engine] in the config: the hive cannot reach a turn')
-        fields = api.turn_fields(turn, title, goal, description, details, created_by)
+        fields = api.turn_fields(turn, title, goal, description, details, created_by, event)
         lane = next(lane for lane in lanes(self.cfg) if lane.name == fields['lane'])
         with Path(self.cfg['db']).with_name('dispatcher.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -2510,7 +2763,7 @@ class Dispatcher:
                 root = heads.prepare_workspace(self.cfg, c)
                 run_dir = root / '.hive' / f'r1-worker-{store.ENGINE}-{uuid.uuid4().hex}'
                 run_dir.mkdir(parents=True)
-                bypass = 'cap' if self.active_runs(lane.name) >= lane.slots else None
+                bypass = 'cap' if event is None and self.active_runs(lane.name) >= lane.slots else None
                 rid = self.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,task_type,prompt,
                                                            status,started_at,run_dir,report_file,job)
                                             VALUES(?,1,'worker',?,?,'external',?,?,?,'running',?,?,'REPORT.md',?)""",
@@ -2518,11 +2771,15 @@ class Dispatcher:
                                          str(run_dir), turn)).lastrowid
                 if not store.cas_card(self.conn, c, 'running', round=1, workdir=str(root)):
                     raise RuntimeError('CAS lost under write lock')
-                store.event(self.conn, cid, 'turn_registered', {'run': rid, 'job': turn, 'details': details.strip()},
-                            actor=fields['created_by'])
+                registered = {'run': rid, 'job': turn, 'details': details.strip()}
+                if event is not None:
+                    registered['event'] = event
+                store.event(self.conn, cid, 'turn_registered', registered, actor=fields['created_by'])
                 store.event(self.conn, cid, 'claimed', {'run': rid, 'role': 'worker', 'round': 1, 'executor': store.ENGINE,
-                                                        'admission_class': 'urgent', 'bypass': bypass})
-                self.record_urgent(cid, rid, bypass)
+                                                        'admission_class': api.admission_class(c, self.cfg),
+                                                        'bypass': bypass})
+                if event is None:
+                    self.record_urgent(cid, rid, bypass)
                 return cid, True
 
     def turn_answer(self, card_id):
@@ -2621,61 +2878,66 @@ class Dispatcher:
         A run left 'starting' by an earlier tick ends with an unknown send outcome; a run of a final card or older than
         the executor's timeout_s is reaped (reap_external). A failed `get` keeps the run polling and holds its class and
         text in outcome/error until the next answered poll; the engine's answer that it holds no such turn
-        (api.turn_gone) ends the run as crashed, and one marked `failed` (no answer) with outcome UNANSWERED."""
+        (api.turn_gone) ends the run as crashed, and one marked `failed` (no answer) with outcome UNANSWERED, but for
+        an inbox event's turn: the engine ends it only once its session handled the result, a failure too."""
         n = 0
         margin = max(120, self.cfg.get('heartbeat_stale_s', 120))
-        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class, c.state AS card_state,
+        for r in self.conn.execute("""SELECT r.*, c.executor, c.workdir, c.card_class, c.owner_visible, c.state AS card_state,
                                              c.wait_reason AS card_wait FROM runs r JOIN cards c ON c.id=r.card_id
                                       WHERE r.status IN ('starting','running') AND r.vendor = c.executor
                                       ORDER BY r.id""").fetchall():
-            name = r['executor']
-            ec = self.cfg['executors'][name]
-            if r['status'] == 'starting':
-                self.end_external(r['id'], 'crashed', None, SEND_UNKNOWN,
-                                  f'send outcome unknown: run {r["id"]} has no {name} job id after a restart')
+            with self.card_guard(r['card_id'], 'poll'):
+                name = r['executor']
+                ec = self.cfg.get('executors', {}).get(name)
+                if r['status'] == 'starting':
+                    self.end_external(r['id'], 'crashed', None, SEND_UNKNOWN,
+                                      f'send outcome unknown: run {r["id"]} has no {name} job id after a restart')
+                    n += 1
+                    continue
+                final = r['card_state'] in store.TERMINAL and r['card_wait'] is None
+                if ec is None and not final:  # its answer waits until the config names the executor again
+                    self.poll_failed(r, now, 'error', f'{name} is not configured')
+                    continue
+                if final or now - r['started_at'] > ec['timeout_s']:
+                    n += self.reap_external(r, now, margin)
+                    continue
+                if r['end_notice'] == api.END_DUE:
+                    with store.tx(self.conn):
+                        self.conn.execute('UPDATE runs SET end_notice=? WHERE id=?', (api.END_TAKEN, r['id']))
+                elif now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:
+                    continue
                 n += 1
-                continue
-            final = r['card_state'] in store.TERMINAL and r['card_wait'] is None
-            if final or now - r['started_at'] > ec['timeout_s']:
-                n += self.reap_external(r, now, margin)
-                continue
-            if r['end_notice'] == api.END_DUE:
-                with store.tx(self.conn):
-                    self.conn.execute('UPDATE runs SET end_notice=? WHERE id=?', (api.END_TAKEN, r['id']))
-            elif now - (r['heartbeat_at'] or r['started_at']) < ec['poll_s']:
-                continue
-            n += 1
-            try:
-                p = api.call_executor(self.cfg, name, 'get', r['job'], '--json')
-            except (OSError, subprocess.TimeoutExpired) as e:
-                self.poll_failed(r, now, 'error', f'{name} get: {type(e).__name__}: {e}')
-                continue
-            if p.returncode == 2:
-                with store.tx(self.conn):
-                    self.conn.execute("UPDATE runs SET heartbeat_at=?, outcome=NULL, error=NULL WHERE id=? AND status='running'",
-                                      (now, r['id']))
-                continue
-            if name == store.ENGINE and api.turn_gone(p):
-                self.end_external(r['id'], 'crashed', p.returncode, 'error',
-                                  f"{name} has no turn {r['job']}: {p.stderr.strip()[-500:]}")
-                continue
-            if p.returncode != 0:
-                self.poll_failed(r, now, 'auth' if p.returncode == 3 else 'error',
-                                 f'{name} get exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}')
-                continue
-            try:
-                answer = json.loads(p.stdout)
-                root = Path(r['workdir'])
-                for f in answer['files']:
-                    shutil.copy2(f, root / Path(f).name)
-                (root / 'REPORT.md').write_text(answer['text'])
-                failed = name == store.ENGINE and answer['failed']
-            except (ValueError, KeyError, TypeError, OSError) as e:
-                self.poll_failed(r, now, 'error', f'{name} answer unusable: {type(e).__name__}: {e}')
-                continue
-            outcome, error = (UNANSWERED, UNANSWERED_REASON + answer['text']) if failed else ('ok', None)
-            self.end_external(r['id'], 'exited', 0, outcome, error, report=answer['text'],
-                              files=[Path(f).name for f in answer['files']])
+                try:
+                    p = api.call_executor(self.cfg, name, 'get', r['job'], '--json')
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    self.poll_failed(r, now, 'error', f'{name} get: {type(e).__name__}: {e}')
+                    continue
+                if p.returncode == 2:
+                    with store.tx(self.conn):
+                        self.conn.execute("UPDATE runs SET heartbeat_at=?, outcome=NULL, error=NULL WHERE id=? AND status='running'",
+                                          (now, r['id']))
+                    continue
+                if name == store.ENGINE and api.turn_gone(p):
+                    self.end_external(r['id'], 'crashed', p.returncode, 'error',
+                                      f"{name} has no turn {r['job']}: {p.stderr.strip()[-500:]}")
+                    continue
+                if p.returncode != 0:
+                    self.poll_failed(r, now, 'auth' if p.returncode == 3 else 'error',
+                                     f'{name} get exit {p.returncode}: {(p.stderr or p.stdout)[-500:]}')
+                    continue
+                try:
+                    answer = json.loads(p.stdout)
+                    root = Path(r['workdir'])
+                    for f in answer['files']:
+                        shutil.copy2(f, root / Path(f).name)
+                    (root / 'REPORT.md').write_text(answer['text'])
+                    failed = name == store.ENGINE and answer['failed'] and not api.event_turn(r)
+                except (ValueError, KeyError, TypeError, OSError) as e:
+                    self.poll_failed(r, now, 'error', f'{name} answer unusable: {type(e).__name__}: {e}')
+                    continue
+                outcome, error = (UNANSWERED, UNANSWERED_REASON + answer['text']) if failed else ('ok', None)
+                self.end_external(r['id'], 'exited', 0, outcome, error, report=answer['text'],
+                                  files=[Path(f).name for f in answer['files']])
         return n
 
     def reap_external(self, r, now, margin):
@@ -2685,7 +2947,11 @@ class Dispatcher:
         card Dispatcher.stop_cancelled_runs asked it this tick); without either it is still reaped, as run_reaped,
         once it ran heartbeat_stale_s (at least 120 s) past timeout_s or, polled before, its last poll is that much
         older than poll_s. Returns 1."""
-        ec = self.cfg['executors'][r['executor']]
+        ec = self.cfg.get('executors', {}).get(r['executor'])
+        if ec is None:  # a final card's: nobody is left to ask
+            self.end_external(r['id'], 'interrupted', None, 'interrupted',
+                              f"card {r['card_id']} is {r['card_state']}; {r['executor']} is not configured")
+            return 1
         timed_out = now - r['started_at'] > ec['timeout_s']
         status = 'timeout' if timed_out else 'interrupted'
         error = (f"{r['executor']} job {r['job']} unanswered after {ec['timeout_s']}s" if timed_out
@@ -2718,6 +2984,14 @@ class Dispatcher:
                             {'run': r['id'], 'executor': r['executor'], 'job': r['job'], 'class': cls, 'error': error})
             if cur.rowcount and cls == 'auth':
                 self.start_cooldown(r['executor'], r['card_id'], r['id'])
+
+    def record_launch_error(self, c, error):
+        """Journal why the card's head could not be started, once per change since its last claimed run."""
+        with store.tx(self.conn):
+            last = self.conn.execute("""SELECT kind, data FROM events WHERE card_id=? AND kind IN ('launch_error','claimed')
+                                        ORDER BY id DESC LIMIT 1""", (c['id'],)).fetchone()
+            if last is None or last['kind'] == 'claimed' or json.loads(last['data']) != error:
+                store.event(self.conn, c['id'], 'launch_error', error)
 
     def wait_for_panel_member(self, c, member, reason):
         """Record each change of a panel member's admission reason without blocking its peers."""
@@ -2762,7 +3036,7 @@ class Dispatcher:
                     [f'--slice={HEADS_SLICE}', '-p', 'Nice=10', '-p', 'IOSchedulingClass=idle'])
             subprocess.run(['systemd-run', '--user', '--quiet', '--collect', f'--unit={unit}', *lane,
                             f'--working-directory={workdir}', f'--setenv=PYTHONPATH={REPO}',
-                            '-p', 'KillMode=control-group',
+                            '-p', 'KillMode=control-group', '-p', f'TimeoutStopSec={UNIT_STOP_S}',
                             '-p', 'MemoryHigh=768M', '-p', 'MemoryMax=1280M',
                             *self.head_io_limits(),
                             '--'] + runner, check=True, capture_output=True, timeout=30)
@@ -2802,6 +3076,8 @@ class Dispatcher:
                         and result.get('series_stopped') is not True
                         and not card['series_stopped']):
                     destination = 'local'
+                if card is not None and api.event_turn(card) and o['kind'] == 'task_result':
+                    destination = 'local'  # the engine's session tells the event's result itself (ADR-0140 section 12)
                 if destination == 'owner-inbox':
                     self.deliver(o)
             except Exception as e:
@@ -2842,15 +3118,15 @@ class Dispatcher:
 COOLDOWN_KINDS = (('provider', 'provider_cooldown:'), ('executor', 'executor_cooldown:'))
 
 
-def cooldowns(conn, now):
-    """The active (`until` after `now`) provider cooldowns (record_provider_failure) and executor cooldowns
-    (start_cooldown), by kind then name: {kind, name, key, until, failures, reason}."""
+def cooldowns(conn, now=None):
+    """The active (`until` after `now`; None: all recorded) provider cooldowns (record_provider_failure) and executor
+    cooldowns (start_cooldown), by kind then name: {kind, name, key, until, failures, reason}."""
     out = []
     for kind, prefix in COOLDOWN_KINDS:
         for row in conn.execute('SELECT key, value FROM meta WHERE key>=? AND key<? ORDER BY key',
                                 (prefix, prefix[:-1] + ';')):
             value = json.loads(row['value'])
-            if value['until'] > now:
+            if now is None or value['until'] > now:
                 out.append({'kind': kind, 'name': row['key'][len(prefix):], 'key': row['key'], 'until': value['until'],
                             'failures': value.get('failures'), 'reason': value.get('reason')})
     return out
@@ -2866,7 +3142,8 @@ def observe(conn, cfg, now=None):
     for c in conn.execute("""SELECT c.*, (SELECT vendor FROM runs WHERE card_id=c.id AND role='worker' ORDER BY id DESC LIMIT 1)
                              AS worker_vendor FROM cards c WHERE state IN ('running','check','review')""").fetchall():
         external = c['executor'] is not None and c['worker_vendor'] == c['executor']
-        limit = (c['script_timeout'] if c['script'] else cfg['executors'][c['executor']]['timeout_s'] if external else store.step_timeout(cfg, c['step'])) * 1.5
+        ec = cfg.get('executors', {}).get(c['executor']) if external else None
+        limit = (c['script_timeout'] if c['script'] else ec['timeout_s'] if ec else store.step_timeout(cfg, c['step'])) * 1.5
         # A judge retry waits for the gateway's time; the age starts when it falls due.
         since = max(c['updated_at'], c['retry_at']) if c['state'] == 'check' and c['retry_at'] is not None else c['updated_at']
         if now - since > limit:
@@ -2876,6 +3153,15 @@ def observe(conn, cfg, now=None):
         since = max(c['updated_at'], c['retry_at']) if c['retry_at'] is not None else c['updated_at']
         if now - since > 3600:
             out.append({'kind': 'queued_long', 'card': c['id'], 'age_s': int(now - since)})
+    # A card whose own part of the tick raises: every tick tries it again (the last tick's errors), a card in queued or
+    # review after a hold that keeps it from ever growing old above.
+    failing = {e['card']: e for e in (tick or {}).get('errors', [])}
+    for e in conn.execute("""SELECT c.id, e.kind, e.data FROM cards c JOIN events e ON e.id=(
+                                 SELECT max(id) FROM events WHERE card_id=c.id
+                                 AND kind IN ('card_error','claimed','run_finished','retry'))
+                             WHERE c.state IN ('queued','review') AND e.kind='card_error'""").fetchall():
+        failing[e['id']] = {'card': e['id'], **json.loads(e['data'])}
+    out += [{'kind': 'card_error', **e} for e in failing.values()]
     hold_limit = cfg['held_long_s']
     for c in conn.execute("""SELECT id, title, acceptance, created_at FROM cards
                              WHERE state='created' AND not_before>? AND recheck_every IS NULL""", (now,)).fetchall():
@@ -2898,4 +3184,4 @@ def observe(conn, cfg, now=None):
                              WHERE e.kind='steer_stop' AND r.status IN ('starting','running')""").fetchall():
         if now - e['at'] > STOP_GRACE_S:
             out.append({'kind': 'steer_stop_stuck', 'card': e['card_id'], 'run': e['run'], 'age_s': int(now - e['at'])})
-    return out
+    return out + start_latency.anomalies(conn, cfg, now)

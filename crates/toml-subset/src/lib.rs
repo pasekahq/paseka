@@ -101,7 +101,8 @@ pub fn parse(text: &str) -> Result<Document, Error> {
 /// integers, integers with underscores, `inf`, `nan`, dates and times. Inline tables and arrays
 /// may span lines. A text that is not TOML is still refused with its line: an unterminated
 /// string, array or inline table, an unknown escape or bare value, a key twice in one table, a
-/// `[name]` twice. TOML's other rules on defining tables are the other program's to check.
+/// `[name]` twice. TOML's other rules on defining tables are the other program's to check. A byte
+/// order mark at the start is skipped.
 ///
 /// # Errors
 /// The first fault that makes the text no TOML, as above.
@@ -118,6 +119,9 @@ enum Mode {
     Lenient,
 }
 
+/// The byte order mark a TOML file may start with.
+const BOM: char = '\u{feff}';
+
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
@@ -127,9 +131,10 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(text: &'a str, mode: Mode) -> Self {
+        let bom = mode == Mode::Lenient && text.starts_with(BOM);
         Parser {
             text,
-            pos: 0,
+            pos: if bom { BOM.len_utf8() } else { 0 },
             line: 1,
             mode,
         }
@@ -177,12 +182,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_comment(&mut self) {
+    /// A comment up to its line end; a control character in it is refused, so a lone CR never
+    /// hides the text after it.
+    fn skip_comment(&mut self) -> Result<(), Error> {
         if self.peek() == Some('#') {
-            while !matches!(self.peek(), None | Some('\n')) {
+            while let Some(c) = self.peek() {
+                if c == '\n' || self.rest().starts_with("\r\n") {
+                    break;
+                }
+                if is_toml_control(c) {
+                    return self.fail("control character in a comment");
+                }
                 self.bump();
             }
         }
+        Ok(())
     }
 
     fn eat_newline(&mut self) -> bool {
@@ -195,7 +209,7 @@ impl<'a> Parser<'a> {
     /// Blanks, an optional comment and the end of the line or of the text.
     fn end_of_line(&mut self, after: &str) -> Result<(), Error> {
         self.skip_blank();
-        self.skip_comment();
+        self.skip_comment()?;
         if self.peek().is_none() || self.eat_newline() {
             Ok(())
         } else {
@@ -369,7 +383,9 @@ impl<'a> Parser<'a> {
                     self.bump();
                     out.push('\t');
                 }
-                Some(c) if c.is_control() => return self.fail("control character in a string"),
+                Some(c) if is_toml_control(c) || (!self.lenient() && c.is_control()) => {
+                    return self.fail("control character in a string");
+                }
                 Some(c) => {
                     self.bump();
                     out.push(c);
@@ -379,7 +395,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The character of the escape after a `\`: `\t \n \" \\`, and under
-    /// [`parse_lenient`] also `\b \f \r \e \uXXXX \UXXXXXXXX`.
+    /// [`parse_lenient`] also `\b \f \r \e \xXX \uXXXX \UXXXXXXXX`.
     fn escape(&mut self) -> Result<char, Error> {
         let lenient = self.lenient();
         let c = match self.peek() {
@@ -391,8 +407,12 @@ impl<'a> Parser<'a> {
             Some('f') if lenient => '\u{c}',
             Some('r') if lenient => '\r',
             Some('e') if lenient => '\u{1b}',
-            Some(u @ ('u' | 'U')) if lenient => {
-                let len = if u == 'u' { 4 } else { 8 };
+            Some(u @ ('x' | 'u' | 'U')) if lenient => {
+                let len = match u {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
                 let c = self
                     .rest()
                     .get(1..=len)
@@ -423,7 +443,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     return Ok(out);
                 }
-                Some(c) if c.is_control() && c != '\t' => {
+                Some(c) if is_toml_control(c) => {
                     return self.fail("control character in a string");
                 }
                 Some(c) => {
@@ -482,7 +502,7 @@ impl<'a> Parser<'a> {
                         out.push(c);
                     }
                 }
-                Some(c) if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {
+                Some(c) if is_toml_control(c) && !matches!(c, '\n' | '\r') => {
                     return self.fail("control character in a string");
                 }
                 Some(c) => {
@@ -503,7 +523,7 @@ impl<'a> Parser<'a> {
         };
         self.bump();
         loop {
-            self.skip_array_space();
+            self.skip_array_space()?;
             match self.peek() {
                 None => return Err(unterminated()),
                 Some('}') => {
@@ -518,7 +538,7 @@ impl<'a> Parser<'a> {
             }
             self.skip_blank();
             self.value()?;
-            self.skip_array_space();
+            self.skip_array_space()?;
             match self.peek() {
                 None => return Err(unterminated()),
                 Some(',') => self.bump(),
@@ -532,12 +552,12 @@ impl<'a> Parser<'a> {
     }
 
     /// Blanks, comments and line ends inside an array.
-    fn skip_array_space(&mut self) {
+    fn skip_array_space(&mut self) -> Result<(), Error> {
         loop {
             self.skip_blank();
-            self.skip_comment();
+            self.skip_comment()?;
             if !self.eat_newline() {
-                return;
+                return Ok(());
             }
         }
     }
@@ -554,7 +574,7 @@ impl<'a> Parser<'a> {
         let mut ints = Vec::new();
         let mut other = false;
         loop {
-            self.skip_array_space();
+            self.skip_array_space()?;
             match self.peek() {
                 None => return Err(unterminated()),
                 Some(']') => {
@@ -578,7 +598,7 @@ impl<'a> Parser<'a> {
                 }
                 other = true;
             }
-            self.skip_array_space();
+            self.skip_array_space()?;
             match self.peek() {
                 None => return Err(unterminated()),
                 Some(',') => self.bump(),
@@ -665,6 +685,12 @@ impl<'a> Parser<'a> {
             self.pos += 1 + end;
         }
     }
+}
+
+/// A character TOML allows in no comment and no string as it is: the ASCII control characters but
+/// the tab.
+fn is_toml_control(c: char) -> bool {
+    c.is_ascii_control() && c != '\t'
 }
 
 fn is_bare(c: char) -> bool {

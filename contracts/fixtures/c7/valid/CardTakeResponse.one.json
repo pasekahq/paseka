@@ -1,0 +1,45 @@
+{
+  "card": {
+    "entity": "bob-sample",
+    "name": "Bob Sample",
+    "aliases": [
+      "Bob"
+    ],
+    "owner": false,
+    "important": true,
+    "facts": [
+      {
+        "fact": {
+          "fact": "Bob Sample lives in Porto.",
+          "entity": "bob-sample",
+          "valid_from": 1700000000,
+          "source_ref": "msg:42",
+          "score": 0,
+          "fact_id": "f7",
+          "kind": "person",
+          "source_kind": "raw",
+          "proof_count": 1
+        },
+        "attribute": "home_city",
+        "said_at": 1700000000,
+        "checked": false
+      },
+      {
+        "fact": {
+          "fact": "Bob Sample lives in Riga.",
+          "entity": "bob-sample",
+          "valid_from": 1600000000,
+          "source_ref": "msg:42",
+          "score": 0,
+          "fact_id": "f9",
+          "kind": "person",
+          "source_kind": "raw",
+          "proof_count": 1
+        },
+        "said_at": 1600000000,
+        "checked": true
+      }
+    ],
+    "left": 3
+  }
+}

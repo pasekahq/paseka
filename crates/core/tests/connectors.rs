@@ -16,12 +16,13 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use paseka_contracts::generated::c11::{RunOutcome, RunRecord};
 use paseka_core::connectors::Api;
@@ -222,6 +223,7 @@ case $code in
   124) result=timeout code=1 ;;
   *) result=exit-code ;;
 esac
+if [ -e '{fakes}/killed-at-stop' ]; then result=timeout; fi
 echo "Finished with result: $result" >&2
 echo "Main processes terminated with: code=exited/status=$code" >&2
 exit $code
@@ -236,7 +238,7 @@ exit $code
         write_mode(
             &bed.fakes().join("systemctl"),
             format!(
-                "#!/bin/sh\nprintf 'systemctl %s\\n' \"$*\" >> '{calls}'\nif [ \"$2\" = stop ]; then kill \"$(cat '{fakes}/'\"$3.pid\")\"; fi\n",
+                "#!/bin/sh\nif [ \"$2\" = list-units ]; then\n  for f in '{fakes}'/*.pid; do\n    if kill -0 \"$(cat \"$f\")\" 2>/dev/null; then u=${{f##*/}}; echo \"${{u%.pid}} loaded active running a run\"; fi\n  done\n  exit\nfi\nprintf 'systemctl %s\\n' \"$*\" >> '{calls}'\nif [ -e '{fakes}/fail-stop' ]; then exit 1; fi\nif [ -e '{fakes}/slow-stop' ]; then sleep 2; fi\nif [ \"$2\" = stop ]; then kill \"$(cat '{fakes}/'\"$3.pid\")\"; fi\n",
                 calls = calls.display(),
                 fakes = bed.fakes().display(),
             )
@@ -1286,6 +1288,109 @@ fn stash_secrets_reach_a_run_as_its_own_0600_key_file_gone_after_every_outcome()
     bed.no_secret_value(&stderr(&out));
 }
 
+impl Bed {
+    /// A `run` of a new blocking connector `mail` with a stash key, once its connector runs, in a
+    /// process group of its own; and the writing end that releases the connector.
+    fn keyed_run_in_flight(&self) -> (std::process::Child, File) {
+        let stash = self.scratch.0.join("stash");
+        put_stash_key(&stash);
+        self.config("mail", &stash_key_records(&stash, &["mail"]));
+        let fifo = self.blocking("mail");
+        let mut keyed = manifest("mail", "run.sh");
+        keyed["key"] = json!("notes");
+        self.manifest("mail", &keyed);
+        let runner = self
+            .command(&["run", "mail"])
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .expect("run");
+        let release = File::options().write(true).open(fifo).expect("it runs");
+        assert_eq!(self.keys_left().len(), 1);
+        (runner, release)
+    }
+
+    /// The key files in `run_dir`.
+    fn keys_left(&self) -> Vec<String> {
+        let mut left = self.left_in_run_dir();
+        left.retain(|file| Path::new(file).extension().is_some_and(|e| e == "key"));
+        left
+    }
+}
+
+/// `kill` with `args`.
+fn kill(args: &[&str]) {
+    let killed = Command::new("kill").args(args).status().expect("kill");
+    assert!(killed.success(), "{args:?}");
+}
+
+/// Issue 1181. A terminal sends Ctrl-C to the runner's whole process group.
+#[test]
+fn an_interrupted_run_stops_its_unit_removes_its_key_file_and_writes_its_record() {
+    for (signal, group) in [("-INT", "-"), ("-TERM", "")] {
+        let bed = Bed::new();
+        let (runner, _release) = bed.keyed_run_in_flight();
+        kill(&[signal, "--", &format!("{group}{}", runner.id())]);
+        let out = runner.wait_with_output().expect("run");
+        assert_eq!(out.status.code(), Some(1), "{signal}: {}", stderr(&out));
+        let record = bed.last();
+        assert_eq!(record.outcome, RunOutcome::Exit, "{signal}");
+        let unit = record.unit.expect("unit");
+        let stop = format!("systemctl --user stop {unit}");
+        assert!(bed.calls().contains(&stop), "{signal}: {:?}", bed.calls());
+        assert_eq!(bed.left_in_run_dir(), Vec::<String>::new(), "{signal}");
+        assert!(
+            stderr(&out).contains("stopped at the runner's shutdown"),
+            "{signal}: {}",
+            stderr(&out)
+        );
+    }
+}
+
+/// Issue 1181.
+#[test]
+fn a_run_first_ends_the_unit_and_the_files_a_killed_runner_left() {
+    let bed = Bed::new();
+    let (mut runner, _release) = bed.keyed_run_in_flight();
+    let key = bed.keys_left().remove(0);
+    kill(&["-KILL", &runner.id().to_string()]);
+    runner.wait().expect("run");
+    assert_eq!(bed.keys_left(), [key.as_str()]);
+    // Another connector's file, whose name starts like one of `mail`.
+    let other = "paseka-connector-mail-2-1.key";
+    fs::write(bed.run_dir().join(other), "").expect("other");
+    let unit = key.replace(".key", ".service");
+    let units = |bed: &Bed| -> Vec<String> {
+        let mut calls = bed.calls();
+        calls.retain(|call| call.starts_with("systemctl "));
+        calls
+    };
+
+    // A unit that cannot be stopped refuses the run, but its key does not stay.
+    bed.keyed_script("mail", "notes", None, r#"printf '%s\n' '{"type":"done"}'"#);
+    let fail_stop = bed.fakes().join("fail-stop");
+    fs::write(&fail_stop, "").expect("marker");
+    let out = bed.run("mail");
+    let refused = bed.last();
+    assert_eq!(refused.outcome, RunOutcome::Refused, "{}", stderr(&out));
+    assert_eq!(refused.code.as_deref(), Some("leftover_unit"));
+    assert_eq!(bed.left_in_run_dir(), [other]);
+    fs::remove_file(fail_stop).expect("marker");
+
+    // The unit is found without a file of its run.
+    let out = bed.run("mail");
+    assert_eq!(bed.last().outcome, RunOutcome::Ok, "{}", stderr(&out));
+    assert_eq!(bed.left_in_run_dir(), [other]);
+    let stop = format!("systemctl --user stop {unit}");
+    assert_eq!(units(&bed), [stop.clone(), stop.clone()]);
+    let last = bed.calls().pop().expect("a call");
+    assert!(last.starts_with("systemd-run "), "{last}");
+
+    let out = bed.run("mail");
+    assert_eq!(bed.last().outcome, RunOutcome::Ok, "{}", stderr(&out));
+    assert_eq!(units(&bed).len(), 2);
+}
+
 #[test]
 fn a_grant_of_the_registry_reaches_only_the_broker_and_a_key_file_for_it_is_refused() {
     let bed = Bed::new();
@@ -1409,6 +1514,20 @@ fn a_run_past_its_timeout_ends_timeout_and_keeps_its_stored_cursor() {
     assert_eq!(bed.cursor("sleeper").as_deref(), Some("c1"));
     assert_eq!(archive.ids(), ["s-1"]);
     assert!(bed.calls()[0].contains(" --property=RuntimeMaxSec=1s "));
+}
+
+#[test]
+fn a_protocol_error_of_a_connector_killed_at_the_runners_stop_is_no_timeout() {
+    let bed = Bed::new();
+    // The manager's result of a unit that ignores the runner's stop until it is killed.
+    write_mode(&bed.fakes().join("killed-at-stop"), b"", 0o644);
+    bed.script("garbles", "echo not-json\nexec sleep 30");
+    bed.config("garbles", "");
+
+    let out = bed.run("garbles");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(bed.last().outcome, RunOutcome::Protocol, "{}", stderr(&out));
+    assert!(!stderr(&out).contains("ran past"), "{}", stderr(&out));
 }
 
 #[test]
@@ -1899,6 +2018,64 @@ fn serve_runs_due_connectors_calls_sync_and_on_sigterm_stops_its_units_with_thei
     assert_eq!(archive.ids(), items(1, 100));
     assert!(bed.runner_state("test")["last_start"].as_f64().is_some());
     assert_eq!(bed.left_in_run_dir(), Vec::<String>::new());
+}
+
+/// Sends SIGTERM to `serve` and waits for its end; how long that took.
+fn terminate(serve: &mut std::process::Child) -> Duration {
+    let started = Instant::now();
+    let killed = Command::new("kill")
+        .args(["-TERM", &serve.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    assert_eq!(serve.wait().expect("serve").code(), Some(0));
+    started.elapsed()
+}
+
+#[test]
+fn serve_stops_four_runs_in_about_the_time_of_one_stop() {
+    let bed = Bed::new();
+    write_mode(&bed.fakes().join("slow-stop"), b"", 0o644);
+    let names = ["one", "two", "three", "four"];
+    let fifos = names.map(|name| bed.blocking(name));
+    bed.config(&names.join(","), "");
+    let _archive = bed.archive("one");
+    let mut serve = (bed.command(&["serve"]).stderr(Stdio::null()))
+        .spawn()
+        .expect("serve");
+    let _running = fifos.map(|fifo| File::options().write(true).open(fifo).expect("it runs"));
+
+    // The fake stop takes 2 s: one after another they would take 8 s.
+    let took = terminate(&mut serve);
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    let records = bed.records();
+    assert_eq!(records.len(), 4, "{records:?}");
+}
+
+#[test]
+fn serve_stopped_while_the_archive_does_not_answer_ends_without_the_rest_of_the_wait() {
+    let bed = Bed::new();
+    let fifo = bed.blocking("mail");
+    let run = bed.dir().join("mail").join("run.sh");
+    let blocks = fs::read_to_string(&run).expect("run.sh");
+    let item = say(
+        &json!({"type": "item", "external_id": "m-1", "kind": "text/plain", "text": "t", "bytes_b64": ""}),
+    );
+    let sends = blocks.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{item}\n"), 1);
+    write_mode(&run, sends.as_bytes(), 0o755);
+    bed.config("mail", "");
+    let mut serve = (bed.command(&["serve"]).stderr(Stdio::null()))
+        .spawn()
+        .expect("serve");
+    // It reads the FIFO after it sent the item, whose `put` finds no archive.
+    let _sent = File::options().write(true).open(fifo).expect("it runs");
+    thread::sleep(Duration::from_millis(500));
+
+    let took = terminate(&mut serve);
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let record = bed.last();
+    assert_eq!(record.outcome, RunOutcome::Archive);
+    assert_eq!(record.stored, 0);
 }
 
 #[test]

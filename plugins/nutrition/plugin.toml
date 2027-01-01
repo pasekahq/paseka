@@ -1,8 +1,8 @@
 # The nutrition product plugin (ADR-0126 section 11, ADR-0133). Its JSON form is C12 `Manifest`;
 # read with the strict TOML subset (ADR-0119): `<key>_en` and `<key>_ru` are one text per language.
 name = "nutrition"
-version = "0.3.5"
-contract = "1.4.0"
+version = "0.3.8"
+contract = "1.5.0"
 class = "product"
 default_enabled = false
 title_en = "Nutrition and macros"
@@ -105,7 +105,7 @@ output = "schema/tools.json#/nutrition_day/output"
 name = "nutrition_evening"
 kind = "read"
 faces = []
-description_en = "The day's line of the core's evening summary: one notify with the day's energy and protein against that day's targets; the host calls it at the summary's time."
+description_en = "The day's line of the core's evening summary: one notify with the day's energy and protein against that day's targets, and `no_records` naming both when no meal is logged; the host calls it at the summary's time."
 description_ru = "Строка дня для вечерней сводки: одно уведомление с энергией и белком дня против целей этого дня; хост вызывает его во время сводки."
 input = "schema/tools.json#/nutrition_evening/input"
 output = "schema/tools.json#/nutrition_evening/output"

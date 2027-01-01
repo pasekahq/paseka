@@ -202,11 +202,19 @@ garden change:
   deadline `garden.pointers_deadline_ms` (then 400 ms by default, 750 ms since 2026-12-07,
   ADR-0107).
 - It renders the facts' text in the `<memory-context>` fence, best first, one line per fact:
-  `- <text> [<fact_id>, from <valid_from date>]`, with `(unprocessed)` for a seedbed record and
-  `(disputed)` for a disputed one. The caps of section 1 apply on the engine's side: at most 8
-  facts and 1,500 characters of fact text; a fact over 300 characters is left out (the agent
-  finds it with `garden_search`); a repeated text is shown once. The header says the facts may
-  be used directly and that `garden_search` finds more. `POINTERS_HEADER` and `render_pointers`
+  `- <text> [<fact_id>, from <valid_from date>]`, with `(unprocessed)` for a seedbed record,
+  `(disputed)` for a disputed one and, last, `(the assistant's own conclusion, not confirmed by the
+  owner)` for one only the assistant concluded: its `source_kind` is `agent` and its `statements`
+  (ADR-0046 section 5), where it has them, count none of `owner` and none of `other`, which may be
+  the owner's own message lifted from the archive; `unknown` ones confirm nothing
+  (`garden::unconfirmed` of the engine, the one rule of every reader). The caps of section 1 apply
+  on the engine's side: at most 8 facts and 1,500 characters of fact text; a fact over 300
+  characters is left out (the agent finds it with `garden_search`); a repeated text is shown once,
+  without the mark when one of its facts has none. The caps count fact text only, never the marks.
+  The header says the facts may be used directly and that `garden_search` finds more. With a marked
+  line in the block the system note and the header except the marked lines from what is
+  authoritative and to be used directly, and the header says that they are guesses, nothing to rely
+  on as known and no evidence that the owner denied them. `POINTERS_HEADER` and `render_pointers`
   are gone.
 - No gate beyond `search`'s ranking: with e5-small today's `PointerGate` passes every fact
   anyway (cause 2), so the turn gets the fused top 8 instead of the top 3 hints. A trivial

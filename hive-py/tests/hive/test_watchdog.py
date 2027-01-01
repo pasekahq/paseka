@@ -2,13 +2,16 @@
 `paseka-tg` and an injected clock, with no dispatcher ticking: each stall condition makes exactly one `watchdog_alert`, a
 healthy hive none, a repeat only after its cooldown; an alert nobody claims or whose claim falls silent is sent once as
 it is with its receipt recorded and the secretary told, a withdrawn one never, and a failed send is retried and not
-delivered."""
+delivered. A disk that fills up is told without the store."""
 import datetime
 import fcntl
 import json
+import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fake_delivery import FakeAdapter
@@ -72,10 +75,23 @@ def running(conn, title):
     return cid
 
 
-def nudge(conn, cid, *pids):
+def head_runs(h, cid, *pids):
+    """The card's running head, in a unit of its own, runs `sleep 3600` as each process of `pids`."""
+    name = f'synthetic-head-{cid}'
+    h.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,pid,unit,started_at)
+                      VALUES(?,1,'worker','claude','claude-small','medium',1,'p','running',40,?,?)""",
+                   (cid, name, START - 3000))
+    for pid in pids:
+        proc(h.tmp, pid, 40, ['sleep', '3600'], 1500)
+    unit(h.tmp, name, pids)
+
+
+def nudge(conn, cid, *pids, command='sleep 3600'):
+    """One wait nudge per pid to the card's newest run."""
+    run = conn.execute('SELECT max(id) FROM runs WHERE card_id=?', (cid,)).fetchone()[0]
     for pid in pids:
         conn.execute("INSERT INTO events(card_id,at,kind,actor,data) VALUES(?,?,'wait_nudge','dispatcher',?)",
-                     (cid, START, json.dumps({'run': 1, 'round': 1, 'pid': pid, 'command': 'sleep 3600',
+                     (cid, START, json.dumps({'run': run, 'round': 1, 'pid': pid, 'command': command,
                                               'waited_s': 1500.0, 'count': 1, 'live': False, 'text': 'synthetic'})))
 
 
@@ -151,6 +167,7 @@ def refused_token_refresh(h):
 
 def nudged_three_times(h):
     cid = running(h.conn, 'synthetic nudged card')
+    head_runs(h, cid, 41)
     nudge(h.conn, cid, 41, 41, 41)
     return (START, f'wait_nudge_repeat:{cid}:41', {'card': cid, 'pid': 41, 'nudges': 3, 'waited_s': 1500.0},
             f'Hive watchdog: card {cid} got 3 wait nudges in a row on one command (pid 41), which has run for 25 min.')
@@ -159,6 +176,7 @@ def nudged_three_times(h):
 def reviewer_nudged_three_times(h):
     cid = running(h.conn, 'synthetic card in review')
     h.conn.execute("UPDATE cards SET state='review', version=version+1 WHERE id=?", (cid,))
+    head_runs(h, cid, 41)
     nudge(h.conn, cid, 41, 41, 41)
     return (START, f'wait_nudge_repeat:{cid}:41', {'card': cid, 'pid': 41, 'nudges': 3, 'waited_s': 1500.0},
             f'Hive watchdog: card {cid} got 3 wait nudges in a row on one command (pid 41), which has run for 25 min.')
@@ -199,6 +217,10 @@ def test_a_healthy_hive_fires_none(hive, tmp_path):
     busy = running(conn, 'synthetic busy card')
     conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,started_at)
                     VALUES(?,1,'worker','claude','claude-small','medium',1,'p','running',?)""", (busy, START + 3000))
+    unit(tmp_path, 'synthetic-busy', [41, 42])
+    conn.execute("UPDATE runs SET unit='synthetic-busy', pid=40 WHERE card_id=?", (busy,))
+    for pid in (41, 42):
+        proc(tmp_path, pid, 40, ['sleep', '3600'], 1500)
     nudge(conn, busy, 41, 41, 42, 41, 41)
     cooldown(conn, until=START + 3600 - 1)
     hive.limits = {'claude': 11.0}
@@ -233,6 +255,8 @@ def test_a_condition_repeats_only_after_its_cooldown(hive):
 def test_wait_nudge_rule_alerts_once_per_card_and_pid_on_three_in_a_row(hive):
     conn = hive.conn
     two, mixed, both = (running(conn, f'synthetic card {n}') for n in range(3))
+    for cid in (two, mixed, both):
+        head_runs(hive, cid, 41, 42)
     nudge(conn, two, 41, 41)
     nudge(conn, mixed, 41, 42, 41, 42)
     nudge(conn, both, 41, 41, 41, 42, 42, 42)
@@ -243,6 +267,25 @@ def test_wait_nudge_rule_alerts_once_per_card_and_pid_on_three_in_a_row(hive):
     assert [f['key'] for f in hive.run(START + 60)['fired']] == [f'wait_nudge_repeat:{two}:41']
     assert hive.run(START + 30 * 86400)['fired'] == []
     assert len(hive.events('watchdog_alert')) == 3
+
+
+def test_nudges_on_a_command_that_ended_are_no_alert(hive):
+    cid = running(hive.conn, 'synthetic card past its wait')
+    head_runs(hive, cid, 42)  # the head works on: the nudged process 41 is gone
+    nudge(hive.conn, cid, 41, 41, 41)
+    assert hive.run(START)['fired'] == []
+    proc(hive.tmp, 41, 1, ['sleep', '3600'], 10)  # its number now names a process outside the head's unit
+    assert hive.run(START + 60)['fired'] == []
+    nudge(hive.conn, cid, 42, 42, 42, command='sleep 7200')  # and this one now runs another command
+    assert hive.run(START + 120)['fired'] == []
+
+
+def test_the_nudges_of_a_turn_name_no_command_and_are_no_alert(hive):
+    cid = running(hive.conn, 'synthetic owner turn')
+    hive.conn.execute("""INSERT INTO runs(card_id,round,role,vendor,model,effort,step,prompt,status,job,started_at)
+                         VALUES(?,1,'worker','engine','m','medium',1,'p','running','turn-1',?)""", (cid, START - 3700))
+    nudge(hive.conn, cid, None, None, None, command='engine turn turn-1')
+    assert hive.run(START)['fired'] == []
 
 
 def alert(hive):
@@ -402,7 +445,133 @@ def test_cli_runs_one_pass_and_prints_its_summary(hive, capsys):
     assert code == 0 and json.loads(out)['fired'] == []
 
 
+@pytest.fixture
+def disk(monkeypatch, tmp_path):
+    """The free MiB of each file system the watchdog asks for, by path, `root` for every other one; the marks of the
+    notices are in `run`, the unit's runtime directory."""
+    monkeypatch.setenv('RUNTIME_DIRECTORY', str(tmp_path / 'run'))
+    (tmp_path / 'run').mkdir()
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    (tmp_path / 'home').mkdir()
+    free = {'root': 50000}
+    real_stat = os.stat
+    devices = {}
+
+    def stat(path, *args, **kw):
+        found = real_stat(path, *args, **kw)
+        if str(path) not in ('/', '/var', str(tmp_path / 'home'), str(tmp_path)):
+            return found
+        device = devices.setdefault(str(path), len(devices) + 1) if str(path) in free else 0
+        return os.stat_result([*found[:2], device, *found[3:]])
+
+    def statvfs(path):
+        return SimpleNamespace(f_bavail=free.get(str(path), free['root']) * 256, f_frsize=4096)
+    monkeypatch.setattr(os, 'stat', stat)
+    monkeypatch.setattr(os, 'statvfs', statvfs)
+    return free
+
+
+def test_a_disk_that_fills_up_is_told_directly_though_the_store_does_not_open(hive, disk, monkeypatch, tmp_path, capsys):
+    def full(*args, **kw):
+        raise sqlite3.OperationalError('database or disk is full')
+    monkeypatch.setattr(store, 'connect', full)
+    assert cli(capsys, 'watchdog')[0] == 1 and tg_calls(tmp_path) == []
+    disk['root'] = 2047
+    code, _, err = cli(capsys, 'watchdog')
+    assert code == 1 and 'database or disk is full' in err
+    assert [call['stdin'].split(' Make room')[0] for call in tg_calls(tmp_path)] == [
+        'Hive watchdog: the disk is filling up: / has 2047 MiB free (2048 at least).']
+
+
+def test_a_low_disk_is_told_again_only_after_its_cooldown(hive, disk, tmp_path, capsys):
+    disk['root'] = 0
+    for at, calls in ((START, 1), (START + 21599, 1), (START + 21600, 2)):
+        hive.now[0] = at
+        assert cli(capsys, 'watchdog')[0] == 0
+        assert len(tg_calls(tmp_path)) == calls
+
+
+def test_each_file_system_is_told_once_and_by_its_own_path(hive, disk, tmp_path, capsys):
+    home = str(tmp_path / 'home')
+    disk[home] = 100
+    assert cli(capsys, 'watchdog')[0] == 0
+    disk['root'] = 1000
+    assert cli(capsys, 'watchdog')[0] == 0
+    assert [call['stdin'].split(' (')[0] for call in tg_calls(tmp_path)] == [
+        f'Hive watchdog: the disk is filling up: {home} has 100 MiB free',
+        'Hive watchdog: the disk is filling up: / has 1000 MiB free']
+
+
+def test_a_disk_notice_that_fails_ends_the_run_with_1_and_is_tried_by_the_next(hive, disk, tmp_path, capsys):
+    disk['root'] = 0
+    tg_answers(tmp_path, 1)
+    code, out, err = cli(capsys, 'watchdog')
+    assert code == 1 and err.startswith('hive: watchdog: disk_free: paseka-tg notify: exit 1')
+    assert json.loads(out)['fired'] == []
+    assert cli(capsys, 'watchdog')[0] == 0
+    assert cli(capsys, 'watchdog')[0] == 0
+    assert len(tg_calls(tmp_path)) == 2
+
+
+@pytest.mark.parametrize('answer,sends', [
+    ('sent 1 of 2 messages, then telegram Forbidden: Forbidden: bot was blocked by the user', 3),
+    ('sent 0 of 1 messages, then telegram Timeout: timed out: global', 3),
+    ('no-receipt', 3),
+    (-9, 3),
+    ('sent 0 of 2 messages, then telegram Network: connection refused', 10),
+    ('sent 0 of 1 messages, then telegram ConnectTimeout: connect timed out', 10),
+    (3, 10)])
+def test_a_disk_notice_that_may_have_gone_out_is_repeated_twice_at_most_per_cooldown(
+        hive, disk, tmp_path, capsys, answer, sends):
+    disk['root'] = 0
+    tg_answers(tmp_path, *[answer] * 20)
+    for run in range(10):
+        hive.now[0] = START + 300 * run
+        assert cli(capsys, 'watchdog')[0] == (1 if run < sends else 0)
+    assert len(tg_calls(tmp_path)) == sends
+    hive.now[0] += 21600
+    assert cli(capsys, 'watchdog')[0] == 1
+    assert len(tg_calls(tmp_path)) == sends + 1
+
+
+def test_a_disk_notice_has_the_time_to_report_that_no_connection_was_made(hive, disk, monkeypatch, tmp_path, capsys):
+    real_run = subprocess.run
+
+    def hanging(argv, **kw):   # `paseka-tg notify` gives up on a connection that hangs after about 106 s
+        if argv[1] == 'notify' and kw['timeout'] < 106:
+            raise subprocess.TimeoutExpired(argv, kw['timeout'])
+        return real_run(argv, **kw)
+    monkeypatch.setattr(subprocess, 'run', hanging)
+    disk['root'] = 0
+    tg_answers(tmp_path, *['sent 0 of 1 messages, then telegram ConnectTimeout: connect timed out'] * 5)
+    for run in range(6):
+        hive.now[0] = START + 300 * run
+        assert cli(capsys, 'watchdog')[0] == (1 if run < 5 else 0)
+    assert len(tg_calls(tmp_path)) == 6
+
+
+@pytest.mark.parametrize('damaged', [b'', b'x', b'\xff'])
+def test_a_damaged_mark_of_a_disk_notice_counts_no_try(hive, disk, tmp_path, capsys, damaged):
+    disk['root'] = 0
+    assert cli(capsys, 'watchdog')[0] == 0
+    [mark] = (tmp_path / 'run').glob('disk_free.*')
+    mark.write_bytes(damaged)
+    os.utime(mark, (START, START))
+    for calls in (2, 2):
+        assert cli(capsys, 'watchdog')[0] == 0
+        assert len(tg_calls(tmp_path)) == calls
+
+
+def test_a_disk_notice_whose_mark_cannot_be_written_is_not_sent(hive, disk, tmp_path, capsys):
+    disk['root'] = 0
+    (tmp_path / 'run').rmdir()
+    code, _, err = cli(capsys, 'watchdog')
+    assert code == 1 and err.startswith('hive: watchdog: disk_free: ')
+    assert tg_calls(tmp_path) == []
+
+
 @pytest.mark.parametrize('table,error', [
+    ({'disk_free_mb': 0}, 'config: watchdog.disk_free_mb must be a positive number, got 0$'),
     ({'stall_s': 0}, 'config: watchdog.stall_s must be a positive number, got 0$'),
     ({'nudge_repeats': 2.5}, 'config: watchdog.nudge_repeats must be a positive integer, got 2.5$'),
     ({'qb_usage_pct': 101}, r'config: watchdog.qb_usage_pct must be a number in \(0, 100\], got 101$'),
@@ -420,6 +589,7 @@ def test_watchdog_table_is_checked(table, error):
 
 POLL = 'until s=$(gh pr checks 421 -R org/repo --json name,bucket) && echo "$s" | grep -qv pending; do sleep 60; done'
 WATCH = 'gh run watch 77 --repo org/repo'
+LOOP = 'while systemctl --user is-active -q synthetic-poll; do sleep 30; done'  # the head's own command
 
 
 def iso(at):
@@ -510,7 +680,7 @@ def test_checks_finished_5_min_ago_are_no_alert_yet(hive):
 
 def test_a_pending_pull_request_is_a_legitimate_wait_and_silences_wait_nudge_repeat(hive):
     cid = head_waiting_on(hive, POLL, pull_request(START - 3600, pending=True))
-    nudge(hive.conn, cid, 600, 600, 600)
+    nudge(hive.conn, cid, 502, 502, 502, command=f'/bin/bash -c {LOOP}')
     assert hive.run(START) == {'sent': 0, 'lock': 'held', 'fired': [], 'published': 0, 'errors': [], 'skipped': []}
     assert len(hive.calls('gh')) == 1  # one lookup serves both conditions
 
@@ -547,9 +717,86 @@ def test_a_command_watching_two_workflow_runs_looks_up_both(hive):
                                                                    ['run', 'view', '78', '--repo', 'org/repo']]
 
 
+def test_a_command_that_goes_on_to_a_pending_run_waits_on_no_finished_one(hive):
+    cid = head_waiting_on(hive, f'{WATCH}; gh run watch 78 --repo org/repo', {})
+    answers = hive.tmp / 'gh-by-run'
+    answers.mkdir()
+
+    def run_is(number, status, conclusion, updated_at):
+        (answers / str(number)).write_text(json.dumps({
+            'name': 'CI', 'status': status, 'conclusion': conclusion, 'headBranch': 'fix',
+            'url': f'https://example.invalid/runs/{number}', 'createdAt': iso(START - 2000), 'updatedAt': iso(updated_at)}))
+    (answers / 'gh.py').write_text(
+        f'import pathlib, sys\nprint((pathlib.Path({str(answers)!r}) / sys.argv[3]).read_text())\n')
+    hive.section['gh_command'] = [sys.executable, str(answers / 'gh.py')]
+    run_is(77, 'completed', 'success', START - 720)
+    run_is(78, 'in_progress', '', START - 60)
+    summary = hive.run(START)
+    assert (summary['fired'], summary['errors'], summary['skipped']) == ([], [], [])
+    run_is(78, 'completed', 'success', START - 60)
+    assert [f['key'] for f in hive.run(START + 600)['fired']] == [f'wait_on_finished:{cid}:run:77',
+                                                                  f'wait_on_finished:{cid}:run:78']
+
+
+def test_a_subshell_in_another_repository_hides_no_finished_wait(hive, monkeypatch):
+    """A forked subshell shows its parent's command line; git runs once per directory, not per process and number."""
+    command = '(cd ../b && make); gh run watch 77 | tee log'
+    cid = head_waiting_on(hive, command, {
+        'name': 'CI', 'status': 'completed', 'conclusion': 'success', 'url': 'https://example.invalid/runs/77',
+        'headBranch': 'fix', 'createdAt': iso(START - 2000), 'updatedAt': iso(START - 720)})
+    proc(hive.tmp, 601, 600, ['/bin/bash', '-c', command], 1400)
+    unit(hive.tmp, 'synthetic-poll', [600, 601])
+    for pid, name in ((600, 'a'), (601, 'b')):
+        (hive.tmp / name).mkdir()
+        (hive.tmp / 'proc' / str(pid) / 'cwd').symlink_to(hive.tmp / name)
+    asked = []
+    monkeypatch.setattr(watchdog.inspect, 'default_repo',
+                        lambda cwd, workdir: asked.append(cwd) or f'org/{Path(cwd).name}')
+    assert [f['key'] for f in hive.run(START)['fired']] == [f'wait_on_finished:{cid}:run:77']
+    assert asked == [str(hive.tmp / 'a')]
+
+
+def test_a_number_pending_in_another_repository_hides_no_finished_wait(hive):
+    cid = head_waiting_on(hive, WATCH, {})
+    proc(hive.tmp, 599, 1, ['gh', 'run', 'watch', '77', '--repo', 'org/other'], 1500)
+    unit(hive.tmp, 'synthetic-poll', [599, 600])
+    script = hive.tmp / 'gh.py'
+    script.write_text(f'''import json, sys
+print(json.dumps({{'name': 'CI', 'status': 'in_progress' if 'org/other' in sys.argv else 'completed',
+                  'conclusion': 'success', 'url': 'https://example.invalid/runs/77', 'headBranch': 'fix',
+                  'createdAt': {iso(START - 2000)!r}, 'updatedAt': {iso(START - 720)!r}}}))
+''')
+    hive.section['gh_command'] = [sys.executable, str(script)]
+    assert [f['key'] for f in hive.run(START)['fired']] == [f'wait_on_finished:{cid}:run:77']
+
+
+@pytest.mark.parametrize('command, pids', [
+    (f'{WATCH}; gh run watch 90 --repo org/repo', 1),  # the lookup of 90 fails
+    (f'{WATCH}; gh run watch 78; gh run watch 79; gh run watch 80', 1),  # 80 is past the lookups of one card
+    (f'{WATCH}; gh run watch 81 --repo org/repo', 2),  # 81 is pending, and an older process names it first
+    (f'{WATCH}; : {"x" * 2000}; gh run watch 81 --repo org/repo', 1),  # past the characters an alert or a view shows
+], ids=['failed lookup', 'too many lookups', 'named by another process', 'long command'])
+def test_a_command_that_names_a_run_not_known_to_be_finished_is_no_alert(hive, command, pids):
+    head_waiting_on(hive, command, {})
+    if pids == 2:
+        proc(hive.tmp, 599, 1, ['gh', 'run', 'watch', '81', '--repo', 'org/repo'], 1500)
+        unit(hive.tmp, 'synthetic-poll', [599, 600])
+    script = hive.tmp / 'gh.py'
+    script.write_text(f'''import json, sys
+run = sys.argv[3]
+if run == '90':
+    sys.exit('HTTP 502')
+print(json.dumps({{'name': 'CI', 'status': 'in_progress' if run == '81' else 'completed', 'conclusion': 'success',
+                  'url': 'https://example.invalid/runs/' + run, 'headBranch': 'fix',
+                  'createdAt': {iso(START - 2000)!r}, 'updatedAt': {iso(START - 720)!r}}}))
+''')
+    hive.section['gh_command'] = [sys.executable, str(script)]
+    assert hive.run(START)['fired'] == []
+
+
 def test_a_failed_gh_lookup_is_skipped_and_the_rest_still_fires(hive):
     cid = head_waiting_on(hive, POLL, {}, gh_exit=1)
-    nudge(hive.conn, cid, 600, 600, 600)
+    nudge(hive.conn, cid, 502, 502, 502, command=f'/bin/bash -c {LOOP}')
     cooldown(hive.conn)
     summary = hive.run(START)
     assert summary['errors'] == []
@@ -680,6 +927,42 @@ def test_a_later_successful_run_of_the_vendor_ends_the_auth_alert(hive):
     other = running(hive.conn, 'synthetic card of another vendor')
     finished_run(hive, other, 'codex', hive.tmp, 0, None, START - 5)
     assert hive.run(START)['fired'] == []
+
+
+@pytest.mark.parametrize('paused', [True, False], ids=['pause over', 'no pause recorded'])
+def test_the_command_of_the_auth_alert_ends_it_until_the_next_401(hive, capsys, paused):
+    """A first failure pauses the vendor for a minute, and a 401 the dispatcher settled no round with (its card was
+    cancelled), or an older run that exited 0 after it, leaves no cooldown at all."""
+    older = finished_run(hive, running(hive.conn, 'synthetic long card'), 'claude', hive.tmp, None, None, START)
+    hive.conn.execute("UPDATE runs SET status='running', handled=0, ended_at=NULL WHERE id=?", (older,))
+    refused_login(hive)
+    if paused:
+        cooldown(hive.conn, until=START + 30)
+    assert [f['key'] for f in hive.run(START + 3600)['fired']] == ['vendor_auth:claude']
+    hive.now[0] = START + 7000
+    code, out, _ = cli(capsys, 'cooldown', 'clear', 'claude', '--reason', 'login renewed')
+    assert code == 0 and out.startswith('cooldown of claude cleared ('
+                                        + ('provider_cooldown, was until ' if paused else 'a refused login, by '))
+    assert store.meta_get(hive.conn, 'provider_cooldown:claude') == (None, None)
+    assert hive.run(START + 7200)['fired'] == []
+    assert cli(capsys, 'cooldown', 'clear', 'claude', '--reason', 'again') == (
+        2, '', 'hive: no active cooldown of claude\n')
+    hive.conn.execute("""UPDATE runs SET status='exited', handled=1, ended_at=?, exit_code=1, provider_failure='http_401'
+                         WHERE status='running'""", (START + 7300,))
+    assert [f['key'] for f in hive.run(START + 7400)['fired']] == ['vendor_auth:claude']
+
+
+def test_a_401_of_a_via_card_names_the_vias_login_and_leaves_the_vendors_alone(hive):
+    cid, rid = refused_login(hive)
+    hive.conn.execute("UPDATE cards SET via='paid_key', version=version+1 WHERE id=?", (cid,))
+    plain = running(hive.conn, 'synthetic card on the vendor itself')
+    finished_run(hive, plain, 'claude', hive.tmp, 0, None, START - 10)  # settles the vendor's login, not the via's
+    assert [f['key'] for f in hive.run(START)['fired']] == ['vendor_auth:claude-via-paid_key']
+    [(_, payload)] = hive.events('watchdog_alert')
+    assert (payload['facts']['vendor'], payload['facts']['run']) == ('claude-via-paid_key', rid)
+    assert payload['text'].startswith('Hive watchdog: vendor claude-via-paid_key failed to log in (HTTP 401)')
+    name = heads.cooldown_key('claude', 'paid_key').split(':')[1]
+    assert f'`hive.py cooldown clear {name} --reason TEXT`' in payload['text']
 
 
 def test_a_401_older_than_the_window_of_newest_runs_does_not_alert(hive):

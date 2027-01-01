@@ -8,8 +8,9 @@ ssh and ssh-keygen, OpenSSH 10.6 or newer as the role requires of the owner's co
 `run --image IMAGE --openssh DIR --ansible BIN --api BIN [--backport yes|no]`, in order, each a
 check:
   refused   the role stops before any change (changed=0) with its own line for a controller ssh
-            older than 10.6, a classic probe key, root as the admin account and an account
-            without sudo;
+            older than 10.6, a classic probe key, root as the admin account, an account
+            without sudo, one with sudo for one command only and one that sudo asks for a
+            password it does not have; an account with a password passes that check;
   lockout   a probe login that sshd refuses (the controller's private key does not match the
             .pub beside it) stops the run before the live sshd changes: no drop-in, no probe
             sshd left, and the classic login still works;
@@ -44,6 +45,10 @@ check:
   stray     an sshd that systemd does not track holds the ssh port (what a restart of
             ssh.service by needrestart in the middle of a run left on a fresh Ubuntu VPS): the
             next run ends it, and ssh.service binds the port again;
+  jump      a changed sshd setting on a host that only a jump host reaches (a second box of the
+            image; the host's name resolves only there): the probe and the login after the switch
+            both go through it, so the run finishes without a rollback, and the login is a new one
+            although the connection's options name a control socket;
   manual    a changed sshd setting with the manual probe: the run waits until a login on the
             probe port (opened in the firewall for it) comes, then switches; a rerun changes
             nothing;
@@ -141,7 +146,12 @@ RUN apt-get update \\
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -s /bin/bash -G sudo admin && usermod -p '*' admin \\
  && useradd -m -s /bin/bash nosudo && usermod -p '*' nosudo \\
- && echo 'admin ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/admin && chmod 0440 /etc/sudoers.d/admin
+ && useradd -m -s /bin/bash onecommand && usermod -p '*' onecommand \\
+ && useradd -m -s /bin/bash -G sudo locked && usermod -p '*' locked \\
+ && useradd -m -s /bin/bash -G sudo haspassword && echo haspassword:paseka-ci | chpasswd \\
+ && echo 'admin ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/admin \\
+ && echo 'onecommand ALL=(ALL) NOPASSWD:/usr/bin/true' > /etc/sudoers.d/onecommand \\
+ && chmod 0440 /etc/sudoers.d/admin /etc/sudoers.d/onecommand
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 """
@@ -307,14 +317,15 @@ class Suite:
         self.passed.append(f"{name}: {detail}")
         print(f"ok {name}: {detail}", flush=True)
 
-    def playbook(self, name: str, key: str, extra: dict, timeout: float = 1800, background: bool = False):
+    def playbook(self, name: str, key: str, extra: dict, timeout: float = 1800, background: bool = False,
+                 host: str | None = None, ssh_args: str = ""):
         inventory = self.tmp / "inventory.ini"
         inventory.write_text(
             "[hosts]\n"
-            f"target ansible_host={self.box.ip} ansible_user={ADMIN} "
+            f"target ansible_host={host or self.box.ip} ansible_user={ADMIN} "
             f"ansible_ssh_private_key_file={self.tmp / key} ansible_ssh_executable={self.ssh} "
             "ansible_ssh_common_args='-F none -o StrictHostKeyChecking=no "
-            "-o UserKnownHostsFile=/dev/null' ansible_ssh_transfer_method=piped "
+            f"-o UserKnownHostsFile=/dev/null {ssh_args}' ansible_ssh_transfer_method=piped "
             "ansible_pipelining=true ansible_python_interpreter=/usr/bin/python3\n"
         )
         variables = {
@@ -487,6 +498,14 @@ class Suite:
                             "root will not be allowed to log in over ssh")
         self.expect_refusal("refused-no-sudo", "classic", {"paseka_hardening_admin_user": "nosudo"},
                             "nosudo may not use sudo")
+        self.expect_refusal("refused-one-command", "classic", {"paseka_hardening_admin_user": "onecommand"},
+                            "onecommand may use sudo only for some commands")
+        self.expect_refusal("refused-no-password", "classic", {"paseka_hardening_admin_user": "locked"},
+                            "locked cannot use sudo")
+        # An account with a password passes the sudo checks: the run stops at the check after them.
+        self.expect_refusal("refused-allow-users", "classic",
+                            {"paseka_hardening_admin_user": "haspassword", "paseka_hardening_ssh_allow_users": [ADMIN]},
+                            "paseka_hardening_ssh_allow_users must hold haspassword")
 
     def lockout(self) -> None:
         # The controller's private key does not match the .pub beside it (the owner copied the
@@ -630,6 +649,12 @@ class Suite:
         self.box.run("systemctl is-active apt-daily-upgrade.timer apt-daily.timer")
         self.box.run("unattended-upgrade --dry-run", timeout=600)
         self.ok("updates", "periodic update and unattended upgrade on, timers enabled, dry run passes")
+
+    def max_auth_tries(self, name: str, want: int) -> str:
+        got = self.box.run(f"{self.sshd()} -T -f /etc/ssh/paseka/sshd_config | grep -i '^maxauthtries '").stdout.strip().lower()
+        if got != f"maxauthtries {want}":
+            raise Failure(f"{name}: {got}")
+        return got
 
     def idempotent(self, name: str, extra: dict) -> None:
         rc, out = self.playbook(name, "pq", extra)
@@ -803,6 +828,28 @@ class Suite:
             raise Failure("stray: no post-quantum login after the run")
         self.ok("stray", f"the untracked sshd was ended; ssh.service (pid {main_pid}) holds port 22")
 
+    def jump(self) -> None:
+        hop = Box(self.image, "paseka-hardening-jump")
+        try:
+            hop.put(f"/home/{ADMIN}/.ssh/authorized_keys", self.classic_pub + "\n", owner=ADMIN)
+            hop.run(f"echo '{self.box.ip} paseka-target' >> /etc/hosts")
+            proxy = (f"{self.ssh} -F none -i {self.tmp / 'classic'} -o BatchMode=yes -o StrictHostKeyChecking=no "
+                     f"-o UserKnownHostsFile=/dev/null -W %h:%p {ADMIN}@{hop.ip}")
+            rc, out = self.playbook("jump", "pq", {"paseka_hardening_ssh_max_auth_tries": 5},
+                                    host="paseka-target", ssh_args=f'-S {self.tmp / "mux"} -o ProxyCommand="{proxy}"')
+        finally:
+            hop.remove()
+        if rc != 0:
+            raise Failure(f"jump: exit {rc}:\n{out[-8000:]}")
+        self.max_auth_tries("jump", 5)
+        logins = self.box.run("journalctl -q --no-pager -o cat _SYSTEMD_INVOCATION_ID="
+                              "$(systemctl show -p InvocationID --value ssh.service)").stdout
+        if f"Accepted publickey for {ADMIN} " not in logins:
+            raise Failure(f"jump: the switched sshd was never logged in to:\n{logins[-3000:]}")
+        if self.login().returncode != 0:
+            raise Failure("jump: no post-quantum login after the switch")
+        self.ok("jump", "sshd switched on a host that only a jump host reaches, no rollback")
+
     def manual(self) -> None:
         extra = {"paseka_hardening_probe": "manual", "paseka_hardening_admin_pubkeys": [self.pq_pub],
                  "paseka_hardening_ssh_max_auth_tries": 4}
@@ -828,9 +875,7 @@ class Suite:
         self.check_reloads("manual", out)
         if proc.returncode != 0:
             raise Failure(f"manual: exit {proc.returncode}:\n{out[-6000:]}")
-        got = self.box.run(f"{self.sshd()} -T -f /etc/ssh/paseka/sshd_config | grep -i '^maxauthtries '").stdout.strip().lower()
-        if got != "maxauthtries 4":
-            raise Failure(f"manual: {got}")
+        got = self.max_auth_tries("manual", 4)
         if self.login().returncode != 0:
             raise Failure("manual: no post-quantum login after the switch")
         self.ok("manual", f"waited for the owner's login on port {PROBE_PORT} (opened for it), then switched: {got}")
@@ -891,6 +936,7 @@ class Suite:
             self.dashboard()
             self.upgrade()
             self.stray()
+            self.jump()
             self.manual()
             self.ban()
             self.reload_check()

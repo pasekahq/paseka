@@ -15,8 +15,12 @@ pub const ENTRY: &str = "CLOUDFLARE_R2_BACKUP";
 pub const COMMENT: &str = "R2 backup target, set up from CLOUDFLARE_API_TOKEN";
 /// The stash entry of the token the target is derived from.
 pub const TOKEN: &str = "CLOUDFLARE_API_TOKEN";
+/// Fewest characters of a bucket name.
+pub const MIN_BUCKET_CHARS: usize = 3;
 /// Most characters of a bucket name.
 pub const MAX_BUCKET_CHARS: usize = 63;
+/// What [`valid_bucket`] refuses, as a line's end.
+pub const BUCKET_RULE: &str = "must be 3 to 63 of a-z, 0-9 and -, with no - at either end";
 
 /// `paseka-<host>` of the machine's `hostname`: lowercased, every character outside `[a-z0-9-]`
 /// turned into `-`, cut to [`MAX_BUCKET_CHARS`], without the trailing `-` R2 refuses.
@@ -35,6 +39,17 @@ pub fn bucket_name(hostname: &str) -> String {
         .take(MAX_BUCKET_CHARS)
         .collect();
     name.trim_end_matches('-').to_owned()
+}
+
+/// Whether `name` is a bucket name R2 takes: [`MIN_BUCKET_CHARS`] to [`MAX_BUCKET_CHARS`] of
+/// `[a-z0-9-]` with no `-` at either end.
+pub fn valid_bucket(name: &str) -> bool {
+    (MIN_BUCKET_CHARS..=MAX_BUCKET_CHARS).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
 }
 
 /// R2's S3 endpoint of the account `account_id`.
@@ -92,8 +107,8 @@ impl Target {
     ///
     /// # Errors
     /// One line naming what is wrong, never a value: not a JSON object, a field missing or not a
-    /// non-empty string without whitespace, an endpoint not `https://`, a bucket outside
-    /// `[a-z0-9-]`.
+    /// non-empty string without whitespace, an endpoint not `https://`, a bucket that is not a
+    /// [`valid_bucket`].
     pub fn parse(text: &str) -> Result<Self, String> {
         let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(text.as_bytes()) else {
             return Err("the value is not a JSON object".to_owned());
@@ -115,12 +130,8 @@ impl Target {
         if !target.endpoint.starts_with("https://") || target.endpoint.ends_with('/') {
             return Err("endpoint must be https://<host> without a trailing /".to_owned());
         }
-        if !target
-            .bucket
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
-            return Err("bucket must hold only a-z, 0-9 and -".to_owned());
+        if !valid_bucket(&target.bucket) {
+            return Err(format!("bucket {BUCKET_RULE}"));
         }
         Ok(target)
     }
@@ -147,6 +158,23 @@ mod tests {
         let long = bucket_name(&"h".repeat(80));
         assert_eq!(long.chars().count(), MAX_BUCKET_CHARS);
         assert!(long.starts_with("paseka-hhh"));
+    }
+
+    #[test]
+    fn a_bucket_name_is_3_to_63_of_the_allowed_characters_without_a_hyphen_at_an_end() {
+        let longest = "a".repeat(MAX_BUCKET_CHARS);
+        for name in ["paseka", "paseka-old-host1", "1-a", longest.as_str()] {
+            assert!(valid_bucket(name), "{name}");
+        }
+        let long = "a".repeat(MAX_BUCKET_CHARS + 1);
+        for name in [
+            "", "ab", "Paseka", "a_b", "a.b", "a b", "--help", "abc-", &long,
+        ] {
+            assert!(!valid_bucket(name), "{name}");
+        }
+        for host in ["", "host.", "Example-Host1", &"h".repeat(80)] {
+            assert!(valid_bucket(&bucket_name(host)), "{host}");
+        }
     }
 
     #[test]

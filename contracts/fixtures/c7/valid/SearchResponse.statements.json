@@ -1,0 +1,39 @@
+{
+  "facts": [
+    {
+      "fact": "Ada Example prefers short answers.",
+      "entity": "ada-example",
+      "valid_from": 1700000000,
+      "source_ref": "s12-t3",
+      "score": 0.03,
+      "fact_id": "f12",
+      "kind": "person",
+      "source_kind": "agent",
+      "proof_count": 4,
+      "statements": {
+        "first": "agent",
+        "owner": 1,
+        "agents": 2,
+        "other": 0,
+        "unknown": 1
+      }
+    },
+    {
+      "fact": "Ada Example owns a boat.",
+      "entity": "ada-example",
+      "valid_from": 1700000000,
+      "source_ref": "msg:42",
+      "score": 0.02,
+      "fact_id": "f13",
+      "kind": "person",
+      "source_kind": "raw",
+      "proof_count": 2,
+      "statements": {
+        "owner": 0,
+        "agents": 0,
+        "other": 1,
+        "unknown": 1
+      }
+    }
+  ]
+}

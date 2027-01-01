@@ -2,7 +2,7 @@
 //! or a tar archive whose program is in the package's `bin/`, records its sha256 and leaves the
 //! plugin off; it is listed and turned on, and its program runs from the package, not from the
 //! host's directory, also after an upgrade replaced that directory. Installing the same package
-//! again changes nothing; `paseka plugin remove` removes it with its program. Fictional data only.
+//! again changes no file and turns a plugin that is on on again; `paseka plugin remove` removes it with its program. Fictional data only.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -16,6 +16,7 @@ use std::process::{Command, Output};
 use common::packages::settings_in;
 use paseka_contracts::generated::c12::Face;
 use paseka_core::plugins::install::{self, OWN_DIR};
+use paseka_core::plugins::registry::Registry;
 use paseka_core::plugins::{Host, Settings};
 use serde_json::{Map, json};
 
@@ -181,6 +182,48 @@ fn a_folder_installs_off_runs_from_the_package_and_survives_an_upgrade() {
     assert_eq!(again.sha256, installed.sha256);
 }
 
+/// Issue 1235, ADR-0177 section 3.
+#[test]
+fn an_install_says_which_secret_the_stash_lacks_and_how_to_get_it() {
+    let scratch = Scratch::new("secrets");
+    let root = &scratch.0;
+    let settings = settings(root, "one");
+    let source = package(root);
+    let toml = format!(
+        "{TOML}\n[rights]\nsecrets = [\"MINE_KEY\", \"MINE_OTHER\"]\n\n[connector]\n\
+         secrets = [\"MINE_KEY\", \"MINE_OTHER\"]\nhosts = [\"api.example.test:443\"]\n\
+         guide_en = [\"Open the key page.\", \"Copy the key.\"]\n\
+         guide_links = [\"https://example.test/keys\", \"\"]\n"
+    );
+    fs::write(source.join("plugin.toml"), toml).unwrap();
+    let config = write_config(root, &settings);
+    let stash = root.join("stash");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!("{text}\n[stash]\ndir = \"{}\"\n", stash.display()),
+    )
+    .unwrap();
+    let secret = paseka_stash::Secret {
+        name: "MINE_KEY".to_owned(),
+        comment: String::new(),
+        value: "synthetic".to_owned(),
+    };
+    paseka_stash::Store::new(&stash).put(&secret, 1).unwrap();
+
+    let out = cli(&settings, &config, &["install", source.to_str().unwrap()]);
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.contains(
+            "\nthe stash has no MINE_OTHER: send /secret MINE_OTHER\n  \
+             1. Open the key page. https://example.test/keys\n  2. Copy the key.\n"
+        ),
+        "{said}"
+    );
+    assert!(!said.contains("/secret MINE_KEY"), "{said}");
+    assert!(!said.contains("synthetic"), "{said}");
+}
+
 #[test]
 fn an_archive_installs_a_release_name_is_refused_and_remove_takes_it_away() {
     let scratch = Scratch::new("archive");
@@ -310,6 +353,62 @@ fn an_install_that_cannot_ask_the_host_or_turn_the_plugin_on_again_fails() {
     assert!(shown.starts_with("updated mine 0.1.2 sha256 "), "{shown}");
     assert!(!shown.contains("it is o"), "{shown}");
     assert!(err.contains("turning it on again failed"), "{err}");
+}
+
+/// A migration that failed for a passing reason runs when the same install is repeated.
+#[test]
+fn the_same_install_again_runs_the_migration_that_failed() {
+    let scratch = Scratch::new("migrate-again");
+    let root = &scratch.0;
+    let source = package(root);
+    let settings = settings(root, "release");
+    let config = write_config(root, &settings);
+    let source_arg = source.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = cli(&settings, &config, args);
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let registered = || {
+        let registry = Registry::open(&settings.state.join("host.sqlite")).unwrap();
+        let row = registry.plugin("mine").unwrap().unwrap();
+        (row.version, row.enabled)
+    };
+    assert_eq!(run(&["install", source_arg]).0, Some(0));
+    assert_eq!(run(&["enable", "mine"]).0, Some(0));
+
+    let toml = TOML.replace("version = \"0.1.0\"", "version = \"0.1.1\"");
+    fs::write(source.join("plugin.toml"), toml).unwrap();
+    let busy = root.join("busy");
+    // Its migration fails while `busy` is there.
+    let program = format!(
+        "#!/bin/sh\nread -r _\n[ -e '{}' ] && exit 1\n\
+         echo '{{\"type\":\"response\",\"ok\":true,\"result\":{{}}}}'\n",
+        busy.display()
+    );
+    fs::write(source.join("bin/paseka-plugin-mine"), program).unwrap();
+    fs::write(&busy, "").unwrap();
+    for word in ["updated", "unchanged"] {
+        let (code, shown, err) = run(&["install", source_arg]);
+        assert_eq!(code, Some(1), "{shown}{err}");
+        assert!(shown.starts_with(&format!("{word} mine 0.1.1 ")), "{shown}");
+        assert!(!shown.contains("it is on"), "{shown}");
+        assert!(err.contains("run the same install again"), "{err}");
+        assert_eq!(registered(), ("0.1.0".to_owned(), true));
+    }
+
+    fs::remove_file(&busy).unwrap();
+    let (code, shown, err) = run(&["install", source_arg]);
+    assert_eq!(code, Some(0), "{shown}{err}");
+    assert!(shown.starts_with("unchanged mine 0.1.1 "), "{shown}");
+    assert!(
+        shown.contains("it is on and runs this package now"),
+        "{shown}"
+    );
+    assert_eq!(registered(), ("0.1.1".to_owned(), true));
 }
 
 #[test]

@@ -12,14 +12,16 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use fake_gateway::{FakeGateway, Scratch, json_bytes};
-use journal_turns::{append_turn, find};
+use fake_gateway::{FakeGateway, Scratch, error, json_bytes, text_block};
+use journal_turns::{append_turn, find, text};
+use paseka_engine::agent::{Ended, Outcome};
 use paseka_engine::journal::search::{MessageRole, Search, Sort};
 use paseka_engine::journal::{Journal, Turn, unix_now};
 use paseka_engine::policy::{Origin, Sender};
 use paseka_engine::tools::{
     ArchiveSearch, Context, Forget, Interrupt, Output, Registry, SessionSearch,
 };
+use paseka_engine::wire::c4g::{Block, BlockType, Message, Role, StopReason};
 use paseka_engine::wire::{c7, c10};
 use paseka_engine::zone::parse_utc;
 use paseka_engine::{archive, garden};
@@ -161,6 +163,7 @@ fn found() -> Vec<c7::Fact> {
         expires_at: None,
         pinned: None,
         proof_count: None,
+        statements: None,
         recheck_before_acting: None,
         unprocessed: id.starts_with("seed:").then_some(true),
         passage: None,
@@ -228,12 +231,12 @@ impl History {
             )))
             .unwrap();
         registry
-            .register(Box::new(SessionSearch::new(self.path(), session)))
+            .register(Box::new(SessionSearch::new(self.path(), turn)))
             .unwrap();
         registry
             .register(Box::new(ArchiveSearch::new(
                 self.path(),
-                session,
+                turn,
                 self.garden.clone(),
                 None,
             )))
@@ -265,12 +268,6 @@ impl History {
 
 fn answer(out: &Output) -> Value {
     serde_json::from_str(&out.content).unwrap()
-}
-
-/// The text of an error answer.
-fn error(out: &Output) -> String {
-    assert!(out.is_error, "{}", out.content);
-    answer(out)["error"].as_str().unwrap().to_owned()
 }
 
 /// A garden session with messages 1 and 2 and a side session with messages 3 and 4, all
@@ -501,6 +498,100 @@ fn query_lists_candidate_refs_within_its_filters_and_marks_nothing() {
     for n in 1..=4 {
         assert_eq!(history.journal.marks(n).unwrap(), []);
     }
+}
+
+/// The call `id` of tool `name` with `input` and its result `content`.
+fn exchange(id: &str, name: &str, input: Value, content: String) -> (Block, Block) {
+    let Value::Object(input) = input else {
+        panic!("not an object: {input}")
+    };
+    let call = Block {
+        r#type: BlockType::ToolUse,
+        text: None,
+        id: Some(id.into()),
+        name: Some(name.into()),
+        input: Some(input),
+        ..text_block("")
+    };
+    let result = Block {
+        r#type: BlockType::ToolResult,
+        text: None,
+        id: Some(id.into()),
+        content: Some(content),
+        ..text_block("")
+    };
+    (call, result)
+}
+
+#[test]
+fn the_calls_and_answers_of_forget_are_found_by_no_search_and_those_beside_them_are() {
+    let (mut history, garden, side) = two_sessions();
+    let listed = history.forget(garden, OWNER, json!({"query": "fence seedlings"}));
+    assert!(listed.content.contains("fence"), "{}", listed.content);
+    let mark = json!({"refs": ["c8:1", "c8:2"], "reason": "The orchard fence plan is off."});
+    let marked = history.forget(garden, OWNER, mark.clone());
+    assert_eq!(answer(&marked)["marked"], 2);
+
+    let (list_call, list_result) = exchange(
+        "c1",
+        "forget",
+        json!({"query": "fence seedlings"}),
+        listed.content,
+    );
+    let (other_call, other_result) = exchange(
+        "c2",
+        "terminal",
+        json!({"command": "cat harvest.txt"}),
+        "Twelve pumpkins.".into(),
+    );
+    let (mark_call, mark_result) = exchange("c3", "forget", mark, marked.content);
+    let message = |role, content| Message { role, content };
+    let turn = history.journal.next_turn(garden).unwrap();
+    let out = Outcome {
+        messages: vec![
+            message(
+                Role::Assistant,
+                vec![text_block("Looking it up."), list_call, other_call],
+            ),
+            message(Role::User, vec![list_result, other_result]),
+            message(Role::Assistant, vec![mark_call]),
+            message(Role::User, vec![mark_result]),
+            text(Role::Assistant, "Done."),
+        ],
+        steps: vec![],
+        ended: Ended::Stopped(StopReason::End),
+        compacted: None,
+    };
+    history
+        .journal
+        .append(
+            turn,
+            &[text(Role::User, "Forget that plan.")],
+            &out,
+            AT + 200,
+        )
+        .unwrap();
+
+    for words in ["fence", "seedlings", "orchard"] {
+        assert_eq!(history.found(&find(words)), [0; 0], "{words}");
+        let found = history.call(side, OWNER, "archive_search", json!({"query": words}));
+        assert!(!found.content.contains("c8:"), "{}", found.content);
+    }
+    let read = history.call(
+        side,
+        OWNER,
+        "session_search",
+        json!({"session_id": garden.to_string()}),
+    );
+    assert!(!read.is_error, "{}", read.content);
+    for words in ["fence", "seedlings", "orchard"] {
+        assert!(!read.content.contains(words), "{}", read.content);
+    }
+
+    assert_eq!(history.found(&find("looking")), [6]);
+    assert_eq!(history.found(&find("harvest")), [6]);
+    assert_eq!(history.found(&find("pumpkins")), [7]);
+    assert_eq!(history.found(&find("forget")), [5, 6, 7, 8, 9]);
 }
 
 #[test]

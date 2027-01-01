@@ -1,0 +1,11 @@
+{
+  "entity": "bob-sample",
+  "identifier": {
+    "type": "telegram_user",
+    "value": "1000000001"
+  },
+  "source_ref": "archive:412",
+  "view": {
+    "person": "p-bob"
+  }
+}

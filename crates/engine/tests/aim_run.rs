@@ -15,11 +15,11 @@
 mod aim_sources_setup;
 mod fake_archive;
 mod fake_gateway;
+mod fake_hive;
 mod fake_host;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,10 +32,11 @@ use fake_gateway::{
     Answer, FakeGateway, Request, Scratch, gateway_error, json_bytes, last_user_texts, request,
     route, stop, text as text_event, text_step, text_step_of, turns, usage,
 };
+use fake_hive::{recorded, scripted_hive};
 use fake_host::{FakeHost, Goals, History, LOST, REFUSED};
 use paseka_contracts::config::Language;
 use paseka_engine::aim_people::{self, People};
-use paseka_engine::aim_run::{self, Collection, Connectors, HiveCli, Outcome, Run, Settings};
+use paseka_engine::aim_run::{self, Collection, Connectors, Outcome, Run, Settings};
 use paseka_engine::aim_sources::{Cursor, Ledger, Status};
 use paseka_engine::config::Config;
 use paseka_engine::gateway::Client;
@@ -1129,6 +1130,14 @@ fn the_users_word_closes_a_goal_with_its_closing_line_and_not_done_reopens_it() 
 
     assert_eq!((first.moved, second.moved), (1, 1));
     assert_eq!(world.state(7), "open");
+    // The line is written before the state, so nobody reads a closed goal without it.
+    let ops: Vec<Value> = world.writes().iter().map(|w| w["op"].clone()).collect();
+    assert_eq!(
+        ops.iter()
+            .filter(|op| *op == "aim_append" || *op == "aim_state")
+            .collect::<Vec<_>>(),
+        ["aim_append", "aim_state", "aim_append", "aim_state"]
+    );
     let asked = prompt(&model, 1);
     let done = &asked[asked.find("<done").unwrap()..asked.find("</done>").unwrap()];
     assert!(done.contains("The bank account is open"), "{asked}");
@@ -1306,56 +1315,6 @@ fn a_source_kept_in_its_two_week_window_keeps_it_until_a_full_read() {
     let full = cursor(&world.ledger(), "dialogue");
     assert_eq!(full.seq, 3);
     assert!(full.at.is_some(), "{full:?}");
-}
-
-/// A hive CLI at `scratch/hive` that records each call's arguments on one line and
-/// `HIVE_CONFIG` on the next in `scratch/calls`, and answers `create` as the hive does: the card
-/// `card-<n>` of the `n`-th distinct idempotency key, the same card for a key it saw.
-fn scripted_hive(scratch: &Scratch) -> (HiveCli, PathBuf) {
-    let calls = scratch.path("calls");
-    let keys = scratch.path("keys");
-    let script = scratch.path("hive");
-    let body = format!(
-        "#!/bin/sh\nprintf '%s|' \"$@\" >> '{calls}'\necho >> '{calls}'\n\
-         echo \"$HIVE_CONFIG\" >> '{calls}'\n[ \"$1\" = create ] || exit 0\n\
-         for arg in \"$@\"; do case \"$arg\" in --idem=*) idem=\"${{arg#--idem=}}\" ;; esac; done\n\
-         touch '{keys}'\nn=$(grep -nxF \"$idem\" '{keys}' | cut -d: -f1)\n\
-         if [ -z \"$n\" ]; then echo \"$idem\" >> '{keys}'; n=$(grep -c '' '{keys}'); fi\n\
-         echo \"{{\\\"id\\\": \\\"card-$n\\\"}}\"\n",
-        calls = calls.display(),
-        keys = keys.display()
-    );
-    fs::write(&script, body).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    let cli = HiveCli {
-        argv: vec![script.to_str().unwrap().to_owned()],
-        config: scratch.path("hive.toml"),
-    };
-    (cli, calls)
-}
-
-/// The arguments of each call the scripted hive CLI recorded in `calls`, and the `HIVE_CONFIG`
-/// of each.
-fn recorded(calls: &Path) -> (Vec<Vec<String>>, Vec<String>) {
-    let text = fs::read_to_string(calls).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
-    let args = lines
-        .iter()
-        .step_by(2)
-        .map(|l| {
-            l.trim_end_matches('|')
-                .split('|')
-                .map(str::to_owned)
-                .collect()
-        })
-        .collect();
-    let configs = lines
-        .iter()
-        .skip(1)
-        .step_by(2)
-        .map(|l| (*l).to_owned())
-        .collect();
-    (args, configs)
 }
 
 #[test]

@@ -19,7 +19,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   request a known `Host`, every change `application/json` and, with an `Origin`, a known one.
   A consent callback without the session cookie, which a `SameSite=Strict` cookie never brings
   on the consent page's cross-site redirect, gets one page that reloads it from this origin
-  (`paseka_bounced=1`); the host gets the session's sha256 id, never the token.
+  with only its `state`, `code` and `error` (`paseka_bounced=1`); the host gets the session's sha256 id, never the token.
   Never log a token, a cookie, a request body or a host answer.
 - **The web client** lives in `crates/dashboard/src/web/`, embedded deflated (ADR-0196): vanilla JS and
   CSS, no build step, no npm, no CDN, no web font, no inline script or style (the CSP is
@@ -85,14 +85,16 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   never a create, steer or cancel. It is started by the first request and stopped after 10 minutes
   without one (`QUIET`), which is no failure. While the reader cannot start or ended without an answer, the
   CLI serves for 60 s (`board --json`; `inspect <id> --json --no-github` and `file <id> REPORT.md`,
-  one card at a time); a reader silent for 20 s is stopped. The board is read at most once per
+  one card at a time); a reader silent for 20 s is stopped and the next read starts another, until a second
+  one in a row is as silent, after which the CLI serves too. The board is read at most once per
   15 s, in the background once a snapshot exists: `/api/home` and `/api/board` always answer from
   the snapshot (`refreshing`, `age_s`, `updated_local`, Home's `board_refreshing`), and `warm`
   reads the first one at start, by the CLI, so that no reader runs until somebody looks. A card opens read only (`GET /api/board/card/<id>`,
   `#/board/<id>`): the reader's dashboard view of `inspect` and the card's REPORT.md, cards in
   parallel, not cached, the answer built field by field in `board::card_view` (no prompt, pid,
   unit, path or token count). The hive places each card; this crate only splits two of its
-  columns into five and writes every time as the install's wall time.
+  columns into five and writes every time as the install's wall time. `start_latency` of `/api/board` is the
+  hive's figures of the last day's head starts (`hive-py/AGENTS.md`, Start latency), absent without any.
 - **The core's prompts** (ADR-0138): with `engine.c6_socket` set, `src/engine.rs` asks the
   engine's C6 `core_prompts`, `core_prompt`, `core_prompt_set`, `core_prompt_restore` and
   `core_prompt_decide`; the engine keeps the store, this daemon checks each answer against C6 and adds
@@ -125,7 +127,7 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   framework, async runtime or TLS crate; a new one needs an ADR.
 - **Round trips and transport** (ADR-0146): `GET /api/bootstrap` gives the session, settings and
   plugins at once, and the client asks a page's data beside it; `POST /api/plugins/<p>/calls`
-  passes 1 to 32 calls to the host one by one, unchanged, and the client merges a view's
+  passes 1 to 32 calls to the host one by one, unchanged, within `BATCH_DEADLINE` together, and the client merges a view's
   identical calls into one batch. The embedded files go out as their stored deflate streams
   (`src/assets.rs`), inflated for a client without gzip, and are named in `index.html` with
   `?v=<assets::version>`, served `immutable` with that version and `no-cache` without it; JSON answers of 1 KiB or more go compressed to a client that takes gzip.

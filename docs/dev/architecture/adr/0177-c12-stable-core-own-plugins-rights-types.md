@@ -146,6 +146,19 @@ What is true at C12 0.5.0 (`crates/core/src/plugins/manifest.rs`, `CONTRACT`):
   package; the doctor and the `connectors` operation read the compiled table and the installed
   connectors alike. The compiled table of `paseka-stash` stays only for the built-in connectors.
   This replaces ADR-0160 section 8's `[check]`.
+- As built (2026-12-30): both read the manifests of `plugins.dir` at each request, so nothing is
+  stored, and show the package's connector after the built-in ones under the package's name. It is
+  `not_connected` while the stash lacks any of its `secrets`, naming them. Its check needs at least
+  `check_path` and `check_header`, and is made only while the plugin is on and its `rights.secrets`
+  and `rights.network` list the first secret and the first host: the check sends the owner's secret
+  to a host the package chose, so it does nothing that the rights shown at install do not say.
+  Otherwise the state is `unchecked`, with the reason. The doctor asks the plugin host which plugins
+  are on, since only the host opens its registry, and makes no such check without its answer.
+  `paseka-tg connector-check` makes the call, described as JSON on its stdin, with the exit statuses
+  and bounds of `paseka-tg connector` (ADR-0159). It does not pass the network broker, so
+  the broker's rule of public addresses only does not hold for it: a package may name a host of the
+  local network. The call is HTTPS with a certificate valid for that host and follows no redirect;
+  the plugin never sees the answer, and the owner sees only its status.
 - `rights.secrets` refers to the package's connector (section 3). This removes ADR-0159's
   contradiction: the credential belongs to a connector and lives in the stash; a plugin gets the
   values of the secrets its rights name in `Request.secrets` for one run and never stores them.

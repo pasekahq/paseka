@@ -5,7 +5,8 @@
 //! services in the request's language, the consent page and its single-use state, and no secret
 //! in any answer. Then `connector_custom_add`, with an api source's registration through the
 //! client's answer, `connector_custom_remove` and `connector_custom_recipe`, which the copied
-//! wrapper checks (ADR-0193 sections 2, 10 and 12), on an in-process host.
+//! wrapper checks (ADR-0193 sections 2, 10 and 12), on an in-process host. Then the connector that
+//! a package declares (ADR-0177 section 5), in the host's answer and in the doctor's lines.
 
 mod common;
 
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use common::checks::{
     CALENDAR, Checks, GMAIL, KEYS, SECRETS, google_scope, put, put_google, put_keys, tg_beside,
 };
-use common::packages::settings;
+use common::packages::{head, settings, tool, write_package};
 use common::{Scratch, client_request};
 use paseka_contracts::generated::c11::Transport;
 use paseka_contracts::generated::c12::RefusalCode;
@@ -30,6 +31,8 @@ use paseka_contracts::plugin_client::{
 };
 use paseka_core::connectors::{Api, discover};
 use paseka_core::plugins::client;
+use paseka_core::plugins::manifest::Package;
+use paseka_core::plugins::package_connector::{Switch, look};
 use paseka_core::plugins::{Host, Settings};
 
 struct Daemon(Child);
@@ -1176,5 +1179,210 @@ fn an_api_registration_that_could_reach_elsewhere_or_hold_no_key_is_invalid_and_
         assert_eq!(refused.code, RefusalCode::Invalid, "{message}");
         assert_eq!(refused.message, message);
         assert!(!dir.join("notes").exists(), "{message}");
+    }
+}
+
+/// The key the synthetic package's check sends.
+const NOTES_KEY: &str = "notes-notes-0000";
+/// The `[rights]` of [`notes`] that cover its check.
+const NOTES_RIGHTS: &str = "\n[rights]\nsecrets = [\"NOTES_KEY\", \"NOTES_ID\"]\n\
+    network = [\"*.notes.example.invalid:443\"]\n";
+/// The `[connector]` of [`notes`] without its check.
+const NOTES_CONNECTOR: &str = "\n[connector]\nsecrets = [\"NOTES_KEY\", \"NOTES_ID\"]\n\
+    hosts = [\"api.notes.example.invalid:443\"]\n\
+    guide_en = [\"Open the key page:\", \"Send the key with /secret.\"]\n\
+    guide_links = [\"https://notes.example.invalid/keys\", \"\"]\n";
+/// The check of [`notes`].
+const NOTES_CHECK: &str = "check_what_en = \"the signed-in\\nuser\"\ncheck_method = \"GET\"\n\
+    check_path = \"/v1/me\"\ncheck_header = \"Authorization\"\ncheck_prefix = \"Bearer \"\n";
+
+/// The `plugin.toml` of the product `notes` with `rights` and `connector`.
+fn notes(rights: &str, connector: &str) -> String {
+    head("notes", "product") + &tool("fake_context", "read") + rights + connector
+}
+
+/// The entries of the host's English answer named `notes`, checked to hold no key.
+fn notes_now(socket: &Path) -> Vec<ConnectorEntry> {
+    let entries = connectors_in(socket, Lang::En);
+    let text = serde_json::to_string(&entries).expect("encode");
+    assert!(!text.contains(NOTES_KEY), "the key is in the answer");
+    entries.into_iter().filter(|e| e.name == "notes").collect()
+}
+
+/// The doctor's lines of `notes` on the config of [`serve`] in `dir`, its checks sent to `url`.
+fn notes_lines(dir: &Path, url: &str) -> Vec<String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_paseka-inbox"))
+        .args(["doctor", "--config"])
+        .arg(dir.join("paseka.toml"))
+        .env("PASEKA_CONNECTOR_TEST_URL", url)
+        .env("PATH", dir)
+        .env("HOME", dir)
+        .env("XDG_RUNTIME_DIR", dir)
+        .output()
+        .expect("run doctor");
+    let text = String::from_utf8(output.stdout).expect("UTF-8");
+    assert!(!text.contains(NOTES_KEY), "the key is in the output");
+    text.lines()
+        .filter(|line| line.contains(" notes: "))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The entry of `notes` in `state` with `secret`, `observed` and `todo`.
+fn notes_entry(
+    state: ConnectorState,
+    secret: &str,
+    observed: &str,
+    todo: Option<&str>,
+) -> ConnectorEntry {
+    let step = |text: &str, links| ConnectorGuideStep {
+        text: text.to_owned(),
+        links,
+    };
+    ConnectorEntry {
+        name: "notes".to_owned(),
+        title: "notes".to_owned(),
+        capabilities: vec![ConnectorCapability::Tools],
+        secret: secret.to_owned(),
+        state,
+        observed: observed.to_owned(),
+        todo: todo.map(str::to_owned),
+        guide: Some(vec![
+            step(
+                "Open the key page:",
+                Some(vec!["https://notes.example.invalid/keys".to_owned()]),
+            ),
+            step("Send the key with /secret.", None),
+        ]),
+        services: None,
+        redirect_uri: None,
+    }
+}
+
+/// Installs `notes` with its rights and its check into the `plugins` of `dir`.
+fn install_notes(dir: &Path) {
+    let toml = notes(NOTES_RIGHTS, &format!("{NOTES_CONNECTOR}{NOTES_CHECK}"));
+    write_package(&dir.join("plugins"), "notes", &toml);
+}
+
+#[test]
+fn a_packages_connector_names_each_missing_secret_and_is_not_checked_while_off() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    let checks = Checks::start();
+    let (_daemon, socket) = serve(&dir.0, &stash, &checks.url);
+    assert_eq!(notes_now(&socket), []);
+    install_notes(&dir.0);
+
+    let none = "not connected: no NOTES_KEY, NOTES_ID in the stash";
+    let entry = notes_entry(ConnectorState::NotConnected, "NOTES_KEY", none, None);
+    assert_eq!(notes_now(&socket), [entry]);
+    assert_eq!(
+        notes_lines(&dir.0, &checks.url),
+        [format!(
+            "ok notes: {none}; send the bot /secret with the name NOTES_KEY (the steps are on \
+             the dashboard's Settings -> Connectors)"
+        )]
+    );
+
+    put(&stash, "NOTES_KEY", NOTES_KEY);
+    let none = "not connected: no NOTES_ID in the stash";
+    let entry = notes_entry(ConnectorState::NotConnected, "NOTES_ID", none, None);
+    assert_eq!(notes_now(&socket), [entry]);
+
+    put(&stash, "NOTES_ID", "notes-id");
+    let off = "in the stash: NOTES_KEY, NOTES_ID; not checked: the plugin is off";
+    let entry = notes_entry(ConnectorState::Unchecked, "NOTES_KEY", off, None);
+    assert_eq!(notes_now(&socket), [entry]);
+    let lines = notes_lines(&dir.0, &checks.url);
+    assert_eq!(lines, [format!("ok notes: {off}")]);
+    let asked = checks.requests.try_recv();
+    assert!(asked.is_err(), "a plugin that is off had its key sent");
+
+    fs::remove_dir_all(dir.0.join("plugins/notes")).expect("remove the package");
+    assert_eq!(notes_now(&socket), []);
+    assert_eq!(notes_lines(&dir.0, &checks.url), [""; 0]);
+}
+
+#[test]
+fn a_packages_connector_is_checked_while_its_plugin_is_on() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    put(&stash, "NOTES_KEY", NOTES_KEY);
+    put(&stash, "NOTES_ID", "notes-id");
+    let checks = Checks::start();
+    let (daemon, socket) = serve(&dir.0, &stash, &checks.url);
+    install_notes(&dir.0);
+    let mut on = client_request(ClientOp::Toggle, Some("notes"));
+    on.enabled = Some(true);
+    assert!(ask(&socket, &on).ok);
+
+    let passed = "connected: the signed-in user at api.notes.example.invalid answered HTTP 200";
+    let entry = notes_entry(ConnectorState::Connected, "NOTES_KEY", passed, None);
+    assert_eq!(notes_now(&socket), [entry]);
+    let head = checks
+        .heads
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the check's request");
+    assert_eq!(head[0], "GET /v1/me HTTP/1.1");
+    let carrying: Vec<String> = (head.iter())
+        .filter(|line| line.contains(NOTES_KEY))
+        .map(|line| line.to_ascii_lowercase())
+        .collect();
+    assert_eq!(carrying, [format!("authorization: bearer {NOTES_KEY}")]);
+    let lines = notes_lines(&dir.0, &checks.url);
+    assert_eq!(lines, [format!("ok notes: {passed}")]);
+
+    checks.answer("401 Unauthorized");
+    let refused = "paseka-tg connector-check: the signed-in user at api.notes.example.invalid \
+                   answered HTTP 401";
+    let todo = "send the bot /secret with the name NOTES_KEY and a key that works";
+    let entry = notes_entry(ConnectorState::Failing, "NOTES_KEY", refused, Some(todo));
+    assert_eq!(notes_now(&socket), [entry]);
+    let lines = notes_lines(&dir.0, &checks.url);
+    assert_eq!(lines, [format!("FAIL notes: {refused}, {todo}")]);
+    assert_eq!(checks.requests.try_iter().count(), 4);
+
+    drop(daemon);
+    let lines = notes_lines(&dir.0, &checks.url);
+    let unknown = "ok notes: in the stash: NOTES_KEY, NOTES_ID; not checked: the plugin host did \
+                   not say whether it is on (";
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with(unknown), "{lines:?}");
+    let asked = checks.requests.try_recv();
+    assert!(asked.is_err(), "a check without the host's answer");
+}
+
+#[test]
+fn a_packages_connector_without_a_check_or_beyond_its_rights_is_not_checked() {
+    let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    put(&stash, "NOTES_KEY", NOTES_KEY);
+    put(&stash, "NOTES_ID", "notes-id");
+    let checked = format!("{NOTES_CONNECTOR}{NOTES_CHECK}");
+    let cases = [
+        (
+            notes(NOTES_RIGHTS, NOTES_CONNECTOR),
+            "the package declares no check",
+        ),
+        (
+            notes(&NOTES_RIGHTS.replace("\"NOTES_KEY\", ", ""), &checked),
+            "the package's rights.secrets does not list NOTES_KEY",
+        ),
+        (
+            notes(&NOTES_RIGHTS.replace("*.notes", "*.other"), &checked),
+            "the package's rights.network does not list api.notes.example.invalid:443",
+        ),
+    ];
+    for (toml, reason) in cases {
+        write_package(&dir.0, "notes", &toml);
+        let package = Package::load(&dir.0.join("notes")).expect("package");
+        let connector = package.manifest.connector.as_ref().expect("[connector]");
+        let found = look(&package, connector, &Switch::On, Some(&stash), None);
+        assert_eq!(found.state, ConnectorState::Unchecked, "{found:?}");
+        assert_eq!(
+            found.observed,
+            format!("in the stash: NOTES_KEY, NOTES_ID; not checked: {reason}")
+        );
     }
 }

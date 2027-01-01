@@ -101,7 +101,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: encoder-e5
-          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/bert/convert.rs', 'crates/infer/src/weights/file.rs', 'crates/infer/src/text/convert.rs') }}
+          key: encoder-e5-${{ hashFiles('ci/encoder_model.py', 'ci/encoder_golden.py', 'ci/requirements-encoder-ref.txt', 'ci/encoder-ref/**', 'crates/infer/src/**', 'crates/garden-embed/src/**') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
         if: steps.cache.outputs.cache-hit != 'true'
         with:
@@ -205,11 +205,15 @@ jobs:
       max-parallel: 20  # runner budget, see mutants-infer
       matrix:
         # 20 shards keep each well under the 315 minutes below: of 12, with 235 mutants each, two
-        # were still running after 240 minutes when run 51782094320 was cancelled.
+        # were still running after 240 minutes when run 51782094320 was cancelled. Dealt out one by
+        # one (`round-robin`): with consecutive mutants a shard was a file or two, and of run
+        # 52970931445 one took 122 minutes and another the whole 315.
         shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     env:
       CARGO_PROFILE_DEV_OPT_LEVEL: "1"
       CARGO_BUILD_JOBS: "2"
+      # Every mutant links the test binaries again; without debug info that is faster.
+      CARGO_PROFILE_DEV_DEBUG: "0"
       # The 6 GiB address-space cap of mutants-infer, for the same reason: shard 4 of #742's run
       # died with the runner ("received a shutdown signal") as mutants-infer (13) did before the
       # cap. A test binary, and the helper it spawns (the limit is inherited), aborts on a failed
@@ -235,6 +239,10 @@ jobs:
       # (embed_backends is in paseka-garden-embed); so the baseline runs here on both packages,
       # as every mutant is tested, and cargo-mutants skips its own. The explicit 120 s test
       # timeout is what the baseline gave before (4 times about 10 s, at least 120 s).
+      # The targets are `--cargo-arg`s, which the build of a mutant gets too: arguments after `--`
+      # reach only its test, and each mutant then built every test binary of the garden, about 45,
+      # to run ten of them. In run 52970931445 a build took 213 s; with these targets only and
+      # without debug info it takes about 65 s, and the same mutants are caught (run 53130625403).
       - name: Baseline of the unmutated tree
         run: >-
           cargo test -p paseka-garden -p paseka-garden-embed --features native --lib --bins
@@ -245,9 +253,11 @@ jobs:
           rc=0
           timeout 315m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
             --test-package paseka-garden-embed --features native --in-diff "$RUNNER_TEMP/garden.diff" \
-            --shard "${{ matrix.shard }}/20" --jobs 2 --baseline skip --timeout 120 \
-            --output mutants-out -- --lib --bins --test worker --test embed_native --test embed_pipe \
-            --test embed_verify --test embed_convert --test embed_backends --test serve --test store || rc=$?
+            --shard "${{ matrix.shard }}/20" --sharding round-robin --jobs 2 --baseline skip --timeout 120 \
+            --output mutants-out --cargo-arg=--lib --cargo-arg=--bins --cargo-arg=--test=worker \
+            --cargo-arg=--test=embed_native --cargo-arg=--test=embed_pipe --cargo-arg=--test=embed_verify \
+            --cargo-arg=--test=embed_convert --cargo-arg=--test=embed_backends --cargo-arg=--test=serve \
+            --cargo-arg=--test=store || rc=$?
           echo "cargo mutants exit $rc"
           case "$rc" in 0 | 2 | 3) ;; *) exit "$rc" ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -313,8 +323,12 @@ jobs:
     env:
       # Every mutant links the test binaries again; without debug info that is faster.
       CARGO_PROFILE_DEV_DEBUG: "0"
-      # The address-space cap of mutants-infer, for the same reason.
-      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=6442450944 --
+      # The address-space cap of mutants-infer, for the same reason, but 2 GiB: nextest runs each test
+      # in a process of its own, four at once, and a mutant that never stops allocating, such as
+      # `from *= ..` in the feedback's `scrub`, grows in each of them. Under 6 GiB they left the
+      # runner 2.3 GiB of its 16, under 2 GiB 9.5 (run 53130625403); the runner of feedback's shard 0
+      # was lost in run 52970931445.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: prlimit --as=2147483648 --
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -326,7 +340,7 @@ jobs:
         with:
           key: mutants
       # The version ci.yml tests with.
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
       - run: cargo install --locked "cargo-mutants@$CARGO_MUTANTS_VERSION"
@@ -357,7 +371,8 @@ jobs:
   # One summary per part. The missed mutants of infer and garden run again with the strong tests: the
   # e5 golden int8 test and the tokenizer parity cases at opt-level 3 for paseka-infer, the whole
   # garden suite for the garden. What survives that, and what the small crates miss at once, is listed
-  # for triage (equivalent, or a test gap to close). The parts run side by side: each second pass may
+  # for triage (equivalent, or a test gap to close). Exit 124 of a second pass is its time limit, and
+  # the summary names what it did not reach; tests that fail without a mutant fail the job. The parts run side by side: each second pass may
   # take its 160 minutes, and one after the other they added up to 5 hours after the last garden shard.
   mutants-survivors:
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || inputs.mutants) }}
@@ -410,28 +425,35 @@ jobs:
           PASEKA_INFER_TOKENIZER_CASES: ${{ github.workspace }}/encoder-e5/ref/parity/e5-cases.jsonl
           PASEKA_INFER_FUZZ_ROUNDS: "2000"
         run: |
+          rc=0
           mapfile -t res < summary/infer/missed.re
           if [ "${#res[@]}" -gt 0 ]; then
             args=(); for r in "${res[@]}"; do args+=(-F "$r"); done
             mkdir -p again
             timeout 160m cargo mutants -p paseka-infer --all-features "${args[@]}" --jobs 2 --timeout-multiplier 4 \
-              --minimum-test-timeout 300 --output again/infer -- -- --include-ignored --skip fuzz_long --skip every_f32 || true
+              --minimum-test-timeout 300 --output again/infer -- -- --include-ignored --skip fuzz_long --skip every_f32 || rc=$?
           fi
           python3 ci/mutants_summary.py survivors summary/infer/missed.txt again/infer summary/infer
+          echo "cargo mutants exit $rc"
+          case "$rc" in 0 | 2 | 3 | 124) ;; *) exit "$rc" ;; esac
       - name: Garden survivors with the whole suite
         if: matrix.part == 'garden'
         env:
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
+          rc=0
           mapfile -t res < summary/garden/missed.re
           if [ "${#res[@]}" -gt 0 ]; then
             args=(); for r in "${res[@]}"; do args+=(-F "$r"); done
             mkdir -p again
             timeout 160m cargo mutants -p paseka-garden -p paseka-garden-embed --test-package paseka-garden \
               --test-package paseka-garden-embed --features native "${args[@]}" --jobs 2 --timeout-multiplier 4 \
-              --minimum-test-timeout 180 --output again/garden || true
+              --minimum-test-timeout 180 --output again/garden || rc=$?
           fi
           python3 ci/mutants_summary.py survivors summary/garden/missed.txt again/garden summary/garden
+          echo "cargo mutants exit $rc"
+          case "$rc" in 0 | 2 | 3 | 124) ;; *) exit "$rc" ;; esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -506,7 +528,7 @@ jobs:
           python3 fuzz/make_seeds.py --repo . --e5 encoder-e5/model/model.paseka-infer \
             --texts encoder-e5/ref/texts/synthetic-664.jsonl --helper target/release/paseka-garden-embed \
             --out "$RUNNER_TEMP/seeds"
-          (cd fuzz/replay && cargo build --release --locked)
+          (cd fuzz/replay && cargo test --release --locked && cargo build --release --locked)
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: corpus
@@ -535,10 +557,15 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
       - name: Minimise what it found
         if: failure()
+        # As in the search: without them the targets that read them crash on every input, and tmin
+        # takes that crash for the finding.
+        env:
+          PASEKA_FUZZ_TOKENIZER_FILE: ${{ runner.temp }}/seeds/tokenizer-only.uiw
+          PASEKA_FUZZ_REPLAY_HELPER: ${{ github.workspace }}/fuzz/replay/target/release/replay_helper
         run: |
           cd fuzz
           for a in ../artifacts/*; do
-            [ -f "$a" ] && timeout 300 cargo fuzz tmin -O "${{ matrix.target }}" "$a" > "$a.tmin.log" 2>&1 || true
+            [ -f "$a" ] && timeout 300 cargo fuzz tmin -O --debug-assertions "${{ matrix.target }}" "$a" > "$a.tmin.log" 2>&1 || true
           done
       # cargo fuzz tmin writes under fuzz/artifacts/<target>/; the artifact below holds only artifacts/.
       - name: Keep the minimised input
@@ -918,10 +945,26 @@ jobs:
           bin/garden-eval --gold "$DIR/gold.jsonl" --corpus "$CORPUS" --files "$DIR/$FILES" --k "$K" \
             --embedder helper --helper bin/paseka-garden-embed --model-dir encoder-e5/model \
             --ort-lib encoder-e5/model/no-onnxruntime.so --threads 2 --out "reports/$LABEL.k$K.json"
+      # The recipe of evals-fast in ci.yml: the sums of the gold file and of the listed corpus files.
+      - name: sha256 of ${{ matrix.dataset.label }}
+        env:
+          LABEL: ${{ matrix.dataset.label }}
+          K: ${{ matrix.k }}
+          DIR: ${{ matrix.dataset.dir }}
+          CORPUS: ${{ matrix.dataset.corpus }}
+          FILES: ${{ matrix.dataset.files }}
+        run: |
+          set -o pipefail
+          {
+            sha256sum < "$DIR/gold.jsonl"
+            LC_ALL=C sort "$DIR/$FILES" | (cd "$CORPUS" && tr '\n' '\0' | xargs -0 sha256sum)
+          } | sha256sum | cut -c1-64 > "reports/$LABEL.k$K.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: evals-long-raw-${{ matrix.dataset.label }}-k${{ matrix.k }}
-          path: reports/${{ matrix.dataset.label }}.k${{ matrix.k }}.json
+          path: |
+            reports/${{ matrix.dataset.label }}.k${{ matrix.k }}.json
+            reports/${{ matrix.dataset.label }}.k${{ matrix.k }}.sha256
           retention-days: 3
           if-no-files-found: error
 
@@ -945,21 +988,34 @@ jobs:
           merge-multiple: true
       # Exit 1 is a failed `gate` entry of the pinned thresholds.toml: the report is written and
       # this job gates nothing, so it is a warning. Exit 2 writes no report.
+      # The records name no commit: release.yml fills in the run's.
       - name: Profile long
+        env:
+          PIN: ${{ needs.evals-long-prep.outputs.pin }}
         run: |
           inputs=()
+          datasets=()
           for f in evals-long/raw/*.json; do
             name=$(basename "$f" .json)
-            inputs+=(--input "${name%.k*}=$f")
+            label=${name%.k*}
+            case "$label" in synthetic-*) origin=synthetic ;; *) origin=public ;; esac
+            inputs+=(--input "$label=$f")
+            datasets+=(--dataset "$label=$origin:$(cat "${f%.json}.sha256")")
           done
+          mkdir -p metrics-evals-long
           rc=0
           paseka-evals/paseka-evals profile long "${inputs[@]}" --thresholds paseka-evals/thresholds.toml \
-            --out evals-long/report.json || rc=$?
+            --out evals-long/report.json --records metrics-evals-long/records.jsonl "${datasets[@]}" \
+            --producer-commit "$PIN" --run-id "evals-long-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --run-source "$GITHUB_REPOSITORY $GITHUB_WORKFLOW evals-long" \
+            --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            || rc=$?
           case "$rc" in
             0) ;;
             1) echo "::warning title=evals-long::a gate entry of the pinned thresholds.toml failed; see report.json" ;;
             *) exit "$rc" ;;
           esac
+          paseka-evals/paseka-evals records validate metrics-evals-long/records.jsonl
       - name: Figures per dataset
         run: |
           figures=$(python3 -I - evals-long/report.json <<'PY'
@@ -991,6 +1047,12 @@ jobs:
         with:
           name: evals-long
           path: evals-long/
+          retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: metrics-evals-long
+          path: metrics-evals-long/
           retention-days: 90
           if-no-files-found: error
 

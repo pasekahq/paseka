@@ -2,14 +2,17 @@ name: Nightly
 
 # ADR-0153, amendment of 2026-12-08 (automation): every night the newest commit of main whose CI
 # (ci.yml on its push) passed becomes the nightly pre-release v0.M.P-nightly.YYYYMMDD, unless a
-# tag v* already names it or a later commit: main did not change. 0.M.P is the release main leads
-# to (ci/release_cycle.py nightly). The date is the one in Europe/Nicosia when the run starts. The
-# tag is annotated and made through the API; a tag pushed with the workflow token starts no
-# workflow, so this run then starts release.yml at the tag by workflow_dispatch, which publishes
+# tag v* already names it or a later commit: main did not change. The workflow token can never tag a
+# commit whose .github/workflows differ from main's (HTTP 403), so only a commit that has main's
+# counts, and right after a change of them the run waits for its CI (ci/nightly_commit.py). 0.M.P is
+# the release main leads to (ci/release_cycle.py nightly). The date is the one in Europe/Nicosia
+# when the run starts. The tag is annotated and made through the API; a tag pushed with the workflow
+# token starts no workflow, so this run then starts release.yml at the tag by workflow_dispatch, which publishes
 # it as a pre-release. A manual run with dry_run only says what it would tag.
 on:
   schedule:
-    # 23:17 UTC, 01:17 in Nicosia in winter: published before the canary's update at about 04:00.
+    # 23:17 UTC, 01:17 in Nicosia in winter. GitHub often starts it hours late, so the canary waits
+    # for it from about 04:00 (NIGHTLY_AT in deploy/canary/paseka-canary.py is this time).
     - cron: "17 23 * * *"
   workflow_dispatch:
     inputs:
@@ -27,7 +30,7 @@ concurrency:
 jobs:
   tag:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 90 # the wait of ci/nightly_commit.py is 75
     permissions:
       contents: write # create the tag
       actions: write # start release.yml at the tag
@@ -45,27 +48,18 @@ jobs:
         run: |
           set -euo pipefail
           say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
-          # The newest of main's last 30 commits whose latest CI run of its push to main succeeded.
-          green=""
-          for sha in $(git rev-list --first-parent -n 30 HEAD); do
-            conclusion=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=main&per_page=1" \
-              --jq '.workflow_runs[0] | "\(.status)/\(.conclusion)"')
-            if [ "$conclusion" = completed/success ]; then green=$sha; break; fi
-            echo "skipped $sha: CI $conclusion"
-          done
-          if [ -z "$green" ]; then
-            echo "::error title=nightly::none of main's last 30 commits has a green CI run of its push"
-            exit 1
-          fi
+          date=$(TZ=Europe/Nicosia date +%Y%m%d)
+          args=()
+          if [ "$DRY_RUN" = true ]; then args=(--no-wait); fi
+          green=$(GITHUB_REPOSITORY=$REPO python3 -I ci/nightly_commit.py "${args[@]}")
           # Main did not change since a tag: one names this commit or a later one of main.
-          for t in $(git tag -l 'v*' --merged HEAD --sort=-creatordate | head -n 20); do
+          for t in $(git tag -l 'v*' --merged refs/remotes/origin/main --sort=-creatordate | head -n 20); do
             commit=$(git rev-list -n 1 "$t")
             if git merge-base --is-ancestor "$green" "$commit"; then
               say "no nightly: $t already names $commit, which has the newest green commit $green"
               exit 0
             fi
           done
-          date=$(TZ=Europe/Nicosia date +%Y%m%d)
           tag=$(git tag -l 'v*' | python3 -I ci/release_cycle.py nightly --date "$date")
           if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
             say "no nightly: $tag exists already"

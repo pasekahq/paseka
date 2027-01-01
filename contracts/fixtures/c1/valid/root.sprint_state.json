@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "sprint_state",
+  "id": "core:sprint_state:6ce54ed0208e221c5d7050d795594fe53e41ae2bf680c785e0af32b6709d53be",
+  "payload": "{\"source\":\"ummanu\",\"sprint\":\"sprint:14\",\"status\":\"stalled\",\"goal\":\"A customer can pay by card.\",\"met\":2,\"total\":5,\"since\":\"2026-01-01T02:30:00Z\",\"reason\":\"Two cards wait for a key.\"}",
+  "source_ts": 1767236400,
+  "trust": "untrusted-source-data",
+  "mac": "1755a1377b16d1cb8b986cfe30225a1c8363a839db376b1b10199ebef5268c43"
+}
