@@ -242,7 +242,12 @@ only merges the cut and the backports and tags the Saturday release.
 
 **Nightly** (`nightly.yml`, daily at 23:17 UTC). The newest of `main`'s last 30 commits whose CI
 run of its push to `main` passed is tagged `v<upcoming>-nightly.<date in Europe/Nicosia>`, unless
-a tag `v*` names it or a later commit of `main` (`main` did not change since).
+a tag `v*` names it or a later commit of `main` (`main` did not change since). Changed on
+2027-01-01: only a commit whose `.github/workflows` are those of `main`'s head counts, since the
+workflow token can tag no other (**Release refs** below). When none of these has passed yet, right
+after a merge that changed the workflows, the run waits for their CI for up to 75 minutes
+(`ci/nightly_commit.py`); before, it tried the older green commit and failed with HTTP 403. The
+token stays the workflow's own: the App's, with `workflows: write`, is not needed for it.
 
 **The Thursday cut** (`cut.yml`, Thursday 05:23 UTC, after the canary's night). The version is
 the open candidate's, else the release `main` leads to. Its branch `release/0.M` is created at the
