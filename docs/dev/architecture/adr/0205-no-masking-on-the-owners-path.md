@@ -2,7 +2,7 @@
 
 Status: accepted
 Date: 2027-01-02
-Affects: crates/engine, crates/channels, contract:C9
+Affects: crates/engine, crates/channels, crates/hive-mcp, hive-py, contract:C9
 Amends: ADR-0016 (section 5 and the malformed-grep warning), ADR-0026 (the masking of MCP results),
 ADR-0034 (the redaction of turn text before C6), ADR-0071 (the masking of `hive_inspect`), ADR-0092
 (which shapes the trace masks), ADR-0128 (the redaction of tool results)
@@ -27,7 +27,8 @@ service of its own, unchanged)
    `final`, `reaction` and failure line of a turn handed to C6; every tool result, built-in, MCP or
    detached, its error text and spill file; the input, the prompt and the summary of a compaction (the
    prompt no longer tells the model to write `[REDACTED]`); and what the hive's tools and board show of
-   command lines, commits, remotes and files.
+   command lines, commits, remotes and files, and the report of a run, also when the head wrote no file
+   and its last message is the report.
 2. A value of the stash that a tool prints is shown as it is. `{{secret:NAME}}` in the arguments of
    `terminal`, `write_file` and `patch` is filled in as before: that is not a filter. The value still
    stays out of the chat and the model's context unless a tool prints it.

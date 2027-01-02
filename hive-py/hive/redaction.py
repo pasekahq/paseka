@@ -187,7 +187,8 @@ def dump(event):
 class Pump(threading.Thread):
     """Copies a head's output, the pipe `stream`, into its log (unbuffered), redacted line by line. `heard` gets each line as
     the head wrote it, then None. It reads until every process that holds the pipe has ended, whatever fails on the way: a
-    head whose output nobody reads stops at a full pipe. A line it cannot redact is not written."""
+    head whose output nobody reads stops at a full pipe. A line it cannot redact is not written. `results` keeps a Claude
+    head's `result` events as it wrote them: its answer is the run's report when it wrote no file, and no log (ADR-0205)."""
 
     def __init__(self, stream, log, redactor, heard=None):
         super().__init__(daemon=True)
@@ -195,6 +196,7 @@ class Pump(threading.Thread):
         self.reading = threading.Lock()  # held from taking bytes out of the pipe until `received` counts them
         self.received = self.passed = 0  # the bytes read, and those of them that are done with
         self.ended = False  # the pipe gave its end: nothing holds it any more
+        self.results = []
         self.torn = False  # the log ends inside a line that the disk did not take whole
 
     def run(self):
@@ -222,6 +224,11 @@ class Pump(threading.Thread):
         return chunk
 
     def write(self, line):
+        if line.startswith(b'{') and b'"result"' in line:
+            with contextlib.suppress(ValueError, RecursionError):
+                event = json.loads(line)
+                if event.get('type') == 'result':
+                    self.results.append(event)
         try:
             shown = self.redactor.line(line)
         except Exception:

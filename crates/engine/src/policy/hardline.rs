@@ -17,7 +17,7 @@ use regex_lite::{Captures, Regex};
 use serde_json::Value;
 
 use super::{Policy, Verdict};
-use crate::tools::redact::{SPACE, mask_secrets};
+use crate::tools::redact::{SPACE, mask_shapes};
 use crate::tools::{
     TERMINAL, create_exclusive, py_strip, random_hex, re, realpath, rejected, remove_stale,
     strip_ansi,
@@ -229,7 +229,7 @@ impl Hardline {
                 "paseka-engine: Hardline downgraded to warning: {MALFORMED_EXEC_DESCRIPTION} \
                  (command: {shown})"
             );
-            let line = mask_secrets(&line, false);
+            let line = mask_shapes(&line, false);
             let _ = writeln!(io::stderr().lock(), "{}", line.replace('\n', " "));
         }
         shell::first_match(

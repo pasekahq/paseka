@@ -51,6 +51,7 @@ class Session:
         self.nudge_mark = conn.execute('SELECT coalesce(max(id), 0) FROM events WHERE card_id=?',
                                        (row['card_id'],)).fetchone()[0]
         self.tasks, self.woken = set(), None  # a Claude head's running background tasks; when one ended after a turn
+        self.said = None  # a codex head's last message as it wrote it
         self.reader = redaction.Pump(proc.stdout, log, redactor, self.heard)
         os.set_blocking(proc.stdin.fileno(), False)
         self.reader.start()
@@ -175,8 +176,8 @@ class Session:
             self.error = p['turn']['status'] != 'completed'
         elif (method == 'item/completed' and p.get('turnId') == self.turn
               and p.get('item', {}).get('type') == 'agentMessage'):
-            (Path(self.row['run_dir']) / 'last-message.txt').write_text(
-                self.redactor.text(heads.storable(p['item']['text'])))
+            self.said = heads.storable(p['item']['text'])
+            (Path(self.row['run_dir']) / 'last-message.txt').write_text(self.redactor.text(self.said))
         elif method == 'thread/tokenUsage/updated':
             u = p['tokenUsage']['total']
             # Keep the existing usage parser contract. Totals replace previous totals.

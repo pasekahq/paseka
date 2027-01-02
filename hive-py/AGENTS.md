@@ -132,10 +132,10 @@ writes `head.log` (mode 0600) line by line, with `[REDACTED]` for
 An event of the head's JSON stream is masked string by string and stays JSON; one without a secret keeps its bytes. A
 piece of a text that codex streams (`…/delta`) is logged as its length, since a secret may be split over two; the item's
 own event has the whole text. The run's end waits until all that the head wrote is in the log (`Pump.settle`). The
-last message of a codex head (`last-message.txt`) is masked as well, `codex exec`'s once it has ended. So are the
-fallback report, the feedback to the next worker and everything else that is read from the log. Not masked: a value of
-the stash, which the hive cannot read, a report file the head wrote (a clarification it quotes must stay verbatim), and
-the output of a script card. A new kind of credential is a new pattern in `SECRET_TEXT` with a case in `test_inspect.py`.
+last message of a codex head (`last-message.txt`) is masked as well, `codex exec`'s once it has ended. So is
+everything that is read from the log. Not masked: the report of a run, which is the owner's (ADR-0205), whether the head
+wrote it to a file or gave it as its last message (`Pump.results`, `Session.said`); a value of the stash, which the hive
+cannot read; and the output of a script card. A new kind of credential is a new pattern in `SECRET_TEXT` with a case in `test_inspect.py`.
 
 ## Snapshots (ADR-0086)
 

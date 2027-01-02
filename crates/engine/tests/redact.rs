@@ -6,7 +6,7 @@
 
 #![allow(missing_docs)]
 
-use paseka_engine::tools::redact::mask_secrets;
+use paseka_engine::tools::redact::mask_shapes;
 
 /// A 24-character body of low entropy.
 fn fake() -> String {
@@ -22,11 +22,11 @@ fn token(a: &str, b: &str) -> String {
 const MASKED: &str = "fakefa...fake";
 
 fn plain(text: &str) -> String {
-    mask_secrets(text, false).into_owned()
+    mask_shapes(text, false).into_owned()
 }
 
 fn urls(text: &str) -> String {
-    mask_secrets(text, true).into_owned()
+    mask_shapes(text, true).into_owned()
 }
 
 /// Each `(input, expected)` pair through the default passes.

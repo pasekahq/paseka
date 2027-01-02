@@ -1574,7 +1574,7 @@ impl Running {
         ))
     }
 
-    /// Appends `interim` with `text` through [`user_facing`] unless the turn's interrupt fired
+    /// Appends `interim` with `text` unless the turn's interrupt fired
     /// (`_run_still_current`).
     fn interim(&mut self, text: &str) {
         if self.interrupt.is_interrupted() {
@@ -1589,7 +1589,6 @@ impl Running {
 
     /// The report and events of the turn ended with `ending` at `ended`: `final` with a
     /// non-empty answer (`_process_message_background` sends no empty response), then `end`.
-    /// The reaction, the answer and the line pass [`user_facing`].
     fn end(self, ending: Ending, ended: f64) -> Kept {
         let report = ended_report(self.turn, &ending, ended);
         let (line, signals) = (report.line.clone(), report.signals.clone());
@@ -4232,7 +4231,7 @@ fn last_end(lane: &Lane) -> Option<f64> {
     lane.last_turn().and_then(|report| report.ended)
 }
 
-/// The report of `turn` ended with `ending` at `ended`; its line passes [`user_facing`].
+/// The report of `turn` ended with `ending` at `ended`.
 fn ended_report(turn: TurnId, ending: &Ending, ended: f64) -> TurnReport {
     TurnReport {
         turn,

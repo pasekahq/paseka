@@ -44,7 +44,8 @@ The card tool policy applies to both transports. Codex thread startup preserves
 sandbox and network policy and disables search for browser/network restrictions;
 Claude retains denied tools and strict MCP config. A stop or a cancellation still
 terminates the complete head process group. The protocol output stays in `head.log`, its
-credentials masked (AGENTS.md, Secrets in a head's output); usage and fallback reports retain the existing runner format.
+credentials masked (AGENTS.md, Secrets in a head's output); usage keeps the existing runner format, and a fallback report is the
+head's last message as it wrote it (ADR-0205).
 
 Protocol references:
 - https://learn.chatgpt.com/docs/app-server (initialize, thread/start, turn/steer)

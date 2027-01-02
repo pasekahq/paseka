@@ -15,7 +15,7 @@ use super::{is_py_space, py_strip, re};
 
 /// `text` with every secret shape masked; `url_credentials` also masks credential-named URL
 /// parameters and URL userinfo.
-pub fn mask_secrets(text: &str, url_credentials: bool) -> Cow<'_, str> {
+pub fn mask_shapes(text: &str, url_credentials: bool) -> Cow<'_, str> {
     let mut text = Cow::Borrowed(text);
     if text.is_empty() {
         return text;

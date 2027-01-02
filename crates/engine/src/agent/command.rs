@@ -13,7 +13,7 @@ use std::ops::Range;
 use serde_json::{Map, Value};
 
 use crate::tools::TERMINAL;
-use crate::tools::redact::{mask_credentials, mask_secrets};
+use crate::tools::redact::{mask_credentials, mask_shapes};
 use crate::tools::{basename, shlex};
 
 /// Longest `command` of a `tool` line, in characters, with its ellipsis.
@@ -161,7 +161,7 @@ pub(super) fn masked(command: &str) -> String {
     let flat = head.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = mask_credential_flags(&flat);
     let text = mask_credentials(&text).replace("[REDACTED]", MASK);
-    cut(&mask_secrets(&text, true), COMMAND_CHARS)
+    cut(&mask_shapes(&text, true), COMMAND_CHARS)
 }
 
 /// `text` of at most `limit` characters, the end of a longer one an ellipsis.
