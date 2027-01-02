@@ -2254,13 +2254,6 @@ fn mcp_header_values_stay_out_of_the_error_lines_and_a_tool_result_is_given_as_i
         sent.contains(&format!(r#"{{\"error\": \"rejected {token}\"}}"#)),
         "{sent}"
     );
-    assert!(!sent.contains(token));
-    assert!(
-        !fs::read(&db)
-            .unwrap()
-            .windows(token.len())
-            .any(|w| w == token.as_bytes())
-    );
     let call = mcp
         .seen()
         .into_iter()

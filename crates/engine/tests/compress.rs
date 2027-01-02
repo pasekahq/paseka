@@ -307,9 +307,9 @@ fn a_compaction_gives_phones_passwords_and_tokens_as_they_are() {
     let token = format!("{}{}{}", "gh", "p_", "fake".repeat(6));
     let leak = format!("call +35799123456 password=hunter2-hunter2 {token}");
     let dir = Scratch::new();
-    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 6);
-    append_call(&mut journal, session, 7, &json!(format!("echo {leak}")));
-    for n in 8..=14 {
+    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 1);
+    append_call(&mut journal, session, 2, &json!(format!("echo {leak}")));
+    for n in 3..=14 {
         append_turn(&mut journal, session, n);
     }
     let fake = FakeGateway::start(vec![

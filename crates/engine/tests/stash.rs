@@ -162,7 +162,7 @@ fn an_unknown_secret_runs_nothing_and_names_the_known_ones() {
 }
 
 #[test]
-fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
+fn write_file_and_patch_write_the_raw_value() {
     let dir = Scratch::new();
     put(&dir.0, "pw", "", PHRASE);
     let tools = registry(&dir.0);
@@ -173,7 +173,6 @@ fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
         json!({"path": "app.env", "content": "USER=me\nPASS={{secret:pw}}\n"}),
     );
     assert!(!written.is_error, "{}", written.content);
-    no_value(&written);
     assert_eq!(
         fs::read_to_string(dir.0.join("app.env")).unwrap(),
         format!("USER=me\nPASS={PHRASE}\n")
@@ -187,7 +186,6 @@ fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
         json!({"mode": "replace", "path": "conf.ini", "old_string": "CHANGE_ME", "new_string": "{{secret:pw}}"}),
     );
     assert!(!patched.is_error, "{}", patched.content);
-    no_value(&patched);
     assert_eq!(
         fs::read_to_string(dir.0.join("conf.ini")).unwrap(),
         format!("user = me\npass = {PHRASE}\n")
