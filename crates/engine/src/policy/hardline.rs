@@ -17,7 +17,7 @@ use regex_lite::{Captures, Regex};
 use serde_json::Value;
 
 use super::{Policy, Verdict};
-use crate::tools::redact::{Flags, Redactor, SPACE};
+use crate::tools::redact::{SPACE, mask_shapes};
 use crate::tools::{
     TERMINAL, create_exclusive, py_strip, random_hex, re, realpath, rejected, remove_stale,
     strip_ansi,
@@ -176,7 +176,6 @@ pub struct Hardline {
     home: Option<PathBuf>,
     blocked_dir: PathBuf,
     malformed: MalformedGrep,
-    redactor: Redactor,
     /// Built on the first `terminal` call, so an idle engine compiles nothing.
     compiled: Option<Compiled>,
 }
@@ -192,19 +191,13 @@ struct Compiled {
 
 impl Hardline {
     /// The floor; an absolute path under `home` reads as `~/` before matching, a command refused
-    /// by the parser limit is saved as a script under `blocked_dir`, `malformed` handles a grep
-    /// pattern operand that does not parse, and `redactor` masks the secrets of its warning.
-    pub fn new(
-        home: Option<PathBuf>,
-        blocked_dir: PathBuf,
-        malformed: MalformedGrep,
-        redactor: Redactor,
-    ) -> Self {
+    /// by the parser limit is saved as a script under `blocked_dir`, and `malformed` handles a grep
+    /// pattern operand that does not parse; the secrets of its warning, a log line, are masked.
+    pub fn new(home: Option<PathBuf>, blocked_dir: PathBuf, malformed: MalformedGrep) -> Self {
         Self {
             home,
             blocked_dir,
             malformed,
-            redactor,
             compiled: None,
         }
     }
@@ -236,7 +229,7 @@ impl Hardline {
                 "paseka-engine: Hardline downgraded to warning: {MALFORMED_EXEC_DESCRIPTION} \
                  (command: {shown})"
             );
-            let line = self.redactor.sensitive_text(&line, Flags::default());
+            let line = mask_shapes(&line, false);
             let _ = writeln!(io::stderr().lock(), "{}", line.replace('\n', " "));
         }
         shell::first_match(

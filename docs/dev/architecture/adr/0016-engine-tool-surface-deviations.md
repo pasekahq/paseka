@@ -4,7 +4,8 @@ Status: accepted
 Date: 2026-11-17
 Affects: crates/engine
 Amended by: ADR-0025 and ADR-0098 (the engine compresses context), ADR-0051 and ADR-0179
-(`session_search`), ADR-0140 (steer), ADR-0184 (`view_image`).
+(`session_search`), ADR-0140 (steer), ADR-0184 (`view_image`), ADR-0205 (tool
+results are not masked; section 5 covers log lines and the debug trace only).
 Takes over: ADR-0013, ADR-0024 (the last section).
 
 ## Context
@@ -76,7 +77,7 @@ which is not an engine tool.
 | The `verification_evidence` field of a `terminal` result and the store of test and build runs behind it | `agent/verification_evidence.py` `record_terminal_result`, `agent/verification_stop.py`, `tools/terminal_tool.py` `terminal_tool` | Its only consumer is the verify-on-stop policy, and that policy is off for the secretary: `verify_on_stop_enabled` defaults to off, the secretary profile does not set `agent.verify_on_stop`, and even the `auto` value turns it off on a messaging surface. The evidence would be written to a new store that nothing reads. It returns only if the owner asks for verify-on-stop. |
 | sudo handling: `sudo` rewritten to read a password from `SUDO_PASSWORD` or a prompt, the per-session password cache and its clearing on a wrong password, the failure tip, the `sudo_auth_failed` and `sudo_cache_cleared` result fields | `tools/terminal_tool.py` `_transform_sudo_command`, `_handle_sudo_failure`, `_sudo_wrong_password_failure`, `_invalidate_cached_sudo_on_auth_failure`, `_sudo_password_cache` | Dropped. The prompt path needs an interactive user; the `SUDO_PASSWORD` path would put a password into the engine's environment; the failure tip tells the model to set a variable that ulei does not have. A `sudo` command runs as written and returns the system's own error. Whether the live secretary relies on sudo is a deploy check: issue:6c58239734285dfd6357. |
 | Redaction patterns registered by plugins | `agent/redact.py` `register_redaction_patterns` | The engine loads no plugins; the built-in token shapes are the whole set. |
-| A warning at startup when `security.redact_secrets` is off | `gateway/run.py`, `cli.py` `_log_redaction_status` | The engine has no log; the setting is read where the tools are built. |
+| The redaction of tool results and its switch `security.redact_secrets`, with the warning at startup when it is off | `agent/redact.py` `_REDACT_ENABLED`, `redact_terminal_output`, `gateway/run.py`, `cli.py` `_log_redaction_status` | Nothing on the owner's path is masked and the key does nothing (ADR-0205). |
 
 ### 3. Tool batches
 
@@ -168,7 +169,7 @@ of `strip_think_blocks` match case-insensitively in ASCII only, as in section 5.
 | The iteration budget shared with subagents, its refunds and grace call; the preserved verification answer at the limit; the kanban failure record | `agent/iteration_budget.py`, `agent/conversation_loop.py`, `agent/turn_finalizer.py` | The engine has no subagents, no verification gate and no kanban worker; the step limit is the only bound. |
 | After the vendor refused a thinking block's signature, the turn's later steps and its summary request are sent without thinking blocks too, and a message of thinking blocks only is left out of those requests with the user messages it leaves adjacent merged | `agent/conversation_loop.py` `thinking_sig_retry_attempted`, `agent/error_classifier.py` | A refusal follows from a changed system prompt or tool set, which unbinds every earlier block of the session (the working-directory rebuild of `prompt.rs`, a deploy that changes a tool description), so each later step of the turn would be refused the same way and cost one more request; a C4G message may not be empty. The stored conversation keeps every block, as in the reference. |
 | `agent.max_turns` is unlimited by default; a value that does not parse falls back to the default | `hermes_cli/config.py` `resolve_turn_limit` | The default is 200 steps by the owner's decision. A value that is no count fails as a settings error, like every other engine setting. |
-| `agent.empty_response_guard.enabled` is on for any string but `0`, `false`, `no` and `off` | `agent/empty_response_guard.py` `resolve_guard_settings` | The engine reads every switch as `security.redact_secrets`: on only for `1`, `true`, `yes` or `on`. |
+| `agent.empty_response_guard.enabled` is on for any string but `0`, `false`, `no` and `off` | `agent/empty_response_guard.py` `resolve_guard_settings` | The engine reads every switch the same way: on only for `1`, `true`, `yes` or `on`. |
 | The provider fallback chain after empty replies, and the `and fallback` wording of the terminal texts | `agent/conversation_loop.py`, `_try_activate_fallback` in `agent/chat_completion_helpers.py` | Route and provider choice belong to qb (ADR-0009); the engine knows one route alias. |
 | The cost-aware retry budget: one retry when an attempt costs `cost_threshold_usd` (0.25) or more, the streak cost line | `agent/empty_response_guard.py` `empty_retry_budget`, `REDUCED_EMPTY_RETRY_BUDGET`, `DEFAULT_COST_THRESHOLD_USD`, `streak_cost_usd` | Prices live with qb; the engine has no price table, so the budget is always 3. |
 | Partial-stream recovery: text streamed before a cut becomes the answer | `agent/conversation_loop.py`, `PARTIAL_STREAM_STUB_ID` in `agent/chat_completion_helpers.py` | A cut C4G stream ends the turn with a transport error. |
@@ -367,7 +368,7 @@ also run on the crude variants of `_malformed_crude_variants` (the raw command a
 quotes made spaces, split at every separator, group sign, backtick and `$(`, up to four `sh -c`,
 `eval` or `exec` wrappers peeled, joined by newlines, then normalised), and when none matches,
 the line `ulei-engine: Hardline downgraded to warning: <description> (command: <first 200
-characters>)`, its secrets masked by the redaction of `security.redact_secrets` as the
+characters>)`, its secrets always masked (ADR-0205) as the
 reference's redacting log formatter masks them, goes to stderr and the detection variants run as
 for any command. In mode `block`
 the command is refused with that description, as the reference does. The mode is the C9 key

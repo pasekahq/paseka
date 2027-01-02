@@ -410,6 +410,15 @@ def parse_usage(vendor, log_text, run_dir):
     return tin, tout, detail, text
 
 
+def answer(log_text, results):
+    """The last text of `results`, a Claude head's `result` events as it wrote them, that its root session gave; None
+    without one. `log_text`, its masked log, names the root session."""
+    root = next((d['session_id'] for d in root_events('claude', log_text) if d.get('session_id')), None)
+    said = [d.get('result') for d in results
+            if d.get('parent_tool_use_id') is None and d.get('session_id') in (None, root)]
+    return said[-1] if said else None
+
+
 def terminal_event(vendor, log_text):
     """(is_error, error text) of the vendor's last terminal event in the head's root stream, None when it wrote none:
     Claude's `result`; codex app-server's `turn/completed` or final `error`, else codex exec's `turn.completed`,

@@ -628,13 +628,6 @@ const UNLIMITED: [&str; 7] = [
 /// Longest deadline handed to a wait; a longer one is cut to it.
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(365 * 24 * 3600);
 
-/// Whether tool output is redacted of secrets; on unless set to another value than `1`,
-/// `true`, `yes` or `on`.
-pub const REDACT_SECRETS: Setting = Setting {
-    key: "security.redact_secrets",
-    env: "PASEKA_SECURITY_REDACT_SECRETS",
-};
-
 /// The directory of the owner's secrets the tools read (ADR-0128); unset, `paseka/telegram/stash`
 /// under `XDG_STATE_HOME`, else under `$HOME/.local/state`, as `paseka-tg` resolves it.
 pub const STASH_DIR: Setting = Setting {

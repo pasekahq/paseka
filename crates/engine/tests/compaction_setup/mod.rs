@@ -9,7 +9,6 @@ use paseka_civil::Zone;
 use paseka_engine::compress::text::SUMMARY_PREFIX;
 use paseka_engine::compress::{Compressor, Prune, Settings};
 use paseka_engine::gateway::Client;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::wire::c4g::{Block, Message, Role};
 use serde_json::Value;
 
@@ -61,7 +60,6 @@ pub(crate) fn compressor_with(fake: &FakeGateway, settings: Settings) -> Compres
     Compressor::new(
         Client::new(fake.socket(), SLOW, SLOW),
         settings,
-        Redactor { enabled: true },
         Zone::utc(),
     )
 }

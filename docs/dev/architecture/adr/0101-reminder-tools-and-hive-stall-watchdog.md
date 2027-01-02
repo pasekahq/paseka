@@ -115,8 +115,8 @@ only writes the mark. No table is added.
 
 The text is a fixed English template per condition filled from the facts: counts, minutes, ids,
 pids and provider names. No model output, card title, command line, journal line or escalation
-text enters it. Two conditions quote one, redacted and cut: `vendor_auth` the failure and `wait_on_finished` the waiting
-command.
+text enters it. Two conditions quote one, cut: `vendor_auth` the failure, redacted as the log it comes from, and
+`wait_on_finished` the waiting command, as it is since ADR-0205.
 
 ### 6. The fallback without the dispatcher
 

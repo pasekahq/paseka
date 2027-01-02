@@ -15,7 +15,7 @@ PLACEHOLDERS = {'minutes': 0, 'command': '', 'silence': ''}
 SILENCE = {True: 'In the last {minutes} minutes it was silent: it used no CPU time and your log did not grow.\n',
            False: 'In the last {minutes} minutes it was not silent: it used CPU time or your log grew.\n',
            None: ''}
-COMMAND_CHARS = 300   # the command line in a nudge, redacted by the probe
+COMMAND_CHARS = 300   # the command line in a nudge
 CHECK_S = 60          # the dispatcher probes the heads' processes at most this often
 HELPER_S = 30         # a child started this close to its head process is the vendor CLI's own helper
 

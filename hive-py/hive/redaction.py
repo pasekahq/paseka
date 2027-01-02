@@ -1,5 +1,5 @@
-"""The credentials the hive masks, in what a head prints before it reaches the disk (`Pump`) and in what a snapshot shows
-(`redact`), by one list of patterns. A command line, a head's action or a tool's output can carry one (`curl -H
+"""The credentials the hive masks, in what a head prints before it reaches the disk (`Pump`) and in the log excerpts of a
+break's reason and an alert (`redact`), by one list of patterns. What the hive's tools show is not masked (ADR-0205). A command line, a head's action or a tool's output can carry one (`curl -H
 "Authorization: Bearer …"`, `GH_TOKEN=… gh`, `psql postgres://user:pass@…`, a printed key file)."""
 import array
 import contextlib
@@ -187,7 +187,8 @@ def dump(event):
 class Pump(threading.Thread):
     """Copies a head's output, the pipe `stream`, into its log (unbuffered), redacted line by line. `heard` gets each line as
     the head wrote it, then None. It reads until every process that holds the pipe has ended, whatever fails on the way: a
-    head whose output nobody reads stops at a full pipe. A line it cannot redact is not written."""
+    head whose output nobody reads stops at a full pipe. A line it cannot redact is not written. `results` keeps a Claude
+    head's `result` events as it wrote them: its answer is the run's report when it wrote no file, and no log (ADR-0205)."""
 
     def __init__(self, stream, log, redactor, heard=None):
         super().__init__(daemon=True)
@@ -195,6 +196,7 @@ class Pump(threading.Thread):
         self.reading = threading.Lock()  # held from taking bytes out of the pipe until `received` counts them
         self.received = self.passed = 0  # the bytes read, and those of them that are done with
         self.ended = False  # the pipe gave its end: nothing holds it any more
+        self.results = []
         self.torn = False  # the log ends inside a line that the disk did not take whole
 
     def run(self):
@@ -222,6 +224,11 @@ class Pump(threading.Thread):
         return chunk
 
     def write(self, line):
+        if line.startswith(b'{') and b'"result"' in line:
+            with contextlib.suppress(ValueError, RecursionError):
+                event = json.loads(line.decode(errors='replace'))
+                if event.get('type') == 'result':
+                    self.results.append(event)
         try:
             shown = self.redactor.line(line)
         except Exception:

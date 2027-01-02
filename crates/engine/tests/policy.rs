@@ -13,7 +13,6 @@ use std::rc::Rc;
 use paseka_engine::policy::{
     Chain, Origin, Policy, Sender, StateDbGuard, StopDecision, Verdict, WIDE_WALK_MARK, WideWalk,
 };
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry};
 use paseka_engine::wire::c4g::{Message, Role, ToolCall};
 use serde_json::{Value, json};
@@ -97,13 +96,7 @@ fn first_denial_wins_and_the_tool_does_not_run() {
     ]);
     let interrupt = Interrupt::new();
     let out = chain.run_tool(
-        &Registry::builtin(
-            &dir,
-            Redactor { enabled: true },
-            None,
-            &fake_gateway::skills(&dir),
-            None,
-        ),
+        &Registry::builtin(&dir, None, &fake_gateway::skills(&dir), None),
         &tool_call("terminal", json!({"command": "touch ran"})),
         Context {
             cwd: &dir,
@@ -122,7 +115,6 @@ fn a_denied_call_of_another_tool_ends_the_run_of_repeated_searches() {
     fs::write(dir.join("f.txt"), "needle\n").unwrap();
     let tools = Registry::builtin(
         &dir.join("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(&dir.join("spill")),
         None,
@@ -167,13 +159,7 @@ fn every_policy_amends_the_output_of_a_call_that_ran() {
     let mut chain = Chain::new(vec![Box::new(first), Box::new(second)]);
     let interrupt = Interrupt::new();
     let out = chain.run_tool(
-        &Registry::builtin(
-            &dir,
-            Redactor { enabled: true },
-            None,
-            &fake_gateway::skills(&dir),
-            None,
-        ),
+        &Registry::builtin(&dir, None, &fake_gateway::skills(&dir), None),
         &tool_call("terminal", json!({"command": "printf hi"})),
         Context {
             cwd: &dir,

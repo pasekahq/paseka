@@ -4,7 +4,7 @@
 //!
 //! The text is the call's input as the model wrote it, before the references `{{secret:NAME}}`
 //! are resolved (ADR-0128), so a stored value never reaches it; a value the model wrote in
-//! the command anyway is masked by shape (the redaction of the tool results plus the flags
+//! the command anyway is masked by shape (the secret shapes of `redact` plus the flags
 //! that take a credential). The event journal projects neither field.
 
 use std::borrow::Cow;
@@ -13,7 +13,7 @@ use std::ops::Range;
 use serde_json::{Map, Value};
 
 use crate::tools::TERMINAL;
-use crate::tools::redact::{Flags, Redactor, mask_credentials};
+use crate::tools::redact::{mask_credentials, mask_shapes};
 use crate::tools::{basename, shlex};
 
 /// Longest `command` of a `tool` line, in characters, with its ellipsis.
@@ -161,15 +161,7 @@ pub(super) fn masked(command: &str) -> String {
     let flat = head.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = mask_credential_flags(&flat);
     let text = mask_credentials(&text).replace("[REDACTED]", MASK);
-    let text = Redactor { enabled: true }.sensitive_text(
-        &text,
-        Flags {
-            force: true,
-            redact_url_credentials: true,
-            ..Flags::default()
-        },
-    );
-    cut(&text, COMMAND_CHARS)
+    cut(&mask_shapes(&text, true), COMMAND_CHARS)
 }
 
 /// `text` of at most `limit` characters, the end of a longer one an ellipsis.

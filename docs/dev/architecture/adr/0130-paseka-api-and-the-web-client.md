@@ -330,8 +330,8 @@ moves here, as the section Agents (ADR-0187).
   64 KiB, else the last report a run left in the hive. `GET /api/board/card/<id>` takes an id of
   `h_` and 4 to 32 lowercase hex digits (anything else is `404` `unknown_card` without a run)
   and runs, with the same argv, environment, 20 s and 4 MiB as the board, the hive's CLI
-  `inspect <id> --json --no-github` (the source of the hive's own `hive_inspect`, which masks
-  credentials and asks no `gh`) and `file <id> REPORT.md --limit 65536` (`hive_file`), one card
+  `inspect <id> --json --no-github` (the source of the hive's own `hive_inspect`, which asks
+  no `gh`) and `file <id> REPORT.md --limit 65536` (`hive_file`), one card
   read at a time and none cached; a card the hive does not know is `404` `unknown_card`, a CLI
   that fails `503` `unavailable`. The answer is built field by field: no prompt, process id,
   unit, workspace path or token count leaves the daemon, long texts are cut with a mark, and

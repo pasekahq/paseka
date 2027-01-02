@@ -5,7 +5,8 @@ Date: 2026-11-25
 Amended by: ADR-0074 (a `hive-mcp` line in `ulei status`; the rollback stops `ulei-hive-mcp.service`), ADR-0082 (the timing flags of `hive_create`: reminders and series through the hive), ADR-0086 (the read-only snapshot tools `hive_inspect`, `hive_health`, `hive_file` and the filters of `hive_list`).
 Affects: crates/hive-mcp, dep:ulei-contracts, dep:serde_json, contract:C2, contract:C9, deploy/systemd, deploy/install.sh, ci/release.sh, ci/install_run.py, ci/budgets.sh, ci/hive_mcp_budget.py, ci/units_run.py, docs/dev/runbooks/mvp-pilot-cutover.md, .github/workflows/ci.yml
 Amended by: ADR-0095 (`hive_resolve`), ADR-0101 (`hive_reminder` and the series tools), ADR-0103
-(`urgent`), ADR-0140 (the tools of detached turns), ADR-0157 and ADR-0182. The title's five tools
+(`urgent`), ADR-0140 (the tools of detached turns), ADR-0157, ADR-0182 and ADR-0205
+(`hive_inspect` and `hive_file` mask nothing). The title's five tools
 are now those of `contracts/c2-mcp-tools.json`.
 Takes over: ADR-0082, ADR-0086, ADR-0095 (the last section).
 
@@ -295,9 +296,9 @@ The sections named below are those of the retired record, so an old reference st
   their logs are readable: a head that prints a secret into its log shows it to the secretary, as
   it does on the owner's board.
 - `hive_inspect` shows the command lines of the heads' processes, which are the hive user's own; no
-  environment variable is read and no other user's process is listed. Every command line, action
-  text, commit subject, URL and `gh` error passes `inspect.redact`. The masking is a list of
-  patterns, not a guarantee: a secret in an unknown shape still shows.
+  environment variable is read and no other user's process is listed. Command lines,
+  commit subjects, URLs, `gh` errors and files are shown as they are (ADR-0205); a head's log was
+  masked when it was written.
 - `hive_health` shows the config's limits only, never environments, paths, commands, texts or the
   delivery's keys. The `gh` lookups are read-only, with the hive user's own credentials, for at
   most three numbers the heads' command lines name.

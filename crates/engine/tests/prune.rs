@@ -22,7 +22,6 @@ use paseka_engine::compress::{Compaction, Compressor, Prune, Settings, Supersede
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::policy::Chain;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{Message, Role, StopReason, TurnRequest, Usage};
 use serde_json::json;
@@ -347,13 +346,7 @@ fn turn(journal: &mut Journal, fake: &FakeGateway, prompt: &str, cwd: &Path) -> 
     let mut history = journal.messages(session).unwrap();
     history.push(user(prompt));
     let client = Client::new(fake.socket(), SLOW, SLOW);
-    let tools = Registry::builtin(
-        cwd,
-        Redactor { enabled: true },
-        None,
-        &fake_gateway::skills(cwd),
-        None,
-    );
+    let tools = Registry::builtin(cwd, None, &fake_gateway::skills(cwd), None);
     let mut chain = Chain::default();
     let template = Template {
         route: "chat".into(),

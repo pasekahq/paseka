@@ -1,7 +1,6 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! The tools of one MCP server: each listed tool and the resource and prompt utilities. A
-//! call's answer is shaped as the reference shapes it, stripped of the server's header values,
-//! and framed as untrusted data.
+//! call's answer is shaped as the reference shapes it and framed as untrusted data.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -13,7 +12,6 @@ use serde_json::{Map, Value, json};
 use super::client::{Failure, Session, media_type};
 use super::prefixed_tool_name;
 use super::recovery::Link;
-use crate::tools::redact::{mask_credentials, mask_values};
 use crate::tools::{
     Context, Output, Tool, json_array, json_object, json_str, py_json, re, strip_unicode_tags,
     thousands, truthy, untrusted,
@@ -163,7 +161,7 @@ impl Tool for ServerTool {
                     session.request("tools/call", params, deadline, Some(ctx.interrupt))?;
                 Ok(call_result(&result, server))
             });
-        shape(&self.definition.name, &self.link, &output)
+        shape(&self.definition.name, output)
     }
 }
 
@@ -215,18 +213,14 @@ impl Tool for UtilityTool {
                 }),
             },
         };
-        shape(
-            &prefixed_tool_name(server, self.utility.key()),
-            link,
-            &output,
-        )
+        shape(&prefixed_tool_name(server, self.utility.key()), output)
     }
 }
 
-/// `output` of the tool `name` without the link's secrets, with the elision notice when the
+/// `output` of the tool `name` with the elision notice when the
 /// server marked its data incomplete, framed as untrusted.
-fn shape(name: &str, link: &Link, output: &Output) -> Output {
-    let mut content = mask_values(&output.content, &link.secrets()).into_owned();
+fn shape(name: &str, output: Output) -> Output {
+    let mut content = output.content;
     if elided(&content) {
         content.push_str(ELISION_NOTICE);
     }
@@ -297,7 +291,7 @@ fn call_result(result: &Value, server: &str) -> Output {
         if text.is_empty() {
             text = "MCP tool returned an error".into();
         }
-        return Output::error(mask_credentials(&truncate(text)));
+        return Output::error(truncate(text));
     }
     let parts: Vec<String> = blocks
         .iter()

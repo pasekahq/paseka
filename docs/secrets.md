@@ -1,7 +1,7 @@
-# Secrets the assistant uses without seeing them
+# Secrets the assistant uses by their names
 
 Stash level 1 ([ADR-0128](dev/architecture/adr/0128-stash-level-1.md)) keeps passwords, tokens
-and keys out of the chat, the engine's journal and the model's context:
+and keys out of the chat, the engine's journal and the model's context as long as no tool prints them:
 
 1. Send `/secret` to the bot. It answers with a button `🔐 Add a secret` (in the install's language);
    the link works once, for 15 minutes. Open it in Telegram on a **phone or in Telegram
@@ -13,8 +13,7 @@ and keys out of the chat, the engine's journal and the model's context:
    and the assistant is told only its name and comment, never the value.
 3. Ask the assistant to use it by name ("push with my github_token"). It writes
    `{{secret:github_token}}` where the value belongs; the value is filled in only when the command
-   runs or the file is written, and any value in a tool's output comes back to the model as its
-   `{{secret:NAME}}`.
+   runs or the file is written.
 
 `/secrets` lists the names and comments, `/secret_delete NAME` deletes one. The store is
 `$HOME/.local/state/paseka/telegram/stash` (or `stash.dir`): `secrets.json` with every value
@@ -46,11 +45,11 @@ included, with a line naming the line to delete and the stash entry to send.
 
 ## Limits of level 1
 
-- **Converted values are not masked.** A value coming back in a tool's output is replaced by its
-  `{{secret:NAME}}` only as it is (and as a JSON string writes it; each line of at least 8 bytes of a
-  multi-line value too). A converted form, such as base64, hex, URL-encoding, a hash, a reversed or
-  partial value, is not recognised and reaches the model as it is. Do not ask the assistant to
-  transform or print a secret. A value shorter than 4 bytes is not masked at all.
+- **Nothing is masked** ([ADR-0205](dev/architecture/adr/0205-no-masking-on-the-owners-path.md)). What a
+  tool prints reaches the model, the engine's journal and, when the assistant quotes it, the chat as it
+  is, a stored value too. To keep a value out of them, do not ask the assistant to print it or to
+  read a file that holds it. The key `security.redact_secrets` of an older `paseka.toml` does nothing
+  and may stay.
 - In a command, put `{{secret:NAME}}` unquoted or in double quotes, never in single quotes.
 - It trusts the host: the key file lies beside the store, and root or the assistant itself can read
   both (see above).

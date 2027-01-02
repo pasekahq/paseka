@@ -1,143 +1,91 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
-//! Secret redaction of text the model reads: vendor-prefixed tokens, secret assignments, JSON
-//! and YAML fields, auth headers, private keys, connection strings, JWTs, URL credentials, form
-//! bodies and phone numbers are masked. Patterns compile on first use.
+//! Secret masking of log lines and the debug trace: vendor-prefixed tokens, secret assignments,
+//! JSON and YAML fields, auth headers, private keys, connection strings, JWTs, URL credentials,
+//! form bodies and phone numbers are masked. Patterns compile on first use.
+//!
+//! Nothing on the owner's path may call it: the answers, the tool results and the compacted history
+//! reach the owner and the model as they are (ADR-0205).
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use regex_lite::{Captures, Regex};
 
-use super::safety::ENV_FILE_BASENAMES;
-use super::{basename, is_py_space, py_strip, re};
+use super::{is_py_space, py_strip, re};
 
-/// Which passes [`Redactor::sensitive_text`] runs and how it masks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "the four independent keyword flags of the reference's redaction call"
-)]
-pub struct Flags {
-    /// Redact even when the switch is off.
-    pub force: bool,
-    /// Source code: skip the assignment, JSON-field and YAML passes, keep `{...}` passwords of
-    /// connection-string templates.
-    pub code_file: bool,
-    /// File content: implies `code_file`, and prefixed tokens become the non-reusable
-    /// `«redacted:<prefix>…»` instead of a head and tail mask.
-    pub file_read: bool,
-    /// Also mask credential-named URL parameters and URL userinfo.
-    pub redact_url_credentials: bool,
-}
+/// `text` with every secret shape masked; `url_credentials` also masks credential-named URL
+/// parameters and URL userinfo.
+pub fn mask_shapes(text: &str, url_credentials: bool) -> Cow<'_, str> {
+    let mut text = Cow::Borrowed(text);
+    if text.is_empty() {
+        return text;
+    }
+    let p = patterns();
 
-/// The `security.redact_secrets` switch; a forced call redacts whatever it says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Redactor {
-    /// Unforced calls redact.
-    pub enabled: bool,
-}
-
-impl Redactor {
-    /// `text` with every secret shape masked; unchanged when the switch is off and the call is
-    /// not forced.
-    pub fn sensitive_text(self, text: &str, flags: Flags) -> Cow<'_, str> {
-        let mut text = Cow::Borrowed(text);
-        if text.is_empty() || !(flags.force || self.enabled) {
-            return text;
-        }
-        let code_file = flags.code_file || flags.file_read;
-        let p = patterns();
-
-        if has_known_prefix(&text) {
-            let mask = if flags.file_read {
-                mask_nonreusable
-            } else {
-                mask_token
-            };
-            update(&mut text, |t| mask_control_split_tokens(t, mask));
-            update(&mut text, |t| replace_prefixed(t, mask));
-        }
-
-        if !code_file {
-            redact_assignments(&mut text, p);
-        }
-
-        if text.contains("uthorization") || text.contains("UTHORIZATION") {
-            update(&mut text, |t| {
-                p.auth_header.replace_all(t, |c: &Captures<'_>| {
-                    let scheme = c.get(2).map_or("", |m| m.as_str());
-                    format!("{}{scheme}{}", &c[1], mask_token(&c[3]))
-                })
-            });
-        }
-        if text.contains(':') && maybe_secret_header(&text) {
-            update(&mut text, |t| {
-                p.secret_header.replace_all(t, |c: &Captures<'_>| {
-                    format!("{}{}", &c[1], mask_token(&c[2]))
-                })
-            });
-        }
-        if text.contains(':') && maybe_telegram(&text) {
-            update(&mut text, |t| {
-                p.telegram.replace_all(t, |c: &Captures<'_>| {
-                    let bot = c.get(1).map_or("", |m| m.as_str());
-                    format!("{bot}{}:***", &c[2])
-                })
-            });
-        }
-        if text.contains("BEGIN") && text.contains("-----") {
-            update(&mut text, |t| {
-                p.private_key.replace_all(t, "[REDACTED PRIVATE KEY]")
-            });
-        }
-        if text.contains("://") {
-            update(&mut text, |t| {
-                p.db_connstr.replace_all(t, |c: &Captures<'_>| {
-                    let password = &c[2];
-                    if code_file && password.starts_with('{') && password.ends_with('}') {
-                        return c[0].to_owned();
-                    }
-                    format!("{}***{}", &c[1], &c[3])
-                })
-            });
-            update(&mut text, |t| {
-                p.url_bare_token.replace_all(t, |c: &Captures<'_>| {
-                    format!("{}{}{}", &c[1], mask_token(&c[2]), &c[3])
-                })
-            });
-        }
-        if text.contains("eyJ") {
-            update(&mut text, |t| {
-                p.jwt.replace_all(t, |c: &Captures<'_>| mask_token(&c[0]))
-            });
-        }
-        if flags.redact_url_credentials {
-            redact_url_credentials(&mut text, p);
-        }
-        if text.contains('&') && text.contains('=') {
-            update(&mut text, |t| redact_form_body(t, &p.form_body));
-        }
-        if text.contains('+') {
-            update(&mut text, |t| replace_phones(t, &p.phone));
-        }
-        text
+    if has_known_prefix(&text) {
+        update(&mut text, mask_control_split_tokens);
+        update(&mut text, replace_prefixed);
     }
 
-    /// Command output redacted for `command`: an environment dump or a read of a `.env` file
-    /// runs the assignment passes, any other command is treated as source code.
-    pub fn terminal_output<'a>(self, output: &'a str, command: &str) -> Cow<'a, str> {
-        let code_file = !(is_env_dump_command(command) || command_reads_env_file(command));
-        self.sensitive_text(
-            output,
-            Flags {
-                code_file,
-                ..Flags::default()
-            },
-        )
+    redact_assignments(&mut text, p);
+
+    if text.contains("uthorization") || text.contains("UTHORIZATION") {
+        update(&mut text, |t| {
+            p.auth_header.replace_all(t, |c: &Captures<'_>| {
+                let scheme = c.get(2).map_or("", |m| m.as_str());
+                format!("{}{scheme}{}", &c[1], mask_token(&c[3]))
+            })
+        });
     }
+    if text.contains(':') && maybe_secret_header(&text) {
+        update(&mut text, |t| {
+            p.secret_header.replace_all(t, |c: &Captures<'_>| {
+                format!("{}{}", &c[1], mask_token(&c[2]))
+            })
+        });
+    }
+    if text.contains(':') && maybe_telegram(&text) {
+        update(&mut text, |t| {
+            p.telegram.replace_all(t, |c: &Captures<'_>| {
+                let bot = c.get(1).map_or("", |m| m.as_str());
+                format!("{bot}{}:***", &c[2])
+            })
+        });
+    }
+    if text.contains("BEGIN") && text.contains("-----") {
+        update(&mut text, |t| {
+            p.private_key.replace_all(t, "[REDACTED PRIVATE KEY]")
+        });
+    }
+    if text.contains("://") {
+        update(&mut text, |t| {
+            p.db_connstr
+                .replace_all(t, |c: &Captures<'_>| format!("{}***{}", &c[1], &c[3]))
+        });
+        update(&mut text, |t| {
+            p.url_bare_token.replace_all(t, |c: &Captures<'_>| {
+                format!("{}{}{}", &c[1], mask_token(&c[2]), &c[3])
+            })
+        });
+    }
+    if text.contains("eyJ") {
+        update(&mut text, |t| {
+            p.jwt.replace_all(t, |c: &Captures<'_>| mask_token(&c[0]))
+        });
+    }
+    if url_credentials {
+        redact_url_credentials(&mut text, p);
+    }
+    if text.contains('&') && text.contains('=') {
+        update(&mut text, |t| redact_form_body(t, &p.form_body));
+    }
+    if text.contains('+') {
+        update(&mut text, |t| replace_phones(t, &p.phone));
+    }
+    text
 }
 
-/// The assignment, JSON-field and YAML passes, which source code skips.
+/// The assignment, JSON-field and YAML passes.
 fn redact_assignments(text: &mut Cow<'_, str>, p: &Patterns) {
     if text.contains('=') {
         update(text, |t| p.env_assign.replace_all(t, redact_quoted));
@@ -589,14 +537,6 @@ fn display_control(c: char) -> bool {
         | '\u{2060}'..='\u{2064}')
 }
 
-/// A prefixed token as `«redacted:<prefix>…»`, which no tool accepts back as a key.
-fn mask_nonreusable(token: &str) -> String {
-    match PREFIXES.iter().find(|p| token.starts_with(p.label)) {
-        Some(p) if !token.is_empty() => format!("«redacted:{}…»", p.label),
-        _ => "«redacted-secret»".into(),
-    }
-}
-
 /// A vendor token shape: `label` is the literal every match contains, `parts` the sequence a
 /// match runs through.
 struct Prefix {
@@ -784,13 +724,13 @@ fn starts_label(b: u8) -> bool {
     PREFIXES.iter().any(|p| p.label.as_bytes()[0] == b)
 }
 
-/// Every token in `text` replaced by `mask` of it.
-fn replace_prefixed(text: &str, mask: fn(&str) -> String) -> Cow<'_, str> {
+/// Every token in `text` masked by [`mask_token`].
+fn replace_prefixed(text: &str) -> Cow<'_, str> {
     let mut out = String::new();
     let mut copied = 0;
     while let Some((start, end)) = find_token(text.as_bytes(), copied) {
         out.push_str(&text[copied..start]);
-        out.push_str(&mask(&text[start..end]));
+        out.push_str(&mask_token(&text[start..end]));
         copied = end;
     }
     if copied == 0 {
@@ -810,7 +750,7 @@ fn split_control(c: char) -> bool {
 /// Tokens whose body is split by [`split_control`] characters, found with those characters
 /// removed and masked over their span in `text`. A span crossing a line break where a part
 /// already matches alone, crossing a byte that is no token byte, or running into `=` is left.
-fn mask_control_split_tokens(text: &str, mask: fn(&str) -> String) -> Cow<'_, str> {
+fn mask_control_split_tokens(text: &str) -> Cow<'_, str> {
     if !text.chars().any(split_control) {
         return Cow::Borrowed(text);
     }
@@ -843,7 +783,7 @@ fn mask_control_split_tokens(text: &str, mask: fn(&str) -> String) -> Cow<'_, st
             .chars()
             .all(|c| split_control(c) || (c.is_ascii() && alnum_us_dot_dash(c as u8)));
         if token_bytes && text.as_bytes().get(right) != Some(&b'=') {
-            spans.push((left, right, mask(&stripped[start..end])));
+            spans.push((left, right, mask_token(&stripped[start..end])));
         }
     }
     if spans.is_empty() {
@@ -858,104 +798,6 @@ fn mask_control_split_tokens(text: &str, mask: fn(&str) -> String) -> Cow<'_, st
     }
     out.push_str(&text[copied..]);
     Cow::Owned(out)
-}
-
-/// Shell words of an environment dump.
-const ENV_DUMP_COMMANDS: &[&str] = &["env", "printenv", "set", "export", "declare"];
-/// Commands that print the files they name.
-const FILE_READ_COMMANDS: &[&str] = &[
-    "cat", "head", "tail", "type", "bat", "less", "more", "nl", "zcat", "tac", "view", "batcat",
-];
-
-/// The pieces of a command between `|`, `;` and `&`, stripped, empty ones left out.
-fn segments(command: &str) -> impl Iterator<Item = &str> {
-    command
-        .split(['|', ';', '&'])
-        .map(py_strip)
-        .filter(|seg| !seg.is_empty())
-}
-
-/// Whether a piece of `command` starts with an environment dump word.
-fn is_env_dump_command(command: &str) -> bool {
-    segments(command).any(|seg| {
-        let first = match shell_words(seg) {
-            Some(words) => words.into_iter().next(),
-            None => seg
-                .split(is_py_space)
-                .find(|w| !w.is_empty())
-                .map(str::to_owned),
-        };
-        first.is_some_and(|w| ENV_DUMP_COMMANDS.contains(&w.as_str()))
-    })
-}
-
-/// Whether a piece of `command` prints a `.env`-style file with a file-reading command.
-fn command_reads_env_file(command: &str) -> bool {
-    segments(command).any(|seg| {
-        let mut words = seg.split(is_py_space).filter(|w| !w.is_empty());
-        if !words
-            .next()
-            .is_some_and(|w| FILE_READ_COMMANDS.contains(&w))
-        {
-            return false;
-        }
-        words.filter(|arg| !arg.starts_with('-')).any(|arg| {
-            let arg = arg.trim_matches(['"', '\'']);
-            let base = basename(arg);
-            let base = base.rsplit('\\').next().unwrap_or(base);
-            ENV_FILE_BASENAMES.contains(&base.to_lowercase().as_str())
-        })
-    })
-}
-
-/// The words of `text` split as a POSIX shell does, quotes and backslashes removed; `None` on
-/// an unclosed quote or a trailing backslash.
-fn shell_words(text: &str) -> Option<Vec<String>> {
-    const BLANK: [char; 4] = [' ', '\t', '\r', '\n'];
-    let mut words = Vec::new();
-    let mut chars = text.chars();
-    loop {
-        let mut c = loop {
-            match chars.next() {
-                None => return Some(words),
-                Some(c) if BLANK.contains(&c) => {}
-                Some(c) => break c,
-            }
-        };
-        let mut word = String::new();
-        loop {
-            match c {
-                '\\' => word.push(chars.next()?),
-                '\'' => loop {
-                    match chars.next()? {
-                        '\'' => break,
-                        q => word.push(q),
-                    }
-                },
-                '"' => loop {
-                    match chars.next()? {
-                        '"' => break,
-                        '\\' => {
-                            let escaped = chars.next()?;
-                            if escaped != '"' && escaped != '\\' {
-                                word.push('\\');
-                            }
-                            word.push(escaped);
-                        }
-                        q => word.push(q),
-                    }
-                },
-                c if BLANK.contains(&c) => break,
-                c => word.push(c),
-            }
-            let Some(next) = chars.next() else {
-                words.push(word);
-                return Some(words);
-            };
-            c = next;
-        }
-        words.push(word);
-    }
 }
 
 /// `text` with credential shapes replaced by `[REDACTED]`: GitHub and `sk-` tokens, `Bearer`

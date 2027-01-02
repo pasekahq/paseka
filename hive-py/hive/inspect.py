@@ -12,7 +12,6 @@ import subprocess
 from pathlib import Path
 
 from . import api, heads as heads_mod, liveness, store
-from .redaction import redact
 
 VERSION = 4
 REPORT_CHARS = 6000       # a run's report and a judge's reason in the snapshot; the whole file through read_file
@@ -144,7 +143,7 @@ class Probe:
         except OSError:
             cwd = None
         full = raw.rstrip(b'\0').replace(b'\0', b' ').decode(errors='replace')[:SCAN_CHARS]
-        shown = redact(unwrap(full))
+        shown = unwrap(full)
         return {'pid': pid, 'ppid': int(rest[1]), 'cmdline': shown[:CMDLINE_CHARS], 'scan': full, 'age_s': age,
                 'cwd': cwd}
 
@@ -193,7 +192,7 @@ def gh_json(probe, argv, cwd):
     except (OSError, subprocess.TimeoutExpired) as e:
         return {'error': f'gh: {e.__class__.__name__}: {e}'[:300]}
     if out.returncode != 0:
-        return {'error': redact(f'gh exit {out.returncode}: {out.stderr.strip()[:300]}')}
+        return {'error': f'gh exit {out.returncode}: {out.stderr.strip()[:300]}'}
     try:
         return json.loads(out.stdout)
     except ValueError:
@@ -502,7 +501,7 @@ def codex_actions(d):
 
 def recent_actions(run_dir, vendor, n=ACTIONS):
     """The head's last `n` actions read from the tail of its log, oldest first: {at, kind tool|text, text}, every text
-    cut and redacted; with the log's size and last write. A snapshot of the file, not a stream."""
+    cut; with the log's size and last write. A snapshot of the file, not a stream."""
     if not run_dir:
         return {'actions': [], 'log': None}
     path = Path(run_dir) / 'head.log'
@@ -523,7 +522,7 @@ def recent_actions(run_dir, vendor, n=ACTIONS):
         acts = claude_actions(d) if vendor == 'claude' or 'session_id' in d else codex_actions(d)
         at = iso_ts(d.get('timestamp') or d.get('emittedAtMs') or d.get('ts'))
         for kind, text in acts:
-            found.append({'at': at, 'kind': kind, 'text': redact(cut(' '.join(text.split()), ACTION_CHARS))})
+            found.append({'at': at, 'kind': kind, 'text': cut(' '.join(text.split()), ACTION_CHARS)})
     return {'actions': found[-n:], 'log': {'size': st.st_size, 'updated_at': st.st_mtime}}
 
 
@@ -564,9 +563,9 @@ def repos(workdir, probe):
         m = GITHUB_REMOTE.search(remote or '')
         entry = {'path': str(d.relative_to(root)) if d != root else '.', 'branch': branch, 'upstream': upstream,
                  'ahead': int(ahead) if ahead and ahead.isdigit() else None, 'dirty': bool(status),
-                 'remote': redact(remote), 'repo': m.group(1) if m else None,
+                 'remote': remote, 'repo': m.group(1) if m else None,
                  'last_commit': {'sha': sha[:12], 'at': float(ct) if ct.isdigit() else None, 'author': author,
-                                 'subject': redact(cut(subject, ACTION_CHARS))},
+                                 'subject': cut(subject, ACTION_CHARS)},
                  'pull_request': None}
         if m and branch and branch != 'HEAD':
             pr = probe.branch_pull(branch, m.group(1), str(d))
@@ -981,7 +980,7 @@ def resolve(cfg, c, rel):
 
 def read_file(cfg, c, rel, offset=0, limit=FILE_CHARS):
     """{path, size, offset, text, truncated} of a file, or {path, entries} of a directory, of the card's workspace;
-    the text with the credentials `redact` knows masked (a head's log can hold one)."""
+    the text as it is (ADR-0205; a head's log was masked when it was written)."""
     path = resolve(cfg, c, rel)
     if path.is_dir():
         names = sorted(os.listdir(path))[:LIST_ENTRIES]
@@ -994,7 +993,7 @@ def read_file(cfg, c, rel, offset=0, limit=FILE_CHARS):
         size = os.fstat(f.fileno()).st_size
         f.seek(offset)
         raw = f.read(limit)
-    return {'path': rel, 'size': size, 'offset': offset, 'text': redact(raw.decode(errors='replace')),
+    return {'path': rel, 'size': size, 'offset': offset, 'text': raw.decode(errors='replace'),
             'truncated': offset + len(raw) < size}
 
 

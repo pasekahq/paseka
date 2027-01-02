@@ -302,7 +302,6 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::read::ReadFile;
-    use super::super::redact::Redactor;
     use super::super::tracker::Shared;
     use super::super::{Context, Interrupt, Tool as _};
     use super::Programs;
@@ -327,7 +326,6 @@ mod tests {
         /// `read_file` with the programs of the directory `programs`.
         fn tool(&self, programs: &str) -> ReadFile {
             ReadFile {
-                redactor: Redactor { enabled: false },
                 tracker: Shared::default(),
                 programs: Programs(Some(self.0.join(programs).into())),
             }

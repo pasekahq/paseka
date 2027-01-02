@@ -411,7 +411,7 @@ impl<'a> Board<'a> {
 
     /// `text` of another program, fit to be shown.
     pub(crate) fn shown(&self, text: &str) -> String {
-        shown(text, &self.token)
+        shown(text, Some(&self.token))
     }
 }
 
@@ -421,11 +421,11 @@ fn refused(settings: &ummanu::Settings, refusal: &Refusal, token: &str, within: 
         Refusal::Unreachable | Refusal::TimedOut => true,
         // The server answers, its board does not.
         Refusal::Tool(error) => {
-            tool_error(error, token).is_some_and(|(code, _)| code == "backend_unavailable")
+            tool_error(error, Some(token)).is_some_and(|(code, _)| code == "backend_unavailable")
         }
         _ => false,
     };
-    Stop::new(passing, settings.explain(refusal, token, within))
+    Stop::new(passing, settings.explain(refusal, Some(token), within))
 }
 
 /// The questions one turn is started for.

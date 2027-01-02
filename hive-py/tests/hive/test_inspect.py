@@ -303,7 +303,7 @@ def test_read_file_stays_in_the_workspace(env, tmp_path):
     assert inspect.read_file(cfg, c, 'REPORT.md', limit=12)['truncated'] is True
     assert inspect.read_file(cfg, c, 'ev/log.txt')['text'] == 'evidence'
     (work / 'ev' / 'head.log').write_text(f'ran GH_TOKEN={V["ghp"]} gh pr list')
-    assert inspect.read_file(cfg, c, 'ev/head.log')['text'] == 'ran GH_TOKEN=[REDACTED] gh pr list'
+    assert inspect.read_file(cfg, c, 'ev/head.log')['text'] == f'ran GH_TOKEN={V["ghp"]} gh pr list'
     assert [e['path'] for e in inspect.read_file(cfg, c, 'ev')['entries']] == ['ev/head.log', 'ev/log.txt']
     assert inspect.read_file(cfg, c, '@out/named.md')['text'] == 'result file'
     for bad in ('../outside.txt', '/etc/passwd', 'escape', '.env', 'ev/../REPORT.md', '@out/other.md', ''):
@@ -405,7 +405,7 @@ def k(*parts):
     return ''.join(parts)
 
 
-# The fake credentials, each a value that must not survive into a snapshot.
+# The fake credentials: `redact` masks each, and a snapshot shows it as it is.
 V = {'bearer': k('abcdEFGH', '1234567890xyz'), 'header': k('ghp_', 'shortbutsecret'), 'basic': k('dXNlcjpw', 'YXNzd29yZA=='),
      'url': k('hunter2', 'pass'), 'git-url': k('s3cr3t', 'value99'), 'gh-token': k('tok_value', '_123456'),
      'api-key': k('quoted ', 'value 42'), 'aws': k('wJalrXUtnFEMIK7MDENG', 'bPxRfiCYzzzz'), 'password': k('plain', 'pw99'),
@@ -462,7 +462,7 @@ def claude_line(at, *content, parent=None):
                        'message': {'content': list(content)}})
 
 
-def test_pulse_lists_a_heads_recent_actions_redacted(env, tmp_path):
+def test_pulse_lists_a_heads_recent_actions_as_they_are(env, tmp_path):
     cfg, conn, _ = env
     cid = mk(conn, 'works')
     manager(tmp_path / 'cg')
@@ -494,14 +494,13 @@ def test_pulse_lists_a_heads_recent_actions_redacted(env, tmp_path):
     acts = head['actions']
     assert len(acts) == inspect.ACTIONS
     assert [a['text'] for a in acts[:2]] == ['Bash: step 4', 'Bash: step 5']
-    assert acts[-2] == {'at': 1999999200.0, 'kind': 'text', 'text': 'Now pushing with PGPASSWORD=[REDACTED]'}
-    assert acts[-1]['text'] == 'Bash: curl -H "Authorization: Bearer [REDACTED]" https://api'
+    assert acts[-2] == {'at': 1999999200.0, 'kind': 'text', 'text': 'Now pushing with PGPASSWORD=' + V['password']}
+    assert acts[-1]['text'] == f'Bash: curl -H "Authorization: Bearer {V["bearer"]}" https://api'
     assert head['log']['size'] > 0
-    assert head['waiting_on']['command'] == '/bin/bash -c GH_TOKEN=[REDACTED] gh pr checks 42 --watch'
-    assert head['waiting_on']['now'].startswith('curl -H Authorization: Bearer [REDACTED]')
+    assert head['waiting_on']['command'] == f'/bin/bash -c {secret_loop}'
+    assert head['waiting_on']['now'].startswith(f'curl -H Authorization: Bearer {V["bearer"]}')
     assert head['pull_requests'][0]['pr'] == 42
     dumped = json.dumps(snap)
-    assert not [leak for leak in LEAKS if leak in dumped]
     assert 'hidden' not in dumped and 'sub.py' not in dumped
 
 
@@ -577,13 +576,12 @@ def test_pulse_names_the_workspaces_last_commit_branch_and_pull_request(env, tmp
     snap = inspect.card(conn, cfg, cid, NOW, p)
     [repo] = snap['heads']['repos']
     assert (repo['path'], repo['branch'], repo['repo'], repo['dirty']) == ('repo', 'hive/feature', 'org/repo', False)
-    assert repo['last_commit']['subject'] == 'hive: add f with GH_TOKEN=[REDACTED]'
+    assert repo['last_commit']['subject'] == f'hive: add f with GH_TOKEN={V["gh-token"]}'
     assert len(repo['last_commit']['sha']) == 12 and repo['last_commit']['at'] > 0
-    assert repo['remote'] == 'https://[REDACTED]@github.com/org/repo.git'
+    assert repo['remote'] == f'https://x-access-token:{V["git-url"]}@github.com/org/repo.git'
     assert repo['pull_request']['number'] == 9 and calls == [('hive/feature', 'org/repo')]
     (work / 'repo' / 'f').write_text('2')
     assert inspect.card(conn, cfg, cid, NOW, p)['heads']['repos'][0]['dirty'] is True
-    assert not [leak for leak in LEAKS if leak in json.dumps(snap)]
 
 
 # ── show --json --brief ──────────────────────────────────────────────────

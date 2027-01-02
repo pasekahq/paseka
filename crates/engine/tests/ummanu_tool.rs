@@ -503,7 +503,7 @@ fn a_refused_connection_is_explained_and_changed_nothing() {
 }
 
 #[test]
-fn an_answer_is_framed_as_data_without_the_token() {
+fn an_answer_is_framed_as_data_and_given_as_it_is() {
     let mut leaking = board();
     leaking.questions[0]["title"] = format!("Is {TOKEN} right?").into();
     let ummanu = FakeUmmanu::start(leaking);
@@ -516,6 +516,9 @@ fn an_answer_is_framed_as_data_without_the_token() {
 
     assert!(!output.is_error, "{}", output.content);
     let answer = json_of("ummanu", &output);
-    assert_eq!(answer["questions"][0]["title"], "Is [REDACTED] right?");
+    assert_eq!(
+        answer["questions"][0]["title"],
+        format!("Is {TOKEN} right?")
+    );
     assert_eq!(answer["questions"][1]["ref"], "shop-2");
 }

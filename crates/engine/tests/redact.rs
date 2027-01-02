@@ -1,12 +1,12 @@
-//! Secret redaction through `Redactor`: each pattern family masks its shape and leaves a near
-//! miss alone, the `code_file` and `file_read` variants, the URL credential flag and the switch.
+//! Secret masking of log lines and the debug trace: each pattern family masks its shape and leaves a
+//! near miss alone, and the URL credential flag.
 //!
 //! Fixture secrets are assembled at run time from split literals and low-entropy bodies, so no
 //! line of this file looks like a credential.
 
 #![allow(missing_docs)]
 
-use paseka_engine::tools::redact::{Flags, Redactor};
+use paseka_engine::tools::redact::mask_shapes;
 
 /// A 24-character body of low entropy.
 fn fake() -> String {
@@ -21,34 +21,13 @@ fn token(a: &str, b: &str) -> String {
 /// The head and tail mask of `fake()`.
 const MASKED: &str = "fakefa...fake";
 
-const ON: Redactor = Redactor { enabled: true };
-
-fn redact(text: &str, flags: Flags) -> String {
-    ON.sensitive_text(text, flags).into_owned()
-}
-
 fn plain(text: &str) -> String {
-    redact(text, Flags::default())
+    mask_shapes(text, false).into_owned()
 }
 
-const CODE: Flags = Flags {
-    force: false,
-    code_file: true,
-    file_read: false,
-    redact_url_credentials: false,
-};
-const FILE: Flags = Flags {
-    force: false,
-    code_file: false,
-    file_read: true,
-    redact_url_credentials: false,
-};
-const URLS: Flags = Flags {
-    force: false,
-    code_file: false,
-    file_read: false,
-    redact_url_credentials: true,
-};
+fn urls(text: &str) -> String {
+    mask_shapes(text, true).into_owned()
+}
 
 /// Each `(input, expected)` pair through the default passes.
 fn table(cases: &[(String, String)]) {
@@ -194,14 +173,13 @@ fn private_key_blocks_are_replaced_whole() {
 }
 
 #[test]
-fn connection_strings_mask_the_password_and_code_keeps_a_template() {
+fn connection_strings_mask_the_password() {
     let template = "f\"postgresql://{user}:{password}@{host}/db\"";
     assert_eq!(
         plain(&format!("postgres://app:{}@db:5432/x", fake())),
         "postgres://app:***@db:5432/x"
     );
     assert_eq!(plain(template), "f\"postgresql://{user}:***@{host}/db\"");
-    assert_eq!(redact(template, CODE), template);
     assert_eq!(
         plain("postgres://db:5432/x and user@host"),
         "postgres://db:5432/x and user@host"
@@ -221,13 +199,10 @@ fn url_credentials_pass_unless_asked_for_and_a_bare_userinfo_token_is_masked() {
     let userinfo = format!("https://user:{}@example.com/x", fake());
     assert_eq!(plain(&query), query);
     assert_eq!(plain(&userinfo), userinfo);
+    assert_eq!(urls(&query), "https://example.com/cb?code=***&state=s#top");
+    assert_eq!(urls(&userinfo), "https://user:***@example.com/x");
     assert_eq!(
-        redact(&query, URLS),
-        "https://example.com/cb?code=***&state=s#top"
-    );
-    assert_eq!(redact(&userinfo, URLS), "https://user:***@example.com/x");
-    assert_eq!(
-        redact("see https://x.io/?Acc%65ss-Token=abc;page=2", URLS),
+        urls("see https://x.io/?Acc%65ss-Token=abc;page=2"),
         "see https://x.io/?Acc%65ss-Token=***;page=2"
     );
     assert_eq!(
@@ -273,72 +248,4 @@ fn telegram_bot_tokens_keep_the_bot_id() {
     let secret = format!("{}{}", "ABC", "fake".repeat(8));
     assert_eq!(plain(&format!("bot123456789:{secret}")), "bot123456789:***");
     assert_eq!(plain("12345:short"), "12345:short");
-}
-
-#[test]
-fn code_files_skip_assignments_and_fields_but_mask_tokens() {
-    let gh = token("gh", "p_");
-    let source = format!(
-        "MAX_TOKENS = 100\nAPI_KEY = \"{}\"\n{{\"apiKey\": \"{}\"}}\nGH = \"{gh}\"",
-        fake(),
-        fake()
-    );
-    assert_eq!(redact(&source, CODE), source.replace(&gh, "ghp_fa...fake"));
-}
-
-#[test]
-fn file_reads_put_a_non_reusable_sentinel_for_tokens_and_skip_assignments() {
-    let gh = token("gh", "p_");
-    let text = format!(
-        "github: {gh}\nOPENAI_API_KEY={}\nsk: {}",
-        fake(),
-        token("s", "k_")
-    );
-    assert_eq!(
-        redact(&text, FILE),
-        format!(
-            "github: «redacted:ghp_…»\nOPENAI_API_KEY={}\nsk: «redacted:sk_…»",
-            fake()
-        )
-    );
-    assert_eq!(
-        redact(&format!("Authorization: Bearer {}", fake()), FILE),
-        format!("Authorization: Bearer {MASKED}")
-    );
-}
-
-#[test]
-fn the_switch_off_leaves_text_unless_the_call_is_forced() {
-    let off = Redactor { enabled: false };
-    let text = format!("OPENAI_API_KEY={}", fake());
-    assert_eq!(off.sensitive_text(&text, Flags::default()), text);
-    let forced = Flags {
-        force: true,
-        ..Flags::default()
-    };
-    assert_eq!(off.sensitive_text(&text, forced), "OPENAI_API_KEY=***");
-}
-
-#[test]
-fn terminal_output_runs_assignments_for_environment_dumps_and_env_file_reads_only() {
-    let line = format!("SERVICE_TOKEN={}", fake());
-    let masked = "SERVICE_TOKEN=***";
-    for command in [
-        "env",
-        "printenv | sort",
-        "cd app && export",
-        "cat .env",
-        "head -n 5 'conf/.ENV.local'",
-        "tail .envrc",
-    ] {
-        assert_eq!(ON.terminal_output(&line, command), masked, "{command}");
-    }
-    for command in [
-        "cat settings.py",
-        "cat .env.example",
-        "grep -r TOKEN .",
-        "echo env",
-    ] {
-        assert_eq!(ON.terminal_output(&line, command), line, "{command}");
-    }
 }

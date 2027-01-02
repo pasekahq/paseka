@@ -44,7 +44,8 @@ The card tool policy applies to both transports. Codex thread startup preserves
 sandbox and network policy and disables search for browser/network restrictions;
 Claude retains denied tools and strict MCP config. A stop or a cancellation still
 terminates the complete head process group. The protocol output stays in `head.log`, its
-credentials masked (AGENTS.md, Secrets in a head's output); usage and fallback reports retain the existing runner format.
+credentials masked (AGENTS.md, Secrets in a head's output); usage keeps the existing runner format, and a fallback report is the
+head's last message as it wrote it (ADR-0205).
 
 Protocol references:
 - https://learn.chatgpt.com/docs/app-server (initialize, thread/start, turn/steer)
@@ -74,7 +75,7 @@ true, a hung process) while nothing in the hive notices. The dispatcher's insura
   has run longest (`wait_nudge.longest`): a descendant of the head process, neither the runner nor a helper the
   vendor CLI started with itself. It does not look at what the command is or what it waits for.
 - When that command has run `[head_wait_nudge] interval_s` (default 1200) or longer, the dispatcher journals
-  `wait_nudge` on the card: run, pid, command line (redacted, cut), how long it ran, `count`, whether the run has a
+  `wait_nudge` on the card: run, pid, command line (cut), how long it ran, `count`, whether the run has a
   live channel, `silent`, and the text, the config's `text` with `{minutes}`, `{command}` and `{silence}` filled in.
   `silent` is true when no activity check of the dead-head stop (`RESULTS_AND_GATES.md`) within the last
   `interval_s` saw the command's process tree use CPU time or the run's `head.log` grow, false when one did, and

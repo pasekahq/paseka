@@ -271,8 +271,9 @@ def main(argv=None):
         ended = time.time()
         if noted is not None:
             noted.join()
+        said = session.said if session else None  # the head's answer as it wrote it; the files of its run are masked
         last_message = run_dir / 'last-message.txt'
-        if not is_script and last_message.is_file():  # `codex exec` writes it itself
+        if not is_script and said is None and last_message.is_file():  # `codex exec` writes it itself
             said = last_message.read_text(errors='replace')
             shown = redactor.text(said)
             if shown != said:
@@ -280,6 +281,9 @@ def main(argv=None):
                     last_message.write_text(shown)
         text = (run_dir / ('stdout.log' if is_script else 'head.log')).read_text(errors='replace')
         tin, tout, detail, last = (None, None, None, text) if is_script else heads.parse_usage(job['vendor'], text, run_dir)
+        if not is_script and job['vendor'] == 'claude' and reader:
+            said = heads.answer(text, reader.results)
+        last = last if said is None else said
         models = [] if is_script else heads.answered_models(job['vendor'], text)
         if models:
             heads.record_model(conn, row, models[-1])

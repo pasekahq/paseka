@@ -30,7 +30,6 @@ use crate::config::{self, Config};
 use crate::gateway::{self, Client};
 use crate::journal::search::MessageRole;
 use crate::journal::{self, Home, Journal};
-use crate::tools::redact::Redactor;
 use crate::tools::{FORGET, Interrupt, py_strip, random_hex};
 use crate::trace::Trace;
 use text::{
@@ -536,7 +535,6 @@ impl From<journal::Error> for Error {
 pub struct Compressor {
     client: Client,
     settings: Settings,
-    redactor: Redactor,
     zone: Zone,
     session: Option<u64>,
     state: State,
@@ -667,11 +665,10 @@ enum Generated {
 
 impl Compressor {
     /// A compressor with no earlier summary; `zone` dates the summary prompt.
-    pub fn new(client: Client, settings: Settings, redactor: Redactor, zone: Zone) -> Self {
+    pub fn new(client: Client, settings: Settings, zone: Zone) -> Self {
         Self {
             client,
             settings,
-            redactor,
             zone,
             session: None,
             state: State::default(),
@@ -950,11 +947,11 @@ impl Compressor {
         }
         let turns = &window_rows.turns;
 
-        let focus = text::auto_focus_topic(self.redactor, &rows);
+        let focus = text::auto_focus_topic(&rows);
         let generated = if self.settings.structured_summary {
             self.generate_structured(turns, pointers.as_ref(), now, interrupt)
         } else {
-            self.generate_summary(turns, focus, window, now, interrupt)
+            self.generate_summary(turns, focus.as_deref(), window, now, interrupt)
         };
         let Some(generated) = generated else {
             (
@@ -1046,7 +1043,6 @@ impl Compressor {
             }
             Generated::Failed(reason) => (
                 text::static_fallback_summary(
-                    self.redactor,
                     turns,
                     self.state.previous_summary.as_deref(),
                     reason.as_deref(),
@@ -1263,7 +1259,7 @@ impl Compressor {
     fn generate_summary(
         &mut self,
         turns: &[Row],
-        focus: Option<String>,
+        focus: Option<&str>,
         window: Window,
         now: i64,
         interrupt: &Interrupt,
@@ -1271,11 +1267,7 @@ impl Compressor {
         if now < self.state.cooldown_until {
             return Some(Generated::Failed(None));
         }
-        let focus = focus.map(|f| text::redact_compaction(self.redactor, &f));
-        if let Some(previous) = &self.state.previous_summary {
-            self.state.previous_summary = Some(text::redact_compaction(self.redactor, previous));
-        }
-        let content = text::serialize_for_summary(self.redactor, turns);
+        let content = text::serialize_for_summary(turns);
         let content = text::bound_summary_input(&content);
         let has_user_turn = self
             .state
@@ -1287,7 +1279,7 @@ impl Compressor {
             budget: summary_budget(turns, window),
             previous: self.state.previous_summary.as_deref(),
             content: &content,
-            focus: focus.as_deref(),
+            focus,
         });
         let answer = match self.ask(&prompt, interrupt) {
             Ok(answer) => self
@@ -1322,10 +1314,7 @@ impl Compressor {
         if now < self.state.cooldown_until {
             return Some(Generated::Failed(None));
         }
-        if let Some(previous) = &self.state.previous_summary {
-            self.state.previous_summary = Some(text::redact_compaction(self.redactor, previous));
-        }
-        let content = text::serialize_for_summary(self.redactor, turns);
+        let content = text::serialize_for_summary(turns);
         let content = text::bound_summary_input(&content);
         let has_user_turn = self
             .state
@@ -1366,7 +1355,7 @@ impl Compressor {
                 self.settings.route
             ));
         }
-        Ok(text::redact_compaction(self.redactor, narrative))
+        Ok(narrative.to_owned())
     }
 
     /// The structured summary body: the earlier one with this compaction of `turns` and its
@@ -1382,7 +1371,7 @@ impl Compressor {
             text::Structured::parse(self.state.previous_summary.as_deref().unwrap_or_default());
         let tool_id = |id: &str| pointers.and_then(|p| p.calls.get(id).copied());
         let message_id = |row: &Row| pointers.and_then(|p| p.message(row));
-        let added = text::structured_additions(self.redactor, turns, &tool_id, &message_id);
+        let added = text::structured_additions(turns, &tool_id, &message_id);
         let ids: Vec<u64> = turns
             .iter()
             .filter_map(|row| pointers.and_then(|p| p.tool(row).or_else(|| p.message(row))))
@@ -1392,13 +1381,8 @@ impl Compressor {
             (Some(first), Some(last)) => format!("{today}, messages {first}\u{2013}{last}"),
             _ => today,
         };
-        summary.add(
-            &label,
-            narrative,
-            added,
-            text::task_snapshot(self.redactor, turns),
-        );
-        text::redact_compaction(self.redactor, &summary.render())
+        summary.add(&label, narrative, added, text::task_snapshot(turns));
+        summary.render()
     }
 
     /// Starts the cooldown of `failure` and keeps its access and network flags; the text the
@@ -1435,8 +1419,7 @@ impl Compressor {
             "" => answer,
             stripped => stripped,
         };
-        let summary = text::redact_compaction(self.redactor, py_strip(content));
-        let summary = text::ground_task_snapshot(self.redactor, &summary, turns);
+        let summary = text::ground_task_snapshot(py_strip(content), turns);
         text::check_user_provenance(&summary, has_user_turn)?;
         Ok(summary)
     }

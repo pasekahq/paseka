@@ -231,7 +231,7 @@ impl Link {
         secrets
     }
 
-    /// `text` with credentials and [`Link::secrets`] masked.
+    /// `text`, bound for a log line, with credentials and [`Link::secrets`] masked.
     pub(crate) fn mask(&self, text: &str) -> String {
         use crate::tools::redact::{mask_credentials, mask_values};
         mask_values(&mask_credentials(text), &self.secrets()).into_owned()
@@ -315,7 +315,7 @@ impl Link {
         if tool {
             self.bump();
         }
-        Output::error(self.mask(&format!("MCP call failed: {}: {failure}", failure.kind())))
+        Output::error(format!("MCP call failed: {}: {failure}", failure.kind()))
     }
 
     /// The breaker's answer while it is open; `None` once its cooldown has passed.

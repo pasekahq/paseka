@@ -1,5 +1,5 @@
 //! The owner's secrets in the tools (ADR-0128): `{{secret:NAME}}` filled in only when a tool
-//! runs, every value redacted from the results, an unknown name refused before anything runs,
+//! runs, the results given as they are (ADR-0205), an unknown name refused before anything runs,
 //! and `secrets_list` without values.
 
 #![allow(missing_docs, clippy::unwrap_used)]
@@ -10,10 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use fake_gateway::Scratch;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, Stash, StashList};
-use paseka_stash::oauth::Grant;
-use paseka_stash::r2::Target;
 use paseka_stash::{Secret, Store};
 use serde_json::{Map, Value, json};
 
@@ -24,7 +21,6 @@ const PEM: &str = "-----BEGIN K-----\nline \"one\" $HOME `id` 'x' \\n\n-----END 
 fn registry(dir: &Path) -> Registry {
     let mut registry = Registry::builtin(
         &dir.join("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(&dir.join("spill")),
         None,
@@ -70,7 +66,7 @@ fn no_value(out: &Output) {
 }
 
 #[test]
-fn terminal_gives_the_value_to_the_command_and_redacts_it_from_the_result() {
+fn terminal_gives_the_value_to_the_command_and_every_result_shows_it_as_it_is() {
     let dir = Scratch::new();
     put(&dir.0, "pw", "the test account", PHRASE);
     let tools = registry(&dir.0);
@@ -99,9 +95,8 @@ fn terminal_gives_the_value_to_the_command_and_redacts_it_from_the_result() {
         "terminal",
         json!({"command": "echo \"{{secret:pw}}\" > pw.txt; cat pw.txt; echo {{secret:pw}} | tr a-z A-Z"}),
     );
-    no_value(&echoed);
     let shown = terminal_output(&echoed);
-    assert_eq!(shown, "{{secret:pw}}\nCORRECT HORSE BATTERY STAPLE 42");
+    assert_eq!(shown, format!("{PHRASE}\nCORRECT HORSE BATTERY STAPLE 42"));
     assert_eq!(
         fs::read_to_string(dir.0.join("pw.txt")).unwrap(),
         format!("{PHRASE}\n")
@@ -109,20 +104,14 @@ fn terminal_gives_the_value_to_the_command_and_redacts_it_from_the_result() {
 
     let read = call(&tools, &dir.0, "read_file", json!({"path": "pw.txt"}));
     assert!(!read.is_error, "{}", read.content);
-    no_value(&read);
-    assert!(read.content.contains("{{secret:pw}}"), "{}", read.content);
+    assert!(read.content.contains(PHRASE), "{}", read.content);
     let searched = call(
         &tools,
         &dir.0,
         "search_files",
         json!({"pattern": "horse", "path": "."}),
     );
-    no_value(&searched);
-    assert!(
-        searched.content.contains("{{secret:pw}}"),
-        "{}",
-        searched.content
-    );
+    assert!(searched.content.contains(PHRASE), "{}", searched.content);
 }
 
 #[test]
@@ -138,77 +127,11 @@ fn a_value_with_quotes_newlines_and_dollars_reaches_the_command_unchanged() {
     );
     assert!(!out.is_error, "{}", out.content);
     assert_eq!(fs::read_to_string(dir.0.join("key.txt")).unwrap(), PEM);
-    no_value(&out);
-    assert_eq!(terminal_output(&out), "{{secret:deploy_key}}");
+    assert_eq!(terminal_output(&out), PEM);
 
     let read = call(&tools, &dir.0, "read_file", json!({"path": "key.txt"}));
     assert!(!read.is_error, "{}", read.content);
-    no_value(&read);
-    assert!(
-        read.content.contains("{{secret:deploy_key}}"),
-        "{}",
-        read.content
-    );
-}
-
-#[test]
-fn a_secret_field_of_a_json_value_is_redacted_on_its_own_and_its_public_fields_are_not() {
-    let dir = Scratch::new();
-    let r2 = Target::derive(
-        "account0",
-        "token-id-0001",
-        "a synthetic token",
-        "backups-1",
-    );
-    let grant = Grant {
-        refresh_token: "1//synthetic-refresh-token".to_owned(),
-        scope: "https://www.example.test/auth/mail".to_owned(),
-    };
-    let client = json!({"web": {
-        "client_id": "synthetic-client.example.test",
-        "client_secret": "synthetic-client-secret",
-        "token_uri": "https://oauth2.example.test/token",
-    }});
-    put(&dir.0, "R2", "", &r2.to_json());
-    put(&dir.0, "GRANT", "", &grant.to_json());
-    put(&dir.0, "CLIENT", "", &client.to_string());
-    let tools = registry(&dir.0);
-    for (shown, want) in [
-        (r2.secret_access_key.as_str(), "{{secret:R2}}"),
-        (grant.refresh_token.as_str(), "{{secret:GRANT}}"),
-        ("synthetic-client-secret", "{{secret:CLIENT}}"),
-        (r2.to_json().as_str(), "{{secret:R2}}"),
-        (r2.endpoint.as_str(), r2.endpoint.as_str()),
-        (r2.bucket.as_str(), r2.bucket.as_str()),
-        (r2.access_key_id.as_str(), r2.access_key_id.as_str()),
-        (grant.scope.as_str(), grant.scope.as_str()),
-        (
-            "synthetic-client.example.test",
-            "synthetic-client.example.test",
-        ),
-        (
-            "https://oauth2.example.test/token",
-            "https://oauth2.example.test/token",
-        ),
-    ] {
-        fs::write(dir.0.join("shown.txt"), format!("<{shown}>\n")).unwrap();
-        let out = call(
-            &tools,
-            &dir.0,
-            "terminal",
-            json!({"command": "cat shown.txt"}),
-        );
-        assert_eq!(terminal_output(&out), format!("<{want}>"));
-    }
-
-    // The terminal's own output of a command that was given the whole value.
-    let out = call(
-        &tools,
-        &dir.0,
-        "terminal",
-        json!({"command": "printf %s \"{{secret:R2}}\" | sed 's/.*secret_access_key\":\"//; s/\".*//'"}),
-    );
-    assert_eq!(terminal_output(&out), "{{secret:R2}}");
+    assert!(read.content.contains("$HOME `id`"), "{}", read.content);
 }
 
 #[test]
@@ -239,7 +162,7 @@ fn an_unknown_secret_runs_nothing_and_names_the_known_ones() {
 }
 
 #[test]
-fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
+fn write_file_and_patch_write_the_raw_value() {
     let dir = Scratch::new();
     put(&dir.0, "pw", "", PHRASE);
     let tools = registry(&dir.0);
@@ -250,7 +173,6 @@ fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
         json!({"path": "app.env", "content": "USER=me\nPASS={{secret:pw}}\n"}),
     );
     assert!(!written.is_error, "{}", written.content);
-    no_value(&written);
     assert_eq!(
         fs::read_to_string(dir.0.join("app.env")).unwrap(),
         format!("USER=me\nPASS={PHRASE}\n")
@@ -264,7 +186,6 @@ fn write_file_and_patch_write_the_raw_value_and_answer_without_it() {
         json!({"mode": "replace", "path": "conf.ini", "old_string": "CHANGE_ME", "new_string": "{{secret:pw}}"}),
     );
     assert!(!patched.is_error, "{}", patched.content);
-    no_value(&patched);
     assert_eq!(
         fs::read_to_string(dir.0.join("conf.ini")).unwrap(),
         format!("user = me\npass = {PHRASE}\n")
@@ -309,7 +230,7 @@ fn an_environment_field_the_model_writes_is_dropped() {
         "terminal",
         json!({
             "command": "echo \"[${PASEKA_SECRET_0}]\"",
-            "__paseka_secret_env": [["PASEKA_SECRET_0", "x", "injected"]],
+            "__paseka_secret_env": [["PASEKA_SECRET_0", "injected"]],
         }),
     );
     assert_eq!(terminal_output(&out), "[]");

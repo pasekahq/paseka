@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from test_audit345 import ROOT, create
 from test_hive import env  # noqa: F401
-from hive import api, redaction, runner, store
+from hive import api, heads, redaction, runner, store
 from hive.redaction import MASK, Redactor
 
 # Built from parts, so that no line of this file looks like a credential to a secret scanner.
@@ -55,7 +55,7 @@ def head_run(cfg, conn, head, live=False, env_files=None):
 
 
 @pytest.mark.parametrize('live', [False, True])
-def test_a_head_that_prints_secrets_leaves_none_on_disk_or_in_the_store(env, tmp_path, live):  # noqa: F811
+def test_a_head_that_prints_secrets_leaves_none_in_its_log_and_its_answer_is_the_report_as_it_is(env, tmp_path, live):  # noqa: F811
     cfg, conn, d = env
     key = tmp_path / 'via.token'
     key.write_text(KEY_FILE + '\n')
@@ -66,14 +66,34 @@ def test_a_head_that_prints_secrets_leaves_none_on_disk_or_in_the_store(env, tmp
     run = conn.execute('SELECT * FROM runs WHERE id=?', (rid,)).fetchone()
     log = run_dir / 'head.log'
     text = log.read_text()
-    for shown in (text, run['report'], d.break_context(run)):
+    for shown in (text, d.break_context(run)):
         assert not [s for s in (TOKEN, KEY_FILE, KEY_FILE[9:], WEBHOOK, *BODY) if s in shown], shown
     assert f'the key is {MASK}, whole\n' in text
     events = [json.loads(line) for line in text.splitlines() if line.startswith('{')]
     assert json.loads(events[0]['message']['content'][0]['content']) == {'client_id': 'Iv1', 'webhook_secret': MASK}
-    assert (run['report'], run['exit_code'], run['tokens_in'], run['tokens_out']) == (f'utilisé: {MASK}', 0, 12, 4)
+    assert (run['report'], run['exit_code'], run['tokens_in'], run['tokens_out']) == (f'utilisé: {TOKEN}', 0, 12, 4)
     assert log.stat().st_mode & 0o777 == 0o600
     assert api.get(conn, cid)['runs'][-1]['status'] == 'exited'
+
+
+def test_the_report_of_a_codex_head_is_its_last_message_as_it_is_and_the_file_is_masked(env):  # noqa: F811
+    cfg, conn, _ = env
+    head = f"import pathlib, sys; sys.stdin.read(); pathlib.Path('.hive/run/last-message.txt').write_text('password: ' + {TOKEN!r})"
+    _, rid, run_dir = head_run(cfg, conn, head)
+    job = run_dir / 'job.json'
+    job.write_text(json.dumps({**json.loads(job.read_text()), 'vendor': 'codex'}))
+    subprocess.run([sys.executable, '-m', 'hive.runner', '--db', cfg['db'], '--run-id', str(rid)],
+                   env=dict(os.environ, PYTHONPATH=str(ROOT)), check=True, capture_output=True)
+    assert conn.execute('SELECT report FROM runs WHERE id=?', (rid,)).fetchone()['report'] == f'password: {TOKEN}'
+    assert TOKEN not in (run_dir / 'last-message.txt').read_text()
+
+
+def test_the_answer_of_a_claude_head_is_its_root_sessions_last_result():
+    log = json.dumps({'type': 'system', 'session_id': 'root'})
+    result = lambda text, **more: {'type': 'result', 'session_id': 'root', 'result': text, **more}  # noqa: E731
+    assert heads.answer(log, [result('first'), result('last'), result('child', parent_tool_use_id='t'),
+                              result('other', session_id='child')]) == 'last'
+    assert heads.answer(log, []) is None
 
 
 def test_a_process_that_keeps_the_heads_output_open_does_not_hold_its_run(env, monkeypatch):  # noqa: F811

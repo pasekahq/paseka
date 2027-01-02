@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use paseka_engine::policy::{Chain, Hardline, MalformedGrep, Policy, Verdict};
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Registry};
 use paseka_engine::wire::c4g::ToolCall;
 use serde_json::{Value, json};
@@ -48,7 +47,6 @@ fn floor(home: Option<&str>, blocked: &Path) -> Hardline {
         home.map(PathBuf::from),
         blocked.to_path_buf(),
         MalformedGrep::Warn,
-        Redactor { enabled: true },
     )
 }
 
@@ -76,12 +74,7 @@ fn block(command: &str) -> Option<String> {
 
 fn block_in_block_mode(command: &str) -> Option<String> {
     let dir = std::env::temp_dir().join("paseka-hardline-unused");
-    let mut policy = Hardline::new(
-        Some(HOME.into()),
-        dir,
-        MalformedGrep::Block,
-        Redactor { enabled: true },
-    );
+    let mut policy = Hardline::new(Some(HOME.into()), dir, MalformedGrep::Block);
     block_with(&mut policy, command)
 }
 
@@ -739,12 +732,7 @@ fn the_resolved_home_reads_as_tilde_too() {
     fs::create_dir_all(dir.join("real/agent")).unwrap();
     std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
     let home = dir.join("link/agent");
-    let mut policy = Hardline::new(
-        Some(home),
-        dir.join("blocked"),
-        MalformedGrep::Warn,
-        Redactor { enabled: true },
-    );
+    let mut policy = Hardline::new(Some(home), dir.join("blocked"), MalformedGrep::Warn);
     let real = dir.join("real/agent");
     assert_eq!(
         block_with(&mut policy, &format!("rm -rf {}/*", real.display())).as_deref(),
@@ -921,13 +909,7 @@ fn a_blocked_command_does_not_run_and_another_one_does() {
     let dir = scratch("chain");
     let ran = dir.join("ran");
     let mut chain = Chain::new(vec![Box::new(floor(Some(HOME), &dir.join("blocked")))]);
-    let tools = Registry::builtin(
-        &dir,
-        Redactor { enabled: true },
-        None,
-        &fake_gateway::skills(&dir),
-        None,
-    );
+    let tools = Registry::builtin(&dir, None, &fake_gateway::skills(&dir), None);
     let interrupt = Interrupt::new();
     let ctx = Context {
         cwd: &dir,

@@ -697,7 +697,8 @@ def config() -> dict:
 
 def make_account(work: Path, api_port: int, archive: Path) -> Path:
     """The account as an owner may have it before the install: made by useradd, with a
-    ``paseka.toml`` naming the fake Bot API (the install keeps the keys it holds) and a
+    ``paseka.toml`` naming the fake Bot API and holding the retired ``security.redact_secrets``
+    (the install keeps the keys it holds) and a
     ``hive.toml`` from TAG's example with the texts beside it, delivering to the owner inbox and
     keeping its store under ``~/hive``. Returns the token file of the install's answers."""
     try:
@@ -713,8 +714,9 @@ def make_account(work: Path, api_port: int, archive: Path) -> Path:
     where = paths()
     seed = work / "seed"
     (seed / "texts").mkdir(parents=True)
-    (seed / "paseka.toml").write_text(f'[telegram]\nbase_url = "http://127.0.0.1:{api_port}/bot"\n',
-                                      encoding="utf-8")
+    (seed / "paseka.toml").write_text(f'[telegram]\nbase_url = "http://127.0.0.1:{api_port}/bot"\n\n'
+                                      # ADR-0205: the retired key must neither stop a start nor get lost.
+                                      "[security]\nredact_secrets = false\n", encoding="utf-8")
     example = ""
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar.getmembers():

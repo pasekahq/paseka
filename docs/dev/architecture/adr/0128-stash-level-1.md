@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-30
 Affects: crates/stash, crates/channels, crates/engine, dep:paseka-stash, dep:ring, dep:serde_json, contract:C9, deploy/systemd/system/paseka-engine.service.d/20-home-allowlist.conf, .github/workflows/ci.yml, docs/stash
+Amended by: ADR-0205 (no tool result is redacted: a value a tool prints is shown as it is).
 Relates to: ADR-0015 (TLS only in `paseka-web`, ring), ADR-0072 (library crates), ADR-0111 (the system engine's drop-ins), ADR-0118 (backup of the state directory)
 
 ## Context
@@ -80,7 +81,7 @@ exclusive `flock` serialises the writes; a symlink or anything but a regular fil
 `{"v":1,"secrets":[{"name","comment","updated","nonce","ct"}]}`, `updated` in unix seconds, each
 value AES-256-GCM under the key with additional data `paseka-stash v1\0` followed by the name.
 Operations: put (add or replace by name), delete, list (name, comment, updated; never values),
-get by name, and all names with values for substitution and redaction. Every read takes the
+get by name, and all names with values for substitution. Every read takes the
 files afresh, so the engine sees what `paseka-tg` last renamed into place.
 
 `<dir>` is `stash.dir`, else `paseka/telegram/stash` under `$XDG_STATE_HOME`, else under
@@ -97,10 +98,10 @@ change: the key and the sealed values together.
 
 The key lies beside the store on the same host. Level 1 keeps the values out of plain-text
 files, out of a grep of the disk or a backup, out of Telegram's history, the engine's journal,
-its transcripts and the model's context. It does not stop root, anyone who reads the account's
-files, a backup restored with its key, or the assistant itself: a command the model writes can
-print a variable or write the value somewhere and read it back in pieces, and redaction only
-catches the stored values as they are. Level 1 trusts the bot fully, as the owner asked.
+its transcripts and the model's context as long as no tool prints them. It does not stop root, anyone
+who reads the account's files, a backup restored with its key, or the assistant itself: a command
+the model writes can print a variable or a file, and the result is given as it is (ADR-0205). Level 1
+trusts the bot fully, as the owner asked.
 
 ### 6. The Telegram channel
 
@@ -114,7 +115,7 @@ existed has none:
   button `{"text": "🔐 …", "web_app": {"url": <form URL>}}`, `one_time_keyboard` and
   `resize_keyboard` true.
 - A message with `web_app_data`: handled before any other message kind. Opened and stored, the
-  reply names the secret, says the assistant sees only its name and comment and how it is used
+  reply names the secret, says the assistant is told only its name and comment and how it is used
   (`{{secret:NAME}}`), with `reply_markup: {"remove_keyboard": true}`. An unknown, expired or used
   link, a damaged payload or a failed check stores nothing and asks for `/secret` again. Such a
   message is never coalesced, recorded as owner text or logged with its data; a log line names at
@@ -145,14 +146,8 @@ Replies are plain text without a parse mode. `paseka-tg` registers no bot comman
   `new_string` and `patch` it becomes the raw value. A reference to an unknown name refuses the
   call before anything runs, naming the known ones. An input field the registry uses to hand the
   values to the terminal is dropped when the model writes it.
-- Redaction at one point for every tool result, built-in, MCP or detached: each stored value of
-  at least 4 bytes, as it is and as a JSON string writes it (with and without non-ASCII escapes),
-  and each line of at least 8 bytes of a multi-line value, becomes `{{secret:NAME}}`. Of a value
-  that is a JSON object (the R2 target, an OAuth grant or client) the same goes for each string of
-  at least 8 bytes, at any depth, whose key contains `secret`, `token`, `password` or
-  `private_key` and does not end in `uri`, `url` or `_id`; its other fields, such as `endpoint`,
-  `bucket`, `scope` and `client_id`, stay readable on their own. The terminal
-  also masks the values it was given in its output and its spill file.
+- No tool result is redacted (ADR-0205, 2027-01-02). Until then every stored value in a result became
+  `{{secret:NAME}}` again.
 - The engine only reads the store. `ring` is now in the engine's normal dependency graph for
   AES-256-GCM; the TLS crates are not, and the CI check of ADR-0015 section 2 keeps refusing
   `ureq`, `rustls` and `webpki-roots` (it no longer names `ring`), as `ci/budgets.sh` keeps

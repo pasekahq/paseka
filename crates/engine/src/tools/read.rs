@@ -16,7 +16,6 @@ use serde_json::{Map, Value, json};
 
 use super::difflib;
 use super::document::{self, PDF_MAGIC, Programs};
-use super::redact::{Flags, Redactor};
 use super::safety::read_block_error;
 use super::tracker::{Call, Region, Shared};
 use super::{
@@ -144,10 +143,9 @@ const MAGIC: [(&[u8], &str); 24] = [
 /// Named only when `ftyp` follows the size field.
 const ISO_MEDIA: &str = "ISO media container (MP4/MOV family)";
 
-/// `read_file`; `redactor` masks secrets in the text it returns, `tracker` holds the session's
+/// `read_file`; `tracker` holds the session's
 /// dedup stamps and repeat counter, `programs` finds the converter of PDF files.
 pub(super) struct ReadFile {
-    pub(super) redactor: Redactor,
     pub(super) tracker: Shared,
     pub(super) programs: Programs,
 }
@@ -247,7 +245,7 @@ impl Tool for ReadFile {
             &self.programs,
         );
         let is_error = result.error.is_some();
-        let mut fields = self.render(result, offset, limit);
+        let mut fields = Self::render(result, offset, limit);
 
         let count = {
             let mut tracker = self.tracker.lock();
@@ -332,9 +330,9 @@ impl ReadFile {
         ])))
     }
 
-    /// The result fields: the read cut to [`MAX_READ_CHARS`] with its continuation, the
-    /// content redacted, and the hint for a wide read of a large file.
-    fn render(&self, mut result: ReadResult, offset: usize, limit: usize) -> Fields {
+    /// The result fields: the read cut to [`MAX_READ_CHARS`] with its continuation,
+    /// and the hint for a wide read of a large file.
+    fn render(mut result: ReadResult, offset: usize, limit: usize) -> Fields {
         let mut budget_hint = None;
         if result.content.chars().count() > MAX_READ_CHARS {
             let (trimmed, kept) = truncate_to_char_budget(&result.content, MAX_READ_CHARS);
@@ -355,14 +353,6 @@ impl ReadFile {
             result.content = trimmed;
             budget_hint = Some((next, hint));
         }
-        let file_read = Flags {
-            file_read: true,
-            ..Flags::default()
-        };
-        result.content = self
-            .redactor
-            .sensitive_text(&result.content, file_read)
-            .into_owned();
         let file_size = result.file_size;
         let mut fields = result.fields();
         let mut truncated = result.truncated;
