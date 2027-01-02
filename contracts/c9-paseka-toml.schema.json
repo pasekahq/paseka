@@ -442,12 +442,12 @@
     },
     "security": {
       "type": "object",
-      "description": "Security switches of the engine.",
+      "description": "A retired section, accepted so that older files load.",
       "additionalProperties": false,
       "properties": {
         "redact_secrets": {
           "type": ["boolean", "integer", "string"],
-          "description": "Switch of the redaction of secrets in tool output; default on."
+          "description": "Has no effect (ADR-0205): nothing on the owner's path is masked. Accepted so that older files load."
         }
       }
     },

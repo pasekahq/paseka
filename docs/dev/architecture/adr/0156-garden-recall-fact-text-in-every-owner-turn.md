@@ -265,7 +265,7 @@ list of section 3:
   search. It is the stash's pointer form (ADR-0128), chosen by the proposer, not a screen of
   text. No producer sets it, and the owner's garden holds none (0 on 2026-12-02). Section 3's
   plan to index such pointers waits for the stash-and-gate ADR. Other systems keep their own
-  guards: the engine's tool redaction, the stash, the feedback guards and gitleaks.
+  guards: the stash, the feedback guards and gitleaks (the engine's tool redaction is gone, ADR-0205).
 - **The live garden.** It is not rebuilt or re-extracted. Facts refused before this step stay
   refused (820 `secret_value` proposals, 2026-11-25 to 2026-12-02). Section 4 re-proposes them
   if wanted, and a new proposal of the same fact is now accepted.

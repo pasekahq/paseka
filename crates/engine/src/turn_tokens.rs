@@ -249,10 +249,9 @@ impl Setup {
             ..brain
         };
         let system = prompt::build(&brain, &host, &Zone::utc(), NOW).map_err(Error::Prompt)?;
-        let redactor = owner_turn::redactor(&config, &env);
         let terminal_output = state.join("terminal-output");
         let (mut tools, _servers) =
-            owner_turn::tools(&config, &env, &terminal_output, None, &brain, redactor)
+            owner_turn::tools(&config, &env, &terminal_output, None, &brain)
                 .map_err(Error::Tools)?;
         let stores = owner_turn::stores(&config, &env).map_err(settings)?;
         let run = TurnRun {

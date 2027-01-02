@@ -53,7 +53,6 @@ use paseka_engine::serve::{
     READ_TIMEOUT, Runner, Stopper, TurnCard,
 };
 use paseka_engine::tools::plugins::{self, PluginHost};
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Reactions, Registry, ServiceUnit};
 use paseka_engine::trace::{self, Trace};
 use paseka_engine::wire::c6::{ProviderSignals, TurnOutcome};
@@ -1222,7 +1221,7 @@ fn journaled(
     let (compressor, window) = compressor(
         config,
         &socket,
-        (owner_turn::redactor(config, &env), zone.clone()),
+        zone.clone(),
         (context_length, max_tokens, cache),
         (&journal, session.id),
     )
@@ -1380,10 +1379,7 @@ fn idle_compaction(
     let (compressor, window) = compressor(
         config,
         &socket,
-        (
-            owner_turn::redactor(config, &env),
-            zone(timezone.as_deref())?,
-        ),
+        zone(timezone.as_deref())?,
         (context_length, max_tokens, cache),
         (&journal, session),
     )?;
@@ -1691,9 +1687,7 @@ fn turn_settings(
     let limits = loop_settings(config)?;
     let service = service(config)?;
     let (brain, timezone) = owner_turn::brain(config, &env)?;
-    let redactor = owner_turn::redactor(config, &env);
-    let (tools, servers) =
-        owner_turn::tools(config, &env, &terminal_output, service, &brain, redactor)?;
+    let (tools, servers) = owner_turn::tools(config, &env, &terminal_output, service, &brain)?;
     let paths = (db.as_path(), terminal_output.as_path(), socket.as_path());
     let (chain, origin) = policies(config, run, paths, cache, progress)?;
     Ok(TurnSettings {
@@ -1787,14 +1781,14 @@ fn gateway_routes(socket: &Path) -> Result<RoutesAnswer, gateway::Error> {
 fn compressor(
     config: &Config,
     socket: &Path,
-    (redactor, zone): (Redactor, Zone),
+    zone: Zone,
     (context_length, max_tokens, cache): (Option<u64>, u64, Option<CacheMode>),
     (journal, session): (&Journal, u64),
 ) -> Result<(Compressor, Option<Window>), Box<dyn std::error::Error>> {
     let settings = compress::Settings::from_settings(config, &env, MAX_TOKENS, cache)?;
     let window = context_length.map(|tokens| settings.window(tokens, max_tokens));
     let client = Client::new(socket, CONNECT_TIMEOUT, IDLE_TIMEOUT);
-    let mut compressor = Compressor::new(client, settings, redactor, zone);
+    let mut compressor = Compressor::new(client, settings, zone);
     compressor.bind(session);
     compressor.restore_prune_rearm(journal.prune_rearm(session)?);
     if let Some(usage) = journal.last_usage(session)? {
@@ -1820,7 +1814,6 @@ fn policies(
         env("HOME").map(PathBuf::from),
         terminal_output.join("blocked-scripts"),
         config.malformed_grep(malformed, &env)?,
-        owner_turn::redactor(config, &env),
     );
     let guard = StateDbGuard::new(db.to_path_buf())?;
     let mut policies: Vec<Box<dyn Policy>> = Vec::new();

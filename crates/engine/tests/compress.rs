@@ -37,7 +37,6 @@ use paseka_engine::gateway::Client;
 use paseka_engine::journal::detached::Start;
 use paseka_engine::journal::{Home, Journal, Turn};
 use paseka_engine::policy::{Chain, Origin};
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, Tool};
 use paseka_engine::wire::c4g::{
     BlockType, CacheMode, ErrorClass, Message, Role, StopReason, StreamEvent, TurnRequest, Usage,
@@ -195,13 +194,7 @@ fn tool_pairs_whole(messages: &[Message]) -> bool {
 fn next_turn(journal: &Journal, session: u64, history: &[Message], cwd: &Path) -> Vec<Vec<u8>> {
     let fake = FakeGateway::start(vec![text_step("Next answer.")]);
     let client = Client::new(fake.socket(), SLOW, SLOW);
-    let tools = Registry::builtin(
-        cwd,
-        Redactor { enabled: true },
-        None,
-        &fake_gateway::skills(cwd),
-        None,
-    );
+    let tools = Registry::builtin(cwd, None, &fake_gateway::skills(cwd), None);
     let mut chain = Chain::default();
     let template = Template {
         route: "chat".into(),
@@ -307,6 +300,45 @@ fn a_long_session_is_stored_as_head_summary_and_tail_and_replays_the_same_bytes_
     assert_eq!(untagged_bodies(&restarted), untagged_bodies(&never_stopped));
     let body = request(&restarted[0]);
     assert_eq!(body.messages[..stored.len()], stored[..]);
+}
+
+#[test]
+fn a_compaction_gives_phones_passwords_and_tokens_as_they_are() {
+    let token = format!("{}{}{}", "gh", "p_", "fake".repeat(6));
+    let leak = format!("call +35799123456 password=hunter2-hunter2 {token}");
+    let dir = Scratch::new();
+    let (mut journal, session) = long_session(&dir.path("journal.sqlite3"), 6);
+    append_call(&mut journal, session, 7, &json!(format!("echo {leak}")));
+    for n in 8..=14 {
+        append_turn(&mut journal, session, n);
+    }
+    let fake = FakeGateway::start(vec![
+        text_step(&format!("## Goal\nRemember: {leak}")),
+        Answer::Events(vec![route(), stop(StopReason::End)]),
+    ]);
+    let mut compressor = compressor(&fake, SLOW);
+    let mut compact = |journal: &mut Journal| {
+        compressor
+            .compact(journal, &home(session), WINDOW, NOW, &Interrupt::new())
+            .unwrap();
+        summary_of(&journal.messages(session).unwrap())
+    };
+
+    let summary = compact(&mut journal);
+    let sent = prompt(&turns(&fake)[0]);
+    assert!(sent.contains(&leak), "{sent}");
+    assert!(!sent.contains("[REDACTED]"), "{sent}");
+    assert!(summary.contains(&format!("Remember: {leak}")), "{summary}");
+
+    // The fallback summary keeps the earlier one.
+    for n in 15..=24 {
+        append_turn(&mut journal, session, n);
+    }
+    let fallback = compact(&mut journal);
+    assert!(
+        fallback.contains("## Previous Summary Snapshot") && fallback.contains(&leak),
+        "{fallback}"
+    );
 }
 
 #[test]
@@ -456,7 +488,6 @@ Recovered from a deterministic fallback because the LLM context summarizer was u
 
 ## Constraints & Preferences
 - This fallback was generated locally without an LLM summary call.
-- Secrets and credentials were redacted before preservation.
 - The summary may be incomplete; prefer verifying current files, git state, processes, and test results instead of assuming omitted details.
 
 ## Completed Actions
@@ -610,7 +641,6 @@ fn an_unreachable_gateway_aborts_with_the_session_unchanged() {
     let mut compressor = Compressor::new(
         Client::new(dir.path("no-gateway.sock"), SLOW, SLOW),
         settings(SLOW),
-        Redactor { enabled: true },
         Zone::utc(),
     );
 
@@ -862,13 +892,7 @@ fn turn_at(
     let mut history = journal.messages(turn.session).unwrap();
     history.push(user(prompt));
     let client = Client::new(fake.socket(), SLOW, SLOW);
-    let tools = Registry::builtin(
-        cwd,
-        Redactor { enabled: true },
-        None,
-        &fake_gateway::skills(cwd),
-        None,
-    );
+    let tools = Registry::builtin(cwd, None, &fake_gateway::skills(cwd), None);
     let mut chain = Chain::default();
     let template = Template {
         route: "chat".into(),
@@ -1637,13 +1661,7 @@ fn routes_after_a_cut_summary(took: i64) -> Vec<String> {
     let mut history = journal.messages(session).unwrap();
     history.push(user("Write it."));
     let client = Client::new(fake.socket(), SLOW, SLOW);
-    let tools = Registry::builtin(
-        &cwd.0,
-        Redactor { enabled: true },
-        None,
-        &fake_gateway::skills(&cwd.0),
-        None,
-    );
+    let tools = Registry::builtin(&cwd.0, None, &fake_gateway::skills(&cwd.0), None);
     let template = Template {
         route: "chat".into(),
         system: None,

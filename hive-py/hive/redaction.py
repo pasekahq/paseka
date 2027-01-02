@@ -1,5 +1,5 @@
-"""The credentials the hive masks, in what a head prints before it reaches the disk (`Pump`) and in what a snapshot shows
-(`redact`), by one list of patterns. A command line, a head's action or a tool's output can carry one (`curl -H
+"""The credentials the hive masks, in what a head prints before it reaches the disk (`Pump`) and in the log excerpts of a
+break's reason and an alert (`redact`), by one list of patterns. What the hive's tools show is not masked (ADR-0205). A command line, a head's action or a tool's output can carry one (`curl -H
 "Authorization: Bearer …"`, `GH_TOKEN=… gh`, `psql postgres://user:pass@…`, a printed key file)."""
 import array
 import contextlib

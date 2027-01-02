@@ -117,7 +117,7 @@ impl Store {
         self.open(&key, record).map(Some)
     }
 
-    /// Every secret's name and value, for substitution and redaction; empty without a store.
+    /// Every secret's name and value, for substitution; empty without a store.
     ///
     /// # Errors
     /// The files cannot be read or a value does not open under the key.

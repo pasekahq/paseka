@@ -16,7 +16,6 @@ use std::path::Path;
 use std::process::Command;
 
 use fake_gateway::Scratch;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, ServiceUnit, UnitError};
 use serde_json::{Map, Value, json};
 
@@ -93,7 +92,6 @@ impl Host {
         let interrupt = Interrupt::new();
         let registry = Registry::builtin(
             &self.path("spill"),
-            Redactor { enabled: true },
             service.map(|s| ServiceUnit::new(s).unwrap()),
             &fake_gateway::skills(&self.dir.0),
             None,

@@ -179,7 +179,7 @@ reaction_context_header = "Reactions:"
 guest_gate_url = "http://127.0.0.1:8792/internal/telegram"
 guest_gate_token_file = "/srv/example/secrets/guest-gate.token"
 
-# paseka-engine.
+# No effect since ADR-0205: nothing the owner sees is masked. Accepted so that older files load.
 [security]
 redact_secrets = true
 

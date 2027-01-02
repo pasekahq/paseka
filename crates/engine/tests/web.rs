@@ -27,7 +27,6 @@ use paseka_engine::agent::Template;
 use paseka_engine::gateway::Client;
 use paseka_engine::journal::Journal;
 use paseka_engine::policy::Chain;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::web::{Op, Request as HelperRequest, WEB_EXTRACT, WEB_SEARCH, Web};
 use paseka_engine::tools::{Context, Interrupt, Output, Registry};
 use paseka_engine::wire::c4g::{Message, Role, ToolCall};
@@ -76,7 +75,6 @@ fn run_with(web: &Web, interrupt: &Interrupt, tool: &str, args: Value) -> Output
     let dir = Scratch::new();
     let registry = Registry::builtin(
         &dir.path("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(&dir.0),
         Some(web),
@@ -672,7 +670,6 @@ fn the_key_reaches_only_the_exa_header() {
     let ids = turn.request_ids().unwrap();
     let registry = Registry::builtin(
         &dir.path("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(&dir.0),
         Some(&settings),
@@ -825,7 +822,6 @@ fn five_pages_at_the_largest_budget_reach_the_model_as_a_saved_result_and_its_pr
     let args = json!({"urls": asked, "char_limit": 500_000});
     let registry = Registry::builtin(
         &dir.path("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(&dir.0),
         Some(&web),

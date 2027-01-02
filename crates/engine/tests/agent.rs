@@ -32,7 +32,6 @@ use paseka_engine::policy::{
     Chain, Classifier, GuardrailConfig, INSTRUCTION_FIELDS, NOTE_FIELDS, NoAskGuard, Origin,
     Policy, StopDecision, TextTemplate, ToolGuardrails, TurnReminder, ends_with_question,
 };
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Context, Interrupt, Output, Registry, Tool};
 use paseka_engine::trace::Trace;
 use paseka_engine::wire::c4g::{
@@ -152,13 +151,7 @@ impl Run {
     /// As [`Run::go`], waiting through `sleeper`.
     fn go_waiting(&mut self, fake: &FakeGateway, sleeper: &mut dyn Sleeper) -> Outcome {
         let client = Client::new(fake.socket(), SLOW, self.idle);
-        let mut tools = Registry::builtin(
-            &self.cwd,
-            Redactor { enabled: true },
-            None,
-            &fake_gateway::skills(&self.cwd),
-            None,
-        );
+        let mut tools = Registry::builtin(&self.cwd, None, &fake_gateway::skills(&self.cwd), None);
         for tool in std::mem::take(&mut self.extra) {
             tools.register(tool).unwrap();
         }
@@ -212,7 +205,6 @@ fn expected_body_after(sent: Vec<Message>, step: usize, messages: &[Message]) ->
         tools: Some(
             Registry::builtin(
                 Path::new("spill"),
-                Redactor { enabled: true },
                 None,
                 &fake_gateway::skills(Path::new("spill")),
                 None,

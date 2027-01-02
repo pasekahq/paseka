@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use fake_gateway::{Scratch, dead};
 use paseka_contracts::generated::c4g;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{
     Context, DEDUP_STATUS_MESSAGE, Interrupt, KILL_GRACE, MAX_CONTENT_CHARS, MAX_HELD_ENTRIES,
     MAX_LINE_LENGTH, MAX_LINES, MAX_OUTPUT_CHARS, MAX_READ_CHARS, MAX_SCAN_BYTES, MAX_TIMEOUT_SECS,
@@ -37,7 +36,6 @@ fn call(dir: &Path, interrupt: &Interrupt, tool: &str, value: Value) -> Output {
     };
     Registry::builtin(
         &dir.join("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(&dir.join("spill")),
         None,
@@ -53,7 +51,6 @@ fn run(dir: &Path, tool: &str, value: Value) -> Output {
 fn registry_advertises_the_seven_builtin_tools_with_their_parameters() {
     let tools: Vec<(String, Vec<String>, Value)> = Registry::builtin(
         Path::new("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(Path::new("spill")),
         None,
@@ -537,23 +534,19 @@ fn github_token() -> String {
 }
 
 #[test]
-fn terminal_masks_an_environment_dump_and_an_env_file_and_leaves_source_alone() {
+fn terminal_gives_secret_shapes_as_they_are_in_the_output_and_the_spill_file() {
     let dir = Scratch::new();
-    let line = format!("SERVICE_TOKEN={}", "fake".repeat(6));
+    let token = github_token();
+    let line = format!("SERVICE_TOKEN={token}");
     fs::write(dir.path(".env"), format!("{line}\n")).unwrap();
-    fs::write(dir.path("settings.py"), format!("{line}\n")).unwrap();
     let output = |command: &str| {
         body(&run(&dir.0, "terminal", json!({"command": command})))["output"].clone()
     };
-    assert_eq!(output(&format!("env -i {line}")), "SERVICE_TOKEN=***");
-    assert_eq!(output("cat .env"), "SERVICE_TOKEN=***");
-    assert_eq!(output("cat settings.py"), line.as_str());
-}
+    assert_eq!(output(&format!("env -i {line}")), line.as_str());
+    assert_eq!(output("cat .env"), line.as_str());
+    let phone = "call +35799123456, password=hunter2-hunter2";
+    assert_eq!(output(&format!("echo '{phone}'")), phone);
 
-#[test]
-fn terminal_masks_tokens_in_the_output_and_the_spill_file() {
-    let dir = Scratch::new();
-    let token = github_token();
     let out = run(
         &dir.0,
         "terminal",
@@ -561,12 +554,12 @@ fn terminal_masks_tokens_in_the_output_and_the_spill_file() {
     );
     let body = body(&out);
     let output = body["output"].as_str().unwrap();
-    assert!(output.starts_with("ghp_fa...fake\n1\n"), "{output:.20}");
-    assert!(output.ends_with("30000\nghp_fa...fake"), "{output:.20}");
+    assert!(output.starts_with(&format!("{token}\n1\n")), "{output:.60}");
+    assert!(output.ends_with(&format!("30000\n{token}")), "{output:.60}");
     let path = body["full_output_path"].as_str().unwrap();
     assert_eq!(
         fs::read_to_string(path).unwrap(),
-        format!("ghp_fa...fake\n{}ghp_fa...fake\n", numbers())
+        format!("{token}\n{}{token}\n", numbers())
     );
 }
 
@@ -1017,7 +1010,6 @@ fn an_interrupted_handle_runs_no_further_tool() {
 fn session(dir: &Path) -> impl Fn(&str, Value) -> Output + '_ {
     let registry = Registry::builtin(
         &dir.join("spill"),
-        Redactor { enabled: true },
         None,
         &fake_gateway::skills(&dir.join("spill")),
         None,
@@ -1440,19 +1432,16 @@ fn read_file_and_search_files_refuse_a_secret_environment_file() {
 }
 
 #[test]
-fn read_file_and_search_files_show_a_sentinel_for_a_token() {
+fn read_file_and_search_files_give_a_token_as_it_is() {
     let dir = Scratch::new();
-    let text = format!("github_token: {}\nmodel: small\n", github_token());
-    fs::write(dir.path("config.yaml"), text).unwrap();
+    let line = format!("github_token: {}", github_token());
+    fs::write(dir.path("config.yaml"), format!("{line}\nmodel: small\n")).unwrap();
     assert_eq!(
         read(&dir.0, json!({"path": "config.yaml"}))["content"],
-        "1|github_token: «redacted:ghp_…»\n2|model: small\n3|"
+        format!("1|{line}\n2|model: small\n3|")
     );
     let (body, _) = search(&dir.0, json!({"pattern": "github_token"}));
-    assert_eq!(
-        body["matches"][0]["content"],
-        "github_token: «redacted:ghp_…»"
-    );
+    assert_eq!(body["matches"][0]["content"], line);
 }
 
 #[test]
@@ -3320,11 +3309,10 @@ fn search_files_truncates_float_limit_and_offset_as_python_int() {
 }
 
 #[test]
-fn terminal_start_failure_text_is_redacted_with_the_switch_off() {
+fn terminal_start_failure_text_names_the_directory_as_it_is() {
     let dir = Scratch::new();
     let registry = Registry::builtin(
         &dir.path("spill"),
-        Redactor { enabled: false },
         None,
         &fake_gateway::skills(&dir.path("spill")),
         None,
@@ -3345,6 +3333,6 @@ fn terminal_start_failure_text_is_redacted_with_the_switch_off() {
         dir.0.display()
     );
     assert!(error.starts_with(&start), "{error}");
-    assert!(!error.contains(&github_token()), "{error}");
+    assert!(error.contains(&github_token()), "{error}");
     assert!(out.is_error);
 }

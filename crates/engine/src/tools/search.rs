@@ -2,7 +2,6 @@
 //! `search_files`: lines matching a regular expression, or files whose name matches a glob,
 //! in a file or under a directory, as a paged JSON result.
 
-use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -17,7 +16,6 @@ use serde_json::{Map, Value, json};
 
 use super::glob::Pattern;
 use super::read::not_regular;
-use super::redact::{Flags, Redactor};
 use super::safety::read_block_error;
 use super::tracker::{Call, Shared};
 use super::walk::{self, End, Kind, Limit, MAX_SCAN_TIME, Step, Unreadable};
@@ -67,7 +65,6 @@ this instead of ls \u{2014} results sorted by modification time.";
 /// `search_files`; `redactor` masks secrets in the matched lines it returns, `tracker` counts
 /// repeated searches of the session.
 pub(super) struct SearchFiles {
-    pub(super) redactor: Redactor,
     pub(super) tracker: Shared,
 }
 
@@ -173,7 +170,7 @@ impl Tool for SearchFiles {
                  not changed. Use the information you already have."
             )
         });
-        request.run(ctx, self.redactor, warning.as_deref())
+        request.run(ctx, warning.as_deref())
     }
 }
 
@@ -223,7 +220,7 @@ impl<'a> Request<'a> {
     }
 
     /// Runs the search; `warning` is the repeat warning its result carries.
-    fn run(&self, ctx: Context<'_>, redactor: Redactor, warning: Option<&str>) -> Output {
+    fn run(&self, ctx: Context<'_>, warning: Option<&str>) -> Output {
         let root = resolve(ctx.cwd, self.path);
         let shown = if self.path.starts_with('~') {
             root.display().to_string()
@@ -243,15 +240,6 @@ impl<'a> Request<'a> {
         match found {
             Ok(mut found) => {
                 let omitted = found.omit_read_blocked(ctx.cwd);
-                let file_read = Flags {
-                    file_read: true,
-                    ..Flags::default()
-                };
-                for hit in &mut found.matches {
-                    if let Cow::Owned(redacted) = redactor.sensitive_text(&hit.content, file_read) {
-                        hit.content = redacted;
-                    }
-                }
                 self.render(&found, omitted, warning)
             }
             Err(e) => failure(&e, warning),

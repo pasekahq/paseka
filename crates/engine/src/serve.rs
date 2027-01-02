@@ -35,7 +35,6 @@
 //! (ADR-0025 section 4).
 
 use std::any::Any;
-use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
@@ -66,7 +65,6 @@ use paseka_contracts::generated::c6::{
     TurnEventsPage, TurnEventsRequest, TurnId, TurnOutcome, TurnReport, TurnState,
 };
 use paseka_contracts::generated::c8::{InboxDelivery, InboxDeliveryDelivery};
-use regex_lite::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::agent::empty::EMPTY_REPLY;
@@ -79,8 +77,7 @@ use crate::jobs::Jobs;
 use crate::journal::raw::{Raw, Window};
 use crate::journal::{self, Home, Journal, Writer, unix_now};
 use crate::policy::Sender;
-use crate::tools::redact::{Flags, Redactor, SPACE};
-use crate::tools::{Interrupt, Reaction, re};
+use crate::tools::{Interrupt, Reaction};
 
 /// Longest socket path in bytes: `sun_path` holds 108 bytes with the trailing NUL.
 pub const MAX_SOCKET_PATH: usize = 107;
@@ -1585,7 +1582,7 @@ impl Running {
         }
         let seq = self.events.len() as u64 + 1;
         self.events.push(TurnEvent {
-            text: Some(user_facing(text)),
+            text: Some(text.to_owned()),
             ..event(seq, TurnEventType::Interim)
         });
     }
@@ -1600,14 +1597,14 @@ impl Running {
         let next = |events: &Vec<TurnEvent>| events.len() as u64 + 1;
         for reaction in ending.reactions {
             events.push(TurnEvent {
-                text: Some(user_facing(&reaction.emoji)),
+                text: Some(reaction.emoji),
                 message_id: Some(reaction.message_id),
                 ..event(next(&events), TurnEventType::Reaction)
             });
         }
         if let Some(text) = ending.answer.filter(|text| !text.is_empty()) {
             events.push(TurnEvent {
-                text: Some(user_facing(&text)),
+                text: Some(text),
                 ..event(next(&events), TurnEventType::Final)
             });
         }
@@ -1777,8 +1774,8 @@ impl Detached {
                     .answer
                     .as_deref()
                     .filter(|a| !a.is_empty())
-                    .map(user_facing),
-                ending.line.as_deref().map(user_facing),
+                    .map(str::to_owned),
+                ending.line.clone(),
             ),
         };
         DetachedStatus {
@@ -3293,8 +3290,8 @@ fn journaled_status(
         step: record.step.unwrap_or(0),
         last_tool: record.last_tool,
         outcome,
-        answer: record.answer.as_deref().map(user_facing),
-        line: record.line.as_deref().map(user_facing),
+        answer: record.answer,
+        line: record.line,
     })
 }
 
@@ -4049,44 +4046,6 @@ fn panicked(payload: &(dyn Any + Send)) -> Ending {
     }
 }
 
-/// The only redaction of turn text handed to C6 (`_redact_gateway_user_facing_secrets`): the
-/// full redactor forced whatever `security.redact_secrets` says, then the narrow second pass.
-fn user_facing(text: &str) -> String {
-    let force = Flags {
-        force: true,
-        ..Flags::default()
-    };
-    let mut text = Redactor { enabled: true }
-        .sensitive_text(text, force)
-        .into_owned();
-    for pattern in second_pass() {
-        if let Cow::Owned(masked) = pattern.replace_all(&text, |c: &Captures<'_>| {
-            format!("{}[REDACTED]", c.get(1).map_or("", |m| m.as_str()))
-        }) {
-            text = masked;
-        }
-    }
-    text
-}
-
-/// `_GATEWAY_SECRET_PATTERNS`, compiled by the first call that needs them.
-fn second_pass() -> &'static [Regex; 7] {
-    static PATTERNS: OnceLock<[Regex; 7]> = OnceLock::new();
-    PATTERNS.get_or_init(|| {
-        [
-            re(r"\bsk-[A-Za-z0-9][A-Za-z0-9_\-]{12,}\b"),
-            re(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
-            re(r"\bxapp-\d+-[A-Za-z0-9\-]{20,}\b"),
-            re(r"\bxox[baprs]-[A-Za-z0-9\-]{20,}\b"),
-            re(r"\bhf_[A-Za-z0-9]{20,}\b"),
-            re(r"\bglpat-[A-Za-z0-9_\-]{20,}\b"),
-            re(&format!(
-                r"(?i)\b(Bearer[{SPACE}]+)[A-Za-z0-9._\-]{{20,}}\b"
-            )),
-        ]
-    })
-}
-
 /// Waits without a timer until the turn of `request` has a page for `ticket` and takes it.
 fn hold(shared: &Shared, request: &TurnEventsRequest, ticket: u64) -> Paged {
     let mut lanes = lock(&shared.lanes);
@@ -4280,7 +4239,7 @@ fn ended_report(turn: TurnId, ending: &Ending, ended: f64) -> TurnReport {
         state: TurnState::Ended,
         outcome: Some(ending.outcome),
         ended: Some(ended),
-        line: ending.line.as_deref().map(user_facing),
+        line: ending.line.clone(),
         signals: ending.signals.clone(),
         resets_at: ending.resets_at,
         tools_ran: ending.tools_ran,

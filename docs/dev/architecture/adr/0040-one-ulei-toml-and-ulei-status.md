@@ -141,7 +141,7 @@ contract.
 | | every other key of `crates/engine/src/config.rs`, names unchanged, `[engine.mcp.<name>]` and `[engine.mcp.<name>.tools]` included | `ulei-engine` |
 | `[qb]` | `socket` (the qb gateway, C4G) | `ulei-engine`, `ulei status` |
 | `[telegram]` | the keys of ADR-0032 section 5, names unchanged | `ulei-tg` |
-| `[security]` | `redact_secrets` | `ulei-engine` |
+| `[security]` | `redact_secrets` | none: accepted without effect since ADR-0205 |
 
 `ulei-engine run` reads what `serve` reads but `c6_socket`, `owner_session` and
 `default_route`. An `[engine.mcp.<name>]` section whose name `engine.mcp_servers` does not list

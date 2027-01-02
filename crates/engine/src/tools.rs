@@ -58,7 +58,6 @@ pub use model::SetModel;
 pub use prompts::CorePromptPropose;
 pub use react::{MAX_REACTIONS, ReactToMessage, Reaction, Reactions};
 pub use read::{DEDUP_STATUS_MESSAGE, MAX_LINE_LENGTH, MAX_LINES, MAX_READ_CHARS};
-use redact::Redactor;
 pub(crate) use repr::repr;
 pub use search::{DEFAULT_LIMIT, MAX_CONTENT_CHARS, MAX_SCAN_BYTES};
 pub use session_search::SessionSearch;
@@ -67,7 +66,7 @@ pub use spill::{
     Budget, DEFAULT_MCP_RESULT_SIZE_CHARS, DEFAULT_PREVIEW_SIZE_CHARS, DEFAULT_RESULT_SIZE_CHARS,
     DEFAULT_TURN_BUDGET_CHARS, JobSpill, SPILLOVER_SUBDIR,
 };
-pub use stash::{ENV_PREFIX, MIN_REDACTED_BYTES, MIN_REDACTED_LINE_BYTES, Stash, StashList};
+pub use stash::{ENV_PREFIX, Stash, StashList};
 pub use terminal::{
     DEFAULT_TIMEOUT_SECS, Interrupt, KILL_GRACE, MAX_OUTPUT_CHARS, MAX_TIMEOUT_SECS,
     SPILL_CAP_CHARS, ServiceUnit, UnitError,
@@ -312,8 +311,7 @@ pub struct Registry {
     spillover: Option<PathBuf>,
     /// The thresholds of saving results to files before a window scales them.
     budget: Budget,
-    /// The owner's stash: `{{secret:NAME}}` resolved in the calls, values redacted in every
-    /// result (ADR-0128); none by default.
+    /// The owner's stash: `{{secret:NAME}}` resolved in the calls (ADR-0128); none by default.
     stash: Stash,
     /// The image ids `view_image` resolves, set for each step's calls (ADR-0184).
     shown: Shown,
@@ -329,25 +327,18 @@ impl Registry {
     /// `skills_list` and `skill_view`, and with `web` also `web_search` and `web_extract`;
     /// `terminal` saves the full text of output it truncates to a file in `spill_dir`, and
     /// [`Registry::persist_step`] the results too large for the context to files under it; with
-    /// `service`, `terminal` refuses a command that may restart, stop or kill that unit; `redactor` masks
-    /// secrets in the output of `terminal`, `read_file` and `search_files`; the skill tools read
-    /// `skills`.
+    /// `service`, `terminal` refuses a command that may restart, stop or kill that unit; the skill
+    /// tools read `skills`.
     pub fn builtin(
         spill_dir: &Path,
-        redactor: Redactor,
         service: Option<ServiceUnit>,
         skills: &Skills,
         web: Option<&web::Web>,
     ) -> Self {
         let tracker = Shared::default();
         let mut tools: Vec<Box<dyn Tool>> = vec![
-            Box::new(terminal::Terminal::new(
-                spill_dir.to_path_buf(),
-                redactor,
-                service,
-            )),
+            Box::new(terminal::Terminal::new(spill_dir.to_path_buf(), service)),
             Box::new(read::ReadFile {
-                redactor,
                 tracker: tracker.clone(),
                 programs: document::Programs(std::env::var_os("PATH")),
             }),
@@ -359,7 +350,6 @@ impl Registry {
                 failures: Mutex::default(),
             }),
             Box::new(search::SearchFiles {
-                redactor,
                 tracker: tracker.clone(),
             }),
             Box::new(skills::SkillsList {
@@ -483,7 +473,7 @@ impl Registry {
         }
         self.notify_other_tool_call(name);
         match self.stash.resolve(name, input) {
-            Ok(input) => self.stash.redact(tool.run(&input, ctx)),
+            Ok(input) => tool.run(&input, ctx),
             Err(refused) => refused,
         }
     }
@@ -501,10 +491,7 @@ impl Registry {
             }
         };
         self.notify_other_tool_call(name);
-        let stash = self.stash.clone();
-        let redacted: Detached =
-            Box::new(move |interrupt: &Interrupt| stash.redact(detached(interrupt)));
-        Some(redacted)
+        Some(detached)
     }
 
     /// [`Tool::outcome_unknown`] of a call of the tool `name`.

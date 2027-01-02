@@ -38,7 +38,6 @@ use self::collector::{Collector, Utf8Decoder};
 use super::repr::repr;
 use crate::gateway::CancelHandle;
 
-use super::redact::{Flags, Redactor};
 use super::stash::{self, Bound};
 use super::{
     Args, Context, Detached, Output, TERMINAL, Tool, arg_with, integer_arg, json_object, json_str,
@@ -318,20 +317,14 @@ const WORKDIR_SAFE: &str = "/\\:_-.~ +@=,";
 /// The `terminal` tool; spill files of overflowing output go to `spill_dir`.
 pub(super) struct Terminal {
     spill_dir: PathBuf,
-    redactor: Redactor,
     guard: Option<lifecycle::Guard>,
 }
 
 impl Terminal {
     /// The tool; with `service`, a command that may end that unit is refused.
-    pub(super) fn new(
-        spill_dir: PathBuf,
-        redactor: Redactor,
-        service: Option<ServiceUnit>,
-    ) -> Self {
+    pub(super) fn new(spill_dir: PathBuf, service: Option<ServiceUnit>) -> Self {
         Self {
             spill_dir,
-            redactor,
             guard: service.map(lifecycle::Guard::new),
         }
     }
@@ -370,7 +363,7 @@ impl Tool for Terminal {
 
     fn run(&self, input: &Map<String, Value>, ctx: Context<'_>) -> Output {
         match self.prepare(input, ctx.cwd) {
-            Ok(call) => call.execute(&self.spill_dir, self.redactor, ctx.interrupt),
+            Ok(call) => call.execute(&self.spill_dir, ctx.interrupt),
             Err(out) => out,
         }
     }
@@ -378,8 +371,8 @@ impl Tool for Terminal {
     fn detach(&self, input: &Map<String, Value>, cwd: &Path) -> Option<Detached> {
         let detached: Detached = match self.prepare(input, cwd) {
             Ok(call) => {
-                let (spill_dir, redactor) = (self.spill_dir.clone(), self.redactor);
-                Box::new(move |interrupt: &Interrupt| call.execute(&spill_dir, redactor, interrupt))
+                let spill_dir = self.spill_dir.clone();
+                Box::new(move |interrupt: &Interrupt| call.execute(&spill_dir, interrupt))
             }
             Err(out) => Box::new(move |_: &Interrupt| out),
         };
@@ -420,19 +413,12 @@ struct Prepared {
 impl Prepared {
     /// Runs the command, its overflow spilled under `spill_dir`, until it ends, times out or
     /// `interrupt` fires.
-    fn execute(&self, spill_dir: &Path, redactor: Redactor, interrupt: &Interrupt) -> Output {
+    fn execute(&self, spill_dir: &Path, interrupt: &Interrupt) -> Output {
         let command = self.command.as_str();
         let run = (self.timeout, self.cwd.as_path(), self.bound.as_slice());
         match execute(command, run, spill_dir, interrupt) {
-            Ok(finished) => finished.into_output(command, redactor, &self.bound),
-            Err(e) => {
-                let error = format!("Command execution failed: {e}");
-                let forced = Flags {
-                    force: true,
-                    ..Flags::default()
-                };
-                rejected(-1, None, &redactor.sensitive_text(&error, forced))
-            }
+            Ok(finished) => finished.into_output(command),
+            Err(e) => rejected(-1, None, &format!("Command execution failed: {e}")),
         }
     }
 }
@@ -519,21 +505,18 @@ struct Finished {
 
 impl Finished {
     #[cold]
-    fn into_output(self, command: &str, redactor: Redactor, bound: &[Bound]) -> Output {
-        let output = scrub(&self.rendered, command, true, (redactor, bound));
+    fn into_output(self, command: &str) -> Output {
+        let output = strip_ansi(&self.rendered);
+        let output = py_strip(&output);
         let mut fields = vec![
-            ("output", json_str(&output)),
+            ("output", json_str(output)),
             ("exit_code", self.exit_code.to_string()),
             ("error", "null".to_owned()),
         ];
         if let Some((path, total)) = self.spill {
             let rewritten = fs::read(&path).and_then(|raw| {
                 let raw = String::from_utf8_lossy(&raw);
-                write_exclusive(
-                    &path,
-                    &scrub(&raw, command, false, (redactor, bound)),
-                    0o600,
-                )
+                write_exclusive(&path, &strip_ansi(&raw), 0o600)
             });
             if rewritten.is_ok() {
                 let shown = path.display().to_string();
@@ -585,23 +568,6 @@ impl Finished {
             is_error: self.end != End::Exited,
         }
     }
-}
-
-/// The text the model (`trim`: without surrounding whitespace) or the spill file keeps of raw
-/// command output: ANSI escapes stripped, then secrets redacted for `command`, then the values of
-/// the owner's secrets the command was given replaced by their references (ADR-0128).
-fn scrub(raw: &str, command: &str, trim: bool, (redactor, bound): (Redactor, &[Bound])) -> String {
-    let text = strip_ansi(raw);
-    let text = if trim { py_strip(&text) } else { &text };
-    let text = redactor.terminal_output(text, command);
-    if bound.is_empty() {
-        return text.into_owned();
-    }
-    let values: Vec<(String, String)> = bound
-        .iter()
-        .map(|b| (b.name.clone(), b.value.clone()))
-        .collect();
-    stash::mask(&text, &values).into_owned()
 }
 
 /// The shell commands run in: `bash` on `PATH`, else `/usr/bin/bash`, `/bin/bash`, `$SHELL`,

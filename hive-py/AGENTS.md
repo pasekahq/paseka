@@ -125,8 +125,9 @@ writes `head.log` (mode 0600) line by line, with `[REDACTED]` for
 
 - the values the head got as secrets, of 8 characters or more: a via card's `env_files` and the variables of the job's
   `env` named like one (`redaction.head_secrets`);
-- what the patterns of `redaction.SECRET_TEXT` know: the same list by which `redact` masks a snapshot, a break's reason
-  and an alert.
+- what the patterns of `redaction.SECRET_TEXT` know: the same list by which `redact` masks the log excerpt in a
+  break's reason and in an alert. What the hive's tools and the dashboard show (command lines, commits, files) is given
+  as it is (ADR-0205).
 
 An event of the head's JSON stream is masked string by string and stays JSON; one without a secret keeps its bytes. A
 piece of a text that codex streams (`…/delta`) is logged as its length, since a secret may be split over two; the item's

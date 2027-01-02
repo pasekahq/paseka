@@ -3259,17 +3259,21 @@ fn vendor_token() -> String {
     format!("{}-ant-{}", "sk", "fakefakefakefake0123")
 }
 
-/// Answers a turn whose prompt is `final` as completed with a text carrying a token and an
-/// auth header, and any other turn as failed with a line carrying both.
+/// A text with a phone number, a password, a token and an auth header, all synthetic.
+fn leak() -> String {
+    format!(
+        "call +35799123456, password=hunter2-hunter2, key {} sent with Authorization: Bearer {}",
+        vendor_token(),
+        "fakefakefakefakefake"
+    )
+}
+
+/// Answers a turn whose prompt is `final` as completed with the text of [`leak`], and any other turn as failed with a line carrying both.
 struct Leaking;
 
 impl Runner for Leaking {
     fn run(&self, input: &Input, _: &Interrupt, _: &Detach, _: &mut dyn FnMut(&str)) -> Ending {
-        let leak = format!(
-            "key {} sent with Authorization: Bearer {}",
-            vendor_token(),
-            "fakefakefakefakefake"
-        );
+        let leak = leak();
         let completed = input.request.prompt == "final";
         Ending {
             line: (!completed).then(|| format!("gateway error auth: {leak}")),
@@ -3300,11 +3304,11 @@ fn ended_turn(server: &Server, prompt: &str) -> (Option<String>, Value) {
 }
 
 #[test]
-fn a_turns_final_text_and_failure_line_reach_c6_with_secrets_masked() {
+fn a_turns_final_text_and_failure_line_reach_c6_as_they_are() {
     let dir = Scratch::new();
     let server = server_with(&dir, Arc::new(Leaking), own_uid(), READ_TIMEOUT);
     let events = |prompt: &str| ended_turn(&server, prompt);
-    let masked = "key sk-ant...0123 sent with Authorization: Bearer fakefa...fake";
+    let leak = leak();
 
     let (line, completed) = events("final");
     assert_eq!(line, None);
@@ -3312,22 +3316,21 @@ fn a_turns_final_text_and_failure_line_reach_c6_with_secrets_masked() {
         completed,
         json!([
             {"seq": 1, "type": "start"},
-            {"seq": 2, "type": "final", "text": masked},
+            {"seq": 2, "type": "final", "text": leak},
             {"seq": 3, "type": "end", "outcome": "completed"},
         ])
     );
 
     let (line, failed) = events("line");
-    let masked_line = format!("gateway error auth: {masked}");
-    assert_eq!(line.as_deref(), Some(masked_line.as_str()));
+    let failure = format!("gateway error auth: {leak}");
+    assert_eq!(line.as_deref(), Some(failure.as_str()));
     assert_eq!(
         failed,
         json!([
             {"seq": 1, "type": "start"},
-            {"seq": 2, "type": "end", "outcome": "failed", "line": masked_line},
+            {"seq": 2, "type": "end", "outcome": "failed", "line": failure},
         ])
     );
-    assert!(!failed.to_string().contains(&vendor_token()));
 }
 
 /// A synthetic bare bearer credential, assembled so no source line holds the shape.
@@ -3349,7 +3352,7 @@ impl Runner for Chatty {
 }
 
 #[test]
-fn an_interim_and_a_bare_bearer_final_reach_c6_masked() {
+fn an_interim_and_a_bare_bearer_final_reach_c6_as_they_are() {
     let dir = Scratch::new();
     let server = server_with(&dir, Arc::new(Chatty), own_uid(), READ_TIMEOUT);
     let (line, events) = ended_turn(&server, "go");
@@ -3358,8 +3361,8 @@ fn an_interim_and_a_bare_bearer_final_reach_c6_masked() {
         events,
         json!([
             {"seq": 1, "type": "start"},
-            {"seq": 2, "type": "interim", "text": "checking key sk-ant...0123"},
-            {"seq": 3, "type": "final", "text": "use Bearer [REDACTED]"},
+            {"seq": 2, "type": "interim", "text": format!("checking key {}", vendor_token())},
+            {"seq": 3, "type": "final", "text": bare_bearer()},
             {"seq": 4, "type": "end", "outcome": "completed"},
         ])
     );

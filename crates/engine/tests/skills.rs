@@ -14,7 +14,6 @@ use std::path::Path;
 
 use fake_gateway::{Scratch, copy_tree};
 use paseka_engine::skills::Skills;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{
     Context, Interrupt, MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, Output, Registry, USAGE_LOG,
     VIEW_DEDUP_MESSAGE,
@@ -37,13 +36,7 @@ impl Fixture {
             dir: root.path("skills"),
             disabled: vec!["pruning".to_owned()],
         };
-        let registry = Registry::builtin(
-            &root.path("spill"),
-            Redactor { enabled: true },
-            None,
-            &skills,
-            None,
-        );
+        let registry = Registry::builtin(&root.path("spill"), None, &skills, None);
         Self { root, registry }
     }
 
@@ -141,13 +134,7 @@ fn skills_list_creates_a_missing_directory_and_reports_no_skills() {
         dir: root.path("skills"),
         disabled: Vec::new(),
     };
-    let registry = Registry::builtin(
-        &root.path("spill"),
-        Redactor { enabled: true },
-        None,
-        &skills,
-        None,
-    );
+    let registry = Registry::builtin(&root.path("spill"), None, &skills, None);
     let interrupt = Interrupt::new();
     let ctx = Context {
         cwd: &root.0,
@@ -563,13 +550,7 @@ fn a_missing_skills_directory_is_reported_by_skill_view() {
         dir: root.path("skills"),
         disabled: Vec::new(),
     };
-    let registry = Registry::builtin(
-        &root.path("spill"),
-        Redactor { enabled: true },
-        None,
-        &skills,
-        None,
-    );
+    let registry = Registry::builtin(&root.path("spill"), None, &skills, None);
     let interrupt = Interrupt::new();
     let ctx = Context {
         cwd: &root.0,

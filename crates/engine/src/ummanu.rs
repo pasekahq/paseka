@@ -3,6 +3,7 @@
 //! session keys of its sprints and the check of its connection, which `paseka-ummanu` runs. The
 //! assistant's tool over it is `tools::ummanu`.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -91,8 +92,13 @@ impl Settings {
     }
 
     /// The line that tells the owner why an exchange bounded by `within` got no answer of ummanu
-    /// and what to do about it.
-    pub(crate) fn explain(&self, refusal: &Refusal, token: &str, within: Duration) -> String {
+    /// and what to do about it; `hide` as in [`shown`].
+    pub(crate) fn explain(
+        &self,
+        refusal: &Refusal,
+        hide: Option<&str>,
+        within: Duration,
+    ) -> String {
         let (url, secret) = (&self.endpoint.url, &self.secret);
         match refusal {
             Refusal::Unreachable => format!(
@@ -118,8 +124,8 @@ impl Settings {
                  to its address, by default {DEFAULT_URL}"
             ),
             Refusal::Tool(error) => {
-                let Some((code, message)) = tool_error(error, token) else {
-                    return self.explain(&Refusal::Protocol, token, within);
+                let Some((code, message)) = tool_error(error, hide) else {
+                    return self.explain(&Refusal::Protocol, hide, within);
                 };
                 format!(
                     "ummanu answered the error {code}: {message}; the log of \
@@ -141,11 +147,11 @@ pub fn is_sprint_session(key: &str) -> bool {
     key.starts_with(SESSION_PREFIX)
 }
 
-/// The code and the message of the tool error `error`, fit to be shown; `None` when it is not of
-/// ummanu's form.
-pub(crate) fn tool_error(error: &Value, token: &str) -> Option<(String, String)> {
+/// The code and the message of the tool error `error`, fit to be shown, `hide` as in
+/// [`shown`]; `None` when it is not of ummanu's form.
+pub(crate) fn tool_error(error: &Value, hide: Option<&str>) -> Option<(String, String)> {
     let (code, message) = (error["code"].as_str()?, error["message"].as_str()?);
-    Some((shown(code, token), shown(message, token)))
+    Some((shown(code, hide), shown(message, hide)))
 }
 
 /// Why there is nothing to check while the integration is off.
@@ -165,7 +171,7 @@ pub fn not_set_up() -> String {
 pub fn check(settings: &Settings) -> Result<String, String> {
     let token = settings.token()?;
     let (products, sprints) = counts(&settings.endpoint, &token)
-        .map_err(|refusal| settings.explain(&refusal, &token, CHECK_DEADLINE))?;
+        .map_err(|refusal| settings.explain(&refusal, Some(&token), CHECK_DEADLINE))?;
     Ok(format!(
         "ummanu answers at {}: products {products}, open sprints {sprints}",
         settings.endpoint.url
@@ -191,10 +197,17 @@ fn listed(answer: &Value, key: &str) -> Result<u64, Refusal> {
     Ok(items.len() as u64)
 }
 
-/// `text` of another program on one line, cut to [`MAX_SHOWN`] characters, without `token` or
-/// anything shaped as a credential.
-pub(crate) fn shown(text: &str, token: &str) -> String {
-    let masked = mask_values(text, &[token.to_owned()]).into_owned();
-    let line = squeeze(&mask_credentials(&masked).replace(char::is_control, " "));
+/// `text` of another program on one line, cut to [`MAX_SHOWN`] characters. For a log line or a
+/// check's output `hide` is the token, and neither it nor anything shaped as a credential is in the
+/// line; for the owner's turn it is `None`, and nothing is masked (ADR-0205).
+pub(crate) fn shown(text: &str, hide: Option<&str>) -> String {
+    let masked = match hide {
+        Some(token) => {
+            let text = mask_values(text, &[token.to_owned()]).into_owned();
+            Cow::Owned(mask_credentials(&text).into_owned())
+        }
+        None => Cow::Borrowed(text),
+    };
+    let line = squeeze(&masked.replace(char::is_control, " "));
     line[..char_byte(&line, MAX_SHOWN)].to_owned()
 }

@@ -184,7 +184,8 @@ The interactive part runs only in `ulei-mcp-remote login <server>` (section 5):
   a restart and without a watcher thread.
 - No token, code, verifier, client secret or session id is written to stderr, the journal, a
   tool result or `GET /status`; failure lines name the server, the endpoint's host and the
-  status only. Header redaction of ADR-0026 stays in force in the engine.
+  status only. The engine masks header values in its error lines (ADR-0026), not in tool
+  results (ADR-0205).
 - The store and the daemon's env-files are added to `ulei-engine.service.d/10-deny-secrets.conf`
   (`InaccessiblePaths=`), so the engine's tools cannot read them (ADR-0069). The engine itself
   never holds an OAuth token.
@@ -403,7 +404,7 @@ rows above as its recorded changes (AGENTS.md, reference implementation section)
   registration access token returned by dynamic registration (`client.json`). Static API-key
   headers in the daemon's env-files have the same value.
 - Transient secrets of a login: the authorization code, the PKCE verifier and `state`. Session
-  ids, which ADR-0026 already redacts.
+  ids, which ADR-0026 masks in error lines.
 - The owner's account on the service itself, through tool calls. A paying or publishing tool
   called against the owner's will is a harm even when no token leaks.
 

@@ -11,7 +11,6 @@ use paseka_contracts::generated::c4g;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
-use super::redact::mask_values;
 use super::{
     Args, Context, Interrupt, Output, Tool, UMMANU, char_byte, choice_arg, hex, object_schema,
     typed_arg, untrusted,
@@ -272,7 +271,7 @@ impl Ummanu {
         let mut arguments = self.arguments(action, input)?;
         let settings = &self.settings;
         let token = settings.token()?;
-        let explain = |refusal: &Refusal| settings.explain(refusal, &token, DEADLINE);
+        let explain = |refusal: &Refusal| settings.explain(refusal, None, DEADLINE);
         let before_the_call = |refusal: &Refusal| match action.check {
             Some(_) => format!("{}. Nothing was changed", explain(refusal)),
             None => explain(refusal),
@@ -283,7 +282,7 @@ impl Ummanu {
             let card = match ummanu.call("read_card", &json!({"ref": arguments.get("ref")})) {
                 Ok(card) => card,
                 Err(refusal) => {
-                    return answered_error(action, &refusal, &token)
+                    return answered_error(action, &refusal)
                         .ok_or_else(|| before_the_call(&refusal));
                 }
             };
@@ -294,13 +293,11 @@ impl Ummanu {
         }
         let refusal = match ummanu.call(action.name, &Value::Object(arguments)) {
             Ok(answer) => {
-                let answer = answer.to_string();
-                let shown = mask_values(&answer, std::slice::from_ref(&token));
-                return Ok(untrusted(UMMANU, Output::ok(shown)));
+                return Ok(untrusted(UMMANU, Output::ok(answer.to_string())));
             }
             Err(refusal) => refusal,
         };
-        if let Some(output) = answered_error(action, &refusal, &token) {
+        if let Some(output) = answered_error(action, &refusal) {
             return Ok(output);
         }
         let why = explain(&refusal);
@@ -315,11 +312,11 @@ impl Ummanu {
 
 /// The output of the tool error `refusal` of a call for `action`; `None` for a refusal without an
 /// error of ummanu.
-fn answered_error(action: Action, refusal: &Refusal, token: &str) -> Option<Output> {
+fn answered_error(action: Action, refusal: &Refusal) -> Option<Output> {
     let Refusal::Tool(error) = refusal else {
         return None;
     };
-    let (code, message) = tool_error(error, token)?;
+    let (code, message) = tool_error(error, None)?;
     let mut output = untrusted(UMMANU, Output::error(format!("{code}: {message}")));
     let repeatable = matches!(code.as_str(), "backend_unavailable" | "internal_error");
     if repeatable && action.check.is_some() {

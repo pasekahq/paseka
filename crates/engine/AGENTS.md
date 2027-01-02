@@ -86,12 +86,15 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
   no turn: no journal entry, no model call. Of an event only the title, the place, the times and the
   sides it crosses leave the engine, and neither the reason nor the log line quotes one. Tests:
   `tests/day_meetings.rs` on `tests/fake_assistant/`.
+- Nothing on the owner's path is masked (ADR-0205): not the texts of a turn, a tool result, an error or
+  a compaction, and no setting brings it back. `src/tools/redact.rs` serves only log lines and the
+  debug trace; never call it on a text that reaches the owner or the model.
 - The owner's stash (`src/tools/stash.rs`, ADR-0128) is an owner-designed addition, not a
   port: `secrets_list` lists names and comments, never values; `Registry::execute` and
   `Registry::detach` resolve `{{secret:NAME}}` in `terminal` (into `${PASEKA_SECRET_<i>}` and the
   command's environment), `write_file` and `patch` only when the tool runs, so arguments, journal
-  and transcripts keep the reference, refuse an unknown name before anything runs, and replace
-  every stored value in every tool result by its reference. The engine only reads the store
+  and transcripts keep the reference, refuse an unknown name before anything runs; a tool
+  result is given as it is (ADR-0205). The engine only reads the store
   (`paseka-stash`, `stash.dir`); `paseka-tg` writes it. Tests: `tests/stash.rs`.
 - Sort through `crate::sort`, not the slice sorts or a collected `BTreeSet` or JSON `Map`:
   each such call site links its own copy of the sort (ADR-0027).
@@ -218,7 +221,8 @@ Read the root `AGENTS.md` first. Rules specific to this crate:
 - The connection to ummanu (`src/ummanu.rs`, the binary `src/bin/paseka-ummanu.rs`, ADR-0204) is an
   owner-designed addition, not a port. `check` calls ummanu's `list_products` and `list_sprints`
   through `mcp::Connection` with the token of the stash; the token is in no output, and of the
-  server's text only a tool error's code and message is shown, masked. Tests: `tests/ummanu.rs`
+  server's text only a tool error's code and message is shown, masked in its output and not in the
+  owner's turn (ADR-0205). Tests: `tests/ummanu.rs`
   runs the binary against `tests/fake_ummanu/`, a server on
   `tests/fake_mcp/` that answers from the products, sprints and questions a test sets and takes the
   writes with the contract's refusals (`mod fake_gateway; mod fake_mcp; mod fake_ummanu;`).

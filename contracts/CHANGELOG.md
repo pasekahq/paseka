@@ -6,6 +6,10 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C9 0.41.1
+- Descriptions of `[security]` and `security.redact_secrets` (ADR-0205): the key has no effect, since nothing on the
+  owner's path is masked any more. A file that holds it, with any value, stays valid.
+
 ## C6 0.28.0
 - `SubmitTurnRequest` gains the optional `own_words` (additive): the words the owner typed or said in the messages of
   the turn, apart from the quotes, forwarded messages, notes and file contents `prompt` also holds; 1 to 20,000

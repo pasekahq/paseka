@@ -3,6 +3,7 @@
 Status: accepted
 Date: 2026-11-26
 Affects: contract:C9, crates/engine
+Amended by: ADR-0205 (tool results are no longer redacted; the trace's command still is).
 
 ## Context
 
@@ -76,9 +77,8 @@ from a fast one by what it ran. The owner asked for the command (hotfix card, 20
 3. `command` is the call's input as the model wrote it, so a reference `{{secret:NAME}}`
    (ADR-0128) stays a reference and no stored value reaches it. A credential the model wrote in
    it is masked as `***`: the value of a flag that names one (`--password`, `--token=`, ...),
-   `curl -u`, `sshpass -p`, and the shapes of the tool results' redaction (tokens, auth headers,
-   connection strings, URL credentials), which is forced on whatever `security.redact_secrets`
-   says. Whitespace runs become one space and the text is cut to 300 characters.
+   `curl -u`, `sshpass -p`, and the shapes of `tools::redact` (tokens, auth headers, connection
+   strings, URL credentials), always. Whitespace runs become one space and the text is cut to 300 characters.
    Masking is by shape: a value of no known shape, written without a flag that names a
    credential, is not found.
 4. The event journal (ADR-0116) projects neither field: its allowlist is unchanged, and a

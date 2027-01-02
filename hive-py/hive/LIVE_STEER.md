@@ -74,7 +74,7 @@ true, a hung process) while nothing in the hive notices. The dispatcher's insura
   has run longest (`wait_nudge.longest`): a descendant of the head process, neither the runner nor a helper the
   vendor CLI started with itself. It does not look at what the command is or what it waits for.
 - When that command has run `[head_wait_nudge] interval_s` (default 1200) or longer, the dispatcher journals
-  `wait_nudge` on the card: run, pid, command line (redacted, cut), how long it ran, `count`, whether the run has a
+  `wait_nudge` on the card: run, pid, command line (cut), how long it ran, `count`, whether the run has a
   live channel, `silent`, and the text, the config's `text` with `{minutes}`, `{command}` and `{silence}` filled in.
   `silent` is true when no activity check of the dead-head stop (`RESULTS_AND_GATES.md`) within the last
   `interval_s` saw the command's process tree use CPU time or the run's `head.log` grow, false when one did, and

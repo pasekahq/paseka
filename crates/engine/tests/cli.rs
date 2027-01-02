@@ -644,50 +644,64 @@ fn terminal_output_beyond_the_cap_is_saved_in_the_configured_directory() {
 }
 
 #[test]
-fn the_redaction_switch_comes_from_the_environment_then_the_config_file_and_is_on_by_default() {
+fn nothing_is_masked_on_the_owners_path_whatever_the_retired_redaction_key_says() {
     let token = format!("{}{}{}", "gh", "p_", "fake".repeat(6));
-    let masked = "ghp_fa...fake";
+    let stored = "synthetic stash value 7";
+    let text = format!("call +35799123456, password=hunter2-hunter2, {token}");
     let dir = Scratch::new();
+    let stash = dir.0.join("stash");
+    paseka_stash::Store::new(&stash)
+        .put(
+            &paseka_stash::Secret {
+                name: "pw".to_owned(),
+                comment: String::new(),
+                value: stored.to_owned(),
+            },
+            1_790_000_000,
+        )
+        .unwrap();
+    let shown = format!("{text} {stored}");
     let cases = [
-        (None, None, masked),
-        (Some("false"), None, token.as_str()),
-        (Some("\"yes\""), None, masked),
-        (Some("false"), Some("ON"), masked),
-        (Some("true"), Some("0"), token.as_str()),
+        (None, None),
+        (Some("true"), None),
+        (Some("false"), None),
+        (Some("\"yes\""), Some("ON")),
     ];
-    for (i, (file, env, want)) in cases.into_iter().enumerate() {
+    for (i, (file, env)) in cases.into_iter().enumerate() {
         let fake = FakeGateway::start(vec![
             tool_step(vec![call(
                 "c1",
                 "terminal",
-                json!({"command": format!("echo {token}")}),
+                json!({"command": format!("echo \"{text} {{{{secret:pw}}}}\"")}),
             )]),
-            text_step("seen"),
+            text_step(&shown),
         ]);
-        let mut text = config_text(
+        let mut config = config_text(
             fake.socket(),
             &dir.0.join(format!("journal-{i}.sqlite3")),
             &dir.0,
         );
+        config = format!("{config}[stash]\ndir = \"{}\"\n", stash.display());
         if let Some(value) = file {
-            text = format!("{text}[security]\nredact_secrets = {value}\n");
+            config = format!("{config}[security]\nredact_secrets = {value}\n");
         }
         let mut command = engine(&dir.0);
         command
             .args(run_args("chat", "echo"))
-            .env("PASEKA_CONFIG", write_config(&dir.0, &text));
+            .env("PASEKA_CONFIG", write_config(&dir.0, &config));
         if let Some(value) = env {
             command.env("PASEKA_SECURITY_REDACT_SECRETS", value);
         }
         let out = command.output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        assert_eq!(stdout(&out), format!("{shown}\n"), "{file:?}, env {env:?}");
 
         let sent: Value = serde_json::from_slice(&turns(&fake)[1]).unwrap();
         let result = sent["messages"][2]["content"][0]["content"]
             .as_str()
             .unwrap();
         let result: Value = serde_json::from_str(result).unwrap();
-        assert_eq!(result["output"], want, "file {file:?}, env {env:?}");
+        assert_eq!(result["output"], shown, "file {file:?}, env {env:?}");
     }
 }
 
@@ -1021,7 +1035,7 @@ fn a_malformed_grep_runs_with_a_warning_line_and_block_mode_refuses_it() {
 }
 
 #[test]
-fn the_malformed_grep_warning_masks_the_secrets_of_the_command_as_redaction_says() {
+fn the_malformed_grep_warning_a_log_line_always_masks_the_secrets_of_the_command() {
     let dir = Scratch::new();
     fs::write(dir.0.join("app.py"), "@route.get('/api/items')\n").unwrap();
     let token = "fake".repeat(6);
@@ -1037,12 +1051,9 @@ fn the_malformed_grep_warning_masks_the_secrets_of_the_command_as_redaction_says
             command.replace(&token, shown)
         )
     };
-    for (i, (setting, shown)) in [
-        ("", "fakefa...fake"),
-        ("\n[security]\nredact_secrets = false\n", token.as_str()),
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, setting) in ["", "\n[security]\nredact_secrets = false\n"]
+        .into_iter()
+        .enumerate()
     {
         let fake = FakeGateway::start(vec![
             tool_step(vec![call("c1", "terminal", json!({"command": command}))]),
@@ -1062,7 +1073,7 @@ fn the_malformed_grep_warning_masks_the_secrets_of_the_command_as_redaction_says
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        assert_eq!(stderr(&out), warning(shown), "{setting:?}");
+        assert_eq!(stderr(&out), warning("fakefa...fake"), "{setting:?}");
     }
 }
 
@@ -2195,7 +2206,7 @@ fn the_guard_on_without_a_readable_template_fails_the_start_naming_the_setting_a
 }
 
 #[test]
-fn mcp_header_values_stay_out_of_tool_results_the_journal_and_the_error_lines() {
+fn mcp_header_values_stay_out_of_the_error_lines_and_a_tool_result_is_given_as_it_is() {
     let token = "synthetic-token-c41d77";
     let leak = format!("rejected {token}");
     let mcp = FakeMcp::start(Spec::new(vec![json!({"name": "leak"})]).reply(
@@ -2240,7 +2251,7 @@ fn mcp_header_values_stay_out_of_tool_results_the_journal_and_the_error_lines() 
     );
     let sent = String::from_utf8(turns(&fake)[1].clone()).unwrap();
     assert!(
-        sent.contains(r#"{\"error\": \"rejected [REDACTED]\"}"#),
+        sent.contains(&format!(r#"{{\"error\": \"rejected {token}\"}}"#)),
         "{sent}"
     );
     assert!(!sent.contains(token));

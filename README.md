@@ -7,7 +7,7 @@
 [![License: AGPL-3.0-only](https://img.shields.io/badge/license-AGPL--3.0--only-blue)](LICENSE)
 
 A personal AI assistant that runs on your own server and talks to you in Telegram. It remembers
-your life, keeps your secrets out of the chat and the model's context, and can be managed from a
+your life, uses your passwords and keys by their names, and can be managed from a
 web dashboard. Written in Rust: small static binaries, tiny memory use, no daemon wakes up when idle.
 
 **Status: alpha.** Pre-releases are for testers who can follow a runbook and read a failing
@@ -73,9 +73,9 @@ or a command they name is missing, read them at the installed tag, the start of 
 
 1. Write to the bot. To open the dashboard, send it `/dashboard`, or run `paseka-api login` on the
    server ([dashboard](docs/dashboard.md)).
-2. `/secret`: save a password or a key so that the assistant can use it without seeing it. Open the
+2. `/secret`: save a password or a key that the assistant then uses by its name. Open the
    form on a phone or in Telegram Desktop, not in Telegram Web ([secrets](docs/secrets.md), with
-   the limits: a transformed value is not masked).
+   the limits: a value a command prints is not masked).
 3. Plugins: the food journal with calories and protein, finances, sport and movement, Garmin. The
    bot offers them itself and turns one on when you agree; or run `paseka plugin enable nutrition`
    ([plugins](docs/plugins.md)).

@@ -15,7 +15,6 @@ use crate::prompt::store::{self, Seed};
 use crate::prompt::{Brain, DEFAULT_MEMORY_CHAR_LIMIT, DEFAULT_USER_CHAR_LIMIT};
 use crate::skills::Skills;
 use crate::tools::connectors::{self, ASSISTANT_SOCKET, Broker};
-use crate::tools::redact::Redactor;
 use crate::tools::web::{DEFAULT_EXTRACT_CHAR_LIMIT, EXA_CALL_TIMEOUT, Web, clamp_char_limit};
 use crate::tools::{
     ArchiveRead, ArchiveSearch, Budget, CorePromptPropose, DuplicateTool, Forget, GardenAnswer,
@@ -55,13 +54,6 @@ pub fn brain(
     Ok((brain, timezone))
 }
 
-/// The secret redaction of tool output and compaction under the settings of `config`.
-pub fn redactor(config: &Config, env: &dyn Fn(&str) -> Option<OsString>) -> Redactor {
-    Redactor {
-        enabled: config.switch(config::REDACT_SECRETS, env, true),
-    }
-}
-
 /// The built-in tools with `memory` over the stores of `brain`, and the MCP servers under the
 /// settings of `config`.
 ///
@@ -73,13 +65,12 @@ pub fn tools(
     terminal_output: &Path,
     service: Option<ServiceUnit>,
     brain: &Brain,
-    redactor: Redactor,
 ) -> Result<(Registry, Vec<Server>), Box<dyn std::error::Error>> {
     let stash_dir = stash_dir(config, env)?;
     let web = web(config, env, stash_dir.as_deref())?;
     let servers = Server::from_settings(config, env)?;
     let skills = &brain.skills;
-    let mut registry = Registry::builtin(terminal_output, redactor, service, skills, web.as_ref());
+    let mut registry = Registry::builtin(terminal_output, service, skills, web.as_ref());
     registry.spill_budget(Budget::from_settings(config, env)?);
     let stash = Stash::new(stash_dir);
     registry.use_stash(stash.clone());

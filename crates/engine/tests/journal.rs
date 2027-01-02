@@ -27,7 +27,6 @@ use paseka_engine::journal::raw::Window;
 use paseka_engine::journal::search::{Hit, MAX_QUERY_CHARS, MessageRole, Search, Sort, fts5_query};
 use paseka_engine::journal::{Error, Home, Journal, SCHEMA_VERSION, Turn};
 use paseka_engine::policy::Chain;
-use paseka_engine::tools::redact::Redactor;
 use paseka_engine::tools::{Interrupt, Registry};
 use paseka_engine::wire::c4g::{
     Block, BlockType, Error as GatewayError, ErrorClass, Message, Role, StopReason, Usage,
@@ -102,13 +101,7 @@ fn run(
     max_steps: usize,
 ) -> Outcome {
     let ids = turn.request_ids().unwrap();
-    let tools = Registry::builtin(
-        cwd,
-        Redactor { enabled: true },
-        None,
-        &fake_gateway::skills(cwd),
-        None,
-    );
+    let tools = Registry::builtin(cwd, None, &fake_gateway::skills(cwd), None);
     let mut chain = Chain::default();
     let template = Template {
         route: "chat".into(),

@@ -1265,7 +1265,7 @@ file with every setting in the environment runs. Of the settings with a row belo
 `engine.hardline_malformed_mode`, `engine.empty_response_guard.enabled`,
 `engine.skills_index`, `engine.stall_guards`, `engine.memory_char_limit`, `engine.user_char_limit`, `engine.web_extract_char_limit`,
 `engine.spill_*`, `engine.no_ask_guard.timeout`, the `engine.tool_loop_guardrails.*` and
-`engine.compression.*` settings and `security.redact_secrets` have a default, and
+`engine.compression.*` settings have a default, and
 `garden.socket`, `memory.socket`, `engine.service_unit`, `engine.timezone`, `engine.disabled_skills`, `engine.web_helper`,
 `engine.main_channel`, `engine.turn_reminder_file`, `engine.task_board_file`,
 `engine.no_ask_guard.route`, `engine.mcp_servers` and the `engine.routes.<alias>.*` settings may stay unset. The engine's
@@ -1349,7 +1349,6 @@ servers `engine.mcp_servers` names; of these only `url` is required.
 | `engine.compression.proactive_prune_min_reclaim_tokens` | `PASEKA_ENGINE_COMPRESSION_PROACTIVE_PRUNE_MIN_RECLAIM_TOKENS` | Rough tokens such a prune must reclaim to be kept; a kept prune waits for the session to regrow by at least `proactive_prune_tokens` before the next. A non-negative integer, `0` keeps any prune. Default 4096. |
 | `engine.routes.<alias>.context_length` | `PASEKA_ENGINE_ROUTES_<ALIAS>_CONTEXT_LENGTH` | Context length in tokens of the model behind the route alias, a positive integer. The window of a route is this setting; unset, the default of the model qb pins to the alias in `GET /v1/model/routes`, from the per-model table below; with no pinned model (a ladder route), no table entry or the gateway unreachable, no window (ADR-0110). With a window, a session whose last step's prompt (`input` + `cache_read` + `cache_write` of its usage) reached the threshold is compacted while idle in `serve`, shortly before the prompt cache of `engine.prompt_cache` ends, and a turn compacts before a step only when that prompt reached the emergency limit, halfway from the threshold to `context_length` (ADR-0025 section 4). Without one, only a `context_too_long` answer compacts, sized for a 256000-token window. |
 | `engine.routes.<alias>.max_tokens` | `PASEKA_ENGINE_ROUTES_<ALIAS>_MAX_TOKENS` | `max_tokens` of every step on the route alias, which the window reserves for output; a positive integer. Default 16384. A compaction summary turn always reserves 16384. |
-| `security.redact_secrets` | `PASEKA_SECURITY_REDACT_SECRETS` | Masks secrets in the output of `terminal`, `read_file` and `search_files`; on unless set to a value other than `1`, `true`, `yes` or `on` (any case). Default on. |
 
 Per-model default windows: a model id, lowercased, takes the tokens of the longest text of the
 table it contains, the earlier row on a tie, so `claude-opus-4-8-20261001` takes 1000000 from
