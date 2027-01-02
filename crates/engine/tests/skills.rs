@@ -108,6 +108,20 @@ fn skills_list_lists_the_shown_skills_by_category_and_name() {
 }
 
 #[test]
+fn skills_list_tells_the_model_to_call_it_before_writing_for_someone_else() {
+    let f = Fixture::new();
+    let tools = f.registry.definitions();
+    let list = tools.iter().find(|t| t.name == "skills_list").unwrap();
+    assert!(
+        list.description.contains(
+            "Call it before any task, including writing or editing a text for someone else."
+        ),
+        "{}",
+        list.description
+    );
+}
+
+#[test]
 fn skills_list_filters_by_category() {
     let f = Fixture::new();
     let household = f.call("skills_list", json!({"category": "household"}));

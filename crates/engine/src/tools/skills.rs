@@ -43,8 +43,11 @@ pub const VIEW_DEDUP_MESSAGE: &str = "Skill content unchanged since it was loade
     conversation \u{2014} refer to the earlier skill_view result; it is still current and \
     complete. (Re-issued after context compression, this returns the full content again.)";
 
-const LIST_DESCRIPTION: &str =
-    "List available skills (name + description). Use skill_view(name) to load full content.";
+/// It says when to call the tool: a model that thinks it needs no help with a text never lists the
+/// skills, and so never sees the one for it (ADR-0016 section 10).
+const LIST_DESCRIPTION: &str = "List available skills (name + description). Call it before any \
+    task, including writing or editing a text for someone else. Use skill_view(name) to load full \
+    content.";
 const VIEW_DESCRIPTION: &str = "Skills allow for loading information about specific tasks and \
     workflows, as well as scripts and templates. Load a skill's full content or access its \
     linked files (references, templates, scripts). First call returns SKILL.md content plus a \
