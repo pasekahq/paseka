@@ -62,8 +62,7 @@ line numbers, file paths only, or match counts.
 File search (target='files'): Find files by glob pattern (e.g., '*.py', '*config*'). Also use \
 this instead of ls \u{2014} results sorted by modification time.";
 
-/// `search_files`; `redactor` masks secrets in the matched lines it returns, `tracker` counts
-/// repeated searches of the session.
+/// `search_files`; `tracker` counts repeated searches of the session.
 pub(super) struct SearchFiles {
     pub(super) tracker: Shared,
 }

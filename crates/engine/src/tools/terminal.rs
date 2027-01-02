@@ -1,6 +1,6 @@
 // Port: THIRD_PARTY_NOTICES.md#ref-agent
 //! `terminal`: `bash -c <command>` in its own process group, bounded in time and in retained
-//! output, answered with the JSON result `output`, `exit_code`, `error`, secrets redacted, and
+//! output, answered with the JSON result `output`, `exit_code`, `error`, and
 //! a recovery `hint` where the output or exit code calls for one.
 //!
 //! Under a known service unit, a command that would restart, stop or kill that unit is refused

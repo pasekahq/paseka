@@ -389,8 +389,7 @@ impl Registry {
     }
 
     /// Resolves `{{secret:NAME}}` in the calls of `terminal`, `write_file` and `patch` from
-    /// `secrets` and replaces its values in every tool result by their references, from now on
-    /// (ADR-0128).
+    /// `stash` from now on (ADR-0128).
     pub fn use_stash(&mut self, stash: Stash) {
         self.stash = stash;
     }
@@ -456,8 +455,8 @@ impl Registry {
 
     /// Runs the tool `name`; an unknown or empty name or an interrupted handle is an `is_error`
     /// output. A known tool is dispatched as [`Registry::notify_other_tool_call`] counts it, with
-    /// the references to the owner's secrets resolved, and its result has their values replaced
-    /// by the references (ADR-0128); a call naming an unknown secret runs nothing.
+    /// the references to the owner's secrets resolved (ADR-0128) and its result given as it is
+    /// (ADR-0205); a call naming an unknown secret runs nothing.
     pub fn execute(&self, name: &str, input: &Map<String, Value>, ctx: Context<'_>) -> Output {
         let Some((_, tool)) = self.entries.iter().find(|(held, _)| held == name) else {
             return Output {

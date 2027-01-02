@@ -143,7 +143,7 @@ const MAGIC: [(&[u8], &str); 24] = [
 /// Named only when `ftyp` follows the size field.
 const ISO_MEDIA: &str = "ISO media container (MP4/MOV family)";
 
-/// `read_file`; `redactor` masks secrets in the text it returns, `tracker` holds the session's
+/// `read_file`; `tracker` holds the session's
 /// dedup stamps and repeat counter, `programs` finds the converter of PDF files.
 pub(super) struct ReadFile {
     pub(super) tracker: Shared,
