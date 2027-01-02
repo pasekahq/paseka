@@ -226,7 +226,7 @@ class Pump(threading.Thread):
     def write(self, line):
         if line.startswith(b'{') and b'"result"' in line:
             with contextlib.suppress(ValueError, RecursionError):
-                event = json.loads(line)
+                event = json.loads(line.decode(errors='replace'))
                 if event.get('type') == 'result':
                     self.results.append(event)
         try:
