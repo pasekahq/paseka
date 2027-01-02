@@ -6,6 +6,10 @@ enum value or operation; a field becoming required; a type or validation keyword
 `else`, `dependentRequired` or `dependentSchemas` added or changed) needs a major bump (minor while `0.x`), an entry
 here and an ADR with `Affects: contract:<id>`. `cargo xtask contracts --base <rev>` enforces it.
 
+## C12 1.5.1
+- Descriptions of `GoalItem.label` and `GoalItem.unit`: their examples are English (`protein`, `g`, `times`),
+  as ADR-0155 keeps Russian out of the schema; a label and a unit are still in the asked language. Description
+  only: no field, value or definition changes.
 ## C6 0.28.0
 - `SubmitTurnRequest` gains the optional `own_words` (additive): the words the owner typed or said in the messages of
   the turn, apart from the quotes, forwarded messages, notes and file contents `prompt` also holds; 1 to 20,000

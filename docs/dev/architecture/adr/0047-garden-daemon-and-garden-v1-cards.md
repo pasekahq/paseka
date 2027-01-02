@@ -514,9 +514,9 @@ of the sprint's remaining work are named d1 to d7 with their part.
    translit with their transliterations. The bm25 weights of text, names, stems and translit
    are 1.0, 1.0, 0.75 and 0.25, set from the synthetic eval from the prototype's 1.0, 0.75, 0.5,
    and `garden.api.pointer_min_lexical` is set on the same eval for the new bm25 scale (section
-   4). Tests: stem-change queries ("стоматологи" finds "стоматологу"), a Latin query finding a
-   Cyrillic name, both through the daemon's socket, the refill of a version 10 store, the eval
-   floors. Budget: binary size and the latency lines.
+   4). Tests: stem-change queries (the Russian plural "dentists" finds the dative "to the
+   dentist"), a Latin query finding a Cyrillic name, both through the daemon's socket, the
+   refill of a version 10 store, the eval floors. Budget: binary size and the latency lines.
 9. Hybrid retrieval behind the API (about 120 min). d5: the hybrid retriever of `search.rs`
    behind `api::Retriever`, so `garden_pointers` uses `PointerGate` and `pointer_min_score`
    goes; the reranker behind a trait, off by default (`garden.reranker = "none"`); the

@@ -10,7 +10,7 @@ the agent and its own page in the dashboard. Installing and turning plugins on i
 and the wire), ADR-0151 (jobs, the network broker, secrets), ADR-0159 (connector checks),
 ADR-0160 and ADR-0167 (data types), ADR-0177 (contract 1.0, own plugins), ADR-0187 (days).
 
-The host speaks C12 1.5.0. It takes a package whose `contract` is 1.0.x to 1.5.x; a later
+The host speaks C12 1.5.1. It takes a package whose `contract` is 1.0.x to 1.5.x; a later
 minor or another major is refused with one line naming both versions.
 
 ## 1. The package

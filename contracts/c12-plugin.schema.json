@@ -368,7 +368,7 @@
         },
         "label": {
           "type": "string",
-          "description": "Short, in the asked language, as the owner says it, such as `белок`.",
+          "description": "Short, in the asked language, as the owner says it, such as `protein` for an owner who writes English.",
           "minLength": 1,
           "maxLength": 64
         },
@@ -377,7 +377,7 @@
         },
         "unit": {
           "type": "string",
-          "description": "The display unit, such as `г` or `раз`.",
+          "description": "The display unit, in the asked language, such as `g` or `times`.",
           "maxLength": 16
         },
         "value": {
