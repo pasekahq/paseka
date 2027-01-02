@@ -951,7 +951,7 @@ impl Compressor {
         let generated = if self.settings.structured_summary {
             self.generate_structured(turns, pointers.as_ref(), now, interrupt)
         } else {
-            self.generate_summary(turns, focus, window, now, interrupt)
+            self.generate_summary(turns, focus.as_deref(), window, now, interrupt)
         };
         let Some(generated) = generated else {
             (
@@ -1259,7 +1259,7 @@ impl Compressor {
     fn generate_summary(
         &mut self,
         turns: &[Row],
-        focus: Option<String>,
+        focus: Option<&str>,
         window: Window,
         now: i64,
         interrupt: &Interrupt,
@@ -1279,7 +1279,7 @@ impl Compressor {
             budget: summary_budget(turns, window),
             previous: self.state.previous_summary.as_deref(),
             content: &content,
-            focus: focus.as_deref(),
+            focus,
         });
         let answer = match self.ask(&prompt, interrupt) {
             Ok(answer) => self

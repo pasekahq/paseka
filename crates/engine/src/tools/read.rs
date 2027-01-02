@@ -245,7 +245,7 @@ impl Tool for ReadFile {
             &self.programs,
         );
         let is_error = result.error.is_some();
-        let mut fields = self.render(result, offset, limit);
+        let mut fields = Self::render(result, offset, limit);
 
         let count = {
             let mut tracker = self.tracker.lock();
@@ -332,7 +332,7 @@ impl ReadFile {
 
     /// The result fields: the read cut to [`MAX_READ_CHARS`] with its continuation,
     /// and the hint for a wide read of a large file.
-    fn render(&self, mut result: ReadResult, offset: usize, limit: usize) -> Fields {
+    fn render(mut result: ReadResult, offset: usize, limit: usize) -> Fields {
         let mut budget_hint = None;
         if result.content.chars().count() > MAX_READ_CHARS {
             let (trimmed, kept) = truncate_to_char_budget(&result.content, MAX_READ_CHARS);
